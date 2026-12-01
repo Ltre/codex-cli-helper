@@ -1,0 +1,818 @@
+==================== TOOL-20261201-REMOTE-INIT ====================
+类型：辅助工具维护／非开发轮次
+原始提问时间未提供；首次记录2026-12-01 01:36:54 +08:00，AI回复记录01:41:38 +08:00（clock工具UTC换算）
+分支dev/2611-s1-Q1；HEAD aa1e9e87028f70bf0c713d5539e942ee411264e9
+关联日志：doc/dev-log/dev-20261201.md 同ID；验收：doc/acceptance/20261201-tool-auto-私有远程测试初始化.md
+
+[用户原文，按顺序；各补充原始时间未提供]
+你写个脚本，方便我在别的电脑开发时，也能自动生成这些目录框架和空的配置文件
+脚本放到 open-harness-web/tool 目录
+
+注意路径相对性，保证我进入 open-harness-web/tool 目录内执行脚本，也不会生成错位置
+
+tool 目录不仅有这个脚本，以后会有别的脚本，所以你在tool里的readme就不要只照顾这个脚本，你应该在tool里建立子文件夹放这个脚本和对应的readme。而tool层的readme则是宽泛的说明
+
+对了，现在继续遵循 AGENTS.md 的通用工作规则和偏好
+
+[AI可见过程与可公开决策摘要]
+我会在 open-harness-web/tool 添加初始化脚本，生成私有远程测试目录和待填写的配置模板；已有文件会保留，并检查 Git 忽略规则。
+脚本已通过自身文件位置定位项目根目录，不依赖当前工作目录。我会从 open-harness-web/tool 内再运行一次，确认仍生成到项目下的 .local/remote-test/，并核对已有配置内容未变。
+已从仓库根目录、子项目根目录和 tool 目录运行验证，生成位置都正确，重复运行也保留了原文件。私有路径已确认被 Git 忽略。Windows 的文件权限需要另行设置，脚本会在填写凭据前提示检查。
+我会改为 tool/remote-test/ 存放脚本和专用说明，tool/README.md 作为通用工具索引。移动后会重新验证项目根目录、tool 目录和脚本子目录这三种运行位置。
+会继续遵循现有 AGENTS.md：本次只完成辅助工具及必要验证，补齐日志、QA 和验收记录；保留你的已有改动，进度不跨轮，Git title 与 description 分开提供，不暂存、提交、推送或操作分支。
+以上为可见文字内容（省略界面行内Markdown标记）；未提供其他可逐字访问的思考输出，不记录隐藏内部思维链。
+
+[操作与测试记录]
+当前分支dev/2611-s1-Q1，起始HEAD aa1e9e87028f70bf0c713d5539e942ee411264e9，用户未指定新分支、无异常证据，沿用当前分支；初始Git工作区与暂存区为空。执行中用户prompt/prompt-261120.md出现外部修改，保留且不纳入本次增删。原tool目录不存在，以上新增文件以本次起始不存在为基准，私有模板首次运行实际创建。生成目录由import.meta.url向上两级定位，非cwd；Git忽略/跟踪检查先于生成，wx排他创建避免覆盖，lstat拒绝链接/错误类型。无SSH连接、无安装、无产品构建、无跨轮。
+实际执行node --check、首次生成、重复运行，最终通过Node断言从仓库根/子项目根/tool/tool-remote-test四种cwd启动，返回0且输出同一项目私有目录；逐字节比对两个配置不变，JSON可解析且host为空，错误位置及旧脚本入口不存在；--invalid返回1。git check-ignore -v命中项目.gitignore第9行.local/，git ls-files私有目录为空，git diff --check通过。Windows ACL初步尝试中icacls报告0但读回仍有继承权限，故撤去自动ACL设置，最终脚本只提示人工检查，不宣称已保护；Linux/macOS权限行为未实测。移动文件的首份apply_patch因同一文件既移出又新增而整体拒绝，拆分补丁后成功，无文件丢失。
+
+[AI正式回答原文]
+已按通用规则完成，工具结构为：
+
+```text
+tool/
+├── README.md
+└── remote-test/
+    ├── README.md
+    └── init-remote-test.mjs
+```
+
+进入 `open-harness-web/tool` 后运行：
+
+```powershell
+node remote-test/init-remote-test.mjs
+```
+
+也可以进入 `tool/remote-test` 后运行 `node init-remote-test.mjs`。输出始终位于项目根目录的 `.local/remote-test/`，已有配置不会覆盖。
+
+已验证四种工作目录、重复运行、Git 忽略和无效参数拒绝。Windows 文件权限仍需在填写凭据前自行检查。
+
+[工具说明](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/tool/remote-test/README.md)。未连接 VPS，未操作分支或暂存、提交、推送。
+
+**Title**
+
+```text
+chore(open-harness-web): 添加私有远程测试目录初始化工具
+```
+
+**Description**
+
+```text
+- 新增tool通用索引，将远程测试初始化脚本和专用说明放入tool/remote-test。
+- 按脚本位置定位项目，生成被Git忽略的空SSH配置、known_hosts和私有输出目录；保留已有文件，检查跟踪状态并拒绝链接和错误类型。
+- 验证四种工作目录、重复执行及无效参数拒绝，补齐验收、开发日志和QA；Windows ACL需自行检查，Linux行为尚未实测。
+- 未修改核心指引或开发计划，未连接VPS，未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 项目相对路径 | 新增 | 删除 |
+| --- | --- | ---: | ---: |
+| 新建 | tool/README.md | +18 | -0 |
+| 新建 | tool/remote-test/README.md | +50 | -0 |
+| 新建 | tool/remote-test/init-remote-test.mjs | +102 | -0 |
+| 新建 | doc/acceptance/20261201-tool-auto-私有远程测试初始化.md | +19 | -0 |
+| 新建 | doc/dev-log/dev-20261201.md | +45 | -0 |
+| 新建 | prompt/QA-log/QA-20261201.clog | +98 | -0 |
+| 新建（Git忽略） | .local/remote-test/ssh-connection.json | +8 | -0 |
+| 新建（Git忽略） | .local/remote-test/known_hosts | +0 | -0 |
+相对本次开始时不存在的文件；用户prompt外部改动排除；记录自引用以最终落盘计数。
+
+[可复制Git文本]
+**Title**
+
+```text
+chore(open-harness-web): 添加私有远程测试目录初始化工具
+```
+
+**Description**
+
+```text
+- 新增tool通用索引，将远程测试初始化脚本和专用说明放入tool/remote-test。
+- 按脚本位置定位项目，生成被Git忽略的空SSH配置、known_hosts和私有输出目录；保留已有文件，检查跟踪状态并拒绝链接和错误类型。
+- 验证四种工作目录、重复执行及无效参数拒绝，补齐验收、开发日志和QA；Windows ACL需自行检查，Linux行为尚未实测。
+- 未修改核心指引或开发计划，未连接VPS，未暂存、提交、推送或操作分支。
+```
+
+[收尾]
+未连接VPS，未改AGENTS/Readme/计划/进度，未暂存、提交、推送或操作分支。
+==================== END TOOL-20261201-REMOTE-INIT ====================
+
+==================== TOOL-20261201-LOCAL-SETUP-RENAME ====================
+类型：工具维护／非开发轮次
+用户原始提问时间未提供；首次记录2026-12-01 01:47:50 +08:00（clock工具UTC换算）；AI答复记录时间2026-12-01 01:49:29 +08:00（clock工具UTC换算）。
+项目open-harness-web；分支dev/2611-s1-Q1；HEAD aa1e9e87028f70bf0c713d5539e942ee411264e9
+关联日志doc/dev-log/dev-20261201.md；验收doc/acceptance/20261201-tool-auto-私有远程测试初始化.md
+
+[用户问题原文]
+remote-test  这个名字取太烂了。根本这个脚本不是远程测试，而是为远程测试做准备的操作，例如生成 open-harness-web/.local 目录框架和空文件
+
+[AI可见过程与可公开决策摘要]
+我会将工具目录改为 tool/local-setup/，脚本改为 init-private-config.mjs，明确它负责初始化本机私有目录和配置模板。同步修改说明，并重新验证运行位置。（内容同可见说明，省略Markdown标记）
+未提供其他可逐字访问的思考输出，不记录隐藏内部思维链。
+
+[操作与测试]
+非开发轮次，沿用dev/2611-s1-Q1，HEAD aa1e9e87028f70bf0c713d5539e942ee411264e9，暂存区空；原工具/验收/日志/QA仍未跟踪，按本次开始快照比较真实增量，不重算为整份新增。保留prompt/prompt-261120.md用户已有修改。工具移至local-setup，脚本改名init-private-config.mjs，import.meta.url向上两级仍指向项目根。工具初始化本机.local框架；已有.local/remote-test作为连接资料目录保留，不移动或读取输出凭据到记录中。
+node --check新脚本退出0；Node内置断言从仓库根、子项目根、tool和tool/local-setup四种cwd运行均退出0，输出同一项目目录；两个现有私有配置逐字节未变，未生成错位.local，旧入口不存在。移除已确认路径为本项目tool/remote-test的空目录，未递归删除。git diff --check通过。未运行产品构建、远程SSH、Linux测试或新的开发轮次。
+
+[AI正式回答原文]
+已改为 **`tool/local-setup/init-private-config.mjs`**，对应“本机私有环境初始化”，并同步修改工具索引和专用说明。
+
+进入 `open-harness-web/tool` 后运行：
+
+```powershell
+node local-setup/init-private-config.mjs
+```
+
+已重新验证四种工作目录：输出位置正确，已有配置未被覆盖。
+
+**Title**
+
+```text
+refactor(open-harness-web): 明确本机私有环境初始化工具命名
+```
+
+**Description**
+
+```text
+- 将工具移至tool/local-setup，脚本更名为init-private-config.mjs，突出本机目录和空配置初始化职责。
+- 更新通用工具索引、专用说明和帮助信息；保留现有私有数据位置与内容。
+- 通过语法检查和四种工作目录验证，追加验收、开发日志及QA；未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 项目相对路径 | 新增 | 删除 |
+| --- | --- | ---: | ---: |
+| 修改 | tool/README.md | +1 | -1 |
+| 移动并修改 | tool/remote-test/README.md → tool/local-setup/README.md | +9 | -7 |
+| 移动并修改 | tool/remote-test/init-remote-test.mjs → tool/local-setup/init-private-config.mjs | +1 | -1 |
+| 修改 | doc/acceptance/20261201-tool-auto-私有远程测试初始化.md | +10 | -0 |
+| 修改 | doc/dev-log/dev-20261201.md | +41 | -0 |
+| 修改 | prompt/QA-log/QA-20261201.clog | +72 | -0 |
+已有未跟踪文件依本次快照计算增量，移动单列旧新路径，历史日志字节前缀保持。
+
+[可复制Git文本]
+**Title**
+
+```text
+refactor(open-harness-web): 明确本机私有环境初始化工具命名
+```
+
+**Description**
+
+```text
+- 将工具移至tool/local-setup，脚本更名为init-private-config.mjs，突出本机目录和空配置初始化职责。
+- 更新通用工具索引、专用说明和帮助信息；保留现有私有数据位置与内容。
+- 通过语法检查和四种工作目录验证，追加验收、开发日志及QA；未暂存、提交、推送或操作分支。
+```
+
+[收尾]
+未暂存、提交、推送或操作分支。
+==================== END TOOL-20261201-LOCAL-SETUP-RENAME ====================
+
+==================== MIG-20261201-REPOSITORY-SPLIT ====================
+类型：已授权仓库迁移／非开发轮次
+用户原始提问时间未知；首次记录2026-12-01 02:25:17 +08:00（clock UTC换算）；AI回复记录2026-12-01T02:40:03+08:00
+源分支dev/2611-s1-Q1；源HEAD/截止点18e19c90ded6d77e6ea755aabe084cb828ac7fb6；目标main 038d8c2d6a3b429d07d87c35d19e12c45d866412
+关联doc/dev-log/dev-20261201.md同ID、doc/acceptance/20261201-migration-auto-独立仓库迁移核验.md
+
+[用户问题原文，按可见文本保留，去除传输层HTML转义和缩进]
+那就把末尾版本改为 `18e19c90ded6d77e6ea755aabe084cb828ac7fb6`
+起始版本保持为：15e482512e73c10a0ae1f7bf56060a7033630f55
+
+你提到“指定的起始提交当时位于旧目录 codex-webshell/  ”，这个我知道，旧目录要在旧的提交版本中保留。
+
+同意你的上述建议执行方案1~5
+
+将截止点 `18e19c90ded6d77e6ea755aabe084cb828ac7fb6` 后的改动，作为迁移后新项目的未提交修改内容。
+
+[用户补充；原始时间未提供]
+为方便你操作，我把`E:\Workspaces\github\Ltre\open-harness-web\` 加入本会话信任目录列表
+
+[AI可见过程原文／可公开决策摘要]
+我会按新截止点 `18e19c9` 执行：完整复制当前文件，保留早期提交中的 `codex-webshell/` 路径，再将后来的 `open-harness-web/` 提升到新仓库根目录。截止点后的差异保留为未提交修改；完成后核对文件与历史，不推送、不删除旧项目，也不清理文档前缀。
+
+收到。新截止点已核对，对应 25 条项目相关提交；当前只有提示词文件存在未提交差异（`+2/-2`），会原样带到新仓库。早期三次提交中的 `codex-webshell/` 会保留，后续项目文件才提升到仓库根目录；我会逐个提交核对目录树和作者、时间、提交说明。
+
+正在临时目录中重建历史并逐项校验。会保留提交元数据和早期旧路径，同时核对全部当前文件（包括被忽略的私有目录、依赖和构建产物）的内容哈希；源仓库不做改写。
+
+25 条历史的目录树和提交元数据已在临时仓库中全部校验通过。文件核对还发现三份历史文档的磁盘内容与 Git 版本存在换行格式差异；我会按你的“全部复制”要求保留原字节，不做格式化。它们可能会在新仓库中显示为未提交差异。
+
+文件复制和历史导入已完成：8,960 个文件、1,841 个目录全部核对一致，25 条提交的目录树、作者、时间和说明也全部一致。新仓库位于 `main`，当前差异未暂存；源仓库的分支、历史和原文件均未改变。接下来只在新仓库补齐迁移核验记录和 SHA 对照表。
+
+SHA 对照和核验结果会保存在新仓库。完整复制清单中涉及本机私有目录的部分只保存在已忽略的 `.local/` 内；现在正在检查收尾记录追加后，原有文件内容是否仍完整保留。
+
+决策摘要：按确认范围保留早期目录，后期提升至根；区间后内容与原磁盘字节保留。没有扩展推送/删源/去前缀授权。未提供其他可逐字访问的思考输出，不记录隐藏内部思维链。
+
+[操作与测试]
+本次为用户明确授权的独立仓库迁移／非开发轮次。源分支dev/2611-s1-Q1、起始及截止HEAD均18e19c90ded6d77e6ea755aabe084cb828ac7fb6，源暂存区为空，原工作区prompt/prompt-261120.md为+2/-2。目标原为仅有.git的空仓库、尚无提交的main，origin已核对。按确认方案1～5使用Git原生fast-import导入重建历史，read-tree HEAD只初始化历史基线索引，没有暂存当前工作区差异；源Git未写入。
+按codex-webshell/及open-harness-web/选取25条项目提交，剔除无关项目和无项目改动的合并，第一条为新根。旧codex-webshell目录保留，后期项目提升至根；每个快照使用原blob和文件mode重建，作者/提交者身份、时间、编码及提交说明逐字节保留。复制全部8960文件、1841目录（193185847字节），包括忽略文件和空目录；SHA-256及集合与源快照相等。目标现有main为038d8c2d6a3b429d07d87c35d19e12c45d866412，对应原截止点；目标.git/config及HEAD符号引用保留。
+先在临时裸仓库校验，再导入目标；25次ls-tree/cat-file逐项比较树、blob、mode及元数据，全部PASS；rev-list --count HEAD=25，单一根与首提交映射相符，首三次提交仍含codex-webshell，末次126个跟踪文件位于根；fsck --full退出0。复制前后8960文件哈希及1841目录集合一致；diff --cached为空；check-ignore确认.local、node_modules、dist、test/.runtime忽略且未跟踪。三份原文档统一换行后与HEAD相等，磁盘原字节保留；diff --ignore-space-at-eol只剩提示词内容变化。产品功能回归、构建、Linux/原生及人工验收均NOT_RUN，本次只验证迁移完整性。
+首次准备使用执行沙盒临时目录，进程结束后目录被回收，随后导入命令找不到脚本，此时目标未写入。改为同一受权宿主进程重新生成、校验、复制和导入，成功。收尾编排首次语法错误未执行，修正后执行。宿主临时工作目录为C:\Users\FF\AppData\Local\Temp\open-harness-web-migration-20261201-e37c3fly；未重复导入或向源提交。
+
+[AI正式回答原文]
+迁移已完成：[新仓库目录](E:/Workspaces/github/Ltre/open-harness-web/)。
+
+- 已复制并核验 **8,960 个文件、1,841 个目录**，包括被忽略的私有资料、依赖和构建产物。
+- 已导入指定区间的 **25 条项目提交**；早期 `codex-webshell/` 路径保留，后期项目内容位于仓库根目录。作者、时间、提交说明及目录树均已逐项核对。
+- 新仓库 `main` 当前为 `038d8c2d6a3b429d07d87c35d19e12c45d866412`，对应原截止点 `18e19c9`。
+- 当前提示词修改及三份原文件的换行差异均原样保留；迁移记录和工作区差异尚未暂存或补提交。
+
+[迁移核验报告](E:/Workspaces/github/Ltre/open-harness-web/doc/acceptance/20261201-migration-auto-独立仓库迁移核验.md) · [提交 SHA 对照](E:/Workspaces/github/Ltre/open-harness-web/test/evidence/20261201/repository-migration/commit-map.json)
+
+源仓库及分支保持原样；**未推送、未删除旧项目、未清理文档路径前缀。**
+
+**Title**
+
+```text
+chore(open-harness-web): 记录独立仓库迁移与历史核验
+```
+
+**Description**
+
+```text
+- 提取15e4825至18e19c9的25条项目历史，保留早期codex-webshell路径，将后期项目提升至独立仓库根目录；保存新旧SHA映射。
+- 完整复制8960个文件和1841个目录，逐项验证文件哈希、历史目录树及提交元数据；目标main对应原截止提交，源仓库保持原样。
+- 保留当前提示词修改和既有换行差异，补齐迁移验收、变更说明、开发日志及QA；当前差异未暂存或补提交。
+- 私有资料及运行产物继续被忽略；未推送、未删除旧项目、未修改文档路径前缀，未运行产品功能回归。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 新仓库相对路径 | 新增 | 删除 |
+| --- | --- | ---: | ---: |
+| 新增 | test/evidence/20261201/repository-migration/commit-map.json | +187 | -0 |
+| 新增 | test/evidence/20261201/repository-migration/checks.json | +37 | -0 |
+| 新增 | test/evidence/20261201/repository-migration/tracked-file-copy-manifest.json | +1262 | -0 |
+| 新增 | doc/acceptance/20261201-migration-auto-独立仓库迁移核验.md | +33 | -0 |
+| 新增 | prompt/routemap/change-requests/20261201-独立仓库与历史迁移.md | +17 | -0 |
+| 追加 | doc/dev-log/dev-20261201.md | +46 | -0 |
+| 追加 | prompt/QA-log/QA-20261201.clog | +99 | -0 |
+下表为收尾增量；8960份复制统计见.local/repository-migration/20261201/all-copied-files.json，126份跟踪文件部分见test/evidence/20261201/repository-migration/tracked-file-copy-manifest.json。原日志/QA前缀保持，源原有差异不计本次变更。
+
+[可复制Git文本]
+**Title**
+
+```text
+chore(open-harness-web): 记录独立仓库迁移与历史核验
+```
+
+**Description**
+
+```text
+- 提取15e4825至18e19c9的25条项目历史，保留早期codex-webshell路径，将后期项目提升至独立仓库根目录；保存新旧SHA映射。
+- 完整复制8960个文件和1841个目录，逐项验证文件哈希、历史目录树及提交元数据；目标main对应原截止提交，源仓库保持原样。
+- 保留当前提示词修改和既有换行差异，补齐迁移验收、变更说明、开发日志及QA；当前差异未暂存或补提交。
+- 私有资料及运行产物继续被忽略；未推送、未删除旧项目、未修改文档路径前缀，未运行产品功能回归。
+```
+
+[收尾]
+按授权导入25条历史并初始化目标main基线索引；当前差异未暂存或补提交，未推送、未删旧项目、未清理前缀。
+==================== END MIG-20261201-REPOSITORY-SPLIT ====================
+
+==================== DOC-20261201-REPOSITORY-PATHS ====================
+类型：文档维护／非开发轮次
+用户提问时间：原始时间未提供；首次记录2026-12-01 07:12:47 +08:00（clock UTC换算）
+AI回复记录时间：2026-12-01T07:20:14+08:00
+项目：独立仓库；分支dev/2612-s1；起始HEAD：9d064db931b6277d0ef982df8fe81dd02a719ab2
+关联日志doc/dev-log/dev-20261201.md同ID；核验doc/acceptance/20261201-docs-auto-独立仓库路径与阅读指引.md
+
+[用户问题原文]
+能改的先改，不好解决的别硬解决。我的目的是防止后续AI理解错需求，开发计划走偏
+
+[AI可见过程原文／可公开决策摘要]
+我会先修正现行协作指引、启动说明、任务卡和引用模板中的路径基准，并在历史材料入口说明：旧路径用于溯源，当前开发以独立仓库根目录为准。历史原文、提交映射和测试证据先保留；不改计划轮次、任务范围或验收标准。
+
+会重点消除两处误读风险：现行文档统一按当前仓库根目录解释路径；任务卡中的“未开始”等制定时表述不代表当前进度。历史提示词正文会保留，只在入口补充阅读说明，避免旧请求被当成本次开发授权。
+
+现行路径和阅读指引已修正，两篇任务卡的任务正文保持不变，15 个新增本地链接也已校验。检查时发现你在同步追加提示词内容，我会保留这些追加，单独统计本次改动，不顺手清理其中的空白字符。旧缓存锁和历史证据也保持原样。
+
+可公开决策摘要：修正现行文档路径基准、旧母仓库启动前提及独立项目定位；新增doc/repository-context.md，AGENTS与提示词归档入口链接该说明。任务卡仅调整前言，明确计划初始状态不能覆盖doc/dev-progress中的实际完成状态；现行需求、任务顺序、50轮预算及验收ID不变。提示词原始正文完整保留并附入口提示；历史QA、原始来源、SHA映射及测试证据保持原样，旧step1引用通过现位置索引解决。未提供其他可逐字访问的思考输出，不记录隐藏内部思维链。
+
+[操作与测试]
+文档维护／非开发轮次，实际分支dev/2612-s1，起始HEAD 9d064db931b6277d0ef982df8fe81dd02a719ab2。用户未指定其他分支，沿用当前分支，无具体错分支证据。初始工作区与暂存区干净；本次用户明确授权先改能安全处理的项，AGENTS/Readme的路径及项目定位调整在该范围内，不重复索取规则修改许可。未修改业务代码、脚本实现、私有配置、缓存锁、旧仓库、提交历史或开发进度。
+新增15个正文本地链接均存在；任务卡正文从首个Rxx标题起逐字节一致，119份受保护跟踪文件哈希不变。现行说明的多余项目目录前缀已清除，Git scope中的项目标识保留；初始化工具只运行--help，返回0且不生成配置。第一阶段全仓git diff --check通过；用户随后同步追加提示词内容产生尾部空白告警，新增尾部已原字节保留并排除本次统计。本次所改其他文件及前置提示的空白检查通过；全仓检查仍保留上述用户告警，不能写成全仓PASS。产品测试/构建、Linux/原生、远程SSH均NOT_RUN；当前差异不暂存、不提交、不推送。
+保留历史正文、迁移映射和原始测试报告/trace；不修改旧Vite锁或停止原进程，待实际启动时再判断；不追溯改写历史资源变更记录，现行说明给出路径解释；未推断未授权开发任务。
+
+[AI正式回答原文]
+已先处理明确、安全的部分：
+
+- 现行协作指引、启动说明、工具说明和计划路径统一以**当前仓库根目录**为基准。
+- 历史提示词入口增加阅读提示，避免旧路径、旧分支和历史授权被当作当前任务。
+- 明确任务卡的初始状态不能覆盖实际进度；两篇任务卡正文、需求与验收定义、进度标记均未改动。
+
+[仓库路径与历史资料阅读说明](E:/Workspaces/github/Ltre/open-harness-web/doc/repository-context.md)
+
+历史原文、SHA 映射、测试证据和旧缓存锁均保留，没有强行改写或清理。你同步追加的提示词内容也已保留。
+
+链接和文档一致性检查通过；全仓差异检查另有提示词追加段落的空白告警，未擅自清理。未运行产品回归，未暂存、提交、推送或操作分支。
+
+**Title**
+
+```text
+docs(open-harness-web): 统一独立仓库路径与历史资料阅读指引
+```
+
+**Description**
+
+```text
+- 修正协作指引、项目定位、启动命令、工具说明及计划引用中的旧子项目路径基准。
+- 新增仓库上下文说明和历史提示词入口提示，区分历史快照、计划初始状态与当前开发授权及实际进度。
+- 保留任务卡正文、需求验收定义、进度与历史证据；完成链接及文件保护检查，记录用户追加提示词的空白告警。
+- 本次为文档维护，未运行产品回归，未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 仓库相对路径 | 新增 | 删除 |
+| --- | --- | ---: | ---: |
+| 修改 | AGENTS.md | +12 | -10 |
+| 修改 | Readme.md | +1 | -1 |
+| 修改 | doc/development.md | +1 | -2 |
+| 修改 | tool/local-setup/README.md | +4 | -10 |
+| 修改 | prompt/routemap/OpenHarnessWeb-多轮开发总计划-v1.0.md | +1 | -1 |
+| 修改 | prompt/routemap/OpenHarnessWeb-逐轮任务卡-v1.0.md | +1 | -1 |
+| 修改 | prompt/routemap/OpenHarnessWeb-逐轮任务卡-下篇-v1.0.md | +1 | -1 |
+| 修改 | prompt/routemap/OpenHarnessWeb-聊天溯源与引用说明-v1.0.md | +1 | -1 |
+| 修改 | test/README.md | +1 | -1 |
+| 修改 | prompt/prompt-261120.md | +6 | -0 |
+| 新增 | doc/repository-context.md | +24 | -0 |
+| 新增 | prompt/routemap/change-requests/20261201-独立仓库路径与历史引用约定.md | +16 | -0 |
+| 新增 | doc/acceptance/20261201-docs-auto-独立仓库路径与阅读指引.md | +26 | -0 |
+| 新增 | test/evidence/20261201/repository-paths/checks.json | +25 | -0 |
+| 修改 | doc/dev-log/dev-20261201.md | +57 | -0 |
+| 修改 | prompt/QA-log/QA-20261201.clog | +93 | -0 |
+基准为本次开始时文件快照；用户同步追加的提示词尾部不计本次增量，既有日志/QA前缀保持。
+
+[可复制Git文本]
+**Title**
+
+```text
+docs(open-harness-web): 统一独立仓库路径与历史资料阅读指引
+```
+
+**Description**
+
+```text
+- 修正协作指引、项目定位、启动命令、工具说明及计划引用中的旧子项目路径基准。
+- 新增仓库上下文说明和历史提示词入口提示，区分历史快照、计划初始状态与当前开发授权及实际进度。
+- 保留任务卡正文、需求验收定义、进度与历史证据；完成链接及文件保护检查，记录用户追加提示词的空白告警。
+- 本次为文档维护，未运行产品回归，未暂存、提交、推送或操作分支。
+```
+
+[收尾]
+文档维护完成，保留历史及待处理项；未开发后续轮次，未暂存、提交、推送或操作分支。
+==================== END DOC-20261201-REPOSITORY-PATHS ====================
+
+==================== AUDIT-20261201-DEVELOPMENT-PROGRESS ====================
+类型：进度核对／非开发轮次
+用户原始提问时间未提供；首次记录2026-12-01 07:24:43 +08:00（clock UTC换算）
+AI回复记录时间：2026-12-01T07:28:28+08:00
+分支dev/2612-s1；起始HEAD：0dfe71b1a664a0bbacb7134acb771c965bc1eb7a
+关联doc/dev-log/dev-20261201.md同ID；doc/dev-progress/status.md、acceptance.md
+
+[用户问题原文]
+检查当前开发进度
+
+[AI可见过程原文／可公开决策摘要]
+我会在独立仓库中核对进度总表、轮次标记、验收记录及当前 Git 状态，区分工程已完成、待人工验收和尚未开始的内容，不启动新一轮开发。
+
+核对结果是：R01、R02 工程已完成，R03 尚未开始；44 份业务源码与 R02 最终验证基线一致，尚无人工验收记录。进度总表有两句“只有 R01 完成”的旧文案，以及迁移前的分支描述；我会纠正这些汇总说明，保持轮次和验收数量不变。
+
+公开决策摘要：实际已完成2轮，不能因初始描述或迁移前分支重做任务；修正当前进度文案，保留原有完成数和验收边界。未提供其他可逐字访问的思考输出，不记录隐藏内部思维链。
+
+[操作与测试]
+进度核对／非开发轮次。起始HEAD 0dfe71b1a664a0bbacb7134acb771c965bc1eb7a，实际分支dev/2612-s1；用户未指定其他分支且无异常证据，沿用当前分支。初始Git工作区及暂存区均空。本次读取Readme→AGENTS、进度/验收/轮次标记、原R02自动验收与基线、原生占位档案、R03任务卡和工单。Git只读检查迁移后apps/packages/scripts及产品测试目录无新增业务提交；现行界面仍禁用消息并标明未连接原生。
+解析50轮表为DONE=2、NOT_STARTED=48，工程PASS=2、NOT_RUN=48；42主验收均NOT_RUN，无人工验收报告，无待处理/处理中/失败/搁置工单。R02最终源码清单44份SHA-256全部一致；原记录的build、11项API及9项Chrome浏览器通过发生于2026-11-30 R02阶段，不能写成今日重跑。原生基线PENDING_VERIFICATION，官方调用无已记录结果。仅修正进度总表陈旧的R01-only文案、历史分支语境及验收汇总说明，未改轮次表或验收ID状态。业务代码、计划、AGENTS/Readme、私密资料不改，R03未启动；产品测试/构建及远程部署均未执行。
+实际执行Git状态/HEAD/差异查询、rg源码检查、Python状态计数与SHA比较；本次没有运行npm测试或构建。
+
+[AI正式回答原文]
+当前产品开发进度为 **2/50 轮（4%，仅按轮数统计）**。
+
+| 阶段 | 当前状态 |
+| --- | --- |
+| R01 | 工程完成：工作台框架、主题、移动端布局 |
+| R02 | 工程完成：独立前后台、Web 登录、持久会话、最小后台设置 |
+| R03～R50 | 尚未开始 |
+
+- **验证**：R02 最近一次构建、11 项 API、9 项浏览器测试通过；本次核对的 44 份源码均与该验证基线一致，未重跑产品测试。
+- **验收**：人工验收仍待进行；首版综合验收为 **0/42**，已完成轮次的增量证据尚不足以满足完整验收项。
+- **尚未接通**：消息与任务、文件服务、真实 Codex；Linux 隔离和生产双域名 HTTPS 尚未验收。
+- 仓库迁移、辅助工具和文档适配已完成，均不计入开发轮次。
+
+下一轮是 **R03：消息、任务与双回显**，先使用明确标识的开发演示驱动；真实 Codex 接入仍按 R05 预检、R06 闭环安排。
+
+已纠正[进度总表](E:/Workspaces/github/Ltre/open-harness-web/doc/dev-progress/status.md)中“仅 R01 完成”和旧分支语境的残留说明，完成数量未变。未启动 R03，未暂存、提交、推送或操作分支。
+
+**Title**
+
+```text
+docs(open-harness-web): 核对开发进度并修正汇总说明
+```
+
+**Description**
+
+```text
+- 核对R01/R02完成状态、44份源码基线及既有自动验证，确认当前为2/50轮、主验收0/42、人工验收待进行。
+- 修正进度总表及验收汇总的陈旧说明，区分历史分支与当前核对基线；追加开发日志和完整问答。
+- 未改变轮次或验收状态，未重跑产品测试、启动R03、暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 仓库相对路径 | 新增 | 删除 |
+| --- | --- | ---: | ---: |
+| 修改/追加 | doc/dev-progress/status.md | +9 | -8 |
+| 修改/追加 | doc/dev-progress/acceptance.md | +1 | -1 |
+| 修改/追加 | doc/dev-log/dev-20261201.md | +38 | -0 |
+| 修改/追加 | prompt/QA-log/QA-20261201.clog | +82 | -0 |
+以本次开始快照比较，包含记录文件自引用统计，保留旧QA/日志前缀；不计外部改动。
+
+[可复制Git文本]
+**Title**
+
+```text
+docs(open-harness-web): 核对开发进度并修正汇总说明
+```
+
+**Description**
+
+```text
+- 核对R01/R02完成状态、44份源码基线及既有自动验证，确认当前为2/50轮、主验收0/42、人工验收待进行。
+- 修正进度总表及验收汇总的陈旧说明，区分历史分支与当前核对基线；追加开发日志和完整问答。
+- 未改变轮次或验收状态，未重跑产品测试、启动R03、暂存、提交、推送或操作分支。
+```
+
+[收尾]
+轮次与验收状态不变，未开始R03，未暂存、提交、推送或操作分支。
+==================== END AUDIT-20261201-DEVELOPMENT-PROGRESS ====================
+
+==================== DEV-20261201-R03 ====================
+类型：产品开发；轮次R03（后续权限问题为讨论补充，未另增轮次）。
+原始用户提问时间未提供。首次记录2026-12-01T07:33:18+08:00；收尾/正式答复记录2026-12-01T08:18:03+08:00；clock UTC及系统真实时间，Asia/Singapore。
+项目：独立仓库E:/Workspaces/github/Ltre/open-harness-web；分支dev/2612-s1；起始HEAD 993c828cd4ac33322a31a6da5b6b960af3eb5be8。
+关联：doc/dev-progress/R03.md、doc/dev-log/dev-20261201.md、doc/acceptance/20261201-R03-auto-消息任务与独立双回显.md。
+
+[用户问题原文]
+继续下一轮开发
+
+[后续补充1：权限讨论]
+原始发送时间未提供；早期首录时刻未在可访问上下文保留，此处以收尾真实时间补充归档，不冒充提问时间。
+插句话，这个系统不管是前台还是后台，以及worker进程，应该不用硬性要求用root组权限吧？我在考虑是否需要开普通linux用户用来运行codex-cli。
+可以允许安装这个系统时临时使用root组的权限
+
+你怎么看？
+
+[AI实际可见答复1／commentary原文]
+应该为 Codex 建立普通 Linux 用户，主要服务也按普通用户运行，这与现行方案一致：
+
+- 前后台 Gateway 使用专用服务账号；Web 管理员只是应用角色，不获得 Linux root 权限。
+- Codex App Server 使用对应成员的普通 UID，独立 `HOME/CODEX_HOME`，不授予 sudo 或 root 组成员资格。
+- Worker 以受限身份运行，并继续验证会话级沙盒边界；普通 UID 本身不能证明同一用户的两个会话已隔离。
+- 安装阶段可以由 root 或 sudo 安装服务、建立账号和设置权限。
+
+有一点需要区分：**如果后台运行时仍要创建 Linux 用户、调整目录归属或启动其他 UID 的服务，安装时的一次提权不能替代这些运行时操作。** 现行设计保留一个只接受固定管理动作的最小特权 Broker，承担这部分职责，Web 和 Codex 不以 root 运行。
+
+另外，加入 root 组与以 root 用户运行不同；Linux 特权主要涉及有效 UID 和 capabilities。[Linux 权限说明](https://man7.org/linux/man-pages/man7/capabilities.7.html)
+
+我会继续按现行方案推进 R03，不在本轮扩大 Linux 权限或部署范围。
+
+[后续补充2：具体最小权限]
+原始发送时间未提供；首次记录2026-12-01T07:53:56+08:00。
+题外话：系统部署时的初始化以及后续管理员创建linux用户的操作，到底要基于怎样的linux用户权限，才能刚好满足需求？
+
+等下你有空了再回答
+
+[AI实际可见答复2／commentary原文]
+刚好满足需求的权限分工应是：**安装由运维账号通过 `sudo` 完成；日常 Web、Worker 和 Codex 使用普通账号；后续创建 Linux 用户由最小特权 Broker 代办。** 这与需求规范第 7.2 节一致。
+
+| 身份或进程 | 所需权限 |
+| --- | --- |
+| 安装者 | 临时取得 root 权限，安装依赖、创建服务账号、写入 systemd 单元、设置目录和 Socket 权限；安装结束后退出提权环境 |
+| 前后台 Web 服务 | 专用普通服务账号，无 sudo，无全体成员 HOME 的读取权限 |
+| Web 管理员 | 应用内的管理角色；浏览器登录不获得 Linux root 身份，也不需要保存 sudo 密码 |
+| 特权 Broker | 由 root 启动的独立本机服务，仅接受固定的账号初始化、权限设置和服务生命周期动作 |
+| 每位成员的 Codex 与 Worker | 对应普通 UID、独立 HOME/CODEX_HOME，无 sudo；Worker 另加会话隔离 |
+
+**“安装时临时提权”与“日后后台自动创建系统用户”需要分别处理。** 创建用户会修改系统账号文件及目录归属，所以后者仍需要一个受控特权入口。按当前设计保留 Broker；若彻底取消运行时特权组件，新增 Linux 用户就必须交给运维人员手动完成。[Ubuntu useradd 说明](https://manpages.ubuntu.com/manpages/noble/man8/useradd.8.html)
+
+Broker 应只接受诸如“为这个已授权平台用户创建受管账号”的请求，由它决定 UID、目录和固定服务模板。不能让网页传入任意命令、任意 UID、任意目录或 systemd 单元内容。其程序、配置和服务文件由 root 持有，普通服务账号不可改写；本机 Socket 限定调用身份，并再次核验动作授权。[systemd Socket 权限配置](https://www.freedesktop.org/software/systemd/man/latest/systemd.socket.html)
+
+新建成员账号可以锁定密码、不配置 SSH 登录、使用 `nologin`，仍由 systemd 的 `User=` 以该 UID 直接启动 Codex。它需要的是进程身份和自己的数据目录，并不需要交互式 Linux 登录。[systemd 执行身份配置](https://manpages.ubuntu.com/manpages/jammy/man5/systemd.exec.5.html)
+
+因此，现在可以准备普通 Linux 测试用户。具体 capabilities、命名空间和 systemd 限制要在目标 Ubuntu 上实测后收紧；目前不能承诺一份静态权限清单已足够运行 Codex 沙盒。这次讨论不改变 R03 范围。
+
+[后续补充3/4：混合回显与插话]
+两问原始发送时间未提供，核对记录时刻2026-12-01T08:11:33+08:00；以下按实际顺序保留。
+
+[补充3用户原文]
+你这个回显支持跟我发送的内容混合显示吗？
+
+[AI实际可见答复／commentary原文]
+支持。目前同一个会话中，你发送的消息和助手回复会一起显示，并按对话顺序交错排列；独立日志也会记录双方内容以及任务、工具状态。
+
+本轮支持文本。Markdown 富排版、图片、附件和 Diff 等展示会在后续轮次补齐。我再核对一下连续发送、多个任务排队时，日志里的回复归属是否足够清楚。
+
+[补充4用户原文]
+比如插话
+
+[AI实际可见答复／commentary原文]
+比如你在回复生成时插话：**可以立即显示在聊天里，但当前会作为新任务排队，等上一条回复完成后再处理。** 它还不会把插话送入正在运行的任务、改变这次回复。
+
+“对当前任务追加指令”和“中断后重新提问”属于后续真实 Codex 接入及任务控制的范围；R03 目前支持的是插话显示和排队。
+
+[AI思考输出／可见分析摘要]
+只保存实际可见过程说明与可公开决策摘要，不含隐藏内部思维链。下列过程说明按先后列出；工具未提供各条独立发送时间，不伪造分钟级时刻。两次权限答复和两次插话答复已按补充项保留，上述不是原生模型内部思考。
+1. 我会开始 R03：沿用现有登录和会话，接通消息、任务状态、事件保存及两个独立回显视图。先核对任务卡、接口和当前分支，再实现明确标识的开发演示驱动；真实 Codex 接入仍按后续轮次推进。
+2. R03 的接口会沿用现有 Cookie、CSRF 和会话归属校验。消息和事件先持久化，再写独立日志、推送到前端；演示工具状态不会执行命令，生产模式会拒绝启用演示驱动。接下来补齐 WebSocket、消息和任务契约，再接工作台。
+3. R03 的后端消息、事件持久化和独立日志接口已接通，正在接入工作台和任务面板。关于权限，我会继续沿用普通账号运行主要服务和 Codex、最小特权 Broker 承担受限管理动作的方案；本轮不涉及 Linux 部署。
+4. 工作台已能发送演示消息，并显示任务队列、分段回复和可取消状态；日志视图通过单独接口读取实际的 `log.md`。接下来验证刷新恢复、重复发送、跨会话访问和 WebSocket 断线补传，并检查手机布局。
+5. 我会先把当前测试收尾，再结合现有 Broker 方案说明：安装时、日常运行时，以及管理员创建 Linux 用户时分别需要哪些权限。
+6. 当前自动验证通过：20 项 API/协议测试、13 项 Chrome 浏览器测试，以及完整构建。桌面和手机截图也已检查，消息、队列和独立日志显示正常。接下来整理验收和续作记录，保留人工验收、真实 Codex 与 Linux 隔离的未验证状态。
+7. 补充 WebSocket 过期身份测试时发现，测试夹具把整数时间戳字段写成了日期字符串，导致用例等待不结束；已停止该次运行。这是测试数据错误，我会修正并加入超时限制。同时补测日志游标失效后的恢复，确保重连时能从文件开头重新读取。
+8. 补测还发现一处异步时序问题：任务状态已写入数据库时，独立日志文件可能仍在刷新。日志接口会等待文件同步，测试现已按这个边界核对，不再用两次不同时间的读取作比较。最终构建和回归正在运行，失败尝试会一并保留。
+9. 最终验证通过：完整构建、22 项 API/协议测试、14 项 Chrome 场景均通过，新增的日志游标恢复也已验证。R03 将记录为工程完成、待人工验收；真实 Codex、Linux 权限和隔离验证仍未执行，主验收保持 0/42。
+10. 核对发现，连续插话时，原生回显按消息 ID 更新；但追加式日志需要在回复接续处再次标明任务归属，否则容易把上一条回复的后半段看成插话的回答。我会修正这个显示问题，并补一项交错记录测试；插话仍按新任务排队。
+11. 插话日志的归属修复已通过验证：上一条回复在插话后继续输出时，日志会重新标明它所属的任务。最终结果为 23 项 API、14 项 Chrome 测试通过。正在完成进度、验收、开发日志和完整问答记录，不再扩展本轮功能。
+
+[操作与测试记录]
+R03沿用已验证身份/属主/CSRF和双站，不恢复匿名预览。SQLite事务保存消息、任务、会话seq事件；固定确定性Adapter没有进程/文件/网络能力。每会话串行、最多8待执行，全局最多128、4个活动会话。ws无URL令牌，严格Host/Origin/Cookie、订阅属主/游标与每次登录有效性检查；单连接缓冲及连接数有界。日志串行落真实JSONL/log.md后广播，API按UTF-8字节读独立文件；快照与日志同样绑定sessionId。前端按消息ID更新、重连补传/快照对账，旧会话epoch守卫防止迟到数据串入。日志409游标失效从0恢复，窗口200消息/200任务及约百万字符日志有界；更早内容在服务端保留。生产明确拒绝demo，真实native字段仍空。
+
+实现文件：conversation-store/routes/log、event-socket、demo-runtime、development-demo-adapter及契约；工作台、ConversationDisplay、conversation Pinia及任务面板接入。schema1→2为追加迁移并实测保留身份/登录/设置/会话。未完成任务重启标SERVICE_RESTARTED，停止标SERVICE_STOPPED，不自动重跑。日志没有重复追加完成全文。插话作为新任务排队；新用户消息后，旧助手增量恢复时重新写带任务ID的标题，避免错误归属。真正steer/interrupt属于R18，未在此假实现。
+
+npm精确安装ws@8.23.1与@types/ws@8.18.2（MIT），安装时审计174包、0漏洞；既有策略阻止esbuild安装脚本，未放开任意脚本，随后实际完整构建成功。版本及API用法参考官方npm/ws、Node文档；没有修改官方Codex或全局安装。长python -c文本曾因Windows参数引号截断失败，改用UTF-8 PowerShell here-string通过stdin交给Python；后来把本轮文本换行恢复为原仓库LF，消除整文件噪声。
+
+最终源码全部构建/类型检查通过，23项API和14项Chrome通过；测试fixture、数据库、端口和产物隔离，不关闭用户服务，trace关闭，未归档认证头或密码。首次20/13通过；随后过期夹具误用ISO文本导致中止（退出1），修为整数0并设超时；再22项中21过1败的文件比较时序，改为先等日志API同步边界；修复后22/14通过。用户插话问题触发日志归属修复，最终23/14再全量通过。各次输出/JSON保留。一次CIM只读检查被沙箱拒绝，按工具权限重试，未发现旧API遗留进程。Vite私有路径403为预期拒绝，NO_COLOR提示不影响结果。没有需要建持续工单的未解决R03问题。
+
+Linux权限两次讨论：主要服务及每成员Codex按普通UID运行，Worker另有会话强隔离；安装者临时sudo；后续创建UID/目录属主/跨UID服务生命周期由已有设计的最小root Broker处理，Web管理员只是应用角色。此为现行方案说明，不是重大变更，没有执行Linux/SSH/账号创建、权限放宽或修改AGENTS/Readme。root组不等于有效UID0；静态capabilities与systemd模板需目标Ubuntu实测后确定。
+
+
+已运行命令：npm install --save-exact ws@8.23.1；npm install --save-dev --save-exact @types/ws@8.18.2；npm run typecheck；npm run build；npm run test:api；PowerShell $env:OHW_BROWSER_CHANNEL='chrome' 后 npm run test:e2e。最终构建输出build-final-output.txt，API输出api-final-output.txt（23/23、退出0），浏览器browser-report.json（14/14、退出0）；详见验收报告逐次记录。API初次20/20无独立文件，仅工具输出；中止及21/22失败文件没有覆盖。最终源码哈希在tested-source-sha256.json。截图通过view_image检查桌面原生/队列/独立日志和手机消息/抽屉。
+
+NOT_RUN：真实Codex/Schema采集、Linux UID/App Server/Worker/Broker和bwrap/seccomp、正式DNS/TLS、Office/文件、真机与万条长会话/24h观测。原生baseline=PENDING_VERIFICATION，Schema Hash=null。R03工程DONE/PASS，人工PENDING；3/50只是轮次计数，主验收0/42。R04未开始，等待用户授权。
+完整验收明细见doc/acceptance/20261201-R03-auto-消息任务与独立双回显.md。未写入root权限或Linux服务实现；使用普通文档记录已验证操作，AGENTS/Readme、计划定义不改。
+
+[AI正式回答原文]
+支持插话混合显示：你发送的新消息立即出现，正在生成的回复继续更新自己的消息块；日志按事件顺序追加并标明任务归属。
+
+**目前插话会排队，尚不会改变正在执行的任务。** 原生 steer/interrupt 按 R18 计划接入，并以实测能力为准。
+
+Linux 权限建议维持：安装者临时 sudo，Web、Codex、Worker 使用普通账号；后台创建 Linux 用户由最小 root Broker 代办，Web 管理员不获得 root 身份。若取消运行时特权入口，新增系统用户就需运维手动处理。[Ubuntu 用户管理说明](https://manpages.ubuntu.com/manpages/noble/man8/useradd.8.html)
+
+R03 已完成，完整构建、**23 项 API、14 项 Chrome 测试通过**；[验收记录](E:/Workspaces/github/Ltre/open-harness-web/doc/acceptance/20261201-R03-auto-消息任务与独立双回显.md)。人工验收待进行，真实 Codex/Linux 验证未执行。未暂存、提交、推送或操作分支。
+
+**Title**
+
+```text
+feat: 完成 R03 消息任务闭环与独立双回显
+```
+
+**Description**
+
+```text
+- 沿用双站身份和会话，新增 SQLite v2 消息/任务/事件存储、幂等发送、排队与取消、重启失败恢复。
+- 接通鉴权 WebSocket、会话事件游标补传、独立 JSONL/log.md 落盘、插话接续归属和 UTF-8 日志读取；工作台支持增量回显、历史恢复、任务面板和手机布局。
+- 新增明确标识的确定性开发演示 Adapter，生产入口拒绝启用演示；真实 Codex、Linux 用户管理及沙盒仍未实现或验证。
+- 完整构建、23 项 API/协议测试和 14 项 Chrome 场景通过；保存失败尝试、复验、截图、验收明细及日志问答，R03 工程 DONE/PASS，人工待验收。
+- 更新普通开发/测试说明及进度为 3/50 轮；42 项复合主验收仍为 NOT_RUN。AGENTS/Readme 与计划定义保持不变。
+- 未暂存、未提交、未推送、未操作分支；保留 dev/2612-s1 工作区供验收。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 仓库相对路径 | 新增 | 删除 |
+| --- | --- | ---: | ---: |
+| 修改/追加 | apps/gateway/src/app.ts | +15 | -2 |
+| 新增 | apps/gateway/src/conversation-log.ts | +96 | -0 |
+| 新增 | apps/gateway/src/conversation-routes.ts | +75 | -0 |
+| 新增 | apps/gateway/src/conversation-store.ts | +118 | -0 |
+| 新增 | apps/gateway/src/demo-runtime.ts | +52 | -0 |
+| 新增 | apps/gateway/src/development-demo-adapter.ts | +20 | -0 |
+| 新增 | apps/gateway/src/event-socket.ts | +85 | -0 |
+| 修改/追加 | apps/gateway/src/index.ts | +1 | -1 |
+| 修改/追加 | apps/gateway/src/store.ts | +20 | -2 |
+| 新增 | apps/web/src/components/ConversationDisplay.vue | +34 | -0 |
+| 修改/追加 | apps/web/src/components/ResourcePanel.vue | +16 | -4 |
+| 新增 | apps/web/src/stores/conversation.ts | +140 | -0 |
+| 修改/追加 | apps/web/src/views/WorkbenchView.vue | +18 | -16 |
+| 修改/追加 | apps/web/vite.config.ts | +1 | -1 |
+| 新增 | doc/acceptance/20261201-R03-auto-消息任务与独立双回显.md | +46 | -0 |
+| 修改/追加 | doc/dev-log/dev-20261201.md | +109 | -0 |
+| 新增 | doc/dev-progress/R03.md | +115 | -0 |
+| 修改/追加 | doc/dev-progress/acceptance.md | +14 | -8 |
+| 修改/追加 | doc/dev-progress/status.md | +13 | -13 |
+| 修改/追加 | doc/development.md | +51 | -20 |
+| 修改/追加 | package-lock.json | +34 | -1 |
+| 修改/追加 | package.json | +3 | -1 |
+| 新增 | packages/contracts/src/conversation.ts | +23 | -0 |
+| 修改/追加 | packages/contracts/src/index.ts | +4 | -1 |
+| 修改/追加 | packages/ui/src/styles.css | +25 | -0 |
+| 修改/追加 | prompt/QA-log/QA-20261201.clog | +214 | -0 |
+| 修改/追加 | scripts/dev.mjs | +1 | -1 |
+| 修改/追加 | test/README.md | +11 | -10 |
+| 新增 | test/contract/conversation.test.ts | +238 | -0 |
+| 修改/追加 | test/e2e/workbench.spec.ts | +97 | -10 |
+| 新增 | test/evidence/20261201/R03/admin-setup-desktop.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261201/R03/api-attempt2-output.txt | +63 | -0 |
+| 新增 | test/evidence/20261201/R03/api-before-interjection-output.txt | +30 | -0 |
+| 新增 | test/evidence/20261201/R03/api-final-output.txt | +31 | -0 |
+| 新增 | test/evidence/20261201/R03/api-output.txt | +10 | -0 |
+| 新增 | test/evidence/20261201/R03/browser-before-interjection-report.json | +592 | -0 |
+| 新增 | test/evidence/20261201/R03/browser-initial-report.json | +558 | -0 |
+| 新增 | test/evidence/20261201/R03/browser-report.json | +592 | -0 |
+| 新增 | test/evidence/20261201/R03/build-before-interjection-output.txt | +35 | -0 |
+| 新增 | test/evidence/20261201/R03/build-final-output.txt | +35 | -0 |
+| 新增 | test/evidence/20261201/R03/build-output.txt | +35 | -0 |
+| 新增 | test/evidence/20261201/R03/checks.json | +80 | -0 |
+| 新增 | test/evidence/20261201/R03/member-dark.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261201/R03/member-mobile-tasks.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261201/R03/member-mobile.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261201/R03/member-sessions-desktop.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261201/R03/r03-independent-log.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261201/R03/r03-mobile-completed-task.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261201/R03/r03-mobile-messages.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261201/R03/r03-native-desktop.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261201/R03/r03-tasks-completed.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261201/R03/r03-visible-queue.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261201/R03/tested-source-sha256.json | +62 | -0 |
+| 修改/追加 | test/helpers/e2e-server.ts | +4 | -4 |
+| 修改/追加 | test/playwright.config.ts | +2 | -2 |
+
+基线：本轮开始135份已跟踪文件快照；未跟踪文件起始为无。忽略node_modules/dist/.local/test/.runtime及临时artifacts，不把构建产物或私有数据混入Git变更。二进制标N/A；统计含QA、日志和进度自引用。保留此前QA/日志字节前缀。
+
+[可复制Git文本]
+**Title**
+
+```text
+feat: 完成 R03 消息任务闭环与独立双回显
+```
+
+**Description**
+
+```text
+- 沿用双站身份和会话，新增 SQLite v2 消息/任务/事件存储、幂等发送、排队与取消、重启失败恢复。
+- 接通鉴权 WebSocket、会话事件游标补传、独立 JSONL/log.md 落盘、插话接续归属和 UTF-8 日志读取；工作台支持增量回显、历史恢复、任务面板和手机布局。
+- 新增明确标识的确定性开发演示 Adapter，生产入口拒绝启用演示；真实 Codex、Linux 用户管理及沙盒仍未实现或验证。
+- 完整构建、23 项 API/协议测试和 14 项 Chrome 场景通过；保存失败尝试、复验、截图、验收明细及日志问答，R03 工程 DONE/PASS，人工待验收。
+- 更新普通开发/测试说明及进度为 3/50 轮；42 项复合主验收仍为 NOT_RUN。AGENTS/Readme 与计划定义保持不变。
+- 未暂存、未提交、未推送、未操作分支；保留 dev/2612-s1 工作区供验收。
+```
+
+[收尾]
+未暂存、未提交、未推送、未擅自操作分支。R03工程DONE/PASS，人工PENDING；R04未开始。
+==================== END DEV-20261201-R03 ====================
+
+==================== MASTER-SETUP-20261201 ====================
+类型：部署讨论／辅助环境准备工具草案；非产品开发轮次。
+原始用户提问/补充发送时间未提供；首次记录2026-12-01T08:41:08+08:00；授权原则补充记录2026-12-01T08:44:47+08:00；整理/正式回答2026-12-01T08:59:36+08:00。clock UTC换算及真实系统时间，Asia/Singapore。
+项目：E:/Workspaces/github/Ltre/open-harness-web；分支dev/2612-s1；起始HEAD 5c0e3e4b26871f4d613b3c862c588531d5100878；起始暂存与工作区空。
+关联：doc/dev-log/dev-20261201.md、doc/acceptance/20261201-MASTER-auto-准备脚本预演.md、prompt/routemap/change-requests/20261201-MASTER准备与部署账号分工.md。
+
+[用户问题与后续补充原文，依序]
+
+[用户1／原始时间未提供]
+你就直接说，等系统开发完整了，部署的时候，到底需要几个基础linux用户，每个linux账号各自的权限是什么，各自有哪些目录权限
+
+系统细节我不清楚，在我看来，部署的时候，可能会提供一个初始的包揽open-harness-web整个系统的linux用户，相当于这个系统依托的超级管理员，但这个linux用户绝不属于linux root组。该linux用户（简称MASTER）负责本系统部署/更新等运维操作、创建web管理后台依托的linux用户（简称MANAGER）、创建web前台全局依托的linux用户（WEB）。MANAGE负责创建web前台用户所需的linux用户（简称customerN）并启动codex相关的实例。总体上，权限和可读写范围从高到低是   MASTER->MANAGER->WEB->customerN。具体怎么划定权限和可读写范围，要讨论。
+
+[用户2／原始时间未提供]
+起始是不是我只要提供一个权限刚刚号够这个系统部署运维和管理子用户的linux用户账号，剩下的就交给各级账号创建就行了？
+
+[用户3／原始时间未提供]
+听取“MASTER 需要获准执行受控的系统安装操作；一个完全没有提权授权的普通账号，无法创建 Linux 子用户”意见
+
+[用户4／原始时间未提供]
+你得告诉我这样的MASTER账号具体要哪些目录和权限，出一个统一的MASTER用户创建脚本和权限配置脚本，这样我才能把这个用户准备好给你测试用
+
+[用户5／原始时间未提供]
+脚本可以不现在确定下来，但接下来几轮开发就要用到MASTER用户，你可以尽早出大体的脚本，不确定的地方留空
+
+[AI思考输出／实际可见过程说明]
+只记录实际可见文本和下面明确标识的可公开决策摘要，不包含隐藏内部推理。各条具体发送时间工具未提供，不伪造；依实际先后顺序保留。
+
+[可见说明1]
+我先对照现有架构，按你说的 MASTER、MANAGER、WEB、customerN 列出账号数量和目录权限，重点核对哪些操作需要系统提权。这次只讨论，不修改实现。
+
+[可见说明2]
+你的命名可以采用，基础数量是 **3 个固定账号，加 N 个成员账号**。需要调整的是权限关系：MANAGER 和 WEB 应各自拥有自己的服务数据，而不是高一级账号自动能读写下级全部目录。
+
+另外，当前两站共用 SQLite。若最终仍共用，两者就都需要访问同一数据库；如果希望数据库也严格隔离，需要另行设计这部分边界。
+
+[可见说明3]
+对，**你起初只需准备一个 MASTER 账号**，其余账号由安装和后台流程创建。
+
+但 MASTER 需要获准执行受控的系统安装操作；一个完全没有提权授权的普通账号，无法创建 Linux 子用户。之后从界面上看是逐级管理，底层的账号创建仍统一由受限 Broker 执行，MANAGER、WEB 和 customerN 不会继承 MASTER 的提权权限。
+
+[可见说明4]
+这条按已确认原则记录：**MASTER 是普通 Linux 账号，不加入 root 组，但须获准执行受控的系统安装操作。**
+
+MANAGER、WEB、customerN 的具体权限和目录范围继续作为草案讨论；本次不据此修改产品实现。
+
+[可见说明5]
+我会做成 Ubuntu 22.04+ 的 MASTER 准备工具，统一完成账号创建、目录初始化和权限配置，并附上你在 VPS 上执行的命令。工具由现有 root/sudo 管理员运行，MASTER 日常保持普通账号，所需系统操作通过明确限定的入口执行。
+
+[可见说明6]
+可以。我会先交付带 `--dry-run` 的脚本，完成已经明确的部分：创建独立 MASTER、准备私有工作目录，以及检查账号和路径。
+
+尚未确定的 sudo/Broker 动作会在配置中留空，并默认不授予权限；目录与提权方案确认后再补齐。这批工具属于环境准备，不推进产品开发轮次。
+
+[可见说明7]
+脚本框架已写好：默认只预演，显式加 `--apply` 才会创建账号和目录；已有同名账号不会被自动接管，密码也不会写入配置。
+
+本机 WSL 没有安装 Linux 发行版，因此这里会验证配置、预演和拒绝路径。真实账号创建及 SSH 登录仍需在目标 Ubuntu 上验证。
+
+[可见说明8]
+16 项测试已通过，覆盖默认不执行、从其他目录运行、非法账号/路径、未定提权配置拒绝，以及公钥输入检查。
+
+草案会准备 MASTER 的 HOME、项目目录、私有配置目录、发布包目录和工具链目录。**受控安装/更新授权与子用户管理入口仍留空**，所以目前还不能把它当成最终部署器；这些权限会在后续 Linux 准备阶段补齐。
+
+[可公开决策摘要]
+本轮从部署账号讨论转为用户授权的辅助脚本草案，非R04/非产品轮次。用户确认MASTER需获准受控系统安装，不能是完全无提权授权的普通账号；随后明确允许先出大体脚本、不确定处留空。将这条原则与未定分工分别记录，未把MASTER→MANAGER→WEB→customerN变成文件权限自动继承。现有SQLite共库意味着将来两个服务UID都需DB/WAL访问，独立数据库边界尚未决定。
+
+选择Python3.10+标准库以便Ubuntu22.04和Windows预演，不安装额外依赖。统一入口与创建账号/权限配置两个分步入口，共用按脚本位置找配置的实现，所有目标Linux目录为固定HOME派生路径。默认dry-run，显式apply只在Ubuntu22.04+ root环境运行。新建独立MASTER使用useradd参数数组，无shell或任意UID/GID/附加组；密码锁定，只私有组；不接管已有未受管用户。root身份状态和锁用于重复运行；HOME及工作目录0700，可选公钥0600。directoryFD+O_NOFOLLOW实现避免路径链接跟随，不递归chown/chmod项目数据；非普通公钥文件非阻塞打开并拒绝；不打印公钥/密码/子进程输出，不生成Python缓存。源工具由主机管理员手动审阅执行，不得把可编辑的这些源码作为NOPASSWD入口。
+
+managerUser/webUser/privilegedHelper为空、sudoActions空数组，当前非空即拒绝，避免把未实现权限误当成已授权。没有写sudoers/装Broker/创建customer或修改sshd/防火墙/主机Node/Codex。当前只够普通MASTER连接准备和用户范围内测试；正式系统安装/更新及子用户管理委托必须后续补齐。样例无IP、密码、私钥，真实配置按用户要求在Git忽略位置或主机管理员私有位置维护。
+
+读取了Readme→AGENTS、实际进度、相关主规范固定路径/矩阵/权限表及compat占位资料；官方参考useradd、sudoers、systemd、Python3.10目录FD文档。部分Ubuntu网页读取超时，改用上游manual/systemd官方文档，不假称已从文档推得目标实测结果。起始WSL查询沙箱拒绝，按工具权限重试确认没有发行版；Git安装含Bash但它不等于Linux账号管理环境。本轮没有访问VPS或读取私有SSH凭据。
+
+
+[操作与测试记录]
+实际验证：Python3.13.15 Windows运行python -B test/tool/master_setup_test.py，初次15项通过，新增公钥FIFO/非阻塞拒绝等后最终16项全部通过；三入口从无关cwd预演，无创建目标目录或调用特权变更；python -B tool/linux-master-setup/prepare-master.py --dry-run输出预期0700目录及sudoGranted=false/brokerInstalled=false；全部新Python文件ast.parse(feature_version=(3,10))通过。证据test/evidence/20261201/master-setup/{checks.json,python-tests.txt,preview.json}。真正Ubuntu useradd、所有权/链接集成和SSH登录NOT_RUN，sudo/Broker委托PENDING_NOT_IMPLEMENTED，人工PENDING。没有产品代码变更，不跑产品构建或回归，不更新3/50轮与0/42主验收。暂存区空，分支/HEAD保持不变，保留用户刚提交的R03成果。
+
+[AI正式回答原文]
+已先做成草案，未确定的权限留空。
+
+- [统一准备脚本](E:/Workspaces/github/Ltre/open-harness-web/tool/linux-master-setup/prepare-master.py)
+- [创建账号脚本](E:/Workspaces/github/Ltre/open-harness-web/tool/linux-master-setup/create-master-user.py) / [配置目录权限脚本](E:/Workspaces/github/Ltre/open-harness-web/tool/linux-master-setup/configure-master-permissions.py)
+- [配置样例及使用说明](E:/Workspaces/github/Ltre/open-harness-web/tool/linux-master-setup/README.md)
+
+默认账号是 `ohw-master`，仅加入自己的私有组。准备以下 MASTER 所有、权限为 **0700** 的目录：
+
+```text
+/home/ohw-master/
+/home/ohw-master/open-harness-web/
+/home/ohw-master/open-harness-web/.local/
+/home/ohw-master/deployment-packages/
+/home/ohw-master/toolchains/
+```
+
+脚本默认只预演；目标 Ubuntu 上由现有管理员显式加 `--apply` 执行。密码不写入文件；可配置公钥，或由管理员交互设置密码，具体命令见说明。
+
+**当前草案只准备普通账号和目录。** 系统安装/更新、创建 MANAGER/WEB/customerN 所需的受限 sudo/Broker 授权仍留空，后续补齐；现在不能宣称 MASTER 已具备完整部署权限。
+
+16 项测试通过；真实 Linux 创建和 SSH 登录尚未验证。产品进度不变。
+
+**Title**
+
+```text
+chore: 添加 Linux MASTER 账号与权限准备脚本草案
+```
+
+**Description**
+
+```text
+- 新增统一准备入口和分步账号创建、目录权限脚本，默认 dry-run；Ubuntu 22.04+ 显式 apply 由现有 root/sudo 管理员执行。
+- 准备独立 MASTER、0700 私有目录及可选 SSH 公钥，拒绝接管已有用户、危险参数与异常路径；不保存密码或私钥。
+- 未定的 MANAGER/WEB、sudo/Broker 动作留空并拒绝擅自启用；当前未授予 MASTER 最终系统安装或子用户管理权限。
+- Windows 上 16 项标准库测试、跨 cwd 预演与 Python 3.10 语法检查通过；Linux 实际创建、目录隔离和 SSH 登录尚未验证。
+- 更新工具索引，保存分工讨论/确认、专题验收、证据、开发日志及完整问答；不推进产品轮次，不改 AGENTS/Readme。
+- 未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 仓库相对路径 | 新增 | 删除 |
+| --- | --- | ---: | ---: |
+| 新增 | doc/acceptance/20261201-MASTER-auto-准备脚本预演.md | +32 | -0 |
+| 修改/追加 | doc/dev-log/dev-20261201.md | +62 | -0 |
+| 修改/追加 | prompt/QA-log/QA-20261201.clog | +160 | -0 |
+| 新增 | prompt/routemap/change-requests/20261201-MASTER准备与部署账号分工.md | +43 | -0 |
+| 新增 | test/evidence/20261201/master-setup/checks.json | +23 | -0 |
+| 新增 | test/evidence/20261201/master-setup/preview.json | +27 | -0 |
+| 新增 | test/evidence/20261201/master-setup/python-tests.txt | +21 | -0 |
+| 新增 | test/tool/master_setup_test.py | +131 | -0 |
+| 修改/追加 | tool/README.md | +1 | -0 |
+| 新增 | tool/linux-master-setup/README.md | +92 | -0 |
+| 新增 | tool/linux-master-setup/configure-master-permissions.py | +5 | -0 |
+| 新增 | tool/linux-master-setup/create-master-user.py | +5 | -0 |
+| 新增 | tool/linux-master-setup/master-config.example.json | +10 | -0 |
+| 新增 | tool/linux-master-setup/master_setup.py | +344 | -0 |
+| 新增 | tool/linux-master-setup/prepare-master.py | +5 | -0 |
+
+基准：本次开始已跟踪文件快照；其余为本轮新建。包含记录文件自身，排除R03历史产物和私有/缓存/构建目录。旧记录字节前缀保留。
+
+[可复制Git文本]
+**Title**
+
+```text
+chore: 添加 Linux MASTER 账号与权限准备脚本草案
+```
+
+**Description**
+
+```text
+- 新增统一准备入口和分步账号创建、目录权限脚本，默认 dry-run；Ubuntu 22.04+ 显式 apply 由现有 root/sudo 管理员执行。
+- 准备独立 MASTER、0700 私有目录及可选 SSH 公钥，拒绝接管已有用户、危险参数与异常路径；不保存密码或私钥。
+- 未定的 MANAGER/WEB、sudo/Broker 动作留空并拒绝擅自启用；当前未授予 MASTER 最终系统安装或子用户管理权限。
+- Windows 上 16 项标准库测试、跨 cwd 预演与 Python 3.10 语法检查通过；Linux 实际创建、目录隔离和 SSH 登录尚未验证。
+- 更新工具索引，保存分工讨论/确认、专题验收、证据、开发日志及完整问答；不推进产品轮次，不改 AGENTS/Readme。
+- 未暂存、提交、推送或操作分支。
+```
+
+[收尾]
+当前是MASTER辅助准备草案，不推进产品轮次。未暂存、未提交、未推送、未操作分支；没有远程部署或系统权限变更。
+==================== END MASTER-SETUP-20261201 ====================

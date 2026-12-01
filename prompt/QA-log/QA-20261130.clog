@@ -1,0 +1,1695 @@
+OpenHarnessWeb QA 日志｜2026-11-30
+格式：UTF-8 纯文本，按条目追加；时区 Asia/Singapore（UTC+08:00）。
+
+==================== DOC-20261130-01 ====================
+类型：文档维护；轮次：非开发轮次；产品开发未开始。
+用户提问时间：未提供（当前上下文没有发送时间戳，不补造）。
+首次记录时间：2026-11-30T06:56:31+08:00（工具时钟的UTC时间转换）。
+AI正式回答记录时间：2026-11-30T07:08:45+08:00
+项目：open-harness-web
+实际分支：dev/2611-s1-Q1
+用户指定分支：本次未指定；未发现具体错分支证据，沿用当前分支。
+起始HEAD：7b912a379ac922d3c6b36817d21f17e4946990cf（已有提交）
+进度：open-harness-web/doc/dev-progress/status.md；0/50，验收0/42。
+开发日志：open-harness-web/doc/dev-log/dev-20261130/dev-log.md
+
+[用户问题原文]
+开发过程中，要保存开发进度标记到 open-harness-web\doc\dev-progress 目录，以便核对 `open-harness-web\prompt\routemap` 目录中的开发计划的完成度，
+具体的开发日志则要包含平时开发的推理记录和详细开发、测试细节，开发日志保存到  open-harness-web\doc\dev-log\dev-{YYYYMMDD}
+测试相关的脚本等文件保存到 open-harness-web\test 中
+构建的产物保存到open-harness-web\dist
+平时我跟AI问答记录（我的问题标注时间 + AI的思考输出内容+正式回答内容+已修改文件路径搭配加减行数的列表）保存到 open-harness-web\prompt\QA-log\QA-{YYYYMMDD}.clog 中
+
+完成当轮开发后，不要暂存、提交、推送代码，要生成要点全面的git log title/description可供复制
+
+不要擅自操作分支
+
+一般由我指定开发分支，如果没有指定分支，那就使用当前所处分支，但也要识别出我到底有没有忘记指定分支或判断我有没有指定错分支，如果有，就要弹出询问让我确认或纠正
+
+
+
+要将以上的要求详细总结并保存到 open-harness-web\AGENTS.md，还要在 `open-harness-web\Readme.md` 指引模型要读  open-harness-web\AGENTS.md
+
+(现在还没有要求开发)
+
+[AI思考输出／可见过程说明原文]
+说明：下列内容是本次实际对用户可见的过程说明，不是隐藏内部思维链；平台未提供其他可见思考原文，不补造。
+过程说明 1（原发送时间未提供，按显示顺序保留）：
+我会将这些约定写入 `open-harness-web/AGENTS.md`，在 `Readme.md` 加入必读指引，并同步修正计划中的进度、日志、测试和构建路径。本次只更新文档，不开始开发，也不操作分支或暂存、提交、推送代码。
+
+过程说明 2（原发送时间未提供，按显示顺序保留）：
+已核对当前分支为 `dev/2611-s1-Q1`。本次没有指定其他分支，也没有发现错分支的具体证据，因此沿用当前分支。
+
+规范中会区分“进度标记”“详细开发日志”“问答记录”。分析部分保存可公开、可见的分析与决策摘要；未提供的内部思考或原始提问时间会明确标注，不补造。
+
+过程说明 3（原发送时间未提供，按显示顺序保留）：
+`AGENTS.md`、`Readme.md` 和初始进度索引已写好，计划中的记录路径也已同步。当前仍是 **0/50 轮开发、0/42 项验收通过**；本次工作不计入开发轮次。
+
+接下来核对问答记录、文件增删行数，以及分支和暂存区是否保持原状。
+
+[可公开决策摘要]
+将详细规则写入AGENTS并从Readme引导；按固定目录分离进度/开发日志/问答/测试/构建，修正既有计划路径但保留50轮与42项验收。
+dev-YYYYMMDD作为每日目录，dev-log.md为主日志；问答追加.clog。没有原始提问时间时明确未知并附真实首次记录时间。
+按本次开始快照统计文件增删，排除用户此前改动；当前分支无异常，不机械询问也不擅自切换。
+
+[操作与测试记录]
+- 文档核查方式：工具内联 Node，只读读取目标文档；解析 Markdown 本地链接并按文件所在目录解析；检查 UTF-8 替换字符、尾随空白、代码围栏。未创建/运行产品测试脚本。
+- 初次核查：10 个目标文档链接/格式、50 张任务卡、42 项 NOT_RUN、50 项 NOT_STARTED 均符合预期；原先8个保护文件中，prompt/prompt-261120.md哈希变化被检出，因此首次整体保护检查未通过。
+- 变化处理：只读复核该文件最后写入为2026-11-29T22:58:19Z（本地06:58:19），包含此前聊天和本次问题的补录。本任务从未写入该文件，不据此恢复/覆盖或将并发变化计入本次清单；记录原始前后哈希，保留实际状态。
+  变化前 SHA-256：cf3fd6d45cb102a7a42c23ab8ad9570075b72f15a67cf1f64064688c424275a3
+  变化后 SHA-256：6f68441bfb20713a2293217e27edd749aa006ddbc390f609dcf3b784877bd498
+- 其余7个保护文件（主规范、5份来源、历史溯源文档）哈希保持原状；后续复核不把上述外部变化当成本次编辑。
+- 计划核对：R01～R50连续唯一；AC-17.1～17.6共42项全部NOT_RUN；初始进度50行均NOT_STARTED/NOT_RUN；未新建Rxx开发标记。
+- 路径核对：4份活动计划不再使用旧开发进度/报告/证据/测试根目录，用户指定根路径已同步；Codex专用docs/compat保持原要求。
+- 只读Git核查：git branch --show-current、git rev-parse HEAD、git diff --cached --raw；分支dev/2611-s1-Q1与起始HEAD一致，暂存差异仍为空。
+- 格式命令：git diff --check -- open-harness-web/AGENTS.md open-harness-web/Readme.md open-harness-web/doc open-harness-web/prompt/routemap open-harness-web/prompt/QA-log；退出0、无输出。未跟踪文件的格式另外由内联读取检查覆盖。
+- 产品测试/构建/安装/部署：NOT_RUN，原因：本次用户仅授权文档与约定；test与dist没有人为制造空产物。
+- 收尾工具记录：首次收尾内联代码因括号语法返回 Expected 右括号，解析失败未执行写入；改用分步局部变量后重新生成统计与复核，保留此失败记录。
+- 最终文档/链接/逐文件统计复核结果：PASS：10个目标文档、59处本地链接；50张任务卡、42项NOT_RUN及50项NOT_STARTED完整；问答原文/3条可见过程/正式回答一致；10文件行数表一致。7个来源/溯源文件未变，原prompt并发变化已保留排除；当前分支、HEAD、暂存区不变，文档格式核查通过。
+
+[AI正式回答原文]
+已写入 [AGENTS.md](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/AGENTS.md)，并在 [Readme.md](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/Readme.md) 加入必读指引。
+
+已同步计划路径，建立[进度总表](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/doc/dev-progress/status.md)及本次日志、QA 记录；进度仍为 **0/50**，验收 **0/42**。
+
+本次仅文档维护，沿用 `dev/2611-s1-Q1`；未操作分支，未暂存、提交或推送。
+
+可复制的 Git title/description：
+
+```text
+title:
+docs(open-harness-web): 固定AI协作、开发记录与Git操作约定
+
+description:
+- 新增AGENTS和Readme必读入口，明确文档维护不启动产品开发。
+- 固定进度、每日日志、QA问答、test测试文件及dist构建产物目录。
+- 规定可见分析摘要、真实时间来源、逐文件增删与每轮交接格式。
+- 明确分支默认/冲突询问及禁止自动暂存、提交、推送或操作分支。
+- 同步50轮计划与42项验收的记录路径，初始化0/50、0/42进度。
+- 核查文档链接、轮次/验收完整性、文件统计及分支/原暂存状态；未运行产品测试或构建。
+```
+
+[本次已修改文件与增删行数]
+比较基准：本次请求开始时内存文件快照，包含此前未跟踪但已存在的文件；并非只按HEAD或将所有未跟踪文件当作新建。按逻辑文本行比较并归一CRLF/LF。
+| 动作 | 文件路径 | 新增行数 | 删除行数 | 比较基准 |
+| --- | --- | ---: | ---: | --- |
+| 新增 | open-harness-web/AGENTS.md | +193 | -0 | 本轮起始快照 |
+| 新增 | open-harness-web/Readme.md | +31 | -0 | 本轮起始快照 |
+| 修改 | open-harness-web/doc/dev-progress/ReadMe.md | +8 | -0 | 本轮起始快照 |
+| 新增 | open-harness-web/doc/dev-progress/status.md | +85 | -0 | 本轮起始快照 |
+| 新增 | open-harness-web/doc/dev-log/dev-20261130/dev-log.md | +87 | -0 | 本轮起始快照 |
+| 新增 | open-harness-web/prompt/QA-log/QA-20261130.clog | +122 | -0 | 本轮起始快照 |
+| 修改 | open-harness-web/prompt/routemap/OpenHarnessWeb-多轮开发总计划-v1.0.md | +21 | -9 | 本轮起始快照 |
+| 修改 | open-harness-web/prompt/routemap/OpenHarnessWeb-逐轮任务卡-v1.0.md | +6 | -6 | 本轮起始快照 |
+| 修改 | open-harness-web/prompt/routemap/OpenHarnessWeb-逐轮任务卡-下篇-v1.0.md | +22 | -22 | 本轮起始快照 |
+| 修改 | open-harness-web/prompt/routemap/OpenHarnessWeb-需求覆盖与验收矩阵-v1.0.md | +3 | -3 | 本轮起始快照 |
+
+[Git title / description]
+title:
+docs(open-harness-web): 固定AI协作、开发记录与Git操作约定
+
+description:
+- 新增AGENTS和Readme必读入口，明确文档维护不启动产品开发。
+- 固定进度、每日日志、QA问答、test测试文件及dist构建产物目录。
+- 规定可见分析摘要、真实时间来源、逐文件增删与每轮交接格式。
+- 明确分支默认/冲突询问及禁止自动暂存、提交、推送或操作分支。
+- 同步50轮计划与42项验收的记录路径，初始化0/50、0/42进度。
+- 核查文档链接、轮次/验收完整性、文件统计及分支/原暂存状态；未运行产品测试或构建。
+
+[收尾状态]
+未暂存；未提交；未推送；未操作分支；未修改产品代码；未开始任何开发轮次。
+当前条目仅记录这一次请求，不补造先前问答和时间。
+==================== END DOC-20261130-01 ====================
+
+
+==================== DOC-20261130-02 ====================
+类型：文档纠正；非开发轮次。
+用户提问时间：未提供；不以工具读取时间冒充。
+首次记录时间：2026-11-30T07:24:37+08:00；正式回答记录时间：2026-11-30T07:31:09+08:00。
+实际分支：dev/2611-s1-Q1；起始HEAD：7b912a379ac922d3c6b36817d21f17e4946990cf。
+开发日志：open-harness-web/doc/dev-log/dev-20261130.md。
+进度：open-harness-web/doc/dev-progress/status.md，仍0/50、0/42。
+
+[用户问题原文]
+纠正：
+开发日志不要保存到类似这种 open-harness-web\doc\dev-log\dev-20261130\dev-log.md
+而是要类似这种路径  open-harness-web\doc\dev-log\dev-20261130.clog
+即 `open-harness-web\doc\dev-log\dev-{YYYYMMDD}.md`
+
+
+
+此纠正你也要更新到open-harness-web\AGENTS.md&#x20;
+
+
+open-harness-web 是 Ltre.tool 文件夹下的一个子项目，当指定要改open-harness-web这个子项目时，就要读取 open-harness-web\AGENTS.md （这条保存到Ltre.tool目录下的AGENTS.md）
+
+[AI思考输出／可见过程说明原文]
+以下为本次实际可见过程说明，按显示顺序保留；没有平台原始发送时间或其他可见思考原文，不补造隐藏内部思维链。
+过程说明1：
+我会按你最后明确的模板，将开发日志改为 `open-harness-web/doc/dev-log/dev-{YYYYMMDD}.md` 单文件，迁移现有日志并同步相关指引。同时在 `Ltre.tool/AGENTS.md` 加入：任务涉及 `open-harness-web` 时，必须先读取该子项目的 `AGENTS.md`。本次仍只改文档。
+过程说明2：
+现有日志已迁移到 `doc/dev-log/dev-20261130.md`，旧的空日期目录已移除。根目录已加入子项目必读规则，相关计划和进度链接也已改为新路径；旧问答记录会保留原文，只追加本次纠正说明。
+
+[可公开决策摘要]
+采用最后明确的.md模板作为开发日志扩展名；保持QA的.clog；迁移原文件、修复相对链接，历史问答原文不改写。
+在仓库根记录子项目必读路由，避免从Ltre.tool根进入任务时遗漏open-harness-web/AGENTS.md；本次只纠正文档。
+
+[操作与验证]
+- PASS：11个现行文档/日志与63处本地链接核查通过；编码、尾随空白、代码围栏无异常。通过内联只读Node检查，不生成产品测试脚本。
+- PASS：根AGENTS正确路由到子项目AGENTS；现行指引、计划和进度均采用dev-{YYYYMMDD}.md单文件；日志根下没有旧日期目录或.clog开发日志。
+- PASS：迁移后的历史日志与原文一致，仅修复移动带来的相对链接；此前QA完整前缀逐字不变，只追加DOC-20261130-02。本条问题、可见过程与正式回答按实际内容记录。
+- PASS：任务卡R01～R50连续唯一；42项验收仍NOT_RUN，50项轮次仍NOT_STARTED，没有开始产品开发。
+- PASS：源需求、历史溯源及原prompt共8个保护文件与本次起始哈希一致；未回退或计入用户原有改动。
+- PASS：git branch --show-current、git rev-parse HEAD、git diff --cached --raw确认分支、HEAD和暂存内容与起始一致；git diff --check对本次路径退出0且无输出。
+- 已保留恢复细节：内存工具闲置重置后初始化成功；移动成功后空目录清理的Split-Path参数错误已用固定完整路径和空目录检查修复，无递归删除。
+- 产品测试/构建/部署：NOT_RUN，本次仅文档；逐文件统计按本次快照核对并含迁移、本条日志与QA的自引用行数。
+
+[AI正式回答原文]
+已纠正，按你最后的模板使用 **`dev-{YYYYMMDD}.md`**。
+
+- 已更新 [子项目 AGENTS.md](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/AGENTS.md)。
+- 已在 [Ltre.tool/AGENTS.md](E:/Workspaces/github/Ltre/Ltre.tool/AGENTS.md) 加入子项目必读规则。
+- 现有日志迁移到 [dev-20261130.md](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/doc/dev-log/dev-20261130.md)，并同步 Readme、计划和进度引用。
+
+本次仅改文档，未开始开发；未操作分支或暂存、提交、推送。
+
+```text
+title:
+docs(open-harness-web): 纠正日志单文件路径并补充子项目指引
+
+description:
+- 开发日志改为doc/dev-log/dev-{YYYYMMDD}.md，保留历史并同步有效引用。
+- 根AGENTS要求涉及open-harness-web时先读取子项目AGENTS。
+- 追加本次问答及变更统计，核对链接、50轮/42项状态；未运行产品测试或构建。
+```
+
+[本次已修改文件与增删行数]
+比较基准：本次请求开始快照；根AGENTS原不存在由初次只读检查确认。迁移单列旧路径→新路径，增删为实际内容变化；按逻辑行归一CRLF/LF。
+| 动作 | 文件路径（相对Ltre.tool） | 新增行数 | 删除行数 | 比较基准 |
+| --- | --- | ---: | ---: | --- |
+| 新增 | AGENTS.md | +10 | -0 | 本次起始快照 |
+| 修改 | open-harness-web/AGENTS.md | +8 | -6 | 本次起始快照 |
+| 修改 | open-harness-web/Readme.md | +2 | -2 | 本次起始快照 |
+| 修改 | open-harness-web/doc/dev-progress/ReadMe.md | +1 | -1 | 本次起始快照 |
+| 修改 | open-harness-web/doc/dev-progress/status.md | +2 | -2 | 本次起始快照 |
+| 修改 | open-harness-web/prompt/routemap/OpenHarnessWeb-多轮开发总计划-v1.0.md | +4 | -6 | 本次起始快照 |
+| 修改 | open-harness-web/prompt/routemap/OpenHarnessWeb-逐轮任务卡-v1.0.md | +1 | -1 | 本次起始快照 |
+| 修改 | open-harness-web/prompt/routemap/OpenHarnessWeb-逐轮任务卡-下篇-v1.0.md | +15 | -15 | 本次起始快照 |
+| 修改 | open-harness-web/prompt/routemap/OpenHarnessWeb-需求覆盖与验收矩阵-v1.0.md | +1 | -1 | 本次起始快照 |
+| 修改 | open-harness-web/prompt/QA-log/QA-20261130.clog | +92 | -0 | 本次起始快照 |
+| 迁移并追加 | open-harness-web/doc/dev-log/dev-20261130/dev-log.md → open-harness-web/doc/dev-log/dev-20261130.md | +68 | -1 | 本次起始快照 |
+
+[可复制Git title / description]
+title:
+docs(open-harness-web): 纠正日志单文件路径并补充子项目指引
+
+description:
+- 开发日志改为doc/dev-log/dev-{YYYYMMDD}.md，保留历史并同步有效引用。
+- 根AGENTS要求涉及open-harness-web时先读取子项目AGENTS。
+- 追加本次问答及变更统计，核对链接、50轮/42项状态；未运行产品测试或构建。
+
+[收尾]
+未暂存；未提交；未推送；未操作分支；没有启动产品开发。
+前一个QA条目逐字保留；旧路径仅为历史，现行路径以本次及AGENTS为准。
+==================== END DOC-20261130-02 ====================
+
+
+==================== DOC-20261130-03 ====================
+类型：文档格式纠正；非开发轮次。
+用户提问时间：未提供；首次记录时间2026-11-30T09:32:34+08:00；正式回答记录时间：2026-11-30T09:36:20+08:00。
+分支：dev/2611-s1-Q1；起始HEAD：7b912a379ac922d3c6b36817d21f17e4946990cf；未指定其他分支，无具体冲突。
+开发日志：open-harness-web/doc/dev-log/dev-20261130.md。
+
+[用户问题原文]
+纠正：git log的title和description要分开显示，这样才方便复制
+
+[AI思考输出／可见过程说明原文]
+我会把根目录和子项目的协作约定改为：Git title、description 分别放在两个独立代码块中，并记录本次纠正。
+仅保存本次实际可见内容；未提供其他可见思考或原始发送时间，不补造。
+
+[可公开决策摘要]
+Git标题和说明各放一个独立代码块，标签置于块外，便于分别复制；同步指引和模板，保留历史记录。
+
+[操作与验证]
+- 格式要求：title与description分别独立代码块，Title/Description标签位于块外；每块只含对应正文。
+- 验证：根/子项目AGENTS与Readme已同步，子项目示例是两个独立text代码块；旧日志/QA前缀完整保留，新条目采用纠正后的展示格式。
+- 验证：本次只修改6份文档/记录；进度50轮均NOT_STARTED/NOT_RUN；没有产品开发、测试、构建或Git写入。
+- 工具恢复记录：首次收尾内联代码因正则转义导致 Unterminated regular expression，解析失败未执行写入；改用函数源码传递后复核通过。
+- 收尾复核：PASS：6份文档/记录、34处本地链接；示例和本次交付为两个独立代码块，块内无字段标签；50轮仍未开始。只读Git检查确认分支/HEAD/原暂存状态不变，git diff --check无错误；未运行产品测试或构建。
+
+[AI正式回答原文]
+已写入协作规范，今后分别显示。
+
+**Title**
+
+```text
+docs(open-harness-web): 分开显示Git标题与说明
+```
+
+**Description**
+
+```text
+- 明确title、description各用独立代码块，标签放在块外。
+- 同步Readme、进度和本次开发/问答记录，保留历史原文。
+- 文档格式核查通过；未开始开发，未操作分支、暂存、提交或推送。
+```
+
+[本次已修改文件与增删行数]
+相对本次请求开始时快照，逻辑行归一CRLF/LF；含开发日志及QA文件，不计此前未提交改动。
+| 文件（相对Ltre.tool） | 新增行数 | 删除行数 |
+| --- | ---: | ---: |
+| AGENTS.md | +4 | -0 |
+| open-harness-web/AGENTS.md | +14 | -6 |
+| open-harness-web/Readme.md | +1 | -1 |
+| open-harness-web/doc/dev-progress/status.md | +1 | -1 |
+| open-harness-web/doc/dev-log/dev-20261130.md | +46 | -0 |
+| open-harness-web/prompt/QA-log/QA-20261130.clog | +71 | -0 |
+
+[可复制Git文本]
+**Title**
+
+```text
+docs(open-harness-web): 分开显示Git标题与说明
+```
+
+**Description**
+
+```text
+- 明确title、description各用独立代码块，标签放在块外。
+- 同步Readme、进度和本次开发/问答记录，保留历史原文。
+- 文档格式核查通过；未开始开发，未操作分支、暂存、提交或推送。
+```
+
+[收尾]
+仅文档；未开始产品开发，未操作分支、暂存、提交或推送。
+==================== END DOC-20261130-03 ====================
+
+
+==================== DOC-20261130-04 ====================
+类型：开发准备讨论；非开发轮次。
+原始发送时间均未提供；初始问题首次记录2026-11-30T17:25:07+08:00，补充首次记录2026-11-30T17:28:35+08:00；答复草稿记录时间：2026-11-30T17:31:26+08:00。
+分支dev/2611-s1-Q1；起始HEAD：2928a98066a26da681becb3c9e62befddeb52138；未指定其他分支，无具体冲突。
+开发日志：open-harness-web/doc/dev-log/dev-20261130.md；进度仍0/50、验收0/42。
+
+[用户初始问题原文]
+接下来准备子系统
+```
+open-harness-web
+```
+
+的开发，你先说出来下一步具体做什么，开发的过程中我有哪些通用的规则要遵守
+
+[用户后续补充原文]
+以后
+```
+open-harness-web
+```
+
+里的AGENTS.md和Readme.md尽量少改或不改，除非真的有重大变化也要请示我
+
+[AI思考输出／可见过程说明原文]
+过程说明1（按显示顺序，原发送时间未提供）：
+我会先核对项目指引、当前进度和 R01 任务卡，再说明下一步的具体交付，以及你需要指定的事项和由我自动遵守的规则。本次先做开发准备说明，不启动 R01 或修改产品代码。
+过程说明2（按显示顺序，原发送时间未提供）：
+已核对：当前仍为 **0/50 轮**，下一轮是 R01；当前分支是 `dev/2611-s1-Q1`。
+
+R01 的交付重点是能启动的前后端和三栏工作台，并接通真实后端健康状态。登录、文件和 Codex 尚未接通的功能会明确标注。记录、目录、测试和 Git 规则由我按项目指引执行，你无需每轮重复。
+过程说明3（按显示顺序，原发送时间未提供）：
+收到。`open-harness-web/AGENTS.md` 和 `Readme.md` 不再随每轮开发例行修改；确需重大调整时，我会先说明原因和具体改动，等你确认。本次保持这两个文件不动，将此约定记入仓库根指引和工作记录。
+
+[可公开决策摘要]
+本次先说明R01具体交付和通用协作规则，不启动开发。用户新补充优先：子项目AGENTS与Readme不例行修改，重大变化先确认；约定持久化到未被冻结的仓库根AGENTS。
+
+[操作与验证]
+- PASS：4份目标文档/记录、17处本地链接，格式与代码围栏核查通过；仅修改仓库根指引、进度索引、每日开发日志和QA。
+- PASS：子项目AGENTS.md与Readme.md内容与用户补充约定时的快照完全相同；根指引记录重大修改须先确认以及普通说明使用doc的处理。
+- PASS：50轮仍NOT_STARTED/NOT_RUN，42项验收仍NOT_RUN；历史日志与QA以前缀原文保存，正式回答及两次用户消息/可见过程完整记录。
+- 只读检查：git branch --show-current、git rev-parse HEAD、git diff --cached --raw、git diff --check；分支与起始HEAD一致、暂存差异为空，格式检查退出0。
+- NOT_RUN：产品测试/构建/Linux安全实测；本次只读核对与准备讨论，未安装依赖、未生成产品源代码或构建产物。
+
+[AI答复草稿：尚未发送；用户随后追加一次性修改授权，本回合继续处理]
+已记下：**子项目的 AGENTS.md、Readme.md 本次保持不动，今后重大调整先请示你。** 这项约定已保存到仓库根指引。
+
+下一步是 **R01：用 90 分钟做出能启动的主体工作台**。当前仍为 **0/50 轮**，本次只做准备说明。
+
+R01 会完成以下工作：
+
+1. **核对环境和现状**：读取项目规则、进度和任务卡，检查当前分支、已有改动及 Node/包管理环境。
+2. **建立前后端工程**：Node.js/TypeScript + Fastify 后端，Vue 3/TypeScript + Vite 前端，接通真实健康检查 API。
+3. **做出主体界面**：统一 Codex 风格，包含会话侧栏、聊天区、文件/任务面板、登录页和管理入口，兼顾手机布局。未接通功能明确标注。
+4. **验证并交付**：核查启动、路由刷新、前后端连接、基础布局和构建，提供实际启动方法、截图及结果；更新进度和记录后停止，不自动进入 R02。普通启动说明写入开发文档，不例行修改 Readme。
+
+R01 的验收重点是“系统能启动、主体完整、前后端真正连通”。真实登录、消息流、网盘在 R02～R04 逐步接通；真实 Codex 按 R05 检查、R06 接入的顺序推进。
+
+**你这边需要明确的事项**：每次说明子项目和轮次/目标；要使用其他分支时明确指定；根据交付结果提出验收反馈。当前分支是 `dev/2611-s1-Q1`，不另指定就沿用；有具体漏指定或错分支证据时，我会先询问。Linux 实机和测试身份需在 R05 前准备，当前 R01 框架工作可以先进行。
+
+**由我自动遵守的通用规则，你不用每轮重复：**
+
+- 先读根目录及子项目指引，只做本轮授权范围；未完成如实记录，不把时间到当作验收通过。
+- 进度写入既定进度目录；开发日志按日追加到 `dev-{YYYYMMDD}.md` 单文件；问答追加到 `QA-{YYYYMMDD}.clog`。
+- 记录用户问题和可核实时间、可见分析/决策摘要、正式回答、详细开发测试过程，以及本次逐文件新增/删除行数；不编造缺失记录。
+- 测试文件统一进项目的 test 目录，构建产物进 dist；未执行、失败、演示数据与真实验证分别说明。
+- 保留你的已有改动，保护 Codex 官方程序、认证、原生会话和沙盒；环境不合格时阻断相关能力。
+- 不擅自操作分支，不自动暂存、提交、推送；Git title 与 description 分成两个独立代码块供复制。
+
+本次准备记录的 Git 文本如下：
+
+**Title**
+
+```text
+docs(open-harness-web): 记录R01准备及核心指引保护规则
+```
+
+**Description**
+
+```text
+- 明确R01可运行主体的开发范围、交付和验证要求。
+- 在仓库根指引记录子项目AGENTS与Readme的修改确认规则，本次保持两文件不变。
+- 更新准备讨论、进度索引和问答记录，保留历史；未开始产品开发或执行Git写入。
+```
+
+[本次已修改文件与增删行数]
+按本次开始快照比较，逻辑行归一CRLF/LF；不是按整个工作区或旧HEAD统算。
+| 文件（相对Ltre.tool） | 新增行数 | 删除行数 |
+| --- | ---: | ---: |
+| open-harness-web/doc/dev-progress/status.md | +3 | -3 |
+| open-harness-web/doc/dev-log/dev-20261130.md | +48 | -0 |
+| open-harness-web/prompt/QA-log/QA-20261130.clog | +113 | -0 |
+| AGENTS.md | +6 | -0 |
+
+[Git title与description]
+**Title**
+
+```text
+docs(open-harness-web): 记录R01准备及核心指引保护规则
+```
+
+**Description**
+
+```text
+- 明确R01可运行主体的开发范围、交付和验证要求。
+- 在仓库根指引记录子项目AGENTS与Readme的修改确认规则，本次保持两文件不变。
+- 更新准备讨论、进度索引和问答记录，保留历史；未开始产品开发或执行Git写入。
+```
+
+[收尾]
+仅准备讨论/记录维护；未开始产品开发，未操作分支、暂存、提交或推送。
+子项目AGENTS.md与Readme.md保持原始内容。
+==================== END DOC-20261130-04 ====================
+
+
+==================== DOC-20261130-05 ====================
+类型：一次性授权的进度规则轻微修正；非开发轮次。
+原始提问时间未提供；首次记录2026-11-30T17:33:06+08:00；正式回答正文预存时间：2026-11-30T17:37:33+08:00。
+实际分支dev/2611-s1-Q1；起始HEAD2928a98066a26da681becb3c9e62befddeb52138。
+
+[用户问题原文]
+开发进度标记到具体的open-harness-web\doc\dev-progress目录里改
+现在有一次机会给你轻微地修改 open-harness-web\ 下的 Readme.md和AGENTS.md，意图是能按照我的本条提示词的意思去执行，并且由你纠正 open-harness-web\ 下的 Readme.md和AGENTS.md中不符合我关于进度标记的要求
+
+[AI思考输出／可见过程说明原文]
+我会用这次授权做小范围修正：将 `doc/dev-progress/` 明确为开发进度和验收状态的唯一更新位置，去掉 AGENTS、Readme 中写死的当前阶段，以及要求例行更新计划矩阵的条款。本次不开始开发；修正后，这两个文件继续按“不例行修改、重大调整先确认”的约定执行。
+其他未提供的可见思考/原始时间不补造。
+
+[可公开决策摘要]
+进度目录是当前开发/验收状态唯一来源，计划矩阵保留定义，日志/QA保留历史证据；利用本次明确授权轻微修正核心文件，不将授权扩大为常规开发或以后自动修改。
+此前准备答复未实际发送，已明确标成草稿而非历史正式回答。
+
+[操作与验证]
+- PASS：7份本次授权目标文档/记录、46处本地链接；编码、代码围栏、尾随空白核查通过。
+- PASS：当前轮次50项仍NOT_STARTED/NOT_RUN；实际验收台账含42个唯一AC及14个范围/条件检查，均NOT_RUN；原计划矩阵内容与授权时快照完全一致。
+- PASS：核心指引已去掉硬编码当前阶段及例行更新计划矩阵/Readme的要求；实际标记只在doc/dev-progress，定义和历史日志各自保留职责。
+- PASS：早期已发送QA与日志前缀保留；DOC-04未发送答复只更正草稿标签，原文未改；本条问题、可见说明、回答正文和自引用增删统计核对。
+- 只读Git检查：当前分支dev/2611-s1-Q1、HEAD2928a98066a26da681becb3c9e62befddeb52138不变，暂存差异为空；本次路径git diff --check退出0。未运行产品测试/构建，没有启动R01。
+
+[AI正式回答正文]
+已按这次一次性授权，轻微修正 [AGENTS.md](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/AGENTS.md) 和 [Readme.md](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/Readme.md)。
+
+**以后开发进度只在 [doc/dev-progress/](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/doc/dev-progress/) 更新：**
+
+- `status.md`：总进度、当前轮次、阻塞和下一步。
+- `Rxx.md`：实际开始该轮后，记录分项完成情况、验证及交接。
+- `acceptance.md`：实际验收状态及证据，按计划中的验收 ID 对应。
+
+已去掉核心指引中写死的当前阶段，以及要求每轮更新计划矩阵的条款。计划文件保留定义；AGENTS、Readme 不再例行修改，重大调整仍先请示你。详细日志和 QA 继续按日追加。
+
+**下一步仍是 R01，预算 90 分钟：**检查环境和分支，建立 Fastify/TypeScript 后端、Vue 3/Vite 前端和三栏工作台，接通真实健康检查，验证启动、布局、路由及构建，然后记录结果并停在当轮。未接通的业务明确标注，不冒充真实功能。
+
+你后续只需说明轮次/目标、需要另用的分支及验收反馈。由我负责读取规则、保存进度/日志/问答及文件增删统计，测试文件进 test、构建产物进 dist，如实记录验证结果，保护 Codex 官方组件；不擅自操作分支，不自动暂存、提交或推送。
+
+本次未开始产品开发，进度仍为 **0/50**，验收 **0/42**。
+
+**Title**
+
+```text
+docs(open-harness-web): 将进度标记统一到专用目录
+```
+
+**Description**
+
+```text
+- 轻微调整AGENTS和Readme，进度与验收只在doc/dev-progress维护，计划源保留定义。
+- 建立实际验收台账，保留50轮/42项未开始状态，同步准备问答与日志。
+- 记录核心指引保护规则；未开始产品开发，未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+比较基准：本次具体授权到达时快照，逻辑行归一CRLF/LF，包含当前日志/QA；不重复计入DOC-04的根指引修改。
+| 动作 | 文件（相对Ltre.tool） | 新增行数 | 删除行数 |
+| --- | --- | ---: | ---: |
+| 修改 | open-harness-web/AGENTS.md | +9 | -5 |
+| 修改 | open-harness-web/Readme.md | +4 | -4 |
+| 修改 | open-harness-web/doc/dev-progress/ReadMe.md | +2 | -1 |
+| 修改 | open-harness-web/doc/dev-progress/status.md | +3 | -3 |
+| 新增 | open-harness-web/doc/dev-progress/acceptance.md | +77 | -0 |
+| 修改 | open-harness-web/doc/dev-log/dev-20261130.md | +54 | -0 |
+| 修改 | open-harness-web/prompt/QA-log/QA-20261130.clog | +89 | -2 |
+
+[可复制Git文本]
+**Title**
+
+```text
+docs(open-harness-web): 将进度标记统一到专用目录
+```
+
+**Description**
+
+```text
+- 轻微调整AGENTS和Readme，进度与验收只在doc/dev-progress维护，计划源保留定义。
+- 建立实际验收台账，保留50轮/42项未开始状态，同步准备问答与日志。
+- 记录核心指引保护规则；未开始产品开发，未暂存、提交、推送或操作分支。
+```
+
+[收尾]
+未启动R01或产品开发；未操作分支、暂存、提交或推送；一次性修正后继续执行核心指引保护规则。
+==================== END DOC-20261130-05 ====================
+
+
+==================== DOC-20261130-06 ====================
+类型：文档职责与阅读顺序整理；非开发轮次。
+用户原始提问时间未提供；首次记录2026-11-30T18:03:42+08:00；正式回答正文记录时间：2026-11-30T18:09:23+08:00。
+分支dev/2611-s1-Q1；起始HEAD：a23167ff062b32d5e3290bf23fc5ad55b0919813。
+
+[用户问题原文]
+open-harness-web\ 下的 Reame.md和AGENTS.md 存在意思重叠的内容，而且目前看来主次不分
+
+
+
+我告诉你应该怎么看 Readme.md 先行，以文引导查看AGENTS.md（即只需要用一小节内容提示）
+
+
+
+因此要将Readme.md中这些章节都要合并到AGENTS.md中：
+```shell
+当前阶段、轮次和完成度统一查看 XXXXXXXXXXXXXXXXXXXXXXXX
+
+
+## 从这里开始 
+XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+
+
+## 固定保存位置
+XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+
+## Git 约定
+XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+
+```
+
+日后Readme.md的定位是描述该项目的具体信息
+
+[AI思考输出／可见过程说明原文]
+过程说明1（按显示顺序保留，原始发送时间未提供）：
+我会按你这次明确授权整理两份文件：Readme 以项目介绍为主，只保留一小节引导阅读 AGENTS；进度入口、阅读顺序、固定路径和 Git 约定统一放进 AGENTS，并合并重复内容。本次不开始产品开发。
+过程说明2（按显示顺序保留，原始发送时间未提供）：
+两份文档已按职责整理：Readme 介绍项目目标、功能范围和技术方案，只留一小节协作入口；AGENTS 集中维护原有规则，重复内容已归并。根目录指引和进度入口也已同步为“先读 Readme，再读 AGENTS”，现在做最后的链接和一致性检查。
+
+[可公开决策摘要]
+Readme负责项目介绍并以单一小节引导AGENTS；AGENTS集中协作约定，已存在内容合并去重。根目录和进度入口一并纠正阅读顺序，不扩大到产品开发。
+
+[操作与验证]
+- PASS：7份目标文档/记录、41处本地链接和代码围栏检查通过；Readme不再包含原三节协作规则或当前阶段提示。
+- PASS：Readme仅一个开发与协作小节、一个AGENTS链接；项目介绍基于本地主规范，目标功能未伪称已实现。AGENTS完整保留进度、路径、日期、日志/问答、测试/构建、分支及Git限制。
+- PASS：仓库根和进度目录的入口均为先Readme再AGENTS；50轮仍NOT_STARTED/NOT_RUN，42项验收仍NOT_RUN，未改计划定义或需求原文。
+- 只读Git核查：当前分支dev/2611-s1-Q1与HEADa23167ff062b32d5e3290bf23fc5ad55b0919813不变，暂存差异为空；核心文档/进度/开发日志git diff --check退出0。QA内用户代码示例的原始尾随空格按原文保留，不作格式修剪。
+- NOT_RUN：产品测试/构建/部署。本次仅用户授权的文档整理，未开始R01；旧记录原文及本条问题/可见说明/正式回答、自引用增删表均已核对。
+
+[AI正式回答正文]
+已整理为：
+
+- [Readme.md](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/Readme.md)：介绍项目定位、功能范围和技术方案，只保留一小节引导阅读 AGENTS。
+- [AGENTS.md](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/AGENTS.md)：集中维护阅读顺序、进度入口、固定路径、日志、测试和 Git 约定，重叠内容已合并去重。
+
+阅读顺序统一为 **Readme → AGENTS → 进度与计划**，根目录指引和进度入口也已同步。本次仅整理文档，未开始开发。
+
+**Title**
+
+```text
+docs(open-harness-web): 明确Readme与AGENTS的职责和阅读顺序
+```
+
+**Description**
+
+```text
+- Readme聚焦项目介绍，仅保留一小节开发协作入口。
+- 将阅读顺序、进度、固定路径和Git约定统一归入AGENTS，去重并同步根指引。
+- 更新文档记录并核查链接；未开始产品开发，未暂存、提交、推送或改分支。
+```
+
+[本次已修改文件与增删行数]
+比较基准：本次请求开始快照，按逻辑文本行归一CRLF/LF，包含记录文件自身。
+| 文件（相对Ltre.tool） | 新增行数 | 删除行数 |
+| --- | ---: | ---: |
+| AGENTS.md | +1 | -1 |
+| open-harness-web/AGENTS.md | +6 | -3 |
+| open-harness-web/Readme.md | +23 | -20 |
+| open-harness-web/doc/dev-progress/status.md | +3 | -3 |
+| open-harness-web/doc/dev-log/dev-20261130.md | +53 | -0 |
+| open-harness-web/prompt/QA-log/QA-20261130.clog | +109 | -0 |
+| open-harness-web/doc/dev-progress/ReadMe.md | +1 | -1 |
+
+[可复制Git文本]
+**Title**
+
+```text
+docs(open-harness-web): 明确Readme与AGENTS的职责和阅读顺序
+```
+
+**Description**
+
+```text
+- Readme聚焦项目介绍，仅保留一小节开发协作入口。
+- 将阅读顺序、进度、固定路径和Git约定统一归入AGENTS，去重并同步根指引。
+- 更新文档记录并核查链接；未开始产品开发，未暂存、提交、推送或改分支。
+```
+
+[收尾]
+未开始产品开发，未操作分支、暂存、提交或推送；历史QA与开发日志正文保留。
+==================== END DOC-20261130-06 ====================
+
+
+==================== DOC-20261130-07 ====================
+类型：用户再次明确授权的AGENTS条款补齐；非开发轮次。
+原始发送时间未提供；首次核对记录2026-11-30T18:11:16+08:00，后续明确授权记录2026-11-30T18:13:00+08:00；正式回答正文记录时间：2026-11-30T18:15:31+08:00。
+分支dev/2611-s1-Q1；起始HEADc37325dbee103320ecc654e10a90d31574bea126。
+
+[用户初始问题原文]
+你确定原Readme.md以下信息合并到AGENTS.md了吗？
+
+
+
+
+```bash
+1. 阅读 [AI 协作与开发约定](AGENTS.md)，核对用户本次授权范围及分支。
+2. 查看[开发进度总表](doc/dev-progress/status.md)及[实际验收状态](doc/dev-progress/acceptance.md)，从当前轮次标记和日志续接；进度变化只在该目录中更新。
+3. 对照[50 轮开发总计划](prompt/routemap/OpenHarnessWeb-多轮开发总计划-v1.0.md)、[上篇任务卡](prompt/routemap/OpenHarnessWeb-逐轮任务卡-v1.0.md)、[下篇任务卡](prompt/routemap/OpenHarnessWeb-逐轮任务卡-下篇-v1.0.md)及[验收矩阵](prompt/routemap/OpenHarnessWeb-需求覆盖与验收矩阵-v1.0.md)。
+4. 实现相关能力前阅读[完整需求与技术规范](prompt/idea/master/OpenHarnessWeb-完整需求与技术规范-v1.0.md)与实际 Codex 兼容档案；历史裁决见[聊天溯源](prompt/routemap/OpenHarnessWeb-聊天溯源与引用说明-v1.0.md)。
+
+
+固定保存位置
+| 内容 | 项目相对路径 |
+| --- | --- |
+| 计划 | `prompt/routemap/` |
+| 进度与验收标记（唯一更新目录） | `doc/dev-progress/status.md`、`acceptance.md`、`Rxx.md` |
+| 详细开发日志 | `doc/dev-log/dev-{YYYYMMDD}.md`，每日单文件追加 |
+| 问答记录 | `prompt/QA-log/QA-{YYYYMMDD}.clog` |
+| 测试脚本/用例/fixtures/配置与独立证据 | `test/`；独立证据可用 `test/evidence/{YYYYMMDD}/Rxx/` |
+| 构建产物 | `dist/` |
+
+日期统一使用 Asia/Singapore（UTC+08:00）。详细记录格式、真实时间来源、可见分析摘要及逐文件 `+新增/-删除` 统计规则均见 AGENTS。测试和构建目录在确有工作时建立，不为文档任务生成空产品产物。
+
+
+
+Git 约定
+使用用户明确指定且已核对的分支；未指定时沿用当前分支。有明确遗漏/错分支证据时先弹出询问，不能擅自操作分支。每轮结束不自动暂存、提交、推送，交付可复制且内容全面的 Git title/description：两者分别使用独立代码块，字段标签放在块外，复制内容只含正文；同步进度、开发日志及问答。
+
+实际验证后的启动、构建和使用方法保存在 `doc/` 的普通文档，由进度或日志引用；不为一般命令或轮次变化例行修改本文件及 AGENTS。确需重大调整时先请用户确认。`prompt/routemap/` 保留计划定义，实际进度和验收结果只在 `doc/dev-progress/` 维护。
+```
+
+[用户补充原文]
+傻逼！老子这次就是给你机会改！
+
+[AI思考输出／可见过程说明原文]
+过程说明1（按显示顺序，原始发送时间未提供）：
+我会逐项核对你贴出的内容，给出 AGENTS.md 中的对应位置；如果发现遗漏，会明确指出，本次先不改动这两份文件。
+过程说明2（按显示顺序，原始发送时间未提供）：
+是我把你的授权理解窄了。现在直接修改 AGENTS：将你贴出的阅读顺序、固定保存位置、日期与统计规则、分支和 Git 约定逐项写明确、合并去重。Readme 保持项目介绍定位，只留一个引导小节。
+
+[可公开决策摘要]
+用户明确要求此次可以修改，直接把所贴要求在AGENTS对应章节写清楚并逐项核对，不再只读解释或重复请示；Readme已有正确定位，保持不动。
+
+[操作与验证]
+- PASS：已实际编辑AGENTS，逐项检查原Readme所列29个关键要求和入口，均有明确对应；固定路径、时间/统计、空目录限制、分支、Git和普通使用文档规则完整。
+- PASS：4份目标文档/记录与33处有效本地链接核对；代码块中的用户原文只原样保存，不误当作相对于QA目录的实际链接。
+- PASS：Readme内容与编辑前快照完全一致，维持项目介绍定位；50轮仍未开始，计划源未修改。
+- 只读Git核查：dev/2611-s1-Q1与HEADc37325dbee103320ecc654e10a90d31574bea126不变，暂存差异为空；AGENTS/进度/开发日志git diff --check退出0。
+- NOT_RUN：产品测试/构建/部署。本次只修正文档，未开始R01；旧记录、当前两条用户消息、可见过程与正式答复正文及增删统计均核对。
+
+[AI正式回答正文]
+已直接修改 [AGENTS.md](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/AGENTS.md)，将你贴出的要求逐项写明确：
+
+- 阅读顺序，以及授权/分支核对、进度续接、计划任务卡、需求规范、兼容档案和聊天溯源入口。
+- 六类固定保存位置、Asia/Singapore 时间、真实记录来源、可见分析摘要、逐文件增删统计，以及不为文档任务创建空测试/构建目录。
+- 分支选择与询问、禁止自动暂存/提交/推送、独立复制的 Git 标题和说明、普通使用文档的位置及重大修改确认规则。
+
+Readme 保持项目介绍定位，只留一个引导小节。本次未开始产品开发。
+
+**Title**
+
+```text
+docs(open-harness-web): 明确补齐原Readme中的协作约定
+```
+
+**Description**
+
+```text
+- 明确阅读入口、授权与分支核对、进度续接及需求和兼容资料阅读要求。
+- 明列保存路径、日期与增删统计、空目录限制及Git收尾规则，保持Readme的项目介绍定位。
+- 核对条款和链接并记录本次问答；未开始开发，未暂存、提交、推送或切换分支。
+```
+
+[本次已修改文件与增删行数]
+基准：本次实际修改前的文件快照，逻辑文本行归一CRLF/LF，包含记录自身。
+| 文件（相对Ltre.tool） | 新增行数 | 删除行数 |
+| --- | ---: | ---: |
+| open-harness-web/AGENTS.md | +11 | -9 |
+| open-harness-web/doc/dev-progress/status.md | +3 | -3 |
+| open-harness-web/doc/dev-log/dev-20261130.md | +51 | -0 |
+| open-harness-web/prompt/QA-log/QA-20261130.clog | +109 | -0 |
+
+[可复制Git文本]
+**Title**
+
+```text
+docs(open-harness-web): 明确补齐原Readme中的协作约定
+```
+
+**Description**
+
+```text
+- 明确阅读入口、授权与分支核对、进度续接及需求和兼容资料阅读要求。
+- 明列保存路径、日期与增删统计、空目录限制及Git收尾规则，保持Readme的项目介绍定位。
+- 核对条款和链接并记录本次问答；未开始开发，未暂存、提交、推送或切换分支。
+```
+
+[收尾]
+未开始产品开发；未操作分支、暂存、提交、推送；未修改Readme或计划源文件。
+==================== END DOC-20261130-07 ====================
+
+
+==================== DOC-20261130-08 ====================
+类型：用户明确要求的资源及计划/需求变更规范；非开发轮次。
+原始发送时间未提供；首次记录2026-11-30T18:19:35+08:00；正式回答正文记录时间：2026-11-30T18:24:23+08:00。
+分支dev/2611-s1-Q1；起始HEAD7072dd43e48ed12993564c4497d96eaf13ad8d95。
+
+[用户问题原文]
+提示词工程会到资源文件，引用的位置为  open-harness-web\prompt\resource\{YYYYMMDD}\{具体的资源文件名或带有子路径的资源文件名} 。这些资源文件一般多被 open-harness-web\prompt 范围内的提示词引用
+
+开发计划不是一成不变的，可能会修改计划，因此你要在 open-harness-web\prompt\routemap 目录新建一个目录，名称你取一个契合“开发计划变更、需求变更”的英文词语，这里我就先用占位符"{待命名目录}"表示
+
+每次修改计划、变更需求，就在 open-harness-web\prompt\routemap\{待命名目录}\{YYYYMMDD}-{变更摘要名}
+
+本条要求，你要总结并更新到AGENTS.md
+
+[AI思考输出／可见过程说明原文]
+我会将计划和需求的变更目录命名为 `change-requests`，在 AGENTS.md 中补充提示词资源路径，以及每次变更的留档规则。本次也会为这项新要求建立一条变更记录。
+
+[补充可见过程说明]
+规则和首条变更记录已落盘，Readme 保持不动。收尾时检测到 HEAD 在本次工作期间发生了变化；我没有执行 Git 写入，会保留该提交，并在日志中将它与本次文档改动区分。
+未提供其他可见思考或原始发送时间，不补造。
+
+[可公开决策摘要]
+按用户指定路径归档提示词资源；选change-requests记录计划/需求变化，单次记录用Markdown文件。将已授权计划调整与日常进度更新分开，保留历史与实际进度唯一来源；用户已明确授权本次AGENTS更新，不重复请示。
+
+[操作与验证]
+- PASS：5份目标文档/记录、42处有效本地链接；格式/代码围栏及新变更记录相对链接核查通过。
+- PASS：资源日期/子路径约定、change-requests命名、单次Markdown留档、同名防覆盖、来源/前后对比/授权及影响字段已写入AGENTS；首条记录真实存在。
+- PASS：允许获授权的计划/需求调整，普通进度仍只在doc/dev-progress；当前50轮/42项定义未调整，全部仍未开始/未执行；Readme与本次起始快照一致。
+- PASS：旧日志/QA前缀保留，本条问题、实际可见说明、正式回答及新文件/自引用增删统计一致。
+- 只读Git核查：分支仍为dev/2611-s1-Q1，暂存差异为空，格式检查退出0。期间HEAD由起始7072dd43e48ed12993564c4497d96eaf13ad8d95变为收尾观测00233439889d5afd7bb9bbe66d4f8c7a0b241bd6；本任务未执行Git写入，保留外部/并发提交，不回退也不记为本次产生的提交。用户原prompt未写入。
+- NOT_RUN：产品测试/构建/部署；本次只是规则文档与变更留档，没有创建虚构资源或空日期资源目录。
+
+[AI正式回答正文]
+已更新 [AGENTS.md](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/AGENTS.md)，变更目录命名为 **`change-requests`**。
+
+- 资源路径：`open-harness-web/prompt/resource/{YYYYMMDD}/{资源文件名或子路径}`。
+- 变更记录：`open-harness-web/prompt/routemap/change-requests/{YYYYMMDD}-{变更摘要名}.md`，每次计划或需求变更单独留档。
+- 记录包含来源、原因、变更前后对比、授权状态、受影响文件/轮次/验收及复验要求。计划可按授权调整，实际进度仍只在 `doc/dev-progress/` 更新。
+
+已创建[本次变更记录](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/prompt/routemap/change-requests/20261130-提示词资源与变更留档约定.md)。Readme 未改，未开始产品开发。
+
+**Title**
+
+```text
+docs(open-harness-web): 规范提示词资源引用与计划需求变更留档
+```
+
+**Description**
+
+```text
+- 在AGENTS明确按日期组织的提示词资源路径及引用方式。
+- 新建change-requests目录，规定每次计划或需求变更独立保存Markdown记录。
+- 补充授权、前后差异、影响与进度关联要求，并保存本次首条变更记录。
+- 记录本次问答和验证；未修改Readme，未开始开发或执行Git写入。
+```
+
+[本次已修改文件与增删行数]
+相对本次开始快照，逻辑行归一CRLF/LF，含记录文件自身；原有未提交改动不计入。
+| 动作 | 文件（相对Ltre.tool） | 新增行数 | 删除行数 |
+| --- | --- | ---: | ---: |
+| 修改 | open-harness-web/AGENTS.md | +21 | -2 |
+| 新增 | open-harness-web/prompt/routemap/change-requests/20261130-提示词资源与变更留档约定.md | +28 | -0 |
+| 修改 | open-harness-web/doc/dev-progress/status.md | +3 | -3 |
+| 修改 | open-harness-web/doc/dev-log/dev-20261130.md | +53 | -0 |
+| 修改 | open-harness-web/prompt/QA-log/QA-20261130.clog | +87 | -0 |
+
+[可复制Git文本]
+**Title**
+
+```text
+docs(open-harness-web): 规范提示词资源引用与计划需求变更留档
+```
+
+**Description**
+
+```text
+- 在AGENTS明确按日期组织的提示词资源路径及引用方式。
+- 新建change-requests目录，规定每次计划或需求变更独立保存Markdown记录。
+- 补充授权、前后差异、影响与进度关联要求，并保存本次首条变更记录。
+- 记录本次问答和验证；未修改Readme，未开始开发或执行Git写入。
+```
+
+[收尾]
+Readme未改；没有启动R01、没有产品测试/构建/部署，未操作分支、暂存、提交或推送。
+==================== END DOC-20261130-08 ====================
+
+
+==================== DEV-20261130-R01 ====================
+类型：R01实际开发；只执行第一轮及必要修复。
+用户提问时间：原始发送时间未提供；首次记录2026-11-30T18:37:46+08:00。
+正式回答正文记录时间：2026-11-30T19:03:32+08:00；统一Asia/Singapore。
+项目open-harness-web；分支dev/2611-s1-Q1；起始HEAD495eb638503f9a890fea2dc6cd6a369c61a02979。
+关联：doc/dev-progress/R01.md、doc/dev-log/dev-20261130.md#DEV-20261130-R01。
+
+[用户问题原文]
+现在可以开始第一轮开发了
+
+[AI思考输出／实际可见过程说明原文，按发生顺序]
+(1) 我会先读取项目指引、当前进度和 R01 任务卡，核对分支后开始第一轮开发，完成本轮实现、验证和记录。
+
+(2) 当前分支是 `dev/2611-s1-Q1`，工作区和暂存区均为空，我会沿用它。R01 将交付可启动的 Vue/Fastify 工作台、真实健康检查、桌面三栏和手机抽屉，以及登录页、管理入口和浅深主题；登录、会话保存与真实 Codex 连接仍按后续轮次接入，界面会明确标出状态。
+
+(3) 工程结构和兼容档案占位已建立。工作台预览会与登录身份分开：预览只开放空界面的交互，业务 API 继续拒绝未登录请求，生产模式禁止启用预览。依赖正在安装，接下来完成页面并验证这条边界。
+
+(4) 工作台页面已接上真实健康检查，正在补齐桌面、手机和权限边界测试。依赖审计发现静态资源插件旧版存在已知漏洞，我会先换用修复版并验证兼容性，再确认构建结果。
+
+(5) 类型检查、前后端构建和 7 项 API 测试已通过，依赖审计也已降为零漏洞。浏览器验证正在检查登录保护、桌面三栏、主题、手机抽屉和路由刷新；真实登录、会话保存与 Codex 接入仍未实现，不会计入本轮成绩。
+
+(6) 浏览器检查发现手机抽屉能打开，但缺少可访问名称，导致按名称定位的测试失败。我会补上抽屉名称、关闭按钮标签和面板 ID，保留首次失败证据后复测。桌面布局、主题切换、路由保护和断网恢复已通过首轮检查。
+
+(7) R01 的 7 项 API 测试和 7 项浏览器测试均已通过，手机抽屉问题已修复；桌面、手机、深色主题及抽屉截图已保存。现在整理进度、验收映射和交接记录：本轮框架完成记为 1/50，首版 42 项综合验收仍未通过，真实登录与会话保存留待 R02。
+
+(8) 本轮实现和验证已完成，启动说明也已保存到 `doc/development.md`。最后正在核对文件增删、历史日志和测试证据的一致性；子项目 AGENTS、Readme 及计划定义均保持原样。
+
+(9) 收尾复核检测到外部新增提交，以及仓库根指引和原提示词文件的改动。我会保留这些变化，并从本轮文件统计中排除；本轮没有执行 Git 写入，开发分支保持不变。
+
+[可公开决策摘要]
+依据R01范围先交付同一套可运行工作台及真实健康API，身份/持久化留R02，消息与文件留R03/R04；开发预览不建立身份，生产拒绝。真实Codex及Linux强隔离仍在实测门槛之后。模块复用共享契约，不改稳定指引或静态计划进度，失败证据保留再复测。未提供其他可见思考原文，未记录或伪造隐藏思维链。
+
+[操作与测试记录]
+- PASS：npm run typecheck（Gateway/共享契约、Vue SFC、测试配置/源码）；首次出现 Fastify error 类型 unknown 后补充显式窄化，后续通过。
+- PASS：npm run build；194个浏览器模块；前端dist/web，后端/共享契约dist/node，含source map；真实构建清单见build-inventory.json。
+- PASS：npm run test:api，7/7，通过真实Fastify请求验证health/bootstrap、伪造Cookie/owner、未接通登录、生产拒绝预览、错误脱敏/体积限制、静态深链/不存在资源/源码访问边界。
+- PASS：PowerShell设置$env:OHW_BROWSER_CHANNEL='chrome'后npm run test:e2e；最终7/7，无跳过/重试/不稳定。实际启动构建服务4311及开发服务4312/5174，用真实Chrome检查路由保护、Vite健康代理、布局/主题/刷新/退出、手机抽屉、断网恢复及生产限制。
+- PASS：npm audit --json --fetch-retries=0 --fetch-timeout=15000，退出0，已知漏洞0；锁定Fastify5.12.8、@fastify/static11.0.0、Vue3.5.46、Vite8.4.0、PrimeVue4.5.5、Tailwind4.3.5等精确依赖。
+- 失败保留：最初npm查询沙箱DNS失败，联网许可后安装成功；初始依赖审计2 moderate/1 high，将static8换为11.0.0后清零，未执行audit fix --force或全局升级。
+- 失败保留：沙箱不允许本机socket，停止该浏览器尝试；第一次外部重试遇占用端口，清理本次尝试后正常启动。没有换端口掩盖同一测试失败。
+- 失败保留：首次真实浏览器6 PASS/1 FAIL，手机Drawer无可访问名称；补aria-label/关闭标签与资源唯一ID后7/7。首轮JSON、错误上下文和trace分别存attempt-01-*；最终JSON独立保存。
+- 修复：Playwright reporter相对路径最初生成test/test/evidence，改用绝对test/evidence路径并转存原报告，仅移除本次生成的错误路径文件和空目录，未清理其他成果。
+- 观察：npm12阻止esbuild安装脚本，但平台原生可选依赖已可正常执行，tsx/Vite构建和测试均真实通过；未擅自启用任意安装脚本。
+- NOT_RUN：真实Web身份/SQLite WAL/会话保存、真实Codex协议与Schema、Linux UID/沙盒/多用户/认证、真机性能与完整42项验收；分别属于后续轮次。手机证据为390×844浏览器视口，不冒充真机。
+- 视觉核对：已查看1440×960桌面浅/深主题、390×844手机工作台与任务抽屉截图，三栏/抽屉无横向溢出；未知能力/未连接状态明确。
+- 环境：Windows/Node24.17.0/npm12.0.2/Chrome，桌面1440×960及手机视口390×844。代码、test/证据、dist构建均实际存在。
+- 2026-11-30T19:06:00+08:00收尾Git复核：分支仍dev/2611-s1-Q1，暂存区空；HEAD从起始495eb638503f9a890fea2dc6cd6a369c61a02979变为外部提交e32bf2f3f3d848ab281f1d29a08cf3e2875a807b，本任务未执行Git写入。根AGENTS的恢复规则及prompt/prompt-261120.md外部改动已保留并排除统计；子项目AGENTS/Readme和计划源均保持快照原样。
+- 进度1/50，综合主验收0/42；无R01遗留阻塞，不自动执行R02。最终链接/记录/行数/Git只读核查见R01标记与日志。
+
+[AI正式回答原文]
+R01 已完成，进度 **1/50**。现在已有可运行的工作台主体：桌面三栏、手机抽屉、浅深主题、登录页、管理初始化入口，以及真实健康检查。
+
+在仓库根目录运行：
+
+```powershell
+cd open-harness-web
+npm run dev
+```
+
+打开 [本地工作台](http://127.0.0.1:5173)，点击“预览工作台”。[启动说明](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/doc/development.md) · [桌面截图](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/test/evidence/20261130/R01/workbench-desktop.png) · [手机截图](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/test/evidence/20261130/R01/workbench-mobile.png)
+
+类型检查、构建、**14 项测试**均通过，依赖审计零漏洞。真实登录、会话保存和 Codex 连接尚未接通；首版综合验收仍为 **0/42**。
+
+[进度与交接](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/doc/dev-progress/R01.md)、开发日志和 QA 已保存。子项目 AGENTS/Readme 未改；未暂存、提交、推送或切换分支。
+
+**Title**
+
+```text
+feat(open-harness-web): 完成R01可运行工作台框架
+```
+
+**Description**
+
+```text
+- 建立Node.js/TypeScript/Fastify与Vue 3/Vite/Pinia/Router工程，锁定依赖，提供开发启动、类型检查和构建脚本，产物统一输出dist。
+- 实现真实健康与启动状态API、桌面三栏工作台、手机会话/资源抽屉、浅深主题、登录页与管理员初始化名称表单。
+- 未接通操作明确禁用；开发预览不授予身份或业务权限，生产拒绝预览；业务接口拒绝伪造身份，错误与静态深链回退经过验证。
+- 建立PENDING_VERIFICATION兼容档案和默认拒绝的RPC约定；未接真实Codex，不改官方组件或认证/原生数据。
+- 类型检查与构建通过，7项API及7项浏览器测试通过，最终依赖审计零漏洞；保存桌面/手机截图、失败及修复复测证据。
+- 更新R01/总表/实际验收映射与每日开发和QA记录，进度1/50、主验收0/42；保留子项目AGENTS/Readme和计划定义。
+- 下一轮接真实Web登录与会话持久化；本轮未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+比较本轮开始快照，逻辑行归一CRLF/LF；含记录自身/独立证据和dist。二进制N/A；node_modules/构建工具缓存/Playwright临时artifacts不展开，由锁文件和产物清单追溯；根AGENTS及prompt/prompt-261120.md外部修改排除。
+
+| 动作 | 文件（项目相对路径） | 新增行数 | 删除行数 |
+| --- | --- | ---: | ---: |
+| 新增 | .gitignore | +7 | -0 |
+| 新增 | apps/gateway/src/app.ts | +91 | -0 |
+| 新增 | apps/gateway/src/index.ts | +20 | -0 |
+| 新增 | apps/web/index.html | +13 | -0 |
+| 新增 | apps/web/src/api.ts | +13 | -0 |
+| 新增 | apps/web/src/App.vue | +12 | -0 |
+| 新增 | apps/web/src/components/ConnectionStatus.vue | +18 | -0 |
+| 新增 | apps/web/src/components/ResourcePanel.vue | +24 | -0 |
+| 新增 | apps/web/src/components/SessionSidebar.vue | +21 | -0 |
+| 新增 | apps/web/src/main.ts | +19 | -0 |
+| 新增 | apps/web/src/router.ts | +21 | -0 |
+| 新增 | apps/web/src/stores/platform.ts | +51 | -0 |
+| 新增 | apps/web/src/stores/preferences.ts | +13 | -0 |
+| 新增 | apps/web/src/styles.css | +223 | -0 |
+| 新增 | apps/web/src/views/AdminView.vue | +27 | -0 |
+| 新增 | apps/web/src/views/LoginView.vue | +34 | -0 |
+| 新增 | apps/web/src/views/NotFoundView.vue | +1 | -0 |
+| 新增 | apps/web/src/views/WorkbenchView.vue | +57 | -0 |
+| 新增 | apps/web/tsconfig.json | +22 | -0 |
+| 新增 | apps/web/vite.config.ts | +18 | -0 |
+| 构建产物 | dist/node/apps/gateway/src/app.js | +80 | -0 |
+| 构建产物 | dist/node/apps/gateway/src/app.js.map | +1 | -0 |
+| 构建产物 | dist/node/apps/gateway/src/index.js | +23 | -0 |
+| 构建产物 | dist/node/apps/gateway/src/index.js.map | +1 | -0 |
+| 构建产物 | dist/node/packages/contracts/src/index.js | +2 | -0 |
+| 构建产物 | dist/node/packages/contracts/src/index.js.map | +1 | -0 |
+| 构建产物 | dist/web/assets/AdminView-CF2B11br.js | +2 | -0 |
+| 构建产物 | dist/web/assets/AdminView-CF2B11br.js.map | +1 | -0 |
+| 构建产物 | dist/web/assets/ConnectionStatus-BBIzqX_l.js | +784 | -0 |
+| 构建产物 | dist/web/assets/ConnectionStatus-BBIzqX_l.js.map | +1 | -0 |
+| 构建产物 | dist/web/assets/index-DzWRS1--.js | +183 | -0 |
+| 构建产物 | dist/web/assets/index-DzWRS1--.js.map | +1 | -0 |
+| 构建产物 | dist/web/assets/index-nEwm0OnA.css | +1 | -0 |
+| 构建产物 | dist/web/assets/inputtext-BMgphBdJ.js | +80 | -0 |
+| 构建产物 | dist/web/assets/inputtext-BMgphBdJ.js.map | +1 | -0 |
+| 构建产物 | dist/web/assets/LoginView-5C0EWwIk.js | +2 | -0 |
+| 构建产物 | dist/web/assets/LoginView-5C0EWwIk.js.map | +1 | -0 |
+| 构建产物 | dist/web/assets/NotFoundView-PL4ZkqZ1.js | +2 | -0 |
+| 构建产物 | dist/web/assets/NotFoundView-PL4ZkqZ1.js.map | +1 | -0 |
+| 构建产物 | dist/web/assets/primeicons-C6QP2o4f.woff2 | N/A（二进制） | N/A（二进制） |
+| 构建产物 | dist/web/assets/primeicons-DMOk5skT.eot | N/A（二进制） | N/A（二进制） |
+| 构建产物 | dist/web/assets/primeicons-Dr5RGzOO.svg | +345 | -0 |
+| 构建产物 | dist/web/assets/primeicons-MpK4pl85.ttf | N/A（二进制） | N/A（二进制） |
+| 构建产物 | dist/web/assets/primeicons-WjwUDZjB.woff | N/A（二进制） | N/A（二进制） |
+| 构建产物 | dist/web/assets/WorkbenchView-5gxzz0J4.js | +270 | -0 |
+| 构建产物 | dist/web/assets/WorkbenchView-5gxzz0J4.js.map | +1 | -0 |
+| 构建产物 | dist/web/index.html | +14 | -0 |
+| 修改 | doc/dev-log/dev-20261130.md | +150 | -0 |
+| 修改 | doc/dev-progress/acceptance.md | +9 | -9 |
+| 新增 | doc/dev-progress/R01.md | +158 | -0 |
+| 修改 | doc/dev-progress/status.md | +12 | -12 |
+| 新增 | doc/development.md | +53 | -0 |
+| 新增 | docs/compat/codex/baseline.json | +36 | -0 |
+| 新增 | docs/compat/codex/README.md | +13 | -0 |
+| 新增 | docs/compat/codex/rpc-allowlist.md | +12 | -0 |
+| 新增 | docs/compat/codex/security-invariants.md | +11 | -0 |
+| 新增 | package-lock.json | +3415 | -0 |
+| 新增 | package.json | +42 | -0 |
+| 新增 | packages/contracts/src/index.ts | +26 | -0 |
+| 修改 | prompt/QA-log/QA-20261130.clog | +196 | -0 |
+| 新增 | scripts/dev.mjs | +26 | -0 |
+| 新增 | scripts/start.mjs | +10 | -0 |
+| 新增 | test/contract/gateway.test.ts | +86 | -0 |
+| 新增 | test/e2e/workbench.spec.ts | +128 | -0 |
+| 新增 | test/evidence/20261130/R01/admin-setup.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261130/R01/attempt-01-browser-report.json | +388 | -0 |
+| 新增 | test/evidence/20261130/R01/attempt-01-mobile-drawer-error.md | +204 | -0 |
+| 新增 | test/evidence/20261130/R01/attempt-01-mobile-drawer-trace.zip | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261130/R01/browser-report.json | +353 | -0 |
+| 新增 | test/evidence/20261130/R01/build-inventory.json | +140 | -0 |
+| 新增 | test/evidence/20261130/R01/checks.json | +83 | -0 |
+| 新增 | test/evidence/20261130/R01/dependency-audit.json | +22 | -0 |
+| 新增 | test/evidence/20261130/R01/login-desktop.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261130/R01/mobile-navigation.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261130/R01/mobile-tasks.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261130/R01/workbench-dark.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261130/R01/workbench-desktop.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261130/R01/workbench-mobile.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/playwright.config.ts | +22 | -0 |
+| 新增 | test/README.md | +12 | -0 |
+| 新增 | test/tsconfig.json | +5 | -0 |
+| 新增 | tsconfig.base.json | +10 | -0 |
+| 新增 | tsconfig.gateway.json | +17 | -0 |
+
+[可复制Git文本]
+**Title**
+
+```text
+feat(open-harness-web): 完成R01可运行工作台框架
+```
+
+**Description**
+
+```text
+- 建立Node.js/TypeScript/Fastify与Vue 3/Vite/Pinia/Router工程，锁定依赖，提供开发启动、类型检查和构建脚本，产物统一输出dist。
+- 实现真实健康与启动状态API、桌面三栏工作台、手机会话/资源抽屉、浅深主题、登录页与管理员初始化名称表单。
+- 未接通操作明确禁用；开发预览不授予身份或业务权限，生产拒绝预览；业务接口拒绝伪造身份，错误与静态深链回退经过验证。
+- 建立PENDING_VERIFICATION兼容档案和默认拒绝的RPC约定；未接真实Codex，不改官方组件或认证/原生数据。
+- 类型检查与构建通过，7项API及7项浏览器测试通过，最终依赖审计零漏洞；保存桌面/手机截图、失败及修复复测证据。
+- 更新R01/总表/实际验收映射与每日开发和QA记录，进度1/50、主验收0/42；保留子项目AGENTS/Readme和计划定义。
+- 下一轮接真实Web登录与会话持久化；本轮未暂存、提交、推送或操作分支。
+```
+
+[收尾]
+R01 DONE/PASS；未开始R02；未暂存、提交、推送或操作分支；未改子项目AGENTS/Readme、计划定义、官方Codex或认证/原生数据。
+==================== END DEV-20261130-R01 ====================
+
+
+==================== DOC-20261130-09 ====================
+类型：前后台双域名需求与后台排期确认；非开发轮次，未开始R02。
+用户提问时间：原始发送时间未提供；首次记录2026-11-30T19:06:49+08:00。
+正式回答正文记录时间：2026-11-30T19:11:21+08:00，Asia/Singapore。
+分支dev/2611-s1-Q1；起始HEAD95ea61fb7b850a5fe29516266a07788a817249c0。
+
+[用户问题原文]
+插句话：后台管理要和前台web程序要分开为两个域名运行，关于后台管理会在哪一轮开始开发？
+
+[AI思考输出／实际可见过程说明原文]
+(1) 我先核对后台管理相关轮次，并将“前台与后台使用两个独立域名运行”登记为需求变更，注明对现有管理路由和后续部署的影响。
+
+(2) 计划中的后台分两步推进：R11、R13 实现管理权限和原生账号维护服务，R42、R43 完成完整后台界面与审计。你新增的域名分离要求会前移到 R02，先拆出独立后台站点、登录入口和最小初始化页面；完整后台功能仍按后续轮次补齐。
+
+(3) 双域名要求和轮次安排已同步到需求规范、任务卡及变更记录。R01 当前的同站管理页仍只是预览，已注明要在 R02 迁出；原来的测试通过记录不代表新要求已满足。本次只更新文档，没有开始 R02。
+
+[可公开决策摘要]
+按用户明确要求记录双站/双域名，R02先搭独立后台入口和最小身份/初始化；原R11/R13服务及R42/R43完整控制台安排衔接，R46验证正式部署。R01既有管理路由只是待迁出的预览，不冒称双域名已实现。不改稳定AGENTS/Readme，也不自动开始下一开发轮；没有提供其他可见思考原文，不伪造隐藏思维链。
+
+[操作与核查]
+- PASS：核对原R01/R02/R11/R13/R42/R43/R46任务，新增要求进入规范3.4、拓扑、总计划、上下任务卡与SCOPE-03；后台路径改为apps/admin，不隐含增加第51轮。
+- PASS：双域名是新增且已确认的需求，R01同站管理预览不满足；R01原始DONE/PASS历史保留，新增检查NOT_RUN，R02及R46分别复验本地origin与生产域名。
+- PASS：本次受保护的子项目AGENTS/Readme、产品源码、配置/依赖及测试/证据共45份与本次开始快照一致，既有未提交成果和用户prompt修改保留。
+- 文档检查：核对有效本地链接、代码围栏、进度与验收计数及逐文件增删。首版主验收仍42项NOT_RUN，开发轮次仍1 DONE/49 NOT_STARTED，没有新建R02标记。
+- NOT_RUN：产品测试/构建、真实双域名/HTTPS、Cookie/Origin/CSRF/RBAC及原生账号认证验证；本次是讨论/需求变更，不是新开发轮。
+- Git只读：分支dev/2611-s1-Q1，暂存区空。起始HEAD95ea61fb7b850a5fe29516266a07788a817249c0，期间观测外部提交445d01c52eadea01ba1e5f2a8a25db726b5b7c82；本任务未Git写入，不回退外部提交，也不将R01或用户原改动计入本次统计。
+
+[AI正式回答原文]
+按你这次补充，**后台基础建设从 R02 开始，R42～R43 完善完整管理控制台。**
+
+| 轮次 | 后台开发内容 |
+| --- | --- |
+| R01 已完成 | 只有同站管理页预览，尚未实现独立后台 |
+| **R02** | 拆出独立后台程序与域名配置，接后台登录、最小管理员初始化 |
+| R11、R13 | 管理权限、身份管理接口、原生账号维护、客户端名锁定与审计 |
+| R42～R43 | 完善用户、账号、策略、配额、全员聊天审计及任务干预 |
+| R46 | 验证正式双域名 HTTPS 部署 |
+
+前台和后台将使用**两个独立 Web 应用入口、两个域名**。R01 的同站管理预览会在 R02 迁出。
+
+已同步需求与计划，并保存[变更记录](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/prompt/routemap/change-requests/20261130-前后台独立域名与后台开发安排.md)。本次只改文档，未开始 R02。
+
+**Title**
+
+```text
+docs(open-harness-web): 明确前后台双域名与后台开发轮次
+```
+
+**Description**
+
+```text
+- 明确成员前台与管理员后台为独立Web应用/构建入口，使用两个域名，并保留独立会话及服务端管理员授权边界。
+- 将后台独立入口、登录与最小初始化安排在R02，衔接R11/R13管理服务、R42/R43完整控制台及R46双域名HTTPS部署；同步需求、任务卡、验收定义和变更留档。
+- 标记R01同站管理预览的迁出及新增要求待复验，保留历史成果与1/50、0/42状态；文档检查通过，未开始R02、未运行产品测试、未修改核心指引或执行Git写入。
+```
+
+[本次修改文件与增删行数]
+基准：本次需求消息后的文件快照，逻辑行归一CRLF/LF；排除此前未提交成果及用户改动，包含本条自引用行数。
+
+| 动作 | 项目相对路径 | 新增 | 删除 |
+| --- | --- | ---: | ---: |
+| 修改 | prompt/idea/master/OpenHarnessWeb-完整需求与技术规范-v1.0.md | +13 | -1 |
+| 修改 | prompt/routemap/OpenHarnessWeb-多轮开发总计划-v1.0.md | +6 | -1 |
+| 修改 | prompt/routemap/OpenHarnessWeb-逐轮任务卡-v1.0.md | +7 | -5 |
+| 修改 | prompt/routemap/OpenHarnessWeb-逐轮任务卡-下篇-v1.0.md | +6 | -6 |
+| 修改 | prompt/routemap/OpenHarnessWeb-需求覆盖与验收矩阵-v1.0.md | +1 | -1 |
+| 新增 | prompt/routemap/change-requests/20261130-前后台独立域名与后台开发安排.md | +41 | -0 |
+| 修改 | doc/dev-progress/status.md | +5 | -5 |
+| 修改 | doc/dev-progress/acceptance.md | +1 | -1 |
+| 修改 | doc/dev-progress/R01.md | +4 | -0 |
+| 修改 | doc/dev-log/dev-20261130.md | +59 | -0 |
+| 修改 | prompt/QA-log/QA-20261130.clog | +93 | -0 |
+
+[可复制Git文本]
+**Title**
+
+```text
+docs(open-harness-web): 明确前后台双域名与后台开发轮次
+```
+
+**Description**
+
+```text
+- 明确成员前台与管理员后台为独立Web应用/构建入口，使用两个域名，并保留独立会话及服务端管理员授权边界。
+- 将后台独立入口、登录与最小初始化安排在R02，衔接R11/R13管理服务、R42/R43完整控制台及R46双域名HTTPS部署；同步需求、任务卡、验收定义和变更留档。
+- 标记R01同站管理预览的迁出及新增要求待复验，保留历史成果与1/50、0/42状态；文档检查通过，未开始R02、未运行产品测试、未修改核心指引或执行Git写入。
+```
+
+[收尾]
+文档变更已保存；1/50轮，0/42主验收；未开始R02、未改产品代码、未运行产品测试/构建，未暂存、提交、推送或操作分支。
+==================== END DOC-20261130-09 ====================
+
+
+==================== DOC-20261130-10 ====================
+类型：文档维护／非开发轮次；项目 OpenHarnessWeb。
+用户提问时间：原始提问时间未提供；日期格式澄清答复的原始发送时间亦未提供。
+首次记录：2026-11-30T19:32:04+08:00；AI回复／收尾记录：2026-11-30T19:37:14+08:00（真实时钟换算，Asia/Singapore）。
+分支：dev/2611-s1-Q1；起始 HEAD：ad4fcdd9600f76ebf4ffd73cd27b1379e4d353ef；未指定其他分支，核对无冲突，沿用当前。
+关联：doc/dev-log/dev-20261130.md#doc-20261130-10验收明细与工单管理机制；prompt/routemap/change-requests/20261130-验收明细与工单管理机制.md。当前已有 R02 开发，非本次授权范围，不继续开发或变更其进度。
+
+[用户问题原文]
+现在开发计划机制有了，计划变更、需求变更机制也有了，也有了开发进度标记机制，
+还差验收机制，验收记录要保存到 open-harness-web/doc/{待命名占位符} 目录中（你取个契合“验收”的英文名）
+虽然在开发进度目录中已经有对验收项打勾的机制，但是最好要有详细展开存放验收明细的地方，故新建此目录，该目录支持存放自动验收记录和人工验收记录
+
+每次开发完，我会进行人工验收或使用其它渠道的工具验收，会有验收反馈描述提供给你，届时你应该整理到专门指定的位置
+
+对于一些问题不好处理的，还要有工单处理目录 open-harness-web/doc/{工单管理待命名占位符} 目录中（你取个契合“工单”的英文名），程序处理完工单，要将处理过程和结果答复到对应的工单下，一个工单一个文件，并以月为分组保存到目录 open-harness-web/doc/{工单管理待命名占位符}/{YYYYMMDD}/ ，工单文件名以此格式 `[{状态：有 待处理、处理中、已处理、失败、搁置、废弃}]{序号}-{标题}`
+
+
+本条规则，你要一点都不落地总结整理到AGENTS.md中
+
+[日期格式澄清，按实际顺序]
+AI提问：工单目录同时写了“按月分组”和 `{YYYYMMDD}`，两者不一致。采用哪种日期格式？
+选项：按月分组：YYYYMM（推荐）；按日分组：YYYYMMDD。
+用户答复：按月分组：YYYYMM（推荐）。
+
+[AI思考输出／实际可见过程说明原文]
+(1) 我会先读取 OpenHarnessWeb 的专用指引和现有记录机制，再把验收、工单规则写入其 AGENTS.md，并建立对应目录说明。
+
+(2) 目录定为 `doc/acceptance/` 和 `doc/tickets/`，工单按你确认的 `YYYYMM` 分组。
+
+我会明确：进度目录保存当前验收状态，验收目录展开每次验收的明细；难处理的问题转为独立工单，处理过程、结果答复和复验记录都追加在对应工单中。现有 R02 代码和进度修改会保留。
+
+(3) 验收和工单规则已写入 AGENTS.md，两个目录也已加入说明和模板。六种工单状态、一单一文件、原单追加处理结果、复验留痕，以及收到验收反馈后主动归档的要求都已覆盖。
+
+我正在核对链接、格式和记录完整性，并补齐本次日志与 QA 记录。
+
+[可公开分析与决策摘要]
+选择 doc/acceptance 与 doc/tickets；月份格式按用户答复采用 YYYYMM。进度保持当前汇总职责，验收逐次明细、原始反馈与复验独立留档；疑难问题一单一文件，原单追加排查及处理结果答复。已处理与验收通过分开，历史失败保留。仅公开决策摘要，没有其他可见思考原文，不记录或伪造隐藏内部思维链。
+
+[操作与验证]
+- PASS：逐项人工核对用户原始要求与日期澄清；验收支持自动／人工／其他渠道工具反馈，工单六种状态、一单一文件、按月分组、原单处理与结果答复均进入 AGENTS。
+- PASS：检查本轮文档的有效本地链接／锚点、代码围栏及新增内容的行尾空白；只核查本次条目，不改写旧日志链接或原文。
+- PASS：本次日志与 QA 仅追加，既有内容按字节保留；逐文件统计排除本次开始前的 R02 源码、配置、依赖、测试及进度改动。
+- NOT_RUN：产品测试、构建、实际产品自动验收及人工／外部工具验收；本次为协作机制文档维护，不推进开发轮次或产品验收通过量。
+已检查分支、HEAD、工作区与空暂存区；按规则先留变更记录，修改 AGENTS、增加目录说明／模板，并追加本条与开发日志。具体命令及临时快照失败与修正过程见当日日志 DOC-20261130-10。
+初次链接检查将本地文件链接的行号后缀当成文件名而误报；修正检查器并按实际章节行号复查，保留检查过程记录。
+
+[AI正式回答原文]
+已完整写入 [OpenHarnessWeb AGENTS.md](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/AGENTS.md:70)，并建立目录说明与模板：
+
+- [验收记录 acceptance](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/doc/acceptance/ReadMe.md)：保存自动、人工及其他渠道工具的验收明细；收到反馈后主动归档原文、结论、问题与复验结果，并关联进度标记。
+- [工单 tickets](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/doc/tickets/ReadMe.md)：按确认的 `YYYYMM` 分组，一单一文件，命名为 `[状态]序号-标题.md`。六种状态全部保留，处理过程和“处理结果答复”必须写回对应工单。
+
+已明确工单“已处理”与验收通过的区别，保留失败及复验历史。文档检查通过；本次未运行产品测试或构建，修改未暂存、未提交、未推送。
+
+Title
+```text
+docs(open-harness-web): 建立验收记录与工单处理机制
+```
+
+Description
+```text
+- 在 AGENTS.md 中明确验收明细、用户及外部工具反馈归档、复验留痕与进度关联规则。
+- 新建 doc/acceptance 和 doc/tickets 的目录说明及模板；工单按 YYYYMM 分组，一单一文件，保留六种状态并要求原单追加处理过程和结果答复。
+- 保存协作规则变更记录、开发日志与完整问答；文档链接、格式及历史记录保留检查通过。
+- 本次为文档维护，未运行产品测试或构建，未暂存、未提交、未推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+比较基准：AGENTS 在本次开始时无未提交差异，以当时 HEAD 内容为基准；每日日志和 QA 以追加前完整快照为基准，历史前缀按字节保留；本次新文件按完整行数统计。首个系统临时快照因工具调用间沙箱临时目录不共享而不可再访问，尚未改动的日志／QA重新取快照；随后改用项目现有忽略的 node_modules/.cache 保存本次工作快照，不修改忽略规则。无可靠原始时间的不补造。
+
+| 动作 | 项目相对路径 | 新增 | 删除 |
+| --- | --- | ---: | ---: |
+| 修改 | AGENTS.md | +36 | -5 |
+| 修改 | doc/dev-log/dev-20261130.md | +58 | -0 |
+| 修改 | prompt/QA-log/QA-20261130.clog | +98 | -0 |
+| 新增 | doc/acceptance/ReadMe.md | +39 | -0 |
+| 新增 | doc/tickets/ReadMe.md | +42 | -0 |
+| 新增 | prompt/routemap/change-requests/20261130-验收明细与工单管理机制.md | +30 | -0 |
+
+[可复制Git title／description]
+Title
+```text
+docs(open-harness-web): 建立验收记录与工单处理机制
+```
+
+Description
+```text
+- 在 AGENTS.md 中明确验收明细、用户及外部工具反馈归档、复验留痕与进度关联规则。
+- 新建 doc/acceptance 和 doc/tickets 的目录说明及模板；工单按 YYYYMM 分组，一单一文件，保留六种状态并要求原单追加处理过程和结果答复。
+- 保存协作规则变更记录、开发日志与完整问答；文档链接、格式及历史记录保留检查通过。
+- 本次为文档维护，未运行产品测试或构建，未暂存、未提交、未推送或操作分支。
+```
+
+[收尾]
+仅文档维护；现有 R02 工作区成果保留。本次未运行产品测试／构建、未创建实际产品验收结论或问题工单；未暂存、未提交、未推送、未操作分支。
+==================== END DOC-20261130-10 ====================
+
+
+==================== DEV-20261130-R02 ====================
+类型：R02开发，随后用户明确暂停；当前PARTIAL，未开始R03。
+用户原始发送时间未提供；首次记录2026-11-30T19:18:18+08:00；暂停首次记录2026-11-30T20:03:32+08:00；正式回答正文记录2026-11-30T20:08:21+08:00，Asia/Singapore。
+分支dev/2611-s1-Q1，起始HEADad4fcdd9600f76ebf4ffd73cd27b1379e4d353ef，收尾观察外部HEADc8cb4c2e26468b006447cdc46693f4449f5a8951。
+关联：doc/dev-progress/R02.md、doc/acceptance/20261130-R02-auto-双站登录与持久会话.md、TKT-202611-0001、doc/dev-log/dev-20261130.md。
+
+[用户问题原文]
+OK，现在可以开始R02开发了
+
+[后续用户指令原文，原始发送时间未知]
+额度用完  你暂停任务  收尾  下次继续
+
+[实际可见过程说明原文，按发生顺序]
+(1) 我会先核对 R02 的最新任务和双域名要求，再接通前后台独立入口、真实登录与会话保存，并完成对应验证和交接记录。
+
+(2) 当前仍在 `dev/2611-s1-Q1`，工作区和暂存区为空，我会沿用该分支。R02 会采用两个独立站点入口和各自的登录会话，数据保存在平台自己的 SQLite WAL 中；首次管理员由本地初始化命令创建，前台用户不能自行注册或提权。
+
+(3) 后端已写入真实身份和会话持久化逻辑：前后台分别鉴权，写请求检查来源与 CSRF，会话按当前登录用户查询。接下来会替换前台预览逻辑，让新建、打开、刷新和退出都走真实服务，并接通独立后台的登录与设置页面。
+
+(4) 首轮 API 检查中，登录、会话持久化和越权拒绝已通过，错误格式检查发现一处问题：注册静态插件后，部分错误仍使用了默认响应。我已把错误处理器移到插件就绪之前注册，接下来复测，并检查两个站点的真实浏览器流程。
+
+(5) 现在 11 项 API 测试和 9 项浏览器测试均已通过，包括退出失效、跨用户会话拒绝、后台独立登录、设置保存及前后台源码隔离。测试也验证了数据在服务重启后仍保留。正在补查本地初始化命令、启动说明和本轮记录。
+
+(6) 协作规范刚同步增加了验收明细和工单机制。我已读取新规则，收尾会将 R02 自动验收单独保存，并明确标记“待人工验收”；同时保留其他会话追加的日志和问答，不计入本轮改动。
+
+(7) 最终复测出现了一个新的开发环境问题：登录成功后，工作台模块加载失败。此前同一流程已通过，我正在检查两个站点及现有开发进程之间的影响，并按新规则建立工单；修复并复测前，R02 不会标为完成。
+
+(8) 已暂停开发。我会停止本次测试、保存代码和当前验证结果，留下下次续接步骤；不暂存、提交、推送或操作分支。
+
+[可公开分析与决策摘要]
+从已有R01工作台接双站、真实Web身份和持久会话，权限在服务端验证，不把布局预览当身份；原生及部署门槛不提前放行。遵循执行中新增验收/工单规则，保留同步外部记录。完整复测出现模块504后建真实工单；缓存隔离只获单项通过，收到用户暂停就停止，仅保存现状与下次验证步骤。没有记录或伪造隐藏思维链，也不复写密码/Cookie/CSRF/真实原生认证秘密。
+
+[操作与验证摘要]
+已接双应用/受控CLI、SQLite WAL、真实登录/退出/会话/最小后台设置、Cookie/CSRF/限流与属主拒绝；API11项通过。浏览器历史完整6失败/3通过不能沿用旧9通过；隔离Vite缓存后仅原失败聚焦1通过。最新全量构建、9项浏览器及人工验收未完成，详见专用自动验收和搁置工单，不在QA复制完整明细。
+当前1/50、R02 PARTIAL、0/42主验收；保留用户原服务和外部DOC10规范/日志，未Git写入。
+
+[AI正式回答原文]
+已暂停并完成收尾，代码已保存。**R02 为 PARTIAL，总进度仍为 1/50。**
+
+11 项 API 测试通过；缓存冲突修复后的单项浏览器测试通过，**完整复测和人工验收留待下次**。
+
+下次从 [R02 续接记录](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/doc/dev-progress/R02.md)继续，关联[搁置工单](<E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/doc/tickets/202611/[搁置]0001-双站开发工作台模块加载失败.md>)。未暂存、提交、推送或操作分支。
+
+**Title**
+
+```text
+wip(open-harness-web): 保存R02双站登录与持久会话开发进度
+```
+
+**Description**
+
+```text
+- 实现独立前后台、受控账号初始化、登录/退出、Cookie/CSRF/限流及SQLite WAL会话保存与属主校验。
+- 保留11项API通过、浏览器历史失败及缓存隔离修复后单项通过证据；最新完整构建、9项浏览器复测和人工验收尚未完成。
+- 按用户要求暂停，R02标记PARTIAL、相关工单搁置，保存验收明细、进度、日志、QA和续接步骤；未暂存、提交、推送或操作分支。
+```
+
+[本次修改文件与增删行数]
+初始源码快照，逻辑行归一CRLF/LF；日志/QA排除外部DOC10后仅算本条新增。含自引用；迁移列旧/新及实际内容变化。node_modules/.local/test/.runtime/临时artifacts不展开，dist因无起始原文不编造+-，以构建清单追溯。
+
+| 动作 | 文件（项目相对路径） | 新增 | 删除 |
+| --- | --- | ---: | ---: |
+| 修改 | .gitignore | +3 | -0 |
+| 新增 | apps/admin/index.html | +3 | -0 |
+| 新增 | apps/admin/src/App.vue | +6 | -0 |
+| 新增 | apps/admin/src/LoginView.vue | +27 | -0 |
+| 新增 | apps/admin/src/main.ts | +25 | -0 |
+| 新增 | apps/admin/src/NotFoundView.vue | +1 | -0 |
+| 迁移并修改 | apps/web/src/views/AdminView.vue → apps/admin/src/SetupView.vue | +20 | -16 |
+| 新增 | apps/admin/tsconfig.json | +23 | -0 |
+| 新增 | apps/admin/vite.config.ts | +15 | -0 |
+| 修改 | apps/gateway/src/app.ts | +161 | -72 |
+| 修改 | apps/gateway/src/index.ts | +11 | -14 |
+| 新增 | apps/gateway/src/security.ts | +24 | -0 |
+| 新增 | apps/gateway/src/store.ts | +135 | -0 |
+| 修改 | apps/web/src/api.ts | +9 | -11 |
+| 修改 | apps/web/src/components/SessionSidebar.vue | +10 | -13 |
+| 修改 | apps/web/src/main.ts | +4 | -12 |
+| 修改 | apps/web/src/router.ts | +9 | -15 |
+| 修改 | apps/web/src/stores/platform.ts | +49 | -37 |
+| 修改 | apps/web/src/views/LoginView.vue | +18 | -22 |
+| 修改 | apps/web/src/views/WorkbenchView.vue | +10 | -6 |
+| 修改 | apps/web/vite.config.ts | +3 | -1 |
+| 新增 | doc/acceptance/20261130-R02-auto-双站登录与持久会话.md | +49 | -0 |
+| 修改 | doc/dev-log/dev-20261130.md | +115 | -0 |
+| 修改 | doc/dev-progress/acceptance.md | +4 | -0 |
+| 修改 | doc/dev-progress/R01.md | +4 | -0 |
+| 新增 | doc/dev-progress/R02.md | +128 | -0 |
+| 修改 | doc/dev-progress/status.md | +8 | -8 |
+| 修改 | doc/development.md | +43 | -26 |
+| 新增 | doc/r02-performance-and-dependencies.md | +37 | -0 |
+| 新增 | doc/tickets/202611/[搁置]0001-双站开发工作台模块加载失败.md | +47 | -0 |
+| 修改 | package-lock.json | +2 | -2 |
+| 修改 | package.json | +7 | -4 |
+| 修改 | packages/contracts/src/index.ts | +20 | -23 |
+| 新增 | packages/ui/src/client.ts | +29 | -0 |
+| 新增 | packages/ui/src/setup.ts | +11 | -0 |
+| 迁移并修改 | apps/web/src/styles.css → packages/ui/src/styles.css | +18 | -0 |
+| 修改 | prompt/QA-log/QA-20261130.clog | +149 | -0 |
+| 修改 | scripts/dev.mjs | +15 | -13 |
+| 新增 | scripts/provision.ts | +42 | -0 |
+| 修改 | scripts/start.mjs | +20 | -8 |
+| 新增 | scripts/vite.mjs | +7 | -0 |
+| 修改 | test/contract/gateway.test.ts | +218 | -63 |
+| 修改 | test/e2e/workbench.spec.ts | +148 | -99 |
+| 新增 | test/evidence/20261130/R02/admin-setup-desktop.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261130/R02/attempt-01-startup-report.json | +106 | -0 |
+| 新增 | test/evidence/20261130/R02/attempt-03-module-load-error.md | +189 | -0 |
+| 新增 | test/evidence/20261130/R02/attempt-03-module-load-failed.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261130/R02/attempt-03-module-load-report.json | +632 | -0 |
+| 新增 | test/evidence/20261130/R02/attempt-04-focused-module-load-report.json | +202 | -0 |
+| 新增 | test/evidence/20261130/R02/browser-report.json | +152 | -0 |
+| 新增 | test/evidence/20261130/R02/build-inventory.json | +206 | -0 |
+| 新增 | test/evidence/20261130/R02/cache-fix-focused-pass-report.json | +152 | -0 |
+| 新增 | test/evidence/20261130/R02/checks.json | +48 | -0 |
+| 新增 | test/evidence/20261130/R02/environment.json | +24 | -0 |
+| 新增 | test/evidence/20261130/R02/member-dark.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261130/R02/member-mobile-tasks.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261130/R02/member-mobile.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261130/R02/member-sessions-desktop.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261130/R02/module-load-diagnostics.json | +20 | -0 |
+| 新增 | test/evidence/20261130/R02/pre-audit-browser-report.json | +422 | -0 |
+| 新增 | test/evidence/20261130/R02/pre-fs-restriction-browser-report.json | +388 | -0 |
+| 新增 | test/fixtures/identities.ts | +13 | -0 |
+| 新增 | test/helpers/e2e-server.ts | +29 | -0 |
+| 修改 | test/playwright.config.ts | +6 | -13 |
+| 修改 | test/README.md | +10 | -7 |
+| 修改 | tsconfig.gateway.json | +2 | -1 |
+
+[可复制Git文本]
+**Title**
+
+```text
+wip(open-harness-web): 保存R02双站登录与持久会话开发进度
+```
+
+**Description**
+
+```text
+- 实现独立前后台、受控账号初始化、登录/退出、Cookie/CSRF/限流及SQLite WAL会话保存与属主校验。
+- 保留11项API通过、浏览器历史失败及缓存隔离修复后单项通过证据；最新完整构建、9项浏览器复测和人工验收尚未完成。
+- 按用户要求暂停，R02标记PARTIAL、相关工单搁置，保存验收明细、进度、日志、QA和续接步骤；未暂存、提交、推送或操作分支。
+```
+
+[收尾]
+已按用户要求暂停；本次测试已完成/停止，保留代码与未完成项；未暂存、提交、推送或操作分支。
+==================== END DEV-20261130-R02 ====================
+
+
+==================== DEV-20261130-R02-RESUME ====================
+类型：R02中断恢复及自动复验收尾；不是新轮次。
+用户实际发送时间未提供；首次记录2026-11-30T21:42:39+08:00；正式回答正文记录2026-11-30T21:51:27+08:00，Asia/Singapore。
+分支dev/2611-s1-Q1，恢复起始及收尾观察HEADc8cb4c2e26468b006447cdc46693f4449f5a8951；存在此前未提交成果，按实际工作区续作。
+关联：doc/dev-progress/R02.md、doc/acceptance/20261130-R02-auto-恢复开发全量复验.md、TKT-202611-0001、doc/dev-log/dev-20261130.md。
+
+[用户问题原文]
+上次因额度不足，主动让你暂停开发，并作收尾交接文档
+
+现在你可以继续开发了
+
+[实际可见过程说明原文，按发生顺序]
+(1) 我会按上次交接从 R02 的暂停点继续，先核对现有改动、缓存问题工单和最新约定，再完成剩余构建与完整复测，不重做已完成部分。
+
+(2) 已确认暂停点：业务功能已接通，剩余的是缓存隔离修复后的完整验证。当前分支仍为 `dev/2611-s1-Q1`，暂存区为空；我会保留现有未提交代码，重跑当前构建、11 项 API 和 9 项浏览器测试，先完成 R02。
+
+(3) 当前完整构建已通过，11 项 API 和 9 项浏览器测试也全部通过，缓存问题未再出现。本次无需重写业务代码；接下来会将工单改为“已处理”，同步验收和进度，并保留“待人工验收”的状态。
+
+(4) 全量复验报告和工单处理结果已保存，暂停前的失败证据也已保留。R02 已记为工程完成；我正在核对进度、日志和文件增删，人工验收仍保持“待验收”。
+
+[可公开决策摘要]
+恢复原始授权和双域名要求，核对未提交代码/暂停交接与失败证据，接续未完成的完整验证。缓存隔离修复已在，44份源码/配置无变化，本次不重复实现或扩大到R03；当前完整构建、11项API及9项浏览器通过后才将R02记完成。工单处理完成与人工验收分开，原生/生产门槛不提前放行。无其他可见思考原文，不记录或伪造隐藏内部思维链。
+
+[操作与结果摘要]
+完整构建/全部类型检查PASS；API11/11、Chrome浏览器9/9，无失败、跳过或重试；本次截图已视觉核对。详细步骤/环境/基线及20项结果在独立自动验收记录，不重复复制验收表。
+当前2/50，R02 DONE/PASS；42主验收仍NOT_RUN，人工待验收。Readme/AGENTS/计划及业务源码保持恢复快照内容，官方组件和状态无操作，Git只读。
+历史工单路径[搁置]0001-双站开发工作台模块加载失败.md及[处理中]0001-双站开发工作台模块加载失败.md现统一迁到[已处理]0001-双站开发工作台模块加载失败.md，稳定ID仍TKT-202611-0001。历史用户原话/正式答复和旧增删表原样保留；需查当前文件时使用本条链接及R02最新验收入口。
+当前工单：[TKT-202611-0001](<../../doc/tickets/202611/[已处理]0001-双站开发工作台模块加载失败.md>)。
+
+[AI正式回答原文]
+R02 已完成，进度 **2/50**。
+
+当前构建、类型检查、**11 项 API＋9 项浏览器测试全部通过**，缓存冲突工单已处理。前后台独立登录、会话保存和后台最小设置已完成本轮自动验证。
+
+[启动与使用说明](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/doc/development.md) · [本次验收记录](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/doc/acceptance/20261130-R02-auto-恢复开发全量复验.md) · [已处理工单](<E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/doc/tickets/202611/[已处理]0001-双站开发工作台模块加载失败.md>)
+
+人工验收仍待进行；真实 Codex、正式双域名 HTTPS 尚未验收。未暂存、提交、推送或操作分支。
+
+**Title**
+
+```text
+test(open-harness-web): 完成R02恢复开发全量复验
+```
+
+**Description**
+
+```text
+- 续接R02已有双站登录与持久会话，确认Vite按应用和端口隔离的缓存修复有效，保留原有工作区和历史失败。
+- 当前完整构建/类型检查、11项API及9项Chrome浏览器用例通过；保存当前基线、截图、输出及独立自动验收明细。
+- TKT-202611-0001转已处理，R02为DONE/PASS、进度2/50；人工验收及生产HTTPS/Linux/Codex仍待后续，主验收0/42。
+- 同步进度、日志、QA和本次增删；未改业务源码、核心指引或计划，未暂存、提交、推送或操作分支。
+```
+
+[本次修改文件与增删行数]
+本次恢复请求快照，逻辑行归一CRLF/LF；排除此前已有改动，含本条自引用。二进制N/A；工单移动使用旧/新路径及实际差异。dist内容无变化则不重复计新增，基线清单保留实际Hash；依赖/私有运行数据及临时artifacts不展开。
+
+| 动作 | 文件（项目相对路径） | 新增 | 删除 |
+| --- | --- | ---: | ---: |
+| 修改 | doc/acceptance/20261130-R02-auto-双站登录与持久会话.md | +6 | -2 |
+| 新增 | doc/acceptance/20261130-R02-auto-恢复开发全量复验.md | +54 | -0 |
+| 修改 | doc/dev-log/dev-20261130.md | +67 | -0 |
+| 修改 | doc/dev-progress/acceptance.md | +14 | -10 |
+| 修改 | doc/dev-progress/R01.md | +4 | -0 |
+| 修改 | doc/dev-progress/R02.md | +60 | -7 |
+| 修改 | doc/dev-progress/status.md | +7 | -7 |
+| 移动并修改 | doc/tickets/202611/[搁置]0001-双站开发工作台模块加载失败.md → doc/tickets/202611/[已处理]0001-双站开发工作台模块加载失败.md | +14 | -2 |
+| 修改 | prompt/QA-log/QA-20261130.clog | +99 | -0 |
+| 修改 | test/evidence/20261130/R02/admin-setup-desktop.png | N/A（二进制） | N/A（二进制） |
+| 修改 | test/evidence/20261130/R02/browser-report.json | +278 | -8 |
+| 修改 | test/evidence/20261130/R02/checks.json | +5 | -44 |
+| 修改 | test/evidence/20261130/R02/member-mobile.png | N/A（二进制） | N/A（二进制） |
+| 新增 | test/evidence/20261130/R02/pause-checks.json | +48 | -0 |
+| 新增 | test/evidence/20261130/R02/resume-214239/api-output.txt | +21 | -0 |
+| 新增 | test/evidence/20261130/R02/resume-214239/baseline-manifest.json | +385 | -0 |
+| 新增 | test/evidence/20261130/R02/resume-214239/browser-output.txt | +49 | -0 |
+| 新增 | test/evidence/20261130/R02/resume-214239/browser-report.json | +422 | -0 |
+| 新增 | test/evidence/20261130/R02/resume-214239/checks.json | +22 | -0 |
+
+[可复制Git文本]
+**Title**
+
+```text
+test(open-harness-web): 完成R02恢复开发全量复验
+```
+
+**Description**
+
+```text
+- 续接R02已有双站登录与持久会话，确认Vite按应用和端口隔离的缓存修复有效，保留原有工作区和历史失败。
+- 当前完整构建/类型检查、11项API及9项Chrome浏览器用例通过；保存当前基线、截图、输出及独立自动验收明细。
+- TKT-202611-0001转已处理，R02为DONE/PASS、进度2/50；人工验收及生产HTTPS/Linux/Codex仍待后续，主验收0/42。
+- 同步进度、日志、QA和本次增删；未改业务源码、核心指引或计划，未暂存、提交、推送或操作分支。
+```
+
+[收尾]
+R02恢复完成，工程DONE/PASS，人工待验收；未开始R03，未暂存、提交、推送或操作分支。
+==================== END DEV-20261130-R02-RESUME ====================
+
+==================== DOC-20261130-R02-COMBINED-GIT ====================
+条目ID：DOC-20261130-R02-COMBINED-GIT
+类型：Git交付文本整理／非开发轮次；关联R02，无新开发轮次
+用户提问时间：原始提问时间未提供
+首次记录时间：2026-11-30 22:03:36 +08:00（clock工具UTC换算）
+AI回复记录时间：2026-11-30 22:04:50 +08:00（clock工具UTC换算）
+项目：open-harness-web；开发日志：doc/dev-log/dev-20261130.md 同ID；进度：doc/dev-progress/R02.md
+分支与基线：当前分支 dev/2611-s1-Q1；HEAD c8cb4c2e26468b006447cdc46693f4449f5a8951；暂存区为空。用户本次未指定新分支，沿用当前分支，无错分支证据。只读核对当前状态、HEAD差异与未跟踪文件，确认提交文本覆盖R02中断前及恢复后全部成果。
+
+[用户问题原文]
+R02任务中断前的代码我其实还没有提交，我准备跟R02恢复中断点继续执行的产物一起合并提交。即当前工作区与HEAD版本的差异，就是中断前和中断后的产物。
+你重新拟定git log title/desc
+
+[AI思考输出／可见分析摘要]
+我会按当前工作区相对 HEAD 的全部差异重新拟定，覆盖 R02 中断前的功能实现，以及恢复后的缓存修复、完整验证和交接记录。
+已核对，当前差异包含 R02 的双站拆分、认证与持久化实现，以及恢复后的修复和验证。提交标题应使用 `feat`；描述会覆盖整轮成果，并注明人工验收和真实 Codex 接入的待办状态。
+可公开决策摘要：按用户确认的合并范围，以feat描述整轮实现；上一回答的test标题仅概括恢复阶段，本条提供替代文本，保留历史问答。未提供可逐字读取的其他思考输出，不记录隐藏内部思维链。
+
+[操作与测试记录]
+本次为Git交付文本整理／非开发轮次，仅追加两份记录。读取根/子项目指引、git status --short --branch、git diff HEAD --stat -- open-harness-web、git ls-files --others --exclude-standard -- open-harness-web、git rev-parse HEAD、git diff --cached --name-status、package.json及resume-214239/checks.json。已有源码与恢复后证据一致；构建、11项API和9项浏览器通过为上一恢复阶段实测结果，本次未重新运行产品测试/构建。不修改产品代码、稳定指引、计划及进度状态，不推进R03。未暂存、未提交、未推送、未擅自操作分支。
+证据：test/evidence/20261130/R02/resume-214239/checks.json；doc/acceptance/20261130-R02-auto-恢复开发全量复验.md。
+
+[AI正式回答原文]
+按 R02 中断前与恢复后的全部未提交成果合并拟定：
+
+**Title**
+
+```text
+feat(open-harness-web): 完成R02独立前后台登录与持久会话
+```
+
+**Description**
+
+```text
+- 将成员 Web 与管理后台拆为独立应用、网关及构建入口，支持分别配置域名与 Origin，并隔离登录状态；抽取共享界面主题与客户端基础。
+- 引入 SQLite WAL，持久化用户、认证会话、成员 Web 会话、平台设置、审计与登录限流；实现成员登录退出、会话创建、列表及重新登录后的恢复，并校验会话归属。
+- 加入加盐 scrypt 密码校验、随机认证令牌哈希存储、HttpOnly/SameSite Cookie、Host/Origin/CSRF 校验及服务端角色检查，覆盖失效会话与跨用户访问拒绝。
+- 提供交互式首次管理员初始化和本地成员创建；实现后台独立登录、最小全局设置保存、修订冲突保护及操作审计。
+- 修复 Fastify 错误处理与双站开发启动问题，收紧 Vite 开发文件访问范围，按应用和端口隔离预构建缓存，解决工作台模块加载失败；工单 TKT-202611-0001 已处理。
+- 更新双站开发、启动、类型检查与构建脚本，产物统一输出至 dist；补充启动使用说明、性能目标及候选依赖评估。
+- 补齐隔离测试账号与 API、浏览器用例；恢复后完整构建及类型检查通过，11 项 API 测试和 9 项 Chrome 浏览器测试通过，无失败、跳过或重试。
+- 保存中断、失败、修复与复验记录及截图证据，同步进度、验收、开发日志和问答记录；R02 为 DONE/PASS，已完成 2/50 轮。
+- 人工验收仍待进行，主验收矩阵为 0/42；真实 Codex 接入、生产双域名 HTTPS、Linux 隔离及完整后台能力仍属后续范围。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 项目相对路径 | 新增 | 删除 | 比较基准 |
+| --- | --- | ---: | ---: | --- |
+| 追加 | doc/dev-log/dev-20261130.md | +43 | -0 | 本次请求写入前快照 |
+| 追加 | prompt/QA-log/QA-20261130.clog | +78 | -0 | 本次请求写入前快照 |
+统计只比较本次请求前后，不重复计算用户此前R02未提交产物。
+
+[可复制Git文本]
+下列文本覆盖用户准备合并提交的R02全部未提交成果。
+**Title**
+
+```text
+feat(open-harness-web): 完成R02独立前后台登录与持久会话
+```
+
+**Description**
+
+```text
+- 将成员 Web 与管理后台拆为独立应用、网关及构建入口，支持分别配置域名与 Origin，并隔离登录状态；抽取共享界面主题与客户端基础。
+- 引入 SQLite WAL，持久化用户、认证会话、成员 Web 会话、平台设置、审计与登录限流；实现成员登录退出、会话创建、列表及重新登录后的恢复，并校验会话归属。
+- 加入加盐 scrypt 密码校验、随机认证令牌哈希存储、HttpOnly/SameSite Cookie、Host/Origin/CSRF 校验及服务端角色检查，覆盖失效会话与跨用户访问拒绝。
+- 提供交互式首次管理员初始化和本地成员创建；实现后台独立登录、最小全局设置保存、修订冲突保护及操作审计。
+- 修复 Fastify 错误处理与双站开发启动问题，收紧 Vite 开发文件访问范围，按应用和端口隔离预构建缓存，解决工作台模块加载失败；工单 TKT-202611-0001 已处理。
+- 更新双站开发、启动、类型检查与构建脚本，产物统一输出至 dist；补充启动使用说明、性能目标及候选依赖评估。
+- 补齐隔离测试账号与 API、浏览器用例；恢复后完整构建及类型检查通过，11 项 API 测试和 9 项 Chrome 浏览器测试通过，无失败、跳过或重试。
+- 保存中断、失败、修复与复验记录及截图证据，同步进度、验收、开发日志和问答记录；R02 为 DONE/PASS，已完成 2/50 轮。
+- 人工验收仍待进行，主验收矩阵为 0/42；真实 Codex 接入、生产双域名 HTTPS、Linux 隔离及完整后台能力仍属后续范围。
+```
+
+[收尾]
+本次仅整理文本及追加日志；未暂存、未提交、未推送、未擅自操作分支。
+==================== END DOC-20261130-R02-COMBINED-GIT ====================
+
+==================== DOC-20261130-R02-FUNCTIONAL-TEST-ADVICE ====================
+条目ID：DOC-20261130-R02-FUNCTIONAL-TEST-ADVICE
+类型：讨论／非开发轮次；关联R02
+用户提问时间：原始提问时间未提供
+首次记录时间：2026-11-30 22:34:54 +08:00（clock工具UTC换算）
+AI回复记录时间：2026-11-30 22:36:52 +08:00（clock工具UTC换算）
+项目：open-harness-web；分支dev/2611-s1-Q1；起始HEAD 587c470c277cb229cf6becb0599e0a0939d8a83c；起始工作区及暂存区均空
+开发日志：doc/dev-log/dev-20261130.md 同ID；进度：doc/dev-progress/R02.md
+
+[用户问题原文]
+现阶段的开发进度，适合做哪些功能测试？
+
+[AI思考输出／可见分析摘要]
+我先核对 R02 的进度、验收记录和启动说明，再列出当前可以实际操作的测试，以及还未接通的功能边界。
+当前最值得人工核对的是会话重启后保留、不同成员的数据隔离、后台独立登录，以及多标签页修改设置时的冲突提示。消息、文件和真实 Codex 还未接通；这些区域目前可以检查占位提示和界面交互。
+可公开决策摘要：以R02实际代码和既有证据划定测试范围，列出可执行操作及预期，区分自动复验、待人工验收及未接通功能；只给建议，不视为新的测试结果。不记录隐藏内部思维链，未提供其他可逐字访问的思考输出。
+
+[操作与测试记录]
+只读检查git status --short --branch、git rev-parse HEAD及git diff --cached --name-status，起始工作区/暂存区均空，分支dev/2611-s1-Q1，HEAD 587c470c277cb229cf6becb0599e0a0939d8a83c。用户未指定新分支，无异常证据，沿用当前分支。阅读Readme→AGENTS、进度status/R02/acceptance、开发说明、恢复自动验收及test/README，检查SessionSidebar、WorkbenchView、后台SetupView、路由/登录和现有浏览器用例。根据实际可操作能力给出人工步骤与预期；11项API和9项浏览器通过是此前自动复验结果，本次不运行产品测试/构建，不把建议记成验收结果。记录工具首次因空闲重置未执行，重新初始化后成功；不影响产品。未安装依赖、启动服务、修改源码或稳定指引/计划/进度，未暂存、提交、推送或操作分支。
+
+[AI正式回答原文]
+目前已完成 **R01、R02（2/50）**，适合先做登录、会话持久化、前后台隔离和界面交互的人工验收。
+
+按[启动说明](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/doc/development.md)运行。默认前台为 `http://127.0.0.1:5173`，后台为 `http://127.0.0.1:5175`。首次使用通过 `npm run setup` 创建管理员，通过 `npm run user:add` 创建两个普通成员；已有账号就跳过相应步骤。
+
+| 测试项 | 具体操作 | 应看到的结果 |
+| --- | --- | --- |
+| 登录与退出 | 先输错密码，再正确登录；退出后刷新或访问工作台地址 | 错误登录被拒绝；正确登录可进入；退出后不能继续访问业务数据 |
+| 会话创建与切换 | 新建两个会话，来回切换并刷新页面 | 列表、数量及当前选中会话正确，没有重复或串会话 |
+| 数据持久化 | 创建会话后退出再登录；停止服务，再启动并登录 | 原有会话仍在，能够重新打开 |
+| 成员数据隔离 | 用两个独立浏览器环境分别登录成员 A、B；让 B 打开 A 的会话链接 | B 看不到 A 的列表，也无法读取 A 的会话 |
+| 前后台分离 | 管理员登录前台后打开后台；再用普通成员尝试登录后台 | 后台需要单独登录；普通成员被拒绝 |
+| 后台设置保存 | 管理员修改客户端名称，如 `HomeHarness`，保存后刷新、重新登录 | 设置保存成功，读取到修改后的值 |
+| 设置并发冲突 | 同时打开两个后台设置页；先在 A 页保存，再在未刷新的 B 页保存另一值 | B 页提示版本冲突，不覆盖 A 页的新设置；刷新后可继续修改 |
+| 主题与窄屏布局 | 切换深浅主题并刷新；用开发者工具切到 390×844，打开会话、文件和任务抽屉 | 主题保留；导航及抽屉可操作，无明显遮挡或横向溢出 |
+| 未接通能力的提示 | 切换“原生回显／日志回显”，查看输入框、附件、模型及任务区域 | 明确显示待接通；发送等按钮禁用，不出现虚假的消息或执行结果 |
+
+建议先完成前七项，它们最能验证 R02 的实际成果。**真实 AI 对话、消息与日志内容、文件上传下载、任务执行、完整后台管理，以及正式双域名 HTTPS，尚不具备完整功能验收条件。**
+
+上次自动复验已通过构建、类型检查、11 项 API 和 9 项浏览器测试。本次只核对资料并记录测试建议，未运行新测试；人工验收仍待进行。
+
+本次问答与日志记录的 Git 文本：
+
+**Title**
+
+```text
+docs(open-harness-web): 记录R02人工功能测试范围与步骤
+```
+
+**Description**
+
+```text
+- 核对R02当前进度、启动说明、实现及既有自动验收证据，整理登录、持久会话、成员隔离、后台设置及界面交互的人工测试步骤。
+- 明确未接通能力与待验收范围，追加当日开发日志和完整问答记录。
+- 本次未修改产品代码、进度、计划或核心指引，未运行新测试，未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 项目相对路径 | 新增 | 删除 | 比较基准 |
+| --- | --- | ---: | ---: | --- |
+| 追加 | doc/dev-log/dev-20261130.md | +42 | -0 | 本次请求写入前快照 |
+| 追加 | prompt/QA-log/QA-20261130.clog | +83 | -0 | 本次请求写入前快照 |
+仅统计本次追加，保留所有历史记录。
+
+[可复制Git文本]
+**Title**
+
+```text
+docs(open-harness-web): 记录R02人工功能测试范围与步骤
+```
+
+**Description**
+
+```text
+- 核对R02当前进度、启动说明、实现及既有自动验收证据，整理登录、持久会话、成员隔离、后台设置及界面交互的人工测试步骤。
+- 明确未接通能力与待验收范围，追加当日开发日志和完整问答记录。
+- 本次未修改产品代码、进度、计划或核心指引，未运行新测试，未暂存、提交、推送或操作分支。
+```
+
+[收尾]
+仅追加开发日志与QA；未运行新测试，未更新进度/验收结果，未暂存、提交、推送或操作分支。
+==================== END DOC-20261130-R02-FUNCTIONAL-TEST-ADVICE ====================
+
+==================== DOC-20261130-WINDOWS-UBUNTU-TESTING ====================
+条目ID：DOC-20261130-WINDOWS-UBUNTU-TESTING
+类型：环境与测试方案讨论／非开发轮次；关联R02与未来R05～R13
+用户提问时间：原始提问时间未提供
+首次记录时间：2026-11-30 22:44:52 +08:00（clock工具UTC换算）
+AI回复记录时间：2026-11-30 22:48:55 +08:00（clock工具UTC换算）
+项目/分支：open-harness-web／dev/2611-s1-Q1；HEAD 9eed78059a492a0a5e471af299f36ff40afa9136；起始工作区及暂存区无输出，ahead 1
+开发日志：doc/dev-log/dev-20261130.md 同ID；进度：doc/dev-progress/status.md
+
+[用户问题原文]
+目前处于windows11上开发，目标部署是中央电脑的linux环境（Ubuntu 22以上系统）
+
+所以本地windows怎么测？尤其是之后几轮应该就要测试后台管理员创建linux用户并启动codex-cli实例，以及前台web用户实测使用以codex-cli为基础的测试
+
+[AI思考输出／可见分析摘要]
+我会先核对计划中 Linux 用户、Codex 实例和隔离测试的安排，再查 Ubuntu、WSL 与 Codex 官方资料，给出 Windows 本地和中央 Linux 电脑分别怎么测的方案。
+这部分涉及 Codex 的正式接入方式，我会按 `openai-docs` 技能核对官方文档。项目当前采用官方 App Server 的本地 stdio 协议；后台启动的应是各 Linux UID 下的 App Server，前台通过平台业务 API 使用它。
+计划里的时间点已核对：R05 做 Linux 预检，R06 在隔离测试 UID 下跑通真实文本对话，R11～R13 再补齐后台创建或绑定 UID、实例生命周期和 Codex 登录维护。Windows 可以继续承担编辑和浏览器测试；从 R05 起，Linux 链路需要在实际 Ubuntu 环境中验证。
+可公开决策摘要：当前Web user:add只创建平台账号；真实UID/认证/沙盒要在Ubuntu实测。建议已有中央机隔离测试区时直接Windows SSH运维及浏览器联调，否则准备整台Ubuntu测试虚拟机，WSL2作为可选联调环境；不把测试VM改成每会话隔离底座。按现计划R06使用预建测试UID完成真实文本闭环，R11～R13接后台UID/生命周期/认证必要表单，R42～R43完善控制台；提前完整后台链路需另调拆分，本次未改计划。Ubuntu22以上需逐版本验证，不能把WSL成功推广成目标安全验收。记录用户环境澄清，不宣称环境已搭建或兼容已通过。
+未提供其他可逐字访问的思考输出，不记录隐藏内部思维链。
+
+[操作与测试记录]
+读取Readme→AGENTS、当前进度、兼容档案README/baseline/security-invariants/rpc-allowlist、需求中的身份/进程/认证/安全与环境体检条款、R05～R13任务卡及双域名有效变更；依openai-docs技能查官方App Server说明，Microsoft的WSL版本/systemd/文件系统/网络说明及Ubuntu AppArmor/userns说明。只读Git核对分支dev/2611-s1-Q1、HEAD 9eed78059a492a0a5e471af299f36ff40afa9136、ahead 1，起始工作区与暂存区均无输出。用户未指定其他分支，无冲突证据。Get-Command确认wsl.exe存在；受限环境执行wsl --list --verbose退出1、WSL/E_ACCESSDENIED，按工具要求申请只读提权后重试，退出1且输出存在编码问题，不能据此确认已装可用发行版。未安装/更新WSL、创建UID、修改系统配置、启停服务、调用Codex原生接口或执行产品测试/构建。搜索仅采信官方资料，未采用第三方搜索结果作为结论。
+本次没有形成新的自动/人工/外部验收结果；未启动新开发轮次或安装Linux环境。
+
+[AI正式回答原文]
+**Windows 11 可以继续作为开发机；从 R05 起，Linux 专属的后端与原生测试必须实际运行在 Ubuntu 中。** Windows 负责编辑代码、打开前后台网页和操作测试，Ubuntu 负责创建 UID、运行服务及 Codex。
+
+目前 R02 的 `npm run user:add` 只创建平台 Web 账号，尚不创建 Linux 用户，也不会启动 Codex。
+
+**测试环境怎么选**
+
+| 环境 | 适合验证什么 | 验收边界 |
+| --- | --- | --- |
+| Windows 原生 | 当前登录、会话保存、前后台权限、布局及平台 API | 不能证明 Linux 用户、systemd 和 Linux 沙盒有效 |
+| WSL2＋Ubuntu | 日常 Linux 联调、真实 UID、App Server 协议、浏览器对话 | 必须实测可用性，结果只代表该 WSL 环境 |
+| Windows 上的完整 Ubuntu 虚拟机 | 创建用户、systemd、进程生命周期、权限和沙盒综合测试 | 尽量匹配中央电脑版本，最终仍在目标机复验 |
+| 中央电脑的隔离测试环境 | 目标内核、安全策略、正式运行方式及部署回归 | 使用专用测试 UID、目录和数据，保护现有使用环境 |
+
+WSL2 使用真实 Linux 内核，并支持 systemd，因此可以做真实联调。[微软 WSL 说明](https://learn.microsoft.com/en-us/windows/wsl/compare-versions) 但它的内核和系统配置仍可能与中央电脑不同；Ubuntu 24.04 的 AppArmor/user namespace 限制就需要针对目标环境实测。[Ubuntu 官方说明](https://documentation.ubuntu.com/release-notes/24.04/)
+
+**我的建议：中央电脑已有可用的隔离测试区域，就从 Windows 通过 SSH 部署和诊断，浏览器连接其测试站点；否则先准备一台本机 Ubuntu 虚拟机。WSL2 可以作为方便的日常联调环境。** 虚拟机承载整套测试系统，内部仍按项目规定使用每 UID App Server、每会话 Worker 和原生沙盒。
+
+**接下来几轮怎么测**
+
+现行[任务卡](E:/Workspaces/github/Ltre/Ltre.tool/open-harness-web/prompt/routemap/OpenHarnessWeb-逐轮任务卡-v1.0.md)的安排是：
+
+| 阶段 | Linux 上实际验证的内容 |
+| --- | --- |
+| R03～R04 | 继续完善消息、任务和文件的早期功能，同时准备 Linux 测试环境 |
+| R05 | 检查 Ubuntu/内核、systemd、userns、cgroup、沙盒，以及固定 Codex 版本与 Schema；验证最小访问边界 |
+| R06 | 使用维护者预先准备的测试 UID 和有效官方登录，完成前台真实文本发送、增量回复、中断及恢复 |
+| R07～R10 | 同 UID 两会话、跨 UID、文件及凭据边界、受控执行和失败关闭 |
+| R11～R13 | 接入后台创建或绑定 UID、受管实例启停重启、管理员 Codex 登录维护及必要表单 |
+
+所以，**R06 可以开始真实 Codex 对话测试；“管理员在后台创建 Linux 用户并完成认证，再让成员使用”的完整链路按现计划在 R11～R13 接通。** R42～R43再完善管理控制台。如果希望这条后台链路也提前到 R06，需要调整任务拆分；当前没有修改计划。
+
+这里的接入方式是后台按 UID 启动官方 `codex app-server`，通过本地 stdio 协议处理认证、Thread、turn 和事件；普通 Web 成员使用平台接口。[OpenAI App Server 文档](https://learn.chatgpt.com/docs/app-server)
+
+**具体怎样准备和执行**
+
+1. Ubuntu 版本先与中央电脑选定版本一致。“Ubuntu 22 以上”需要形成版本测试矩阵，不能凭单一环境通过就宣称全部兼容。
+2. 在 Ubuntu 的 Linux 文件系统中准备受控源码副本、Linux Node/依赖和独立测试数据库。Windows 与 Linux 各自安装依赖；UID 的 HOME、Codex 状态及 workspace 放在 Linux 文件系统中。[微软文件存储建议](https://learn.microsoft.com/en-us/windows/wsl/filesystems)
+3. Linux 阶段将前后台 Gateway、Broker、Supervisor、Worker 和 App Server 放在同一个 Ubuntu 测试环境内运行。Windows 浏览器访问两个测试入口；验证域名和 Cookie 时使用两个测试域名及 HTTPS，并配置匹配的 Host/Origin。
+4. 后台能力接通后，逐项检查：创建 Web 成员是否产生正确 UID 绑定与目录权限；实例是否以该 UID 运行且不重复启动；管理员官方认证是否有效；成员能否收到真实回复、取消及恢复会话。
+5. 再准备两个测试 UID、每 UID 两个会话，验证不串消息、不能读取彼此文件或凭据，重启后能恢复；沙盒失败时任务应明确拒绝启动。Gateway 保持非 root，创建 UID 等特权动作由受限 Broker 执行。
+
+**下一步应在 R05 前准备好 Ubuntu 测试环境，并确定中央电脑的具体 Ubuntu 版本。** 本次只核对方案和记录问答，没有安装环境、创建系统用户或执行原生测试。
+
+**Title**
+
+```text
+docs(open-harness-web): 记录Windows开发与Ubuntu原生联调方案
+```
+
+**Description**
+
+```text
+- 明确Windows、WSL2、Ubuntu虚拟机与中央电脑的测试职责，以及R05至R13的Linux和真实Codex验证安排。
+- 记录后台UID管理、App Server生命周期、官方认证、前台对话及双UID双会话隔离的测试步骤和验收边界。
+- 仅追加开发日志与问答；未安装环境、修改产品代码或计划，未执行原生测试，未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 项目相对路径 | 新增 | 删除 | 比较基准 |
+| --- | --- | ---: | ---: | --- |
+| 追加 | doc/dev-log/dev-20261130.md | +38 | -0 | 本次请求写入前快照 |
+| 追加 | prompt/QA-log/QA-20261130.clog | +109 | -0 | 本次请求写入前快照 |
+按本次写入前快照比较，包括已有未提交文件仅计本次增量；历史字节保留。
+
+[可复制Git文本]
+**Title**
+
+```text
+docs(open-harness-web): 记录Windows开发与Ubuntu原生联调方案
+```
+
+**Description**
+
+```text
+- 明确Windows、WSL2、Ubuntu虚拟机与中央电脑的测试职责，以及R05至R13的Linux和真实Codex验证安排。
+- 记录后台UID管理、App Server生命周期、官方认证、前台对话及双UID双会话隔离的测试步骤和验收边界。
+- 仅追加开发日志与问答；未安装环境、修改产品代码或计划，未执行原生测试，未暂存、提交、推送或操作分支。
+```
+
+[收尾]
+只追加日志与QA。未修改产品代码、核心指引、计划及进度，未运行原生测试，未暂存、提交、推送或操作分支。
+==================== END DOC-20261130-WINDOWS-UBUNTU-TESTING ====================
