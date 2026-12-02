@@ -13,7 +13,7 @@
 | 已完成轮数 | **0/3**；BLOCKED_ENV=1，NOT_STARTED=2，其他实现状态=0 |
 | 主验收 | **0/63**；NOT_RUN=63，PASS=0，FAIL=0，BLOCKED=0；[验收汇总](acceptance.md)，15项正文补充检查均未执行 |
 | 实际分支／起始HEAD | dev/2612-s1／74a7944a803852bc33292391ba8645dc746cb4c1；本次开始工作区和暂存区为空，未指定其他目标，沿用当前 |
-| 环境与限制 | VPS只读连接成功；当前低权限账号用途是业务用户／Worker，不是部署管理。Node/npm/Codex未在该账号常见路径发现，无可读自身测试会话；专用Gateway及双Worker完整条件未核实 |
+| 环境与限制 | VPS只读连接成功；当前低权限账号用途是业务用户／Worker，不是部署管理。Node/npm/Codex未在该账号常见路径发现，无可读自身测试会话；旧Gateway账号已由用户创建（UID994/GID987），但nologin不符合最新登录部署用途；新版创建/删除脚本尚未执行，双Worker完整条件未核实 |
 | 最近记录 | [R01](R01.md)、[预检明细](../acceptance/20261202-R01-auto-环境预检与暂停.md)、[当日日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog) |
 
 ## 轮次状态
@@ -28,18 +28,19 @@
 
 | 字段 | 当前检查点 |
 | --- | --- |
-| 条目／类型 | REVIEW-20261202-GATEWAY-QWEN；服务器外部只读校验反馈复核／非新增开发轮次 |
-| 当前范围 | 用户提供Hermes界面中QWEN3.8 27b的服务器报告并问“你怎么看”；本次对照脚本、官方文档、保存外部反馈，不执行脚本／SSH或恢复产品开发 |
-| 暂停／授权 | R01保持用户先前明确暂停；本次没有实际创建账号或恢复开发的授权。给出用户可自行执行的结论不等于Agent已执行 |
-| Git现场与比较 | 仓库E:/Workspaces/github/Ltre/codex-cli-helper；dev/2612-s1；本次起始HEAD 80cb5f2b5ab19578b6fc7df4818568d7f7646a4c，工作区与暂存区为空；比较旧字节保存在.local/task-snapshots/qwen-gateway-review/，不重置先前用户提交 |
-| 外部结果与复核 | 用户提供的服务器报告称dash sh -n、参数及基础前置检查通过，目标账号/组当时不存在；未运行创建。未提供远端SHA或完整命令输出，本Agent未独立复现；本地脚本哈希见详细记录。脚本不改，非阻塞措辞问题单列 |
-| 最后成功动作 | 已对照当前39行脚本和useradd手册复核，归档[外部明细](../acceptance/20261202-Gateway-external-QWEN服务器只读校验.md)，附原始报告（服务器身份明确脱敏），同步关联记录 |
-| 已纠正判断边界 | 静态/前置PASS不等于新账号已创建或运行隔离通过；报告SYS_UID_MIN=100的推断不严谨，所查手册为101至UID_MIN-1，实际以本机版本为准；不增加固定UID参数 |
-| 未完成与待反馈 | 用户尚未提供创建执行结果；实际UID/GID、锁定密码、组归属、Node22、双Worker、正常CLI会话和IPC仍待实测。目录／Socket／systemd留待部署；产品0/3、0/63，人工未进行 |
-| 运行资源／秘密 | 无SSH连接、VPS写入、进程、服务、转发或端口；不读取私有连接配置。历史本地临时测试不再运行或发布，原失败记录保留 |
-| 下一条具体动作 | 等待用户在管理员终端执行精简脚本并反馈结果；收到反馈先归档逐项结论。用户明确恢复R01后才现场核对Git并只读复检VPS前置；不自动重跑创建或进入R02 |
-| 保留与边界 | 根AGENTS/README、脚本、主规范、计划及旧历史不改；不提权业务用户，不固定UID，不暂存/提交/推送 |
-| 记录入口 | [外部明细](../acceptance/20261202-Gateway-external-QWEN服务器只读校验.md)、[验收汇总](acceptance.md)、[R01](R01.md)、[日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog)；2026-12-02 12:57:24 +08:00 |
+| 条目／类型 | TOOL-20261202-GATEWAY-LOGIN；用户反馈与账号创建/删除工具修正／非新增开发轮次 |
+| 最新有效要求 | 用户明确同一个Gateway账号要能SSH登录、部署并运行系统，直接修改原创建程序，同时提供删除旧Gateway脚本。不另建部署账号，不维持nologin目标 |
+| 有效授权与暂停 | 本次修改本地工具、关联说明/校验提示词及必要记录；用户将在服务器执行。R01产品开发和本Agent VPS操作仍暂停，没有实际删除、重建、SSH或服务启动授权 |
+| 现场与比较 | E:/Workspaces/github/Ltre/codex-cli-helper；dev/2612-s1；起始HEAD 0449aaaddee0030ea8d2021c800064ef89c868ff，收尾HEAD 0449aaaddee0030ea8d2021c800064ef89c868ff，起始工作区/暂存区为空；旧字节保存在.local/task-snapshots/gateway-login-recreate/。不处理此前用户提交 |
+| 已发生的远端事实 | 用户贴出旧版创建结果UID994、GID987、唯一组987；su提示This account is currently not available与旧nologin设置相符。该账号已建但不满足用户预期部署入口；未收到删除或新版创建结果 |
+| 最后成功动作 | 本地已改创建脚本为普通非root账号、/home/codex-web-gateway、/bin/bash、交互passwd；添加delete-gateway-user.sh，仅删账号/同名空组，保留HOME/数据；说明和校验要求同步 |
+| 接续中的旧结果 | 旧QWEN校验只适用旧脚本。新版脚本未在Linux执行、未做Windows Bash测试。删除脚本无-r/-f或递归删除，不强杀；已有HOME时新版创建停止，避免覆盖数据 |
+| 原因与决定 | 前期把用户所需部署运行账号误解成禁止登录的服务账号，造成部署通道未打通；本次按明确要求纠正。旧UID/GID不伪称已消失，新账号实际UID/GID需执行后回报 |
+| 尚未完成 | 用户同步新版、删除旧账号、创建登录账号、交互设密码、更新私有SSH连接并实测；程序/产物/部署目录/启动入口尚未开发，Node22/双Worker/CLI/IPC待核对。产品0/3、0/63 |
+| 运行资源／秘密 | 无本Agent SSH连接、运行进程、服务、端口或在途命令；不读取/输出SSH秘密，密码仅服务器交互设置，不写命令参数或记录。业务用户保持不变 |
+| 下一条具体动作 | 用户同步tool/create-gateway-user/新版后在服务器管理员终端依次sh delete-gateway-user.sh、sh create-gateway-user.sh并反馈；本Agent先归档结果。用户明确继续开发后，再使用私有Gateway连接核对可登录/可写目录与R01前置，不重跑结果未知的账号操作 |
+| 限制与保留 | 不授予sudo、不改全局SSH、不安装运行时或系统服务；根AGENTS/README/主规范及旧历史不改，不暂存/提交/推送，不自动R02。未来需系统级操作时按实际需要安排，不能把可登录说成拥有系统管理权限 |
+| 记录入口 | [用户反馈](../acceptance/20261202-Gateway-manual-创建反馈与登录部署用途纠正.md)、[有效变更](../../prompt/routemap/change-requests/20261202-Gateway同一账号登录部署和运行.md)、[R01](R01.md)、[工具说明](../../tool/create-gateway-user/README.md)、[日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog)；2026-12-02 14:07:18 +08:00 |
 
 ## 保留的有效决定
 

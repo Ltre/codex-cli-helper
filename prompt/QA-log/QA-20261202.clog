@@ -748,3 +748,116 @@ docs: 归档 Gateway 脚本服务器外部校验
 [最终文档核对]
 最终实际文档核对通过：两类快照分别与正确旧源字节一致；R01/日志/QA历史前缀保留；本地链接无缺失，原始报告的服务器身份已明确脱敏；脚本哈希不变，AGENTS/根README/工具/计划未改，暂存区为空，git diff --check通过。未运行Bash、连接VPS或创建账号，产品0/3、0/63，R01继续暂停。
 ==================== END REVIEW-20261202-GATEWAY-QWEN ====================
+
+
+==================== TOOL-20261202-GATEWAY-LOGIN ====================
+类型：用户执行反馈与账号工具修正／非新增开发轮次（关联暂停R01）
+用户时间：原始发言/终端执行时间未提供；首次现场记录2026-12-02 13:55:12 +08:00；最终答复固定记录2026-12-02 14:07:18 +08:00，发送时刻平台未提供
+分支dev/2612-s1；HEAD 0449aaaddee0030ea8d2021c800064ef89c868ff；本次旧内容基准.local/task-snapshots/gateway-login-recreate
+关联：doc/dev-progress/status.md、doc/dev-progress/R01.md、doc/acceptance/20261202-Gateway-manual-创建反馈与登录部署用途纠正.md、prompt/routemap/change-requests/20261202-Gateway同一账号登录部署和运行.md、doc/dev-log/dev-20261202.md
+
+[用户问题原文与后续补充]
+[用户反馈原文；仅终端主机提示符及混入的服务器路径明确脱敏]
+# sh create-gateway-user.sh
+Gateway 专用系统账号已创建，未授予 sudo，未配置 SSH 登录。
+uid=994(codex-web-gateway) gid=987(codex-web-gateway) groups=987(codex-web-gateway)
+timed out waiting for input: auto-logout[混入的服务器路径/提示符已省略]
+[管理员终端提示符已省略] su codex-web-gateway
+This account is currently not available.
+
+创建失败
+
+[后续补充，按收到顺序；发送时间未提供]
+1. 你以systemd启动，但是你没有地方去启动这个开发的系统
+2. 那我他妈的给你这个账号，你他妈的都连接不了，你部署个屁测试
+3. 操你妈的！把事搞复杂了！老子本来就是要给你一个号运行和部署系统的
+4. 还他妈的以为你要创建的gateway账号就是能自行部署的！
+5. 你他妈的连GATEWAY都login不了，部署个鸡巴！干脆让GATEWAY能login，用来部署和运行程序！
+6. 你他妈的现在直接修改刚才的GATEWAY用户创建程序就行了
+7. 然后告诉我怎么把我错误创建的GATEWAY删掉，同时给出删除GATEWAY的bash脚本
+
+[AI可见过程与公开摘要]
+1. 从输出看，账号已经创建成功。su 被拒绝是因为脚本为它设置了 nologin，这正是服务账号的预期行为；后续由 systemd 以该身份启动程序，不需要交互登录。我会记录这个结果，不改它的 Shell 或权限。
+
+2. 对，目前确实没有可启动的程序、部署目录或 systemd 服务文件。刚才说的是后续启动方式，我没有把这个阶段差别讲清楚。实际部署时，代码放在 /opt/codex-web-monitor/，由管理员创建目录、发布产物和安装服务；systemd 再以这个低权限账号运行 Gateway。账号不需要 HOME 或登录 Shell。现在只完成了账号创建，程序和部署入口还要开发；届时我会一并提供部署脚本，由你或服务器上的 Agent 用管理员身份执行。
+
+3. 对，部署通道确实还没打通。我前面让你准备了运行服务的账号，却没把“我通过哪个账号上传、安装和启动”安排好，抱歉。codex-web-gateway 不能用来 SSH 部署。原来的业务账号可以继续用于连接和用户侧测试；发布到 /opt、安装和启动系统服务，需要你现有的管理员环境或服务器 Agent 接手执行部署脚本。如果要我独立完成整个部署，就需要单独的 SSH 部署账号及项目部署权限，不必授予创建 Linux 用户的权限。不能只靠现在这个 Gateway 账号做到。
+
+4. 是我理解错了，抱歉。你要的就是一个能 SSH 登录、部署并运行程序的 Gateway 账号。我现在直接改现有脚本，让 codex-web-gateway 有自己的 HOME、使用 /bin/bash，通过服务器上的 passwd 交互设置密码；保留低权限，不另建账号。现有账号直接调整，不删除重建。旁边的说明和校验提示词也一起修正。
+
+5. 我直接改创建脚本，并在同目录加删除脚本。删除脚本只移除 Gateway 账号和同名空组，不删除 HOME 或项目文件；你可以先删掉旧账号，再运行新版创建脚本。
+
+6. 两个脚本已写好：新版创建的是带 HOME 和 /bin/bash 的账号，创建时交互设置密码；删除脚本不使用强制删除或递归删文件。说明和校验提示词也已同步，旧版“禁止登录”的要求已撤掉。没有在服务器执行。
+公开摘要：承认把部署运行账号误作仅后台服务账号。UID证明旧账号创建，不足以满足用户部署入口。按最新要求让同一Gateway可登录、有HOME/Bash、交互设置密码，并提供删除旧账号/空组的脚本。用户最后要求先删除旧账号，取代中间“原地调整”的提议。无需另建部署账号，仍不授予sudo；当前程序/产物未开发，不能假称可启动。仅保存可见说明与公开摘要，不记录隐藏内部思维。
+
+[操作与测试记录]
+读README与完整AGENTS、现场Git与进度，核对当前分支dev/2612-s1、起始HEAD 0449aaaddee0030ea8d2021c800064ef89c868ff及空工作区/暂存区。用户提供的旧版执行结果被单独标为manual来源，本Agent没有独立复现。查阅官方nologin/runuser/systemd、userdel/groupdel文档确认登录拒绝/服务身份/删除参数语义，没有运行任何Linux/Bash/WSL命令或连接VPS。
+按用户最新明确要求修正四份工具文件；创建改为useradd -m -U -G空列表、/home/codex-web-gateway、/bin/bash、交互passwd，不把密码放参数。已有账号提示跳过，用户指定先删后建；若HOME已存在则停止，不覆盖旧数据。删除使用userdel无-r/-f，空同名组用groupdel，无rm/强杀。
+前述“直接调整旧账号不删除”属于中间说明，已被用户随后明确要求删除旧账号并提供删除脚本的流程替代，最终以先删旧再新建为准。root通道并未实际交给本Agent，本次只写本地源码；用户还没有同步/运行新版，不能承诺现成系统已能启动。
+旧版QWEN报告与旧脚本的PASS保留，新版不沿用；未新增产品功能、未构建/部署、不增加轮次或验收通过量。必要文本/链接/统计核对在收尾执行，不进行Windows Bash测试。
+doc/dev-progress/status.md更新前保存doc/dev-progress/status-snapshot/status-20261202-140718.md；2026-12-02 14:07:18 +08:00；SHA-256 4de99a8bb3da5743be2fec757a4ce9a8936633bb8e51df77f09c38f6cb3bf5b3；wx不覆盖并核对原字节一致。
+doc/dev-progress/acceptance.md更新前保存doc/dev-progress/acceptance-snapshot/acceptance-20261202-140718.md；2026-12-02 14:07:18 +08:00；SHA-256 8c3f17ff2e8555138d134b708065f47239344ec4a35d674f70b45dce3df82182；wx不覆盖并核对原字节一致。
+
+[AI正式回答原文]
+已改好：
+
+- [新版创建脚本](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-gateway-user/create-gateway-user.sh)
+- [删除脚本](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-gateway-user/delete-gateway-user.sh)
+
+**把新版脚本同步到服务器后，在该目录的 root 终端依次执行：**
+
+```sh
+sh delete-gateway-user.sh
+sh create-gateway-user.sh
+```
+
+创建时会交互要求设置登录密码。新版账号使用 `/bin/bash`，HOME 为 `/home/codex-web-gateway`，用于登录、部署和运行程序，不授予 sudo。
+
+删除脚本保留 HOME 和数据，不强杀进程。旁边的说明和校验提示词已同步修改；我没有在服务器执行。
+
+**Title**
+
+```text
+fix: 让 Gateway 账号支持登录部署并添加删除脚本
+```
+
+**Description**
+
+```text
+改用 Bash、独立 HOME 和交互密码，添加保留数据的账号删除脚本。
+同步说明与校验要求；未在 VPS 执行，未暂存、提交或推送。
+```
+
+[本次已修改文件与增删行数]
+<!-- GATEWAY_LOGIN_STATS_START -->
+| 动作 | 项目相对路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | ---: | ---: | --- |
+| 修改／追加 | tool/create-gateway-user/create-gateway-user.sh | +16 | -20 | 本次起始字节快照 |
+| 新增 | tool/create-gateway-user/delete-gateway-user.sh | +26 | -0 | 本次开始不存在 |
+| 修改／追加 | tool/create-gateway-user/README.md | +12 | -10 | 本次起始字节快照 |
+| 修改／追加 | tool/create-gateway-user/REVIEW-PROMPT.md | +12 | -14 | 本次起始字节快照 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261202-140718.md | +46 | -0 | 本次开始不存在 |
+| 修改／追加 | doc/dev-progress/status.md | +14 | -13 | 本次起始字节快照 |
+| 新增 | doc/dev-progress/acceptance-snapshot/acceptance-20261202-140718.md | +110 | -0 | 本次开始不存在 |
+| 修改／追加 | doc/dev-progress/acceptance.md | +5 | -0 | 本次起始字节快照 |
+| 新增 | prompt/routemap/change-requests/20261202-Gateway同一账号登录部署和运行.md | +33 | -0 | 本次开始不存在 |
+| 新增 | doc/acceptance/20261202-Gateway-manual-创建反馈与登录部署用途纠正.md | +52 | -0 | 本次开始不存在 |
+| 修改／追加 | doc/dev-progress/R01.md | +7 | -0 | 本次起始字节快照 |
+| 修改／追加 | doc/dev-log/dev-20261202.md | +59 | -0 | 本次起始字节快照 |
+| 修改／追加 | prompt/QA-log/QA-20261202.clog | +113 | -0 | 本次起始字节快照 |
+<!-- GATEWAY_LOGIN_STATS_END -->
+
+[可复制Git title]
+```text
+fix: 让 Gateway 账号支持登录部署并添加删除脚本
+```
+
+[可复制Git description]
+```text
+改用 Bash、独立 HOME 和交互密码，添加保留数据的账号删除脚本。
+同步说明与校验要求；未在 VPS 执行，未暂存、提交或推送。
+```
+
+[最终文本核对]
+最终文本核对通过：创建/删除脚本为UTF-8无BOM和LF，创建目标已切换为HOME/Bash/交互passwd，删除命令无-r/-f、rm或强杀；本地链接无缺失；两份快照与各自旧源字节一致，R01/日志/QA历史前缀保留；根AGENTS/README、主规范及已有业务账号脚本未改，暂存区为空，git diff --check通过。此为文本/范围核对，不是Shell语法、Linux行为、SSH或安全实测；未在VPS执行。
+==================== END TOOL-20261202-GATEWAY-LOGIN ====================
