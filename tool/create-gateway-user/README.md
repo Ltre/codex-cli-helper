@@ -1,20 +1,18 @@
-# Gateway 登录、部署与运行账号
+# Gateway 账号创建
 
-用户已明确要求同一个 `codex-web-gateway` 账号用于 SSH 登录、部署和运行本项目。旧版 nologin 服务账号不满足该用途，已被本目录新版脚本替代。
+[create-gateway-user.sh](create-gateway-user.sh) 只创建 `codex-web-gateway` 系统用户和同名主组，用于隔离公共 Web Gateway 与业务用户的 Worker／Codex CLI。Gateway 负责 Web 登录、绑定和转发，不能直接获得各用户 HOME 或服务器管理权限。
 
-由服务器管理员在本目录执行，先删除旧账号，再创建新版：
+适用 Ubuntu／Debian，使用 `/bin/sh`。不创建 HOME、项目或配置目录，不安装软件，不创建服务，不修改现有业务用户或 Codex。目录、Socket 权限和 systemd 配置等到实际部署时再准备。
+
+先将 [REVIEW-PROMPT.md](REVIEW-PROMPT.md) 交给服务器 Codex 校验，再由管理员执行：
 
 ```sh
-sh delete-gateway-user.sh
-sh create-gateway-user.sh
+sh create-gateway-user.sh        # 已在 root 终端
+# 或：sudo sh create-gateway-user.sh（使用已有管理员账号）
 ```
 
-- [创建脚本](create-gateway-user.sh)：创建一个普通低权限账号、同名主组、`/home/codex-web-gateway`（0700），Shell 为 `/bin/bash`；使用 `passwd` 交互设置登录密码，不打印或保存密码，不授予 sudo。
-- [删除脚本](delete-gateway-user.sh)：仅移除账号及同名空组，不用 `-r`、`-f`，不删除 HOME／项目文件，不强杀进程。若账号正在使用，由系统命令拒绝删除。
-- 当前旧账号原本没有 HOME，删除后可直接新建；若以后已有 HOME，新建脚本会停止，不覆盖或自动改权。应先检查并处理旧数据，不要直接递归删除。
-- 用户只能在自己有权限的位置发布、运行程序；拥有登录 Shell 不会增加管理权限。实际 SSH 登录仍使用服务器现有 SSH 策略；此脚本不改 sshd、不安装依赖、不建项目目录或服务。
-- 先前 QWEN 报告校验的是旧版，不能作为新版验证结果。本次新版未在 Linux 执行，也没有在 Windows 上运行 Bash 测试。
+也可将脚本完整内容粘贴到 root 终端；子 Shell 内执行，报错不会退出登录 Shell。无需账号密码或 SSH 信息，不给业务用户增加 sudo。
 
-服务器校验用同目录 [REVIEW-PROMPT.md](REVIEW-PROMPT.md)。密码、密钥和部署连接信息只放受保护的私有配置，不放聊天、命令参数或日志。
+已有同名用户时提示并跳过，不改账号；已有同名组时停止。跳过不代表该账号权限已经核验。脚本创建新账号时使用系统 UID、独立组、nologin、锁定密码及空附加组；整机 sudoers 等额外授权仍由服务器侧校验。
 
-参数语义依据 [useradd](https://manpages.debian.org/trixie/passwd/useradd.8.en.html)、[userdel](https://manpages.debian.org/trixie/passwd/userdel.8.en.html)、[groupdel](https://manpages.debian.org/trixie/passwd/groupdel.8.en.html) 手册。
+本次未在 Linux 服务器执行；不将 Windows 上的 Bash 检查当作服务器验证。参数依据 [useradd 官方手册](https://manpages.debian.org/trixie/passwd/useradd.8.en.html)。

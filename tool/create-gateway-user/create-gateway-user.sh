@@ -1,35 +1,39 @@
 #!/bin/sh
-# 创建可登录的 Gateway 专用账号，用于 SSH 部署和运行本项目。
-# root 执行：sh create-gateway-user.sh；密码通过 passwd 交互设置，不写入文件。
+# 目的：为公共 Web Gateway 建立独立低权限身份，与业务用户的 Worker/CLI 隔离。
+# 只创建一个系统用户和同名组，不建 HOME/项目目录，不安装软件或创建服务。
+# 由服务器管理员执行：sh create-gateway-user.sh
 (
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
-gateway_user=codex-web-gateway
-gateway_home=/home/codex-web-gateway
 
-[ "$(id -u)" = 0 ] || { echo '请由管理员以 root 执行。' >&2; exit 1; }
+gateway_user=codex-web-gateway
+
+if [ "$(id -u)" != 0 ]; then
+    printf '%s\n' '请由管理员以 root 执行；不要给业务用户增加 sudo。' >&2
+    exit 1
+fi
+
 if getent passwd "$gateway_user" >/dev/null; then
-    echo '账号已存在，未修改。需要重建时先运行 delete-gateway-user.sh。'
+    printf '%s\n' 'Gateway 同名账号已存在，本次不修改；请先核验其用途和权限。'
     exit 0
 fi
 if getent group "$gateway_user" >/dev/null; then
-    echo '同名组已存在，停止创建，避免挪用。' >&2
+    printf '%s\n' '已有同名组，停止创建，避免挪用。' >&2
     exit 1
 fi
-if [ -e "$gateway_home" ] || [ -L "$gateway_home" ]; then
-    echo 'HOME 路径已存在，未覆盖；请先检查其数据和归属。' >&2
+
+gateway_shell=/usr/sbin/nologin
+[ -x "$gateway_shell" ] || gateway_shell=/sbin/nologin
+if [ ! -x "$gateway_shell" ]; then
+    printf '%s\n' '未找到 nologin，未创建账号。' >&2
     exit 1
 fi
-[ -x /bin/bash ] || { echo '未找到 /bin/bash。' >&2; exit 1; }
 
-useradd -m -U -G '' -d "$gateway_home" -s /bin/bash \
-    -c 'Codex CLI Web Monitor deploy and runtime' "$gateway_user"
-chmod 700 "$gateway_home"
-echo '请设置该账号的登录密码（不会显示或写入脚本）：'
-passwd "$gateway_user"
+# 不设置密码，useradd 默认锁定密码；-G '' 避免默认附加组。
+useradd -r -U -M -G '' -d /nonexistent -s "$gateway_shell" \
+    -c 'Codex CLI Web Monitor Gateway' "$gateway_user"
 
-echo 'Gateway 登录、部署与运行账号已创建；未授予 sudo，未修改 SSH 服务配置。'
+printf '%s\n' 'Gateway 专用系统账号已创建，未授予 sudo，未配置 SSH 登录。'
 id "$gateway_user"
-echo "HOME=$gateway_home  Shell=/bin/bash"
 )
