@@ -28,18 +28,18 @@
 
 | 字段 | 当前检查点 |
 | --- | --- |
-| 条目／类型 | TOOL-20261202-GATEWAY-SHELL；暂停期间管理员账号准备工具／非新增开发轮次 |
-| 有效范围 | 用户要求纯Shell脚本，指定tool/create-gateway-user/，旁放服务器Codex校验提示词；随后要求停止Windows Bash测试、脚本简单、避免服务器残留。已按此收窄为仅创建用户和同名组 |
-| 暂停状态 | R01继续按用户明确暂停，未恢复产品开发或VPS操作。生成脚本不等于已创建账号；等待服务器校验／执行结果及用户明确继续 |
-| 现场／基准 | E:/Workspaces/github/Ltre/codex-cli-helper；dev/2612-s1；工具任务起始HEAD 0f5d95de785c668bc9b23a53873ad48775af8810，收尾读取HEAD 0f5d95de785c668bc9b23a53873ad48775af8810。起始工作区与暂存区为空；用户此前重命名普通用户脚本的提交保留。按.local/task-snapshots/gateway-shell-request/旧字节比较本次差异，无Git写入 |
-| 最后成功动作 | 精简脚本及README、REVIEW-PROMPT已写入tool/create-gateway-user/；只做本地文本核对，无Linux执行；前次SSH只读连接已关闭 |
-| 准备工具边界 | 仅创建codex-web-gateway系统账号和同名主组，不建HOME／项目目录／配置／服务，不安装软件或修改业务用户；已有账号跳过不代表权限已验证 |
-| 失败与撤回 | Windows Git Bash沙箱启动受限，经批准运行后替身测试首创失败；其余拒绝项不能作有效服务器证明。用户要求停止，已撤回测试源码与复杂目录逻辑，没有继续运行Bash |
-| 资源／秘密 | 无VPS连接、服务、端口或在途命令。先前本地测试临时输出位于忽略的test/.runtime/，不发布到服务器；SSH秘密仍仅引用.local/remote-test/ssh-connection.json，不入记录 |
-| 当前缺项 | 服务器Codex尚未校验最终脚本，用户尚未执行；Gateway账号、Node22、双Worker、真实CLI会话及受限IPC仍待实际核实；产品0/3、0/63，人工未进行 |
-| 下一条具体动作 | 用户将tool/create-gateway-user/内文件交给服务器Codex，先按REVIEW-PROMPT只读校验；收到结果后本Agent先归档反馈，按授权处理；用户明确恢复后才重新核对Git和VPS前置 |
-| 保留事项 | 不改AGENTS／根README／主规范／计划／既有用户脚本或归档PROMPT-INIT；不暂存／提交／推送，不给业务用户提权，不自动R02 |
-| 证据入口 | [工具说明](../../tool/create-gateway-user/README.md)、[校验提示词](../../tool/create-gateway-user/REVIEW-PROMPT.md)、[R01](R01.md)、[日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog)。记录 2026-12-02 11:48:14 +08:00 |
+| 条目／类型 | REVIEW-20261202-GATEWAY-QWEN；服务器外部只读校验反馈复核／非新增开发轮次 |
+| 当前范围 | 用户提供Hermes界面中QWEN3.8 27b的服务器报告并问“你怎么看”；本次对照脚本、官方文档、保存外部反馈，不执行脚本／SSH或恢复产品开发 |
+| 暂停／授权 | R01保持用户先前明确暂停；本次没有实际创建账号或恢复开发的授权。给出用户可自行执行的结论不等于Agent已执行 |
+| Git现场与比较 | 仓库E:/Workspaces/github/Ltre/codex-cli-helper；dev/2612-s1；本次起始HEAD 80cb5f2b5ab19578b6fc7df4818568d7f7646a4c，工作区与暂存区为空；比较旧字节保存在.local/task-snapshots/qwen-gateway-review/，不重置先前用户提交 |
+| 外部结果与复核 | 用户提供的服务器报告称dash sh -n、参数及基础前置检查通过，目标账号/组当时不存在；未运行创建。未提供远端SHA或完整命令输出，本Agent未独立复现；本地脚本哈希见详细记录。脚本不改，非阻塞措辞问题单列 |
+| 最后成功动作 | 已对照当前39行脚本和useradd手册复核，归档[外部明细](../acceptance/20261202-Gateway-external-QWEN服务器只读校验.md)，附原始报告（服务器身份明确脱敏），同步关联记录 |
+| 已纠正判断边界 | 静态/前置PASS不等于新账号已创建或运行隔离通过；报告SYS_UID_MIN=100的推断不严谨，所查手册为101至UID_MIN-1，实际以本机版本为准；不增加固定UID参数 |
+| 未完成与待反馈 | 用户尚未提供创建执行结果；实际UID/GID、锁定密码、组归属、Node22、双Worker、正常CLI会话和IPC仍待实测。目录／Socket／systemd留待部署；产品0/3、0/63，人工未进行 |
+| 运行资源／秘密 | 无SSH连接、VPS写入、进程、服务、转发或端口；不读取私有连接配置。历史本地临时测试不再运行或发布，原失败记录保留 |
+| 下一条具体动作 | 等待用户在管理员终端执行精简脚本并反馈结果；收到反馈先归档逐项结论。用户明确恢复R01后才现场核对Git并只读复检VPS前置；不自动重跑创建或进入R02 |
+| 保留与边界 | 根AGENTS/README、脚本、主规范、计划及旧历史不改；不提权业务用户，不固定UID，不暂存/提交/推送 |
+| 记录入口 | [外部明细](../acceptance/20261202-Gateway-external-QWEN服务器只读校验.md)、[验收汇总](acceptance.md)、[R01](R01.md)、[日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog)；2026-12-02 12:57:24 +08:00 |
 
 ## 保留的有效决定
 
