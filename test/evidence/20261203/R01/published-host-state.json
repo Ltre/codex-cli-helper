@@ -1,0 +1,27 @@
+{
+  "recordedAt": "2026-12-03 04:56:48 +08:00",
+  "observed": {
+    "loginUid": 1002,
+    "gatewayServiceLoadState": "not-found",
+    "serviceQueryExit": 0,
+    "manageServices": {
+      "exists": false
+    },
+    "project": {
+      "exists": true,
+      "uid": 1002,
+      "gid": 1002,
+      "mode": "0o755",
+      "link": false
+    },
+    "nodeVersion": "v22.23.5",
+    "artifactHashes": {
+      "package-lock.json": "474b4572b708dbb87ab992b782935467e9d7b5dba615971d0d50069eee30db7f",
+      "dist/server/entry.js": "50ccb0508a7f2e77a3313b4dc0d7ccc86afed4e1e438e6a00cd4e3debbac9b41",
+      "dist/web/index.html": "ef5465d0a017b93040b133a1c9cf7fef773a50e4486a1b9b08e282d2e4d63bff",
+      "dist/test/core.test.js": "cc828a197cc52dfb1abaff9a1dd563431bd71e1cef88f32a474fe02e0e72ab36"
+    },
+    "temporaryActivationSocketsRemaining": 0
+  },
+  "note": "Observation before user requested script testing first; no SSH after that instruction."
+}

@@ -154,3 +154,163 @@ docs: 记录 Deploy 实测并明确 R01 续接与 Gateway 检查
 已把你的补充写入部署流程和续接记录：Gateway 的检查结果决定是否处理，原创建脚本“同名即跳过”不能算核验通过。后续会先补齐账号、运行时和真实会话检查，再接通 R01 主体并部署测试；本次先整理任务和规则，尚未执行远程操作。
 
 ==================== END DEPLOY-RESULT-20261203 ====================
+
+
+==================== R01-RESUME-20261203 ====================
+类型：R01正式开发续接；原始用户时间未提供，首次记录2026-12-03 03:17:19 +08:00。
+用户原文：可以，回归正轨，继续开发
+实际分支dev/2612-s1-TRY；起始HEAD 508487327f231542b284a71abf1c2c043357e27b；起始工作区/暂存区为空；可靠起始字节基准.local/task-snapshots/r01-resume-20261203。沿用原R01时间盒；原可知预检时钟相差13分08秒，暂停实际发言时刻未知，不重置预算。
+[AI可见说明]
+我会从 R01 的环境预检点继续，先核对当前分支、进度和私有连接配置，再到 VPS 检查 Gateway 账号、运行时和测试用户。确认前置条件后就接通主体功能并部署实测，不重置轮次预算。
+
+[用户开发中补充，原始发送时间未提供]
+我使用codex-web-deploy登录到服务器进入到 /opt/codex-web-provision 目录，无法查看 `create-user` 程序的内容，用sudo也无法查看，也无法登录root账号。你确定这样设计是符合之前的讨论对吗？之前讨论我忘了这个细节
+[AI可见答复摘要]
+root:root0700及仅sudo无参数执行为已确认配置；sudo cat/Shell/root登录不在授权。禁止读源码不是安全必需，关键是不可改写替换，当前不擅自改已确认模式。首次systemd安装仍需要管理员，已询问现有管理员执行渠道，不要求聊天提供秘密；此问题不取消R01。
+
+[此前用户补充的补录；顺序在以下补权指令之前，原始时间未提供]
+操你妈的！我还以为codex-web-deploy就足够了，结果他妈的还是权限不够！你妈了个逼的当时怎么不说清楚？你妈死了吗？
+害我今天跟你确认需求好几个来回，测试好几次！
+
+[开发中用户补充，原始发送时间未提供，按顺序保留]
+还缺的权限就他妈的授权给codex-web-deploy啊！改create-deploy-user.sh脚本啊！然后给个怎么清理当前codex-web-deploy用户残留的脚本！
+是不是以后web后台管理为web客户创建linux用户的时候，也是需要依托一个能创建linux普通用户的codex-web-deploy账号？
+除了添加用户，还有哪些权限要给？操作systemd管理服务？还有别的吗？
+你他妈最好一次性想清楚，别他妈到时候又要补，甚至导致某个程序细节无法执行。不过也不能过度授予权限
+[影响]
+本轮优先补齐已明确要求的项目部署/Worker开通受限权限和残留清理，不扩大为sudo ALL、root组或任意系统管理；业务实现仍是R01目标，当前先修复真实部署前置。
+
+[后续用户补充，依序保留；原始发送时间未提供]
+等你搞好deploy用户创建和删除的脚本，我还要再测试没问题，才能提供给你登录部署测试
+你先检查create-deploy-user.sh和delete-deploy-user.sh脚本完善了没有，可以先给我去测
+注意不要产生参数导致BUG，例如系统文件被误删、注入shell
+
+[公开决策/操作摘要]
+完整用户目标是先交可测试创建/删除脚本，权限按当前需求限定而不授予任意root。delete零参数预览、--apply清理，通过内部归档守卫防止绕过；先核完整已知sudo政策、角色/路径/链接/进程，再原子归档HOME与代码。服务操作加root私有flock，防止并发绑定/配置覆盖。没有eval或接收任意路径/单元内容；系统账号名固定，客户字段只进入限定helper标准输入。
+此前按续接授权实际连接现有私有SSH、写项目目录并测试普通用户原型；收到先测试脚本的最新要求后没有再SSH/发布/启服务。最终改变的脚本仅静态复核，不沿用旧SHA的Linux PASS。
+[操作/测试及限制]
+详见doc/acceptance/20261203-R01-auto-受限部署与主体原型验证.md及test/evidence/20261203/R01/；Windows不做Bash。保留初次类型/Vue错误与上传流挂起取消、修复复测及沙箱网络失败事实。新root授权、真实创建/删除及多UID/CLI/浏览器仍待验证。
+[AI正式回答原文]
+已复核并修正，可以交给你测试。请同步整个 [工具目录](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/README.md)，两个入口会使用同目录的配套脚本。
+
+- **创建：**保留现有 Deploy 的 UID、HOME 和密码，补齐受限部署权限；Gateway 保持 nologin。
+- **删除：**无参数只预览，`--apply` 才执行；先归档 HOME 和发布目录，不递归删除。发现应用服务已安装、活动会话或异常权限时停止。
+- **安全复核：**检查了参数组合、固定路径、Shell 注入、符号链接和授权范围。
+
+在工具目录中，由管理员/root测试：
+
+```sh
+sh create-deploy-user.sh
+sh delete-deploy-user.sh          # 仅预览
+sh delete-deploy-user.sh --apply  # 实际清理，先退出 Deploy 会话
+```
+
+完整顺序见 [测试步骤](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/TEST-STEPS.md)，服务器 Codex 的复核内容见 [审核提示词](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/REVIEW-PROMPT.md)。
+
+**最后调整仅完成源码复核，最新版的 Linux 语法及真实创建／删除仍待你测试。** 后续登录部署以你确认通过为前提。
+
+Title
+
+```text
+feat: 补齐受限部署权限并建立 R01 主体原型
+```
+
+Description
+
+```text
+完善 Deploy 创建、删除和配套受限服务入口，补充安全审核与测试步骤。
+保留 R01 可构建原型和已有验证证据；后续部署等待用户测试确认。
+未暂存、提交、推送或操作分支。
+```
+
+[记录时间]
+首次03:17:19 +08:00，收尾2026-12-03 04:56:48 +08:00；原始用户时间未知，正式回答写入时间为此时，本次上下文无可访问的隐藏思维链，未记录。
+
+
+<!-- R01_RESUME_STATS_START -->
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | ---: | ---: | --- |
+| 新增 | .local/r01/check-scripts.py | +12 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | .local/r01/close-records.py | +56 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | .local/r01/final-answer.json | +4 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | .local/r01/final-check.py | +48 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | .local/r01/final-host-state.py | +9 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | .local/r01/finish-context.json | +12 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | .local/r01/finish-records.py | +168 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | .local/r01/host-services.py | +3 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | .local/r01/install-node-runtime.py | +35 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | .local/r01/install-project.py | +8 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | .local/r01/preflight-current.py | +28 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | .local/r01/run-linux-smoke.py | +5 | -0 | 起始干净HEAD/本次开始不存在 |
+| 修改 | .local/r01/ssh.py | +35 | -2 | 本次起始字节快照 |
+| 新增 | .local/r01/verify-tools-run.py | +6 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | apps/server/accounts.ts | +69 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | apps/server/common.ts | +34 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | apps/server/entry.ts | +22 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | apps/server/files.ts | +180 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | apps/server/gateway.ts | +169 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | apps/server/guard.ts | +49 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | apps/server/http.ts | +24 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | apps/server/manager.ts | +27 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | apps/server/rollouts.ts | +72 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | apps/server/worker.ts | +33 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | apps/web/index.html | +1 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | apps/web/src/App.vue | +99 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | apps/web/src/main.ts | +5 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | apps/web/tsconfig.json | +1 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | apps/web/vite.config.ts | +4 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | doc/acceptance/20261203-R01-auto-受限部署与主体原型验证.md | +30 | -0 | 起始干净HEAD/本次开始不存在 |
+| 修改 | doc/deployment-permissions.md | +11 | -6 | 本次起始字节快照 |
+| 修改 | doc/dev-log/dev-20261203.md | +114 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-progress/R01.md | +97 | -1 | 本次起始字节快照 |
+| 新增 | doc/dev-progress/acceptance-snapshot/acceptance-20261203-045648.md | +145 | -0 | 起始干净HEAD/本次开始不存在 |
+| 修改 | doc/dev-progress/acceptance.md | +6 | -1 | 本次起始字节快照 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261203-045648.md | +47 | -0 | 起始干净HEAD/本次开始不存在 |
+| 修改 | doc/dev-progress/status.md | +25 | -30 | 本次起始字节快照 |
+| 新增 | doc/r01-build-and-deploy.md | +46 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | package-lock.json | +4723 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | package.json | +47 | -0 | 起始干净HEAD/本次开始不存在 |
+| 修改 | prompt/QA-log/QA-20261203.clog | +160 | -0 | 本次起始字节快照 |
+| 新增 | prompt/routemap/change-requests/20261203-补齐Deploy受限部署权限与安全清理.md | +29 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | scripts/build.mjs | +6 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | test/core.test.ts | +104 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | test/deploy/linux-smoke.py | +36 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | test/deploy/verify-tools.py | +55 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | test/evidence/20261203/R01/deploy-tools-verification.json | +64 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | test/evidence/20261203/R01/linux-prototype-verification.json | +7 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | test/evidence/20261203/R01/published-host-state.json | +27 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | test/evidence/20261203/R01/script-review-current.json | +38 | -0 | 起始干净HEAD/本次开始不存在 |
+| 修改 | tool/create-deploy-user/README.md | +66 | -23 | 本次起始字节快照 |
+| 修改 | tool/create-deploy-user/REVIEW-PROMPT.md | +15 | -16 | 本次起始字节快照 |
+| 新增 | tool/create-deploy-user/TEST-STEPS.md | +54 | -0 | 起始干净HEAD/本次开始不存在 |
+| 修改 | tool/create-deploy-user/check-deploy-user.sh | +23 | -7 | 本次起始字节快照 |
+| 新增 | tool/create-deploy-user/cleanup-deploy-user.sh | +178 | -0 | 起始干净HEAD/本次开始不存在 |
+| 修改 | tool/create-deploy-user/create-deploy-user.sh | +72 | -9 | 本次起始字节快照 |
+| 修改 | tool/create-deploy-user/delete-deploy-user.sh | +22 | -6 | 本次起始字节快照 |
+| 新增 | tool/create-deploy-user/manage-services.sh | +546 | -0 | 起始干净HEAD/本次开始不存在 |
+| 新增 | tsconfig.json | +8 | -0 | 起始干净HEAD/本次开始不存在 |
+<!-- R01_RESUME_STATS_END -->
+
+统计说明：文本按起始可靠内容逐行比较，忽略CRLF差别；第三方依赖/cache、dist派生产物及私有起始快照副本不展开，dist哈希另有证据。私有自制工具列出但不提交，不包含SSH配置内容。
+
+[本次可访问的后续可见过程原文，按对话顺序；具体发送时刻未提供]
+我会把权限按实际操作链核对完整：首次安装、更新发布、Gateway/Worker 启停、创建客户、运行目录、HTTPS 和清理恢复，并检查是否有间接获得任意 root 执行能力的入口。检查结果会区分“代码已覆盖”和“已在服务器实测”，避免把准备工作当成部署成功。
+
+检查中发现并修正了两个会影响实际部署的细节：停止服务不能依赖构建文件仍然存在；HTTPS 配置必须保留证书续期所需的 HTTP 验证入口。
+权限范围会覆盖当前需求中的完整部署流程。系统软件安装、修改特权辅助程序，以及处理未知的系统权限冲突，仍保留给管理员；Deploy 不会获得任意 root 命令权限。
+
+清理流程还需要防住一个实际风险：删掉 Deploy 后，如果旧代码和 HOME 仍留在公开路径，旧 UID 被复用时可能暴露这些文件。我已将清理设计为先原子归档到 root 私有目录，再删账号。
+这份清理脚本仅用于当前“应用尚未安装”的准备阶段；发现 Gateway/Worker 已安装就会停止。正常补齐权限直接原地升级现有 Deploy，无需删号。
+
+新版脚本已通过目标 Linux 的 Shell 语法、sudoers 语法、systemd 单元检查及请求解析测试，尚未安装新授权。
+R01 主体也已完成初步构建，产物已由 Deploy 发布到项目目录。我正在以普通用户验证 API 和 Socket 激活；新 systemd 服务的安装、双客户隔离及真实 Codex 会话仍未实测，不会记为通过。
+
+收到，先把创建和清理脚本作为本次交付；后续登录部署以你测试通过为前提。
+此前按续接开发授权，已用现有连接发布项目目录内的构建并做了普通用户测试，我会如实记入日志；没有安装新 root 授权、创建客户或安装启动 systemd 服务。现在收尾脚本、审核提示词和交接记录，等待你的测试结果。
+
+我先单独复核这两个脚本。创建脚本已有目标 Linux 的语法检查结果；删除脚本目前偏向内部步骤，我会把它整理成可直接测试的入口：无参数只预览，`--apply` 才执行清理，并同步测试步骤。后续 SSH 部署等你测试通过后再进行。
+
+源码复核已补齐参数和删除边界：固定账号与路径、拒绝额外参数和输入、禁止 `eval`，删除前核对属主、链接及完整授权；HOME 和发布目录先私有归档，不做递归删除。
+最后调整的删除入口和并发锁还没有在目标机重跑。我会明确标注这个范围，给你同步整个工具目录后的测试步骤；由你在服务器确认实际创建和删除结果。
+
+较早上下文未提供的过程逐字内容保持原摘要，不冒充补录隐藏推理；上述“已通过”仅指当时较早SHA，最终改变的源码需重验。

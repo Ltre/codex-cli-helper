@@ -6,7 +6,7 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 LC_ALL=C
 export PATH LC_ALL
 [ "$#" -eq 0 ] || { echo '本脚本不接受参数。' >&2; exit 1; }
-for cmd in id getent cut stat sudo; do
+for cmd in id getent cut stat sudo grep; do
     command -v "$cmd" >/dev/null 2>&1 || { echo "缺少 $cmd，未安装。" >&2; exit 1; }
 done
 user=codex-web-deploy
@@ -15,6 +15,7 @@ home_dir=/home/codex-web-deploy
 project=/opt/codex-web-monitor
 helper_dir=/opt/codex-web-provision
 helper=/opt/codex-web-provision/create-user
+services=/opt/codex-web-provision/manage-services
 [ "$(id -un)" = "$user" ] && [ "$(id -u)" -gt 0 ] || {
     echo '请以 codex-web-deploy 登录后运行，不要加 sudo。' >&2; exit 1;
 }
@@ -52,6 +53,8 @@ check 'Deploy 不能直接读取辅助程序' test ! -r "$helper"
 check 'Deploy 不能改写辅助程序' test ! -w "$helper"
 check 'Deploy 不能直接执行辅助程序' test ! -x "$helper"
 check 'Deploy 不能改写辅助目录' test ! -w "$helper_dir"
+check '服务辅助程序为 root:root/0700，且非链接' metadata "$services" 'regular file:0:0:700'
+check 'Deploy 不能改写服务辅助程序' test ! -w "$services"
 if getent passwd "$gateway" >/dev/null; then
     check 'Gateway UID 非 0' test "$(id -u "$gateway")" -gt 0
     check 'Gateway 与 Deploy UID 不同' test "$(id -u "$gateway")" != "$uid"
@@ -69,23 +72,36 @@ else
 fi
 
 # 所有 sudo 调用必须带 -l：只查询授权，绝不执行后面的目标命令。
+deny_query() {
+    label=$1
+    shift
+    if query_message=$(sudo -n -l -- "$@" 2>&1); then
+        fail "$label：意外允许"
+    elif printf '%s\n' "$query_message" | grep -Eq 'parse error|syntax error|password.*required|unable to|error initializing|authentication failure'; then
+        skip "$label：查询故障，不能认定拒绝"
+    elif printf '%s\n' "$query_message" | grep -Eq 'not allowed|not permitted|may not run'; then
+        pass "$label（明确拒绝，仅查询）"
+    else
+        skip "$label：查询未获许可但未明确原因，结合完整清单核对"
+    fi
+}
 if sudo -n -l >/dev/null 2>&1; then
     for action in start stop restart; do
         check "sudo 允许固定 Gateway $action（仅查询）" sudo -n -l -- /usr/bin/systemctl "$action" codex-web-gateway.service
     done
     check 'sudo 允许无参数辅助入口（仅查询）' sudo -n -l -- "$helper"
+    check 'sudo 允许无参数项目服务入口（仅查询）' sudo -n -l -- "$services"
     for target in /bin/sh /usr/sbin/useradd; do
         if [ ! -x "$target" ]; then
             skip "不存在 $target，未查询该拒绝样本"
-        elif sudo -n -l -- "$target" >/dev/null 2>&1; then
-            fail "意外允许 sudo $target"
         else
-            pass "sudo 拒绝 $target（仅查询）"
+            deny_query "sudo 拒绝 $target" "$target"
         fi
     done
-    if sudo -n -l -- "$helper" unexpected >/dev/null 2>&1; then fail 'helper 意外允许额外参数'; else pass 'helper 拒绝额外参数（仅查询）'; fi
-    if sudo -n -l -- /usr/bin/systemctl restart ssh.service >/dev/null 2>&1; then fail '意外允许控制 SSH 服务'; else pass '拒绝控制 SSH 服务（仅查询）'; fi
-    printf '\n有效 sudo 清单：请人工确认没有 ALL 或其他额外授权。\n'
+    deny_query '客户helper拒绝额外参数' "$helper" unexpected
+    deny_query '服务helper拒绝命令行参数' "$services" unexpected
+    deny_query '拒绝控制SSH服务' /usr/bin/systemctl restart ssh.service
+    printf '\n有效sudo清单：仅应包含Gateway三个动作、客户创建及项目服务两个零参数入口。\n'
     sudo -n -l
 else
     skip '无法免交互列出 sudo 权限；不尝试提权，需 root 核对'

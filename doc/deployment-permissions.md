@@ -26,12 +26,13 @@ Worker与Codex CLI是两个独立进程。Worker负责该用户上传、网盘�
 | /opt/codex-web-monitor/ | Deploy:Deploy，目录0755；只放构建产物 | Deploy发布可写；Gateway/Worker只读和执行 | 首次由准备脚本设置，日常发布不需要 |
 | /opt/codex-web-provision/ | root:root 0755，所有父目录不可被Deploy/客户改写 | 仅root维护辅助程序 | 安装/更新需要 |
 | /opt/codex-web-provision/create-user | root:root 0700，非setuid文件 | 通过限定sudo临时以root执行；Deploy不能改文件 | 执行需要，Deploy只获该固定入口授权 |
+| /opt/codex-web-provision/manage-services | root:root 0700，非setuid文件 | Deploy经零命令行参数入口请求固定项目操作，不能传入任意单元/路径/命令 | 特权程序一次由管理员安装，日常固定操作由Deploy调用 |
 | /etc/sudoers.d/codex-web-deploy | root:root 0440 | 管理员准备脚本维护限定规则 | 需要 |
 | /home/codex-web-deploy/ | Deploy私有HOME，创建时0700 | Deploy暂存/操作文件；后台无需使用这里保存客户数据 | 创建需要，自己日常使用不需要 |
 | /home/客户Linux用户/ | 对应客户所有、0700 | 该客户CLI与各自受控业务目录 | 创建需要；客户正常使用不需要 |
 | /etc/codex-web-monitor/ | root维护；各文件只向必需服务身份开放读取 | Gateway/Worker只读各自必需配置 | 初始化/修改需要 |
 | /var/lib/codex-web-monitor/ | Gateway专用状态目录，目标0700 | Gateway写全局数据库/状态 | systemd初始化准备；Gateway日常写不需要root |
-| /run/codex-web-monitor/内分配的IPC入口 | root/systemd分配各服务私有子目录与Socket ACL | 各Worker/管理进程仅管理自己的入口；Gateway受限连接 | 初始化需要，后续按对应UID/ACL工作 |
+| /run/codex-web-monitor/内分配的IPC入口 | root管理受保护目录，systemd分配独立Socket及访问位 | Worker/管理进程使用继承FD；Gateway连接对应Socket，不让各客户改目录 | 初始化需要，后续按对应UID/ACL工作 |
 | systemd单元/drop-in | root维护，不可由Deploy改写或从其可写目录替换 | 业务Gateway单元User=codex-web-gateway；Worker单元User=客户UID | 首次安装/定义修改需要 |
 
 /opt/codex-web-monitor/内新发布目录/普通文件应分别可读执行/可读（如0755/0644）；运行数据和密码不放这里。目录0755只说明目录本身的访问位，不能代替对已有文件/ACL的检查。Deploy是受信发布维护者，不能把“Gateway只读代码”理解为能防御恶意发布者或root。
@@ -61,20 +62,24 @@ Deploy新增的受限入口是：sudo -n /opt/codex-web-provision/create-user（
 
 此时root辅助程序会按系统账号工具规则维护/etc/passwd、shadow、group等账号元数据，并初始化新客户HOME。这是经过授权的短时管理写入，不是让正常Gateway或Worker随意写/etc或其他客户HOME。普通Web客户没有此入口。
 
-当前工具只提供Linux账号创建入口；管理页面、管理员接口、Worker注册/启动、绑定事务及失败恢复还须产品开发实现并验收，不能把准备脚本完成说成Web自动创建/绑定已经可用。Codex安装、ChatGPT登录及CLI启动仍由管理员/用户在原终端处理，不集中认证。
+当前已提供Linux账号创建、固定服务和Worker准备工具，产品也有初步管理接口/页面；真实客户创建、Worker健康、绑定事务及失败恢复仍须部署验收，不能把工具或原型完成说成Web自动创建/绑定已可用。Codex安装、ChatGPT登录及CLI启动仍由管理员/用户在原终端处理，不集中认证。
 
 ## 5. 初始化与日常发布
 
 1. 不假定Gateway已存在：先查存在性、UID/GID和组、密码锁定/nologin、额外提权与特权Socket、已有服务引用，以及本文第1～3、6节的目录/读写边界。缺失才由管理员/root创建，符合则保留；确定偏差后才定向修正并记录前后结果，不默认删号重建、改UID或递归改权。同名账号用途/共享服务有冲突时先核对影响。原create-gateway-user.sh遇同名账号会直接跳过，跳过不代表核验通过。
-2. 管理员运行Deploy准备脚本：创建/检查项目目录与发布权限、安装root辅助程序、配置限定sudo；已有匹配Deploy重跑不删号、不改密码。
-3. 首次产品就绪时，管理员安装真实systemd单元及服务状态/配置目录，不创建没有程序可运行的空服务。
+2. 管理员从已审核可信来源运行新版Deploy准备脚本一次：检查/创建Gateway和Deploy、项目权限，安装两个root所有的固定辅助入口与限定sudo；已有匹配Deploy不删号、不改密码/UID。安装/更新特权辅助程序本身仍需管理员，Deploy不能自行改写自己的权限边界。
+3. 首次产品就绪并发布后，Deploy通过manage-services的prepare请求生成固定systemd单元/配置/Socket和状态目录；没有实际Node/构建时拒绝，不安装空服务。服务定义始终归root，程序只以Gateway/Deploy/各客户UID运行，不以root运行Deploy可改的代码。
 4. 日常Deploy登录后检查项目目录存在、非链接且可写；缺失/不可写则停止，由管理员重跑准备脚本修复，不给整个/opt开放写权限。
 5. 发布/更新构建产物，确保运行身份可读取；成功后用限定start/stop/restart命令操作codex-web-gateway.service，核对服务身份/状态/应用响应。
-6. 需要管理后端常驻时，允许沿用Deploy身份，不新增codex-web-admin账号；相应服务的安装/控制权限随真实入口定义再落实，不能把现有Gateway服务控制规则泛化为任意systemctl权限。
+6. 管理后端沿用Deploy身份，由固定管理Socket激活；客户创建成功后通过固定入口登记Worker，Worker健康检查真正就绪后才绑定。Deploy通过受限入口管理本项目Gateway、管理进程及已登记Worker，读项目状态/日志；不授予任意systemctl或全系统日志读取。
 
 Gateway的系统级创建/修正使用root维护的准备步骤；Deploy既有限定sudo及codex-user-客户辅助入口不提供任意系统账号修改权限。最新用户决定见[恢复与按需检查准备要求](../prompt/routemap/change-requests/20261203-恢复R01并按需检查准备Gateway.md)。
 
-Deploy删除脚本撤销本工具完整匹配的sudoers规则后移除账号/空组；保留HOME、项目数据及root专用辅助程序，后者不再获Deploy的sudo调用授权。不自动删除由后台创建的客户账号/数据，也不修改Gateway。
+项目站点通过固定入口首次绑定未占用域名，随后只处理该域名及唯一Nginx片段/证书；验证配置后重载，失败恢复，不改其他站点。要求真实DNS、已有Nginx/Certbot和ACME账号，不自动注册账号或接受服务条款。精确请求/前置见[工具说明](../tool/create-deploy-user/README.md)。
+
+Deploy就地升级无需删除。当前准备阶段确需清理时用delete-deploy-user.sh默认预览、--apply明确执行（转交同目录cleanup）；发现Gateway服务或Worker模板/实例已安装就拒绝，避免影响业务。适用时仅清理管理进程、本工具授权/入口及Deploy身份，HOME和发布目录分别原子归档到/home与/opt下的root私有备份，再删账号，防止孤立UID复用；Gateway/客户身份、全局状态与客户数据/CLI保留。保护Deploy专用令牌避免GID复用泄漏。不强杀、不强制删号、不递归删除，未知文件/规则或归属冲突停止。delete内部身份删除步骤仍有HOME/发布目录已归档守卫。
+
+本次补齐依据见[完整部署权限与清理决定](../prompt/routemap/change-requests/20261203-补齐Deploy受限部署权限与安全清理.md)。原基础账号检查不能替代新增特权入口的实际安装/开通/服务/清理验证。
 
 ## 6. 进程隔离与验证门槛
 

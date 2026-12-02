@@ -1,0 +1,38 @@
+{
+  "recordedAt": "2026-12-03 04:56:48 +08:00",
+  "files": [
+    {
+      "file": "tool/create-deploy-user/create-deploy-user.sh",
+      "sha256": "02985c086f8b2cdb7b327de5dab9d352a4d24c52bec1f12667a7b8559dfe98c3",
+      "matchesEarlierLinuxCheckedSnapshot": false,
+      "currentRootExecution": "NOT_RUN"
+    },
+    {
+      "file": "tool/create-deploy-user/delete-deploy-user.sh",
+      "sha256": "4523d18b3635d4a9a4db23245e7372a2d6a86c732d7b2357163aa961eb16e934",
+      "matchesEarlierLinuxCheckedSnapshot": false,
+      "currentRootExecution": "NOT_RUN"
+    },
+    {
+      "file": "tool/create-deploy-user/cleanup-deploy-user.sh",
+      "sha256": "7f9bc1e8b282ba600cf6ae02642ac64b2cb9a3ce25e7cbb0313b0dce84c58437",
+      "matchesEarlierLinuxCheckedSnapshot": false,
+      "currentRootExecution": "NOT_RUN"
+    },
+    {
+      "file": "tool/create-deploy-user/check-deploy-user.sh",
+      "sha256": "7fa8d89fd50c06441578d9a06fb4f0e3edceb6c69d10521e43180f37385644f4",
+      "matchesEarlierLinuxCheckedSnapshot": true,
+      "currentRootExecution": "NOT_RUN"
+    },
+    {
+      "file": "tool/create-deploy-user/manage-services.sh",
+      "sha256": "58d4e0a9ce7bae3687f08995a466d804d849f475e14d639e90ad7233770cf062",
+      "matchesEarlierLinuxCheckedSnapshot": false,
+      "currentRootExecution": "NOT_RUN"
+    }
+  ],
+  "finalSourceReview": "PASS",
+  "latestChangedShellSyntaxOnLinux": "NOT_RUN",
+  "reason": "User will test scripts first; no further SSH authorized until confirmation."
+}

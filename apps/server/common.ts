@@ -1,0 +1,34 @@
+import { readFile, lstat, mkdir } from 'node:fs/promises';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import path from 'node:path';
+export class AppError extends Error {
+  constructor(public statusCode: number, message: string) { super(message); }
+}
+export function requireValue(condition: unknown, message: string, status = 400): asserts condition {
+  if (!condition) throw new AppError(status, message);
+}
+export const secret = () => randomBytes(32).toString('hex');
+export function equal(a: string, b: string) {
+  const x = Buffer.from(a), y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+export async function jsonFile<T>(file: string): Promise<T> { return JSON.parse(await readFile(file, 'utf8')); }
+export async function privateDirectory(directory: string) {
+  const absolute = path.resolve(directory);
+  let current = path.parse(absolute).root;
+  for (const part of absolute.slice(current.length).split(path.sep).filter(Boolean)) {
+    current = path.join(current, part);
+    try { const s = await lstat(current); requireValue(s.isDirectory() && !s.isSymbolicLink(), '目录存在链接或类型冲突'); }
+    catch (error: any) { if (error.code !== 'ENOENT') throw error; await mkdir(current, { mode: 0o700 }); }
+  }
+  const s = await lstat(absolute);
+  if (process.getuid) requireValue(s.uid === process.getuid(), '业务目录属主不符');
+}
+export interface WorkerConfig {
+  uid: number; socket: string; homeDir: string; sessionsDir: string;
+  uploadDir: string; trashDir: string; stateDir: string;
+}
+export interface GatewayConfig {
+  host: string; port: number; stateDir: string; workerRegistry: string;
+  managerSocket: string; bootstrapFile: string; secureCookie?: boolean; allowedOrigins?: string[];
+}

@@ -1,21 +1,20 @@
-# 交给服务器 Agent 的校验提示词
+# 服务器侧复核提示词：Deploy完整受限部署与清理
 
-只读检查本目录创建/删除脚本、内嵌辅助程序及README，并读[部署权限说明](../../doc/deployment-permissions.md)。不执行或source准备脚本/辅助程序，不修改账号、目录、sudoers、服务或SSH，不安装工具；输出不含密码/密钥/Token或连接信息。
+请检查本目录create-deploy-user.sh、内嵌create-user、manage-services.sh、delete-deploy-user.sh、cleanup-deploy-user.sh和check-deploy-user.sh，先读README及doc/deployment-permissions.md。只读审查，不执行/source创建、授权、服务或清理动作；可以sh -n/bash -n和systemd-analyze verify，不安装检查工具，不改系统，不输出密码、Token、私钥或SSH连接信息。
 
-当前用户决定：Deploy负责SSH发布，并允许管理后端沿用Deploy；业务Gateway保持nologin，用自己的UID；客户Worker/CLI各用自己的普通UID。没有codex-web-admin账号。Deploy不加入root/sudo组，创建客户权限通过固定root辅助程序委托。
+目标：管理员一次安装固定root入口；日常Deploy能完成项目发布、真实服务准备、普通客户及Worker开通、项目服务控制和限定站点，不靠sudo ALL或新增admin账号。Gateway/管理进程/Worker分别用其约定UID，root不运行Deploy可修改的项目代码。
 
-请在实际Linux核对：
+重点核对：
 
-1. 外层脚本sh -n；将引号heredoc内辅助程序仅解析/提取后做bash -n（不得运行创建）。核对Bash -p、read边界/超时、useradd/chpasswd、visudo和sudo版本/参数支持，缺工具只报告。
-2. 创建/复用Deploy是否保留原有密码、区分Gateway UID、避免额外组；HOME/组/目录冲突及中途失败不删数据。原Gateway创建脚本保持用户回退版本；脚本回退不等于已改变服务器账号。
-3. 创建Deploy时检查/创建/准备 /opt/codex-web-monitor/ 的Deploy写权限、Gateway/Worker只读执行；不开放整个/opt，不跟随链接、不递归改权。日常发布前也必须查目录存在且可写。
-4. /opt/codex-web-provision及全部父目录是否root控制、Deploy不可替换；辅助程序root:root 0700，无法由Deploy改写，不能放进可写发布目录。已有同名未知文件/链接应停止；安装更新必须来自受信审核源。
-5. sudoers先visudo校验再安装、root:root 0440；仅精确Gateway start/stop/restart和辅助程序无参数入口（空参数规则），无通配符/任意useradd/Shell权限。helper入口NOLOG_INPUT/NOSETENV是否支持且生效；sudo -l只查询，不启动服务。
-6. 辅助程序必须UID0、零argv、非终端受限stdin；只接收受管用户名/初始密码两行，拒绝越界长度、非法前缀、控制字符、额外输入、已有账号/组/HOME。固定普通UID/GID范围、HOME/Bash/私有组/无附加组；密码只进入chpasswd管道，不落文件或日志。输入和密码失败不得修改其他账号；已创建残留须如实报告，不自动危险回滚。
-7. 删除Deploy是否撤销当前或已知旧版精确sudoers规则，保留客户账号/数据与root辅助程序；不能强制userdel、递归删除或强杀。未知授权内容不覆盖/不误删。
-8. 实际服务单元/drop-in由root维护且不能被Deploy替换，Gateway User正确，无提权前后置命令执行可写代码。管理后端调用sudo时需独立检查NoNewPrivileges和/etc、/home挂载，不能把Gateway沙箱照搬导致创建失败；普通客户与业务Gateway不得获取这些管理授权。
-9. 现在只检查源码/权限声明，真实Web鉴权、Worker注册、绑定事务和创建/失败恢复尚未实测，不能写成PASS。若需真实账号创建/删除试验先另获本次测试授权，不留下测试用户或擅自改变原服务。
+1. 参数/注入：创建拒绝全部参数；delete/cleanup零参数预览、仅--apply执行，其他组合拒绝。delete的--identity-only为内部步骤，仍须root且HOME/发布目录已归档；不得绕过完整清理。两root入口无命令行参数，标准输入限长/总超时、NUL/控制/额外行拒绝，operation/UID/域名白名单。不得eval、拼接Shell或接收任意路径/单元内容。
+2. root入口及全部父目录不可被Deploy/客户改写；sudoers先visudo解析再安装，接受完整匹配的当前/已知旧规则，不覆盖管理员未知政策；NOPASSWD、NOSETENV、NOLOG_INPUT和两个空参数入口含义正确。
+3. 账号：Deploy就地升级保留密码/UID；Gateway缺失才创建、符合不变、只做锁定/nologin定向修正，UID/组冲突停止。客户只建新普通codex-user-账号，不改已有用户；密码只进入chpasswd标准输入，不进参数/日志。账号创建后Worker失败须返回真实UID/workerPrepared=false且不绑定、不自动删除。
+4. 服务：roothelper只生成固定单元/配置，所有ExecStart实际以Gateway/Deploy/客户UID执行。管理服务必须能合法sudo，不能照搬NoNewPrivileges/只读etc/home导致创建失败。注意systemd的%h不是目标User HOME，用户路径必须来自已核验passwd并逐实例固定。未知单元/实例/额外drop-in应拒绝，不能把模板User检查绕过为root实例。
+5. Worker：限定普通非Deploy UID、私有组/无sudo/不可写Docker Socket。客户目录的创建/权限操作必须runuser以客户UID完成，root不得对其不可信HOME递归写入或chown。Socket由systemd管理在root目录，只允许Gateway连接；Worker不共享Gateway组。ProtectHome=tmpfs只绑定本客户sessions只读及upload/trash/state可写，认证/SSH目录不可见。
+6. root写范围：仅固定项目单元/路径、已登记UID的固定drop-in、项目配置/状态/Socket，必要daemon-reload/enable及本项目启停；没有任意systemctl、install、Shell或全系统journal读取。使用root管理的系统工具，不能由root调用Deploy可替换的Node/脚本。
+7. Nginx/TLS：首次锁定项目域名并检查其他站点冲突；请求只接受已绑定域名，不接受自定义配置正文/证书路径。只写唯一项目片段，nginx -t通过后重载，失败/信号清理及回滚；签发依赖既有ACME账号/DNS，不自动接受条款或安装全局软件。
+8. 清理：仅用于尚未安装Gateway/Worker的当前准备阶段，检测到已安装/运行的业务单元须拒绝。停止/归档前先核对固定路径/标记/属主/模式/链接及完整已知sudo规则；活动SSH/其他进程阻止删号，不强杀、不userdel -r/-f。HOME和发布目录先同文件系统原子归档到/home与/opt下的root0700私有父目录，再删身份，防止旧UID复用接管代码/SSH资料。UID复用/挂载/未知属主先停，不递归复制删除。Gateway/客户身份、全局状态及客户数据保留，Deploy令牌先root私有；内部身份删除发现HOME/发布目录未归档须拒绝。delete公开入口应正确转交cleanup，不能无限递归或丢失退出状态。
+9. 检查器：全部sudo -l仅查询，不能执行helper；负向查询未知失败记SKIP而非一律PASS。只读元数据/语法不能说实际root配置、Worker健康、Web绑定或隔离已通过。
+10. 本机原来已经安装的create-user/规则是旧版，语法PASS不代表新版已安装。核对实际文件SHA/版本以及有效sudo；任何真实安装/创建/清理须另按用户明确执行范围进行，不自行留下测试用户/服务/证书。
 
-给出结论、实际只读命令与结果、问题行号/触发条件及最小修正；区分静态/外部资料和现场行为，不为了形式扩展脚本。
-
-补充复审：确认外层两脚本在任何系统修改之前拒绝全部参数（含 --dry-run）；/home 父目录受root控制，已有Deploy HOME私有；辅助程序在两行后遇到NUL也必须拒绝，不能被read静默跳过。只读核对 /etc/login.defs 中USERDEL_CMD、/etc/default/useradd及实际存在的 /etc/shadow-maint/ 创建/删除钩子，不执行这些钩子；确认中途失败可能保留部分状态，不盲目重试或清理。
+返回实际命令/版本/退出状态、问题行号、触发条件及最小修正；分别列PASS/FAIL/BLOCKED/NOT_RUN。不要为形式追加权限或制造空服务，不要改根AGENTS/README或历史记录。

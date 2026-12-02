@@ -1,0 +1,64 @@
+{
+  "recordedAt": "2026-12-02 20:43:07 UTC",
+  "target": "Existing VPS, Deploy UID 1002, non-root",
+  "scripts": [
+    {
+      "file": "create-deploy-user.sh",
+      "sha256": "53e0bc6fe4d666d06af39a17b72eddbc0c54d4ced2af7715810625b43ce1483a",
+      "syntaxExit": 0
+    },
+    {
+      "file": "delete-deploy-user.sh",
+      "sha256": "fb618e4b74c9fe3c778f8ec6b6466bff93553475ff6b5560ba80095fcfe18111",
+      "syntaxExit": 0
+    },
+    {
+      "file": "cleanup-deploy-user.sh",
+      "sha256": "eb43381dd6a35f45e60d2500faa7d1129dabc3454531da7d3abe957e040534f6",
+      "syntaxExit": 0
+    },
+    {
+      "file": "check-deploy-user.sh",
+      "sha256": "7fa8d89fd50c06441578d9a06fb4f0e3edceb6c69d10521e43180f37385644f4",
+      "syntaxExit": 0
+    },
+    {
+      "file": "manage-services.sh",
+      "sha256": "19db22f035640d897ccf39a7c2d2f578949950eb14100356568b342274d66620",
+      "syntaxExit": 0
+    }
+  ],
+  "embeddedCustomerSyntaxExit": 0,
+  "sudoPolicySyntaxExit": 0,
+  "systemdVerifyExit": 0,
+  "unprivilegedGuardCases": {
+    "passed": 6,
+    "total": 6
+  },
+  "parserOnlyFixture": {
+    "passed": 12,
+    "total": 12,
+    "notes": "Unprivileged copy of parser prefix; not actual root execution."
+  },
+  "rootActionsExecuted": false,
+  "servicesChanged": false,
+  "runtime": {
+    "node": "22.23.5",
+    "archiveSha256": "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8",
+    "globalRuntimeChanged": false
+  },
+  "deployment": {
+    "npmCiExit": 0,
+    "productionPackagesInstalled": 196,
+    "packageLockSha256": "474b4572b708dbb87ab992b782935467e9d7b5dba615971d0d50069eee30db7f",
+    "rootHelpersInstalled": false
+  },
+  "notRun": [
+    "root installation",
+    "actual new sudo privileges",
+    "real customer creation",
+    "systemd start/stop/worker isolation",
+    "cleanup --apply as root",
+    "nginx/certificate operations"
+  ]
+}

@@ -1,0 +1,72 @@
+import { readdir, lstat } from 'node:fs/promises';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { FileGuard } from './guard.js';
+import { requireValue } from './common.js';
+// 适配器尚须目标CLI真实样本G0确认；只导出公开user/agent文本，绝不返回分析/认证事件。
+export class Rollouts {
+  private guard?: FileGuard;
+  private files = new Map<string, string>();
+  constructor(public root: string) {}
+  async ready() {
+    if (!this.guard) this.guard = await new FileGuard(this.root).init();
+    return this.guard;
+  }
+  async list() {
+    try { await this.ready(); } catch (error: any) { if (error.code === 'ENOENT') return []; throw error; }
+    const found: { id: string; file: string; modified: string; size: number }[] = [];
+    const walk = async (relative: string, depth: number) => {
+      if (depth > 8 || found.length >= 2000) return;
+      await this.guard!.parent(relative, async directory => {
+        for (const entry of await readdir(directory, { withFileTypes: true })) {
+          if (entry.isSymbolicLink()) continue;
+          const child = [relative, entry.name].filter(Boolean).join('/');
+          if (entry.isDirectory()) await walk(child, depth + 1);
+          else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+            const s = await lstat(path.join(directory, entry.name));
+            const id = createHash('sha256').update(child).digest('hex');
+            found.push({ id, file: child, modified: s.mtime.toISOString(), size: s.size });
+          }
+          if (found.length >= 2000) break;
+        }
+      }, true);
+    };
+    await walk('', 0);
+    found.sort((a, b) => b.modified.localeCompare(a.modified));
+    this.files = new Map(found.map(s => [s.id, s.file]));
+    return found.slice(0, 500).map(({ id, modified, size, file }) => ({ id, modified, size, title: path.basename(file) }));
+  }
+  async events(id: string, cursor = 0) {
+    requireValue(/^[a-f0-9]{64}$/.test(id) && Number.isSafeInteger(cursor) && cursor >= 0, '会话或游标无效');
+    if (!this.files.has(id)) await this.list();
+    const relative = this.files.get(id); requireValue(relative, '会话不存在', 404);
+    const handle = await (await this.ready()).read(relative);
+    try {
+      const stat = await handle.stat();
+      const generation = stat.dev + ':' + stat.ino;
+      if (cursor > stat.size) cursor = 0;
+      const events: { id: string; role: string; text: string; time?: string }[] = [];
+      let offset = cursor, pending = Buffer.alloc(0), consumed = cursor;
+      const chunk = Buffer.alloc(64 * 1024);
+      // 每次最多读取4MiB；未完整行不推进cursor，下一次从最后完整行重读。
+      while (offset < stat.size && offset - cursor < 4 * 1024 ** 2) {
+        const { bytesRead } = await handle.read(chunk, 0, chunk.length, offset); if (!bytesRead) break;
+        offset += bytesRead; pending = Buffer.concat([pending, chunk.subarray(0, bytesRead)]);
+        let newline;
+        while ((newline = pending.indexOf(10)) >= 0) {
+          const line = pending.subarray(0, newline); const at = consumed; consumed += newline + 1;
+          pending = pending.subarray(newline + 1);
+          if (line.length > 1024 * 1024) continue;
+          try {
+            const row = JSON.parse(line.toString('utf8')), p = row.payload;
+            if (row.type !== 'event_msg' || !p || !['user_message', 'agent_message'].includes(p.type) || typeof p.message !== 'string') continue;
+            events.push({ id: id + ':' + generation + ':' + at, role: p.type === 'user_message' ? 'user' : 'assistant', text: p.message, time: typeof row.timestamp === 'string' ? row.timestamp : undefined });
+          } catch { /* 半行以外的坏行忽略，不记录可能敏感的原文 */ }
+        }
+        requireValue(pending.length <= 1024 * 1024, '单条会话记录过长，尚不支持读取', 413);
+      }
+      return { events, cursor: consumed, generation, more: consumed < stat.size - pending.length };
+    } finally { await handle.close(); }
+  }
+  async close() { await this.guard?.close(); }
+}
