@@ -1,20 +1,23 @@
-# Deploy 仅部署专用账号
+# Deploy 发布与受限后台管理账号
 
-用户已明确要求 `codex-web-deploy` 账号用于 SSH 登录、部署和运行本项目。旧版 nologin 服务账号不满足该用途，已被本目录新版脚本替代。
+codex-web-deploy用于SSH发布，并可作为管理后端身份；客户业务Gateway仍使用nologin的codex-web-gateway，各客户Worker仍使用自己的Linux UID。不新增codex-web-admin账号，也不把Deploy加入root/sudo组。
 
-由服务器管理员在本目录执行，先删除旧账号，再创建新版：
+## 管理员只执行这一份准备脚本
 
 ```sh
-sh delete-deploy-user.sh
 sh create-deploy-user.sh
 ```
 
-- [创建脚本](create-deploy-user.sh)：创建一个普通低权限账号、同名主组、`/home/codex-web-deploy`（0700），Shell 为 `/bin/bash`；使用 `passwd` 交互设置登录密码，不打印或保存密码，不授予 sudo。
-- [删除脚本](delete-deploy-user.sh)：仅移除账号及同名空组，不用 `-r`、`-f`，不删除 HOME／项目文件，不强杀进程。若账号正在使用，由系统命令拒绝删除。
-- 当前旧账号原本没有 HOME，删除后可直接新建；若以后已有 HOME，新建脚本会停止，不覆盖或自动改权。应先检查并处理旧数据，不要直接递归删除。
-- 用户只能在自己有权限的位置发布、运行程序；拥有登录 Shell 不会增加管理权限。实际 SSH 登录仍使用服务器现有 SSH 策略；此脚本不改 sshd、不安装依赖、不建项目目录或服务。
-- 先前 QWEN 报告校验的是旧版，不能作为新版验证结果。本次新版未在 Linux 执行，也没有在 Windows 上运行 Bash 测试。
+脚本会准备Deploy登录账号、/opt/codex-web-monitor/（Deploy所有、0755）、root专用辅助程序及限定sudoers。新建账号的密码用passwd交互设置；已有匹配账号重跑不改密码、不删号。脚本不改全局SSH设置，不安装软件、启动Codex或创建空服务。
 
-服务器校验用同目录 [REVIEW-PROMPT.md](REVIEW-PROMPT.md)。密码、密钥和部署连接信息只放受保护的私有配置，不放聊天、命令参数或日志。
+- 发布目录只放构建产物，Deploy可写，Gateway/Worker只读执行。只设置目录本身，不递归改已有文件；日常每次发布前还需检查目录存在且可写，缺失时由管理员修复。
+- 辅助程序安装到用户选定的 /opt/codex-web-provision/create-user，root:root 0700，父目录root:root 0755，不在Deploy可写的程序目录内。
+- sudoers为 /etc/sudoers.d/codex-web-deploy，root:root 0440；只授权固定Gateway服务的start/stop/restart，以及无参数的root辅助程序，不授权任意useradd、Shell或systemctl。
+- 受限辅助程序只创建codex-user-前缀的普通客户账号。管理后端经标准输入提供用户名/初始Linux密码两行并关闭输入，不放命令参数或日志；此入口禁止sudo输入记录。密码与Web认证独立。
+- 已有服务必须User=codex-web-gateway。首次真实服务单元、配置及状态目录由管理员安装；所有单元/drop-in由root维护，不能引用Deploy可写的单元文件，也不能让提权前后置命令执行Deploy可改代码。
 
-参数语义依据 [useradd](https://manpages.debian.org/trixie/passwd/useradd.8.en.html)、[userdel](https://manpages.debian.org/trixie/passwd/userdel.8.en.html)、[groupdel](https://manpages.debian.org/trixie/passwd/groupdel.8.en.html) 手册。
+账号创建入口已写入脚本，Web界面、Worker就绪和自动绑定尚未实现。不能把权限准备说成产品管理功能已完成。若管理后端通过sudo调用辅助程序，它的NoNewPrivileges/文件系统沙箱不能照抄普通Gateway模板，需单独在Linux验证。
+
+删除Deploy时由管理员运行delete-deploy-user.sh：撤销本工具的sudoers授权，移除账号/空组；保留HOME、项目数据和root辅助程序，不删除客户账号，不强杀或递归删目录。HOME保留会阻止直接新建同名账号，应先核对数据/属主，不默认先删再建。sudoers有未知改动时停止，不误删管理员自定义规则。
+
+身份、所有目录与写入范围、root操作和进程对应统一见[部署权限说明](../../doc/deployment-permissions.md)；服务器只读校验用[REVIEW-PROMPT.md](REVIEW-PROMPT.md)。本次未在Linux运行，也不做Windows Bash测试；旧QWEN报告不覆盖新增能力。部署前必须用实际目标系统校验。

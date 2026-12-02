@@ -11,9 +11,9 @@
 | 模型／预算 | 用户指定 gpt-sol 6.1 max；最多3轮×120分钟；不增加缓冲轮，恢复不重新获得整轮预算 |
 | 当前产品轮次 | R01 环境预检后暂停；实现状态 BLOCKED_ENV；用户暂停优先于独立开发建议 |
 | 已完成轮数 | **0/3**；BLOCKED_ENV=1，NOT_STARTED=2，其他实现状态=0 |
-| 主验收 | **0/63**；NOT_RUN=63，PASS=0，FAIL=0，BLOCKED=0；[验收汇总](acceptance.md)，15项正文补充检查均未执行 |
-| 实际分支／起始HEAD | dev/2612-s1／74a7944a803852bc33292391ba8645dc746cb4c1；本次开始工作区和暂存区为空，未指定其他目标，沿用当前 |
-| 环境与限制 | VPS只读连接成功；当前低权限账号用途是业务用户／Worker，不是部署管理。Node/npm/Codex未在该账号常见路径发现，无可读自身测试会话；旧Gateway账号已由用户创建（UID994/GID987），但nologin不符合最新登录部署用途；新版创建/删除脚本尚未执行，双Worker完整条件未核实 |
+| 主验收 | **0/68**；NOT_RUN=68，PASS=0，FAIL=0，BLOCKED=0；[验收汇总](acceptance.md)，15项正文补充检查均未执行 |
+| 实际分支／本次审核起始HEAD | dev/2612-s1-TRY／c45e2476edd5764764f213b31c4a7eb97231c2d5；用户明确指定TRY审核修改，起始工作区/暂存区为空；R01原始HEAD另见R01历史 |
+| 环境与限制 | 用户最后提供Gateway旧账号UID994/GID987，当前要求保持nologin；Deploy发布/受限客户创建工具已在本地修正，未在VPS安装/执行；Web后台、Worker注册与绑定尚未实现；实际Node22/双UID/CLI仍待核对 |
 | 最近记录 | [R01](R01.md)、[预检明细](../acceptance/20261202-R01-auto-环境预检与暂停.md)、[当日日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog) |
 
 ## 轮次状态
@@ -28,19 +28,19 @@
 
 | 字段 | 当前检查点 |
 | --- | --- |
-| 条目／类型 | TOOL-20261202-GATEWAY-LOGIN；用户反馈与账号创建/删除工具修正／非新增开发轮次 |
-| 最新有效要求 | 用户明确同一个Gateway账号要能SSH登录、部署并运行系统，直接修改原创建程序，同时提供删除旧Gateway脚本。不另建部署账号，不维持nologin目标 |
-| 有效授权与暂停 | 本次修改本地工具、关联说明/校验提示词及必要记录；用户将在服务器执行。R01产品开发和本Agent VPS操作仍暂停，没有实际删除、重建、SSH或服务启动授权 |
-| 现场与比较 | E:/Workspaces/github/Ltre/codex-cli-helper；dev/2612-s1；起始HEAD 0449aaaddee0030ea8d2021c800064ef89c868ff，收尾HEAD 0449aaaddee0030ea8d2021c800064ef89c868ff，起始工作区/暂存区为空；旧字节保存在.local/task-snapshots/gateway-login-recreate/。不处理此前用户提交 |
-| 已发生的远端事实 | 用户贴出旧版创建结果UID994、GID987、唯一组987；su提示This account is currently not available与旧nologin设置相符。该账号已建但不满足用户预期部署入口；未收到删除或新版创建结果 |
-| 最后成功动作 | 本地已改创建脚本为普通非root账号、/home/codex-web-gateway、/bin/bash、交互passwd；添加delete-gateway-user.sh，仅删账号/同名空组，保留HOME/数据；说明和校验要求同步 |
-| 接续中的旧结果 | 旧QWEN校验只适用旧脚本。新版脚本未在Linux执行、未做Windows Bash测试。删除脚本无-r/-f或递归删除，不强杀；已有HOME时新版创建停止，避免覆盖数据 |
-| 原因与决定 | 前期把用户所需部署运行账号误解成禁止登录的服务账号，造成部署通道未打通；本次按明确要求纠正。旧UID/GID不伪称已消失，新账号实际UID/GID需执行后回报 |
-| 尚未完成 | 用户同步新版、删除旧账号、创建登录账号、交互设密码、更新私有SSH连接并实测；程序/产物/部署目录/启动入口尚未开发，Node22/双Worker/CLI/IPC待核对。产品0/3、0/63 |
-| 运行资源／秘密 | 无本Agent SSH连接、运行进程、服务、端口或在途命令；不读取/输出SSH秘密，密码仅服务器交互设置，不写命令参数或记录。业务用户保持不变 |
-| 下一条具体动作 | 用户同步tool/create-gateway-user/新版后在服务器管理员终端依次sh delete-gateway-user.sh、sh create-gateway-user.sh并反馈；本Agent先归档结果。用户明确继续开发后，再使用私有Gateway连接核对可登录/可写目录与R01前置，不重跑结果未知的账号操作 |
-| 限制与保留 | 不授予sudo、不改全局SSH、不安装运行时或系统服务；根AGENTS/README/主规范及旧历史不改，不暂存/提交/推送，不自动R02。未来需系统级操作时按实际需要安排，不能把可登录说成拥有系统管理权限 |
-| 记录入口 | [用户反馈](../acceptance/20261202-Gateway-manual-创建反馈与登录部署用途纠正.md)、[有效变更](../../prompt/routemap/change-requests/20261202-Gateway同一账号登录部署和运行.md)、[R01](R01.md)、[工具说明](../../tool/create-gateway-user/README.md)、[日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog)；2026-12-02 14:07:18 +08:00 |
+| 条目／类型 | REVIEW-20261202-TRY-DEPLOY；部署工具审核/受限账号创建入口与规范准备，非新增产品开发轮次 |
+| 用户目标/分支 | 在dev/2612-s1-TRY审核85bed059b6180c20548680a8b967dfeed50e3959→50a51baf385f7f551303a810a2fe9bbc0c63b226并修正；起点c45e2476edd5764764f213b31c4a7eb97231c2d5，50a之后只多用户prompt补充，未改该prompt或操作分支 |
+| 最新角色决定 | Deploy可SSH发布，也允许管理后端沿用；业务Gateway保持原nologin创建脚本；各客户CLI/Worker用自己的普通UID；不新增codex-web-admin，不把Deploy加入root/sudo组 |
+| 目录/权限决定 | Deploy创建脚本准备/opt/codex-web-monitor，Deploy所有0755，Gateway/Worker读/执行；日常发布先查存在且可写，成功后由限定systemctl控制Gateway。用户中间误写Gateway建目录/可写已明确纠正 |
+| 特权入口 | 用户选择/opt/codex-web-provision/create-user，root目录0755/程序0700；内嵌在Deploy准备脚本自动安装，sudo只授权无参数入口及固定服务动作，不授权任意useradd/Shell。辅助程序只建受管普通账号，stdin输入Linux密码、不落参数/日志 |
+| 真实已完成/最后动作 | 本地工具与角色/目录文档修正，原Gateway创建脚本字节未变；新需求同步主规范/计划/覆盖定义，新增AC-21.1-10～14后M=68；原63项及历史记录保留。静态证据见审核报告，不能视为Linux执行结果 |
+| 未实现/未验证 | 没有Web管理后端/界面、Worker注册/就绪及自动绑定事务；root辅助程序、sudoers、真实创建/登录/服务未在VPS执行。旧QWEN只覆盖旧Gateway脚本，不覆盖新增工具或新定义 |
+| 授权与暂停 | 本次获授权修改本地工具、部署文档及受影响定义；用户仍未明确恢复产品R01。继续暂停本Agent产品部署/SSH，不自动以脚本授权推断服务器已更新或R01完成 |
+| 仓库/比较基准 | E:/Workspaces/github/Ltre/codex-cli-helper；dev/2612-s1-TRY；起始HEAD c45e2476edd5764764f213b31c4a7eb97231c2d5，收尾HEAD c45e2476edd5764764f213b31c4a7eb97231c2d5；起始工作区和暂存区为空，可靠旧字节基准.local/task-snapshots/try-deploy-review/；无Git写入 |
+| 运行资源/秘密 | 无Bash/WSL/SSH/VPS命令、后台进程、服务、端口或在途操作；没有读取SSH认证内容。仅读取源码/官方文档并进行本地文本核对，临时基准在忽略的.local |
+| 当前计数/限制 | 产品仍0/3，R01 BLOCKED_ENV且用户暂停；主验收0/68、NOT_RUN=68，15项正文补充也未执行。N=3/每轮120分钟不变，新增能力占原预算，超出保留PARTIAL不增轮/删硬需求 |
+| 下一条具体动作 | 用户在服务器先按工具REVIEW-PROMPT只读核对；明确执行时由root运行更新后的create-deploy-user.sh初始化/升级，再反馈实际结果，秘密只更新私有连接配置。用户明确继续R01后才核对Git/VPS并实现管理页面、受限调用、Worker准备及绑定，不重跑结果未知的账号操作 |
+| 保留与关联 | 根AGENTS/README、用户prompt及历史QA不改，不暂存/提交/推送；[部署说明](../deployment-permissions.md)、[有效变更](../../prompt/routemap/change-requests/20261202-Deploy发布及受限客户创建与Gateway运行分离.md)、[审核](../acceptance/20261202-部署账号权限-auto-50a51ba审核与修正.md)、[R01](R01.md)、[日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog)；2026-12-02 16:02:38 +08:00 |
 
 ## 保留的有效决定
 

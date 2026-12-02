@@ -19,3 +19,6 @@
 输出：可执行／需要修改／信息不足；实际检查命令与结果；如有问题给出行号、触发条件及最小修正建议。不要为了形式复杂化脚本或扩展任务。账号创建、目录和 Socket 权限、systemd 运行隔离的实测结果不能互相替代。
 
 我明确要求实际创建前，不执行脚本或自动修复。报告不包含任何认证秘密或服务器连接信息。
+
+
+部署身份使用 [codex-web-deploy](../create-deploy-user/README.md)；项目目录 /opt/codex-web-monitor/ 的检查、创建与发布权限由 Deploy 创建脚本准备。Gateway 保持本目录原创建脚本的 nologin 运行身份，由 systemd 使用 User=codex-web-gateway 启动程序；本目录不准备项目目录或 SSH 部署权限。现有正确的 Gateway 账号不需要重建。

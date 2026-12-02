@@ -861,3 +861,182 @@ fix: 让 Gateway 账号支持登录部署并添加删除脚本
 [最终文本核对]
 最终文本核对通过：创建/删除脚本为UTF-8无BOM和LF，创建目标已切换为HOME/Bash/交互passwd，删除命令无-r/-f、rm或强杀；本地链接无缺失；两份快照与各自旧源字节一致，R01/日志/QA历史前缀保留；根AGENTS/README、主规范及已有业务账号脚本未改，暂存区为空，git diff --check通过。此为文本/范围核对，不是Shell语法、Linux行为、SSH或安全实测；未在VPS执行。
 ==================== END TOOL-20261202-GATEWAY-LOGIN ====================
+
+
+==================== REVIEW-20261202-TRY-DEPLOY ====================
+类型：TRY工具审核、用户后续需求/权限入口准备；非新增产品开发轮次，关联暂停R01
+用户原始发言时间未提供；首次现场时钟2026-12-02 14:58:55 +08:00；首次完整持久化/最终回答固定记录2026-12-02 16:02:38 +08:00；实际回答发送时间平台未提供
+项目Codex CLI Web Monitor；实际分支dev/2612-s1-TRY；起始HEAD c45e2476edd5764764f213b31c4a7eb97231c2d5；起始字节基准.local/task-snapshots/try-deploy-review
+关联：doc/dev-progress/status.md、doc/dev-progress/R01.md、doc/acceptance/20261202-部署账号权限-auto-50a51ba审核与修正.md、prompt/routemap/change-requests/20261202-Deploy发布及受限客户创建与Gateway运行分离.md、doc/dev-log/dev-20261202.md
+
+[用户提问原文及后续补充]
+再调整，
+
+还是得需要一个专门的部署用的账号 codex-web-deploy ：
+这个用户用于你测试的时候远程部署用，可以确保将你开发的最新程序发布到 /opt 目录，但不用于运行程序。
+
+要运行程序，则以systemd 使用这个codex-web-gateway账号运行
+
+-----------------------
+我把create-gateway-user目录内容回退到上一个版本了
+之前的codex-web-gateway账号，继续采用原来的创建脚本，保持nologin
+
+-----------------
+我把改动提交到 dev/2612-s1-TRY 分支，你在这个分支审核代码和文档是否有错误，如有，就在这个临时的TRY分支修改代码
+
+详见 `50a51baf385f7f551303a810a2fe9bbc0c63b226` 相对 `85bed059b6180c20548680a8b967dfeed50e3959` 的差异。
+
+[后续补充，按收到顺序；原始发送时间均未提供]
+1. 那你就在创建codex-web-gateway用户的时候，顺便检查`/opt/codex-web-monitor/`  有没有创建，如没有就创建。
+2. 说错，是在脚本创建codex-web-deploy用户的时候，顺便检查`/opt/codex-web-monitor/`  有没有创建，如没有就创建
+3. 原来的gateway账号就保持nologin，之前第一版的gateway账号创建脚本create-gateway-user如果没有什么错误 我放进当前版本了，应该不用怎么改吧
+4. 明确：
+create-deploy-user.sh 创建 codex-web-deploy用户时，顺便检查有没有创建`/opt/codex-web-monitor/`  有没有创建，如没有，就创建。
+平时测试部署使用codex-web-deploy用户登录机器时，也要检查`/opt/codex-web-monitor/`  有没有创建，之后就是 发布、更新构建的程序代码，并以systemd方式以codex-web-gateway启动程序
+5. 你看看我补充有没有问题
+6. 你提到   日常检查应同时确认目录“存在且 Deploy 可写”
+那就需要create-deploy-user.sh脚本确保`/opt/codex-web-monitor/`目录能给codex-web-gateway用户写的权限
+
+[必要澄清]
+工具问题：你这里的 codex-web-gateway 是否写错了？/opt/codex-web-monitor/ 要给谁写权限？
+用户答复：仅 codex-web-deploy 可写，Gateway 只读/执行（符合前述分工）
+
+[运行文件范围与进程身份补充，原始发送时间未提供]
+7. 最后确认一点： 程序运行时，写文件会在哪些范围？
+各个web客户的linux用户的HOME目录下、还有哪些？
+codex-web-gateway用户可以写什么范围？
+我要确保前台web在执行过程中能够正常写文件且不越界，还有web写全局文件是在哪写，全局文件是否由codex-web-gateway用户来写？
+8. 上面我说到的web客户的linux用户，不是codex-web-gateway用户，而是各个运行自己codex的普通linux用户
+9. 你说的Worker指的是各自web客户自己对应的linux普通用户运行的进程是吗？
+
+[后台创建Linux客户账号及辅助程序补充；原始发送时间未提供]
+10. 既然问题搞明白了。那不如 就让 web后台管理程序具备创建linux普通用户的能力，然后直接设置跟web客户的账号关联。
+为了让web后台管理程序这样的能力，我允许你使用codex-web-deploy用户直接运行后台管理程序
+11. 我也不搞一个名字叫codex-web-admin这种账号了，不然账号太多了。记忆负担
+12. 那你就赋予DEPLOY账户创建用户的能力，你直接在create-deploy-user脚本改
+13. 问题：创建用户权限，必须让codex-web-deploy用户处于root组吗？
+14. 意思是需要我在root用户写部署用户创建辅助程序？
+15. 安装root上才可执行的受限辅助程序，会按照到哪个目录
+16. 一定要放在 /usr/local/libexec/ 吗？
+17. 还有什么地方可以放？
+[目录选择工具答复]
+问题：用户创建辅助程序希望安装在哪个位置？创建脚本会自动安装并同步限定的 sudo 路径。
+用户答复：/opt/codex-web-provision/create-user（独立 root 目录）
+18. 那么关于各类用户名称、权限，以及部署目录、辅助程序目录（标注程序是否需要root）、普通web客户的linux普通用户及对应的权限/目录、进程/worker。你要整理清楚放到部署相关的文档里
+
+
+
+[文档命名补充，原始发言时间未提供]
+19. 我看到这种名字的路径：doc\acceptance\20261202-Deploy-auto-TRY分支审核与权限准备.md
+你不要带着分支到名字里去，这个分支我不打算推送，后续我会把版本合并到master
+20. 你直接说是哪个短版本号的审核就行了
+21. 或者你有更好的取名能一目了然什么范围也行
+
+[AI可见过程与公开摘要]
+以下保留本次已提供的可见说明片段，按顺序排列；为便于落盘统一行内代码格式/段落，未列逐字部分仅作公开摘要，不冒充隐藏思维链：
+1. 我会先核对当前分支和你指定的两个提交，再审核这次“部署账号与运行账号分离”的实现及文档。有问题就在 dev/2612-s1-TRY 修正；不连接 VPS。
+
+2. 发现一个实质缺口：Deploy 脚本目前只创建普通登录账号，没有准备 /opt/codex-web-monitor/ 的写权限，也没有服务控制权限，仍然无法完成发布。文档里也残留了“Deploy 用于运行程序”的旧说法。
+
+3. Gateway 创建脚本的新建逻辑没有发现阻塞问题，可以保持原样，继续使用 nologin。我会撤回对它的额外检查改动，把修改集中在 Deploy 脚本和两类账号分工不一致的文档上。
+
+4. 补充没有方向性问题，流程就是：Deploy 登录 → 检查发布目录 → 发布或更新构建产物 → 通过 systemd 启动或重启 Gateway。需要补清一点：日常检查应同时确认目录“存在且 Deploy 可写”。
+
+5. 这里的账号名和刚确认的分工有冲突：发布目录需要 Deploy 可写，而你最后写的是 Gateway。目前脚本设置为 Deploy 可写、Gateway 可读和执行；我先保留这个状态，确认后再调整。
+
+6. 已确认：/opt/codex-web-monitor/ 只给 codex-web-deploy 写权限，Gateway 只读和执行。当前脚本的目录权限设置与此一致。
+
+7. 每位 Web 客户绑定一个普通 Linux 用户，对应的 Worker 就以该用户的 UID 运行。Worker 和 Codex CLI 是两个独立进程；统一 Gateway 通过受限接口联系各 Worker，不直接操作客户 HOME。
+
+8. 不新增 codex-web-admin 账号，后台管理程序可以沿用 codex-web-deploy。换成 Deploy 身份运行，并不会自动获得创建 Linux 用户的权限；限定在 root 维护的固定辅助程序中。
+
+9. 不用你手写。我会把辅助程序的安装逻辑放进 create-deploy-user.sh，你仍只需用 root 执行这一份准备脚本。
+
+10. 文件和所有父目录都必须由 root 控制，Deploy 不能改写或替换。尤其不能放进 Deploy 可写的 /opt/codex-web-monitor/，即使辅助程序文件本身属于 root，也可能被替换。
+
+11. 辅助程序按你选的位置放在 /opt/codex-web-provision/create-user，该目录由 root 管理；它与 Deploy 可写的程序发布目录分开，不新增 codex-web-admin 账号。
+
+12. 部署文档已按这些身份和目录重写，标出了每项操作是否需要 root。Web 管理页面、Worker 注册和自动绑定仍未实现，文档会区分待开发内容与准备的权限入口。
+公开决策摘要：原Gateway创建无阻塞错误，按用户要求保留；root权限与root组分开，部署目录归Deploy写，helper放独立root目录；普通客户/Worker使用各自UID，Gateway只写全局状态。最新新增受限Linux客户创建授权替换主规范旧禁令，不恢复Codex自动登录/控制。目录名/写用户歧义均先澄清并按明确答复，未在用户答复前给Gateway额外写权限。
+
+[操作与测试记录]
+开始前读README/完整AGENTS/分层进度与快照规则，核对根、TRY目标、HEAD、工作区及暂存区。实际差异85bed→50a包括7份工具及用户prompt；c45相对50a仅用户补充，不还原/改写它。未创建/切换分支或Git暂存提交推送。
+按用户明确纠正把目录准备集中到Deploy；曾临时添加Gateway目录检查/身份增强后撤回，最终Gateway脚本与起始字节完全一致。原Deploy缺/opt和服务控制权限，已补限定目录/规则；删除同步撤销当前/旧版完整匹配的规则，不删HOME/客户数据。
+用户后续授权Web创建Linux普通客户/绑定、管理后端使用Deploy并选择root helper路径。外层POSIX sh安装内嵌Bash -p程序，root私有代码不在可写发布路径；仅通过固定零参数sudo入口接收限长/超时/控制字符拒绝的两行stdin，NOLOG_INPUT/NOSETENV，固定普通UID/HOME/组/模式，拒绝改已有资源，密码只给chpasswd管道。后台/Worker绑定代码未开发，不假称具备Web功能。
+新增需求已记录并同步主规范/计划/覆盖，保留原ID后追加5项，M=68；旧角色CR标为历史。原始QA/source不改，根AGENTS/README不改，三轮时间盒不增加。新写入权限/进程文档区分正常业务状态、发布代码和短时root管理操作；记录管理服务sudo与NoNewPrivileges/只读挂载不能照抄的兼容门槛。
+错误保留：一次构造内嵌NUL处理修改的JS模板时V8 SyntaxError（#field_value），工具执行前失败、未写文件；改为结构化文本替换后成功。规范计数替换初稿误触历史SHA，随后按起始基准逐哈希恢复并核对两项历史SHA完整，未当作新HEAD。部分官方网页超时/访问拒绝，使用能读取的主文档核对，不编造下载或系统验证结果。
+实际验证只包含Node文件/字节/源码规则检查与只读Git；没有本地Bash、WSL、Node产品测试、依赖安装、服务器连接/写入或系统账号创建。准备脚本内的Linux命令尚未执行。
+doc/dev-progress/status.md更新前保存doc/dev-progress/status-snapshot/status-20261202-160238.md；生成2026-12-02 16:02:38 +08:00；SHA-256 b4d3b74b75e9bf049f40cecd11fa73a6dce668cc0bb5b8c447f3c2e7bd044938，wx不覆盖且原字节核对一致。
+doc/dev-progress/acceptance.md更新前保存doc/dev-progress/acceptance-snapshot/acceptance-20261202-160238.md；生成2026-12-02 16:02:38 +08:00；SHA-256 933475473a299a54e894af782f42e95d2c4fc9ae84de57fd96636946061a7edf，wx不覆盖且原字节核对一致。
+
+[AI正式回答原文]
+已整理到[部署账号与权限说明](E:/Workspaces/github/Ltre/codex-cli-helper/doc/deployment-permissions.md)，包括账号、进程／Worker、目录属主、可写范围、root 操作及调用流程。
+
+[审核报告](E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261202-部署账号权限-auto-50a51ba审核与修正.md) 使用“专题＋短版本号”命名，不带分支名。
+
+创建 Deploy 的脚本已包含受限辅助程序的安装，位置为 `/opt/codex-web-provision/create-user`；Deploy 不加入 root 组，原 Gateway 创建脚本保持不变。
+
+**未在 VPS 执行；Web 管理界面、Worker 注册和自动绑定仍待实现。** 修改留在当前 TRY 分支，未推送或合并。
+
+**Title**
+
+```text
+feat: 准备受限客户账号创建并完善部署权限文档
+```
+
+**Description**
+
+```text
+补齐 Deploy 发布与受限账号创建入口，保留 Gateway 原创建脚本。
+整理部署权限并同步规范与68项验收；未在 VPS 执行、推送或合并。
+```
+
+[本次已修改文件与增删行数]
+<!-- TRY_DEPLOY_STATS_START -->
+| 动作 | 项目相对路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | ---: | ---: | --- |
+| 修改／追加 | tool/create-deploy-user/create-deploy-user.sh | +169 | -19 | 本次起始字节快照（忽略CR） |
+| 修改／追加 | tool/create-deploy-user/delete-deploy-user.sh | +17 | -5 | 本次起始字节快照（忽略CR） |
+| 修改／追加 | tool/create-deploy-user/README.md | +14 | -11 | 本次起始字节快照（忽略CR） |
+| 修改／追加 | tool/create-deploy-user/REVIEW-PROMPT.md | +13 | -13 | 本次起始字节快照（忽略CR） |
+| 修改／追加 | tool/create-gateway-user/README.md | +5 | -0 | 本次起始字节快照（忽略CR） |
+| 修改／追加 | tool/create-gateway-user/REVIEW-PROMPT.md | +3 | -0 | 本次起始字节快照（忽略CR） |
+| 新增 | doc/deployment-permissions.md | +87 | -0 | 本次开始不存在 |
+| 修改／追加 | prompt/idea/master/系统完整需求与技术规范-v1.0.md | +17 | -8 | 本次起始字节快照（忽略CR） |
+| 修改／追加 | prompt/routemap/Codex-CLI-Web-Monitor-三轮开发计划-v1.0.md | +15 | -11 | 本次起始字节快照（忽略CR） |
+| 修改／追加 | prompt/routemap/Codex-CLI-Web-Monitor-验收与需求覆盖-v1.0.md | +14 | -7 | 本次起始字节快照（忽略CR） |
+| 新增 | prompt/routemap/change-requests/20261202-Deploy发布及受限客户创建与Gateway运行分离.md | +39 | -0 | 本次开始不存在 |
+| 修改／追加 | prompt/routemap/change-requests/20261202-Gateway同一账号登录部署和运行.md | +2 | -0 | 本次起始字节快照（忽略CR） |
+| 新增 | doc/dev-progress/status-snapshot/status-20261202-160238.md | +47 | -0 | 本次开始不存在 |
+| 修改／追加 | doc/dev-progress/status.md | +16 | -16 | 本次起始字节快照（忽略CR） |
+| 新增 | doc/dev-progress/acceptance-snapshot/acceptance-20261202-160238.md | +115 | -0 | 本次开始不存在 |
+| 修改／追加 | doc/dev-progress/acceptance.md | +14 | -4 | 本次起始字节快照（忽略CR） |
+| 新增 | doc/acceptance/20261202-部署账号权限-auto-50a51ba审核与修正.md | +49 | -0 | 本次开始不存在 |
+| 修改／追加 | doc/dev-progress/R01.md | +7 | -0 | 本次起始字节快照（忽略CR） |
+| 修改／追加 | doc/dev-log/dev-20261202.md | +79 | -0 | 本次起始字节快照（忽略CR） |
+| 修改／追加 | prompt/QA-log/QA-20261202.clog | +179 | -0 | 本次起始字节快照（忽略CR） |
+| 新增 | doc/dev-progress/status-snapshot/status-20261202-160905.md | +47 | -0 | 本次开始不存在 |
+| 新增 | doc/dev-progress/acceptance-snapshot/acceptance-20261202-160905.md | +125 | -0 | 本次开始不存在 |
+<!-- TRY_DEPLOY_STATS_END -->
+统计基准为本次旧字节快照；文本统计忽略CRLF/LF差异，不依靠暂存/提交取得统计。
+
+[可复制Git title]
+```text
+feat: 准备受限客户账号创建并完善部署权限文档
+```
+
+[可复制Git description]
+```text
+补齐 Deploy 发布与受限账号创建入口，保留 Gateway 原创建脚本。
+整理部署权限并同步规范与68项验收；未在 VPS 执行、推送或合并。
+```
+
+[最终核对]
+最终本地静态核对通过：68项规范/覆盖/进度ID及文本一致且均NOT_RUN；Gateway原脚本字节不变；创建/删除sudo规则一致；helper唯一结束标记及预期字节一致；145处本地链接、4份快照及历史日志/QA前缀核对通过。两处快照中的旧报告链接按已记载的更名映射追溯。暂存区为空，分支/HEAD未动，git diff --check通过。Linux语法、权限、创建、SSH、服务和Web绑定仍NOT_RUN。
+命名及核对补充（2026-12-02 16:09:05 +08:00）：用户要求文件名不带分支，按审核对象短SHA/专题命名，20261202-Deploy-auto-TRY分支审核与权限准备.md→20261202-部署账号权限-auto-50a51ba审核与修正.md；正文实际分支/HEAD保留为代码基线，后续合并由用户决定。历史快照链接按此更名追溯。最终源码一致性检查曾失败，定位到JS replace的Shell ANSI引用特殊替换，已用函数按字面重建全部helper并核对唯一heredoc/预期字节；一次包装修正解析失败未写文件，后次成功；无Linux执行。
+
+[后续可见说明]
+采用“部署账号权限＋短版本号”命名，能直接看出审核范围。相关引用已同步，最后再核对记录和改动统计。
+历史QA误定位补充已按起始字节恢复，仅在本次条目记录；未改写旧条目。
+
+==================== END REVIEW-20261202-TRY-DEPLOY ====================
