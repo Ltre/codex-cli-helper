@@ -31,8 +31,8 @@
 		- https://chatgpt.com/g/g-p-6b0ed0b6e8d8819194bcb91bdba504fc-codex-cli-helper/c/6b0e9e30-289c-83ec-a25b-8d5e6c6aa663
 
 
-	根据以上提供的文档假定在使用 gpt-sol 6.1 max 执行1.5小时为一轮开发阶段，拆分出N轮开发的开发计划文档。
-	（N=50，这个可以改）
+	根据以上提供的文档假定在使用 gpt-sol 6.1 max 执行2小时为一轮开发阶段，拆分出N轮开发的开发计划文档。
+	（N=3，这个可以改）
 	
 	保存计划文档到：prompt/routemap
 	
