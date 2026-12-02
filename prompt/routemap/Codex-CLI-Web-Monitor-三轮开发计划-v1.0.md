@@ -55,7 +55,7 @@ SSH 配置位置为 `.local/remote-test/ssh-connection.json`。本次仅核对�
 
 1. 用户已明确授权开始 R01，以及本次可写的 VPS 项目部署／测试目录；核对 SSH 账号实际权限和目标系统，保留现有服务、Codex、全局 Node/npm、用户数据及账号。
 2. Linux 上可用 Node 22.x；开发机若使用其他版本，不能据此声称 Node 22 通过。为项目选择独立运行时或既有合适版本，不覆盖全局安装。
-3. 先由管理员准备Gateway运行账号和Deploy发布/受限管理账号，确认项目目录及root辅助入口。至少两个普通测试UID及各自HOME/upload/trash/sessions与Worker，允许按最新授权经管理员Web流程创建；Codex安装/登录/CLI启动仍手工，特权创建与绑定必须独立验收。
+3. 先按[部署说明](../../doc/deployment-permissions.md#5-初始化与日常发布)核对Gateway/Deploy身份及权限，不能假定Gateway已存在；缺失或确定有偏差才通过管理员/root准备步骤创建/修正，符合则保留，按[最新前置澄清](change-requests/20261203-恢复R01并按需检查准备Gateway.md)执行。确认项目目录及root辅助入口。至少两个普通测试UID及各自HOME/upload/trash/sessions与Worker，允许按最新授权经管理员Web流程创建；Codex安装/登录/CLI启动仍手工，特权创建与绑定必须独立验收。
 4. 使用受控测试账号与会话。真实 CLI 由管理员／测试用户在原终端正常操作，Web 仅观察；不读取 `auth.json`、不集中认证、不发模型 API 请求。
 5. 明确部署前缀、服务名、端口、反向代理／HTTPS 与必要安装权限。产物输出 `dist/` 后，只发布到获授权的项目目录；系统服务安装由管理员手动完成或通过明确获授权的安装操作执行，服务自身始终非 root。
 6. 配置目标 Worker 的 CODEX_HOME、已存在 sessions 目录、可预览的项目根与 upload；绝不默认开放整个 HOME，未知或未授权路径失败关闭。

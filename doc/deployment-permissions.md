@@ -65,12 +65,14 @@ Deploy新增的受限入口是：sudo -n /opt/codex-web-provision/create-user（
 
 ## 5. 初始化与日常发布
 
-1. 既有Gateway账号符合nologin要求就保留，原创建脚本不改；只在缺少身份时由管理员准备。
+1. 不假定Gateway已存在：先查存在性、UID/GID和组、密码锁定/nologin、额外提权与特权Socket、已有服务引用，以及本文第1～3、6节的目录/读写边界。缺失才由管理员/root创建，符合则保留；确定偏差后才定向修正并记录前后结果，不默认删号重建、改UID或递归改权。同名账号用途/共享服务有冲突时先核对影响。原create-gateway-user.sh遇同名账号会直接跳过，跳过不代表核验通过。
 2. 管理员运行Deploy准备脚本：创建/检查项目目录与发布权限、安装root辅助程序、配置限定sudo；已有匹配Deploy重跑不删号、不改密码。
 3. 首次产品就绪时，管理员安装真实systemd单元及服务状态/配置目录，不创建没有程序可运行的空服务。
 4. 日常Deploy登录后检查项目目录存在、非链接且可写；缺失/不可写则停止，由管理员重跑准备脚本修复，不给整个/opt开放写权限。
 5. 发布/更新构建产物，确保运行身份可读取；成功后用限定start/stop/restart命令操作codex-web-gateway.service，核对服务身份/状态/应用响应。
 6. 需要管理后端常驻时，允许沿用Deploy身份，不新增codex-web-admin账号；相应服务的安装/控制权限随真实入口定义再落实，不能把现有Gateway服务控制规则泛化为任意systemctl权限。
+
+Gateway的系统级创建/修正使用root维护的准备步骤；Deploy既有限定sudo及codex-user-客户辅助入口不提供任意系统账号修改权限。最新用户决定见[恢复与按需检查准备要求](../prompt/routemap/change-requests/20261203-恢复R01并按需检查准备Gateway.md)。
 
 Deploy删除脚本撤销本工具完整匹配的sudoers规则后移除账号/空组；保留HOME、项目数据及root专用辅助程序，后者不再获Deploy的sudo调用授权。不自动删除由后台创建的客户账号/数据，也不修改Gateway。
 
