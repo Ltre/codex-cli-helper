@@ -389,3 +389,131 @@ docs: 完善分层进度快照引导与执行约定
 [最终核对结果]
 实际文档核对通过：8份本次Markdown、42个本地链接无缺失；AGENTS与起始内容相比严格只有一条入口变化，父层未重复子层快照入口／细则；新status快照与更新前源字节相同，验收源表、README、既有历史及其余非本次文件不变；旧日志／QA前缀保留，分支／HEAD／空暂存区保持，git diff --check退出0。产品仍0/3、0/63，未连接VPS。
 ==================== END DOC-20261202-SNAPSHOT-APPLY-01 ====================
+
+
+==================== DEV-20261202-R01-PREFLIGHT ====================
+类型：R01启动预检与暂停期间账号答疑；非新增轮次
+用户发送时间：原始提问时间未提供；按本次首次记录日归档
+R01首次读取时钟：2026-12-02 10:53:15 +08:00；暂停已确认时钟：2026-12-02 11:06:23 +08:00
+本条首次持久化／最终回答固定记录：2026-12-02 11:15:35 +08:00；实际发送时间平台未提供
+项目：Codex CLI Web Monitor；分支dev/2612-s1；起始HEAD 74a7944a803852bc33292391ba8645dc746cb4c1
+关联：doc/dev-progress/R01.md；doc/dev-progress/status.md；doc/dev-log/dev-20261202.md；doc/acceptance/20261202-R01-auto-环境预检与暂停.md
+
+[用户问题原文及后续补充]
+[启动原文中按用户要求省略资源额度相关内容]
+OK了现在开始开发
+
+[随后补充]
+你在输出日志等内容到文件时，不要把SSH机密输出
+
+[暂停与账号问答，按收到顺序；原始发送时间均未提供]
+1. 那你先等下，我看看给你什么账号？当时聊需求时关于账号怎么约定的？我忘了
+2. 目前我给的账号是为前台web客户用户准备的低权限Linux用户名
+3. 那还需要什么账号？运行web程序的账号？应该不需要那种能创建linux用户的linux 用户吧
+4. 那这个gateway账号需要什么权限？你给出提示词，我跟服务器的hermes沟通
+5. 你把创建目的也写进提示词
+
+[AI思考输出／可见分析摘要]
+1. 我先暂停开发，不再继续连接或改动 VPS。接下来只核对当时的账号约定，并保存当前预检结果和接续点；账号如何准备，等你决定。
+
+2. 明白，这个账号是给某位 Web 用户对应的 Worker 使用的，低权限符合原先约定。我会核对规范中的账号分工并保存暂停接续点；开发和 VPS 操作继续暂停。
+
+3. 主规范确认了这个分工：每位使用者的 Linux 账号保持低权限，Gateway 使用专门的非 root 服务账号，账号和系统服务由管理员准备。你给的账号用途正确；部署所需的管理权限应另行安排，不应加到这个业务用户身上。
+
+4. 对，运行 Web 程序的账号不需要创建 Linux 用户的权限。还需要一个专用的低权限 Gateway 账号；验证双用户隔离时，再准备第二个普通用户账号。创建账号和安装系统服务可以由你完成，我无需持有能创建 Linux 用户的账号。前面提到管理连接，只是代做部署准备的一种选择。
+
+5. Gateway 只需要专门的低权限服务账号，不需要 SSH 登录、sudo 或创建用户的权限。我会把账号、目录和 Worker 通信所需的最小权限整理成可直接发给 Hermes 的提示词，应用尚未产出的部分留到部署时配置。
+
+公开摘要：当前业务用户不提升权限，另设Gateway低权限服务账号。系统用户创建/服务安装可由Hermes用现有管理员身份执行，不要求本Agent持有管理账号。暂停期间只答疑并保存接续点，未恢复产品开发。仅保存可见说明；其他逐字过程未完整提供，不补造隐藏思维。
+
+[操作与测试记录]
+已核对README、完整AGENTS、分层快照说明、当前状态、主规范第3/4/14/17章及R01计划。git rev-parse --show-toplevel、git branch --show-current、git rev-parse HEAD、git status --short、git diff --cached --name-status均核对正常，未执行Git写入。
+本地私有安装：python -m pip install --target .local/python-deps paramiko --retries 0；首次沙箱网络WinError10013，获工具批准重试成功，Paramiko5.1.0。私有助手python .local/r01/ssh.py preflight首次沙箱解析失败gaierror，获批准重试成功。SSH严格主机密钥核验，不导出连接参数或认证内容，远端仅只读探测；无远端写入，连接已关闭。
+实际VPS为Ubuntu24.04/x86_64，systemd可用，当前账号非root且无免交互sudo；账号常见路径未发现Node/npm/Codex或自身测试会话，不推断整机没有。完整组/权限审计、真实Rollout PoC、多UID隔离、应用构建/部署和产品测试均NOT_RUN。
+准备期间只读查询过Fastify5.12.8、Vite8.4.0、better-sqlite3 13.2.0、Vue3.5.46、ElementPlus2.14.9、Socket.IO4.8.4的官方npm元数据，并查Fastify验证、Socket.IO恢复、Node22文件系统官方文档；未据此创建产品依赖或宣称兼容通过。本地Node24.17.0不是目标Node22的验证结果。
+暂停后仅核对文档和本地记录，没有继续SSH、产品编码或安装。具体工具输出见脱敏证据及预检明细。
+- doc/dev-progress/status.md 更新前保存为 doc/dev-progress/status-snapshot/status-20261202-111535.md；生成 2026-12-02 11:15:35 +08:00；SHA-256 5633c9be713e39a1fbb70d65f33e9a373802f8a9ac0d654f7dfac8460d2a77be，与旧源字节一致；wx防覆盖，检查源未并发变化后才更新。
+- doc/dev-progress/acceptance.md 更新前保存为 doc/dev-progress/acceptance-snapshot/acceptance-20261202-111535.md；生成 2026-12-02 11:15:35 +08:00；SHA-256 bc3af5f30697dba35eac07d30a4fae685196dcb26bb06f2a4b34accfbb38af5c，与旧源字节一致；wx防覆盖，检查源未并发变化后才更新。
+
+[AI正式回答原文]
+Gateway 是运行服务的低权限账号。下面已写明创建目的，可直接发给 Hermes：
+
+```text
+请为 Codex CLI Web Monitor 准备专用 Gateway 服务账号。
+
+创建目的：
+这个项目用于在网页查看各用户的 Codex CLI 会话，并管理各自的上传文件。采用“统一 Web Gateway + 每个 Linux 用户独立 Worker”的架构。
+Gateway 负责 Web 登录、Web 账号与 Worker 绑定、提供前端、实时通信及请求转发。各 Worker 以对应普通用户身份访问自己的文件和会话。
+单独创建 Gateway 账号，是为了让公共 Web 服务与各用户的私人环境隔离，避免 Web 服务直接获得用户 HOME、Codex 登录凭据或服务器管理权限。
+
+请由你使用服务器现有管理员权限完成以下准备：
+
+1. 创建专用 Linux 系统服务账号，建议名 codex-web-gateway；先检查是否重名，遇到已有用途冲突先报告。
+   使用独立主组、非 UID 0、锁定密码、禁止交互登录。无需开放 SSH 登录，也无需给这个账号提供密码。
+
+2. 不授予 sudo、创建/管理 Linux 用户的能力、特权组、额外 capabilities 或特权 Socket 访问权。
+   不赋予读取其他用户 HOME、Codex 凭据或会话目录的权限。
+
+3. 按最小权限准备目录：
+   - /opt/codex-web-monitor/：应用产物，由管理员维护；Gateway 仅能读取/执行其运行所需内容。
+   - /etc/codex-web-monitor/：配置由管理员维护；Gateway 仅能读取自己的必要配置，不能读取其他 Worker 的私有配置。
+   - /var/lib/codex-web-monitor/：Gateway 专用状态目录，允许它写入账号数据库及 SQLite WAL/SHM 文件，其他普通用户不得访问。
+   不更改现有业务用户的 HOME、组或目录权限。
+
+4. 后续 Gateway 通过受限 Unix Domain Socket 连接已配置的 Worker。
+   届时仅开放连接必要 Socket 的权限，不开放用户 HOME，也不让 Worker 相互访问。Socket 路径、ACL 和 /run 下目录生命周期，等实际服务配置产出后再落实，不能使用全员可写权限。
+
+5. 现在只准备账号和必要目录，并检查 Node.js 22 与 systemd 是否可用。
+   应用尚未产出，暂不创建或启动空服务、不开放公网端口、不替换已有全局 Node/Codex，也不登录或启动任何用户的 Codex CLI。
+   后续系统服务安装由管理员完成，Gateway 和 Worker 始终以各自低权限账号运行。
+
+完成后请报告：账号名、UID/GID、登录限制、所属组、目录属主与权限、Node.js 22/systemd 检查结果，以及未完成事项。
+报告不要包含密码、Token、私钥或 Codex 认证文件内容。
+```
+
+我这边继续暂停开发和 VPS 操作，等你与 Hermes 确认准备结果。
+
+**Title**
+
+```text
+docs: 记录 R01 预检与 Gateway 账号准备说明
+```
+
+**Description**
+
+```text
+保存脱敏预检、账号用途、准备提示词和暂停接续点。
+更新前保留进度快照；产品未实现，未暂存、提交或推送。
+```
+
+[本次已修改文件与增删行数]
+<!-- R01_STATS_START -->
+| 动作 | 项目相对路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | ---: | ---: | --- |
+| 新增 | doc/dev-progress/status-snapshot/status-20261202-111535.md | +48 | -0 | R01开始不存在 |
+| 修改／追加 | doc/dev-progress/status.md | +30 | -32 | R01起始干净HEAD 74a7944 |
+| 新增 | doc/dev-progress/acceptance-snapshot/acceptance-20261202-111535.md | +105 | -0 | R01开始不存在 |
+| 修改／追加 | doc/dev-progress/acceptance.md | +2 | -2 | R01起始干净HEAD 74a7944 |
+| 新增 | test/evidence/20261202/R01/preflight-summary.json | +45 | -0 | R01开始不存在 |
+| 新增 | doc/acceptance/20261202-R01-auto-环境预检与暂停.md | +27 | -0 | R01开始不存在 |
+| 新增 | doc/dev-progress/R01.md | +60 | -0 | R01开始不存在 |
+| 修改／追加 | doc/dev-log/dev-20261202.md | +79 | -0 | R01起始干净HEAD 74a7944 |
+| 修改／追加 | prompt/QA-log/QA-20261202.clog | +128 | -0 | R01起始干净HEAD 74a7944 |
+| 新增（私有忽略） | .local/r01/ssh.py | +120 | -0 | R01开始不存在；不提交 |
+<!-- R01_STATS_END -->
+统计限制：.local/python-deps/为忽略的第三方安装产物，未逐项列安装文件行数；SSH私有连接文件未改动或纳入统计。
+
+[可复制Git title]
+```text
+docs: 记录 R01 预检与 Gateway 账号准备说明
+```
+
+[可复制Git description]
+```text
+保存脱敏预检、账号用途、准备提示词和暂停接续点。
+更新前保留进度快照；产品未实现，未暂存、提交或推送。
+```
+
+[最终核对结果]
+最终实际核对：两份更新前快照与各自旧源字节一致；日志和QA历史前缀保留；47个本地链接无缺失；新增记录未匹配SSH受保护值；AGENTS、README、计划及归档文件未改；暂存区为空，git diff --check通过。产品测试仍NOT_RUN，0/3、0/63，继续暂停。
+==================== END DEV-20261202-R01-PREFLIGHT ====================

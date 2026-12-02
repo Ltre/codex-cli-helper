@@ -1,0 +1,45 @@
+{
+  "kind": "sanitized-summary-of-actual-readonly-preflight",
+  "recordedAt": "2026-12-02 11:15:35 +08:00",
+  "executionTime": "R01预检期间；精确远端执行时间未单独提供",
+  "os": {
+    "id": "ubuntu",
+    "version": "24.04",
+    "architecture": "x86_64",
+    "kernel": "6.8.0-151-generic"
+  },
+  "connection": {
+    "succeeded": true,
+    "hostKeyVerification": "existing known host; RejectPolicy",
+    "closed": true
+  },
+  "privilege": {
+    "loginIsRoot": false,
+    "nonInteractiveManagementSudoAvailable": false,
+    "fullGroupsCapabilitiesSocketsAudit": "NOT_RUN"
+  },
+  "runtime": {
+    "nodeFoundInProbedPaths": false,
+    "npmVersionFound": false,
+    "codexVersionFound": false,
+    "systemdAvailable": true
+  },
+  "sessions": {
+    "ownSessionsExists": false,
+    "ownRolloutFiles": 0,
+    "realRolloutPoc": "NOT_RUN"
+  },
+  "isolatedTestEnvironment": {
+    "dedicatedGatewayVerified": false,
+    "twoConfiguredWorkersVerified": false,
+    "multiUidIsolation": "NOT_RUN"
+  },
+  "product": {
+    "codeWritten": false,
+    "build": "NOT_RUN",
+    "deployment": "NOT_RUN",
+    "acceptancePassed": 0,
+    "acceptanceTotal": 63
+  },
+  "omitted": "SSH主机、端口、用户名、口令、密钥路径、UID及其他连接身份字段不保存在本摘录；不是完整原始stdout。"
+}
