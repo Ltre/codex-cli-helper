@@ -9,6 +9,7 @@ sudo_file=/etc/sudoers.d/codex-web-deploy
 service_rule='codex-web-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service'
 sudo_rule='codex-web-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service, NOLOG_INPUT: NOSETENV: /opt/codex-web-provision/create-user ""'
 
+[ "$#" -eq 0 ] || { echo '本脚本不接受参数，也不支持 --dry-run；未执行。' >&2; exit 1; }
 [ "$(id -u)" = 0 ] || { echo '请由管理员以 root 执行。' >&2; exit 1; }
 if getent passwd "$deploy_user" >/dev/null; then
     [ "$(id -u "$deploy_user")" != 0 ] || { echo '拒绝删除 UID 0。' >&2; exit 1; }

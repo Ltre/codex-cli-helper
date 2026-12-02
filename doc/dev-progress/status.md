@@ -12,7 +12,7 @@
 | 当前产品轮次 | R01 环境预检后暂停；实现状态 BLOCKED_ENV；用户暂停优先于独立开发建议 |
 | 已完成轮数 | **0/3**；BLOCKED_ENV=1，NOT_STARTED=2，其他实现状态=0 |
 | 主验收 | **0/68**；NOT_RUN=68，PASS=0，FAIL=0，BLOCKED=0；[验收汇总](acceptance.md)，15项正文补充检查均未执行 |
-| 实际分支／本次审核起始HEAD | dev/2612-s1-TRY／c45e2476edd5764764f213b31c4a7eb97231c2d5；用户明确指定TRY审核修改，起始工作区/暂存区为空；R01原始HEAD另见R01历史 |
+| 实际分支／本次审核起始HEAD | dev/2612-s1-TRY／c311ad7f1389342111d4a286b3f74a8a9689c9ff；用户已提交上次修改，当前按新基线复审；旧审核基线保留在日志/报告 |
 | 环境与限制 | 用户最后提供Gateway旧账号UID994/GID987，当前要求保持nologin；Deploy发布/受限客户创建工具已在本地修正，未在VPS安装/执行；Web后台、Worker注册与绑定尚未实现；实际Node22/双UID/CLI仍待核对 |
 | 最近记录 | [R01](R01.md)、[预检明细](../acceptance/20261202-R01-auto-环境预检与暂停.md)、[当日日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog) |
 
@@ -28,20 +28,17 @@
 
 | 字段 | 当前检查点 |
 | --- | --- |
-| 条目／类型 | REVIEW-20261202-TRY-DEPLOY；部署工具审核/受限账号创建入口与规范准备，非新增产品开发轮次 |
-| 用户目标/分支 | 在dev/2612-s1-TRY审核85bed059b6180c20548680a8b967dfeed50e3959→50a51baf385f7f551303a810a2fe9bbc0c63b226并修正；起点c45e2476edd5764764f213b31c4a7eb97231c2d5，50a之后只多用户prompt补充，未改该prompt或操作分支 |
-| 最新角色决定 | Deploy可SSH发布，也允许管理后端沿用；业务Gateway保持原nologin创建脚本；各客户CLI/Worker用自己的普通UID；不新增codex-web-admin，不把Deploy加入root/sudo组 |
-| 目录/权限决定 | Deploy创建脚本准备/opt/codex-web-monitor，Deploy所有0755，Gateway/Worker读/执行；日常发布先查存在且可写，成功后由限定systemctl控制Gateway。用户中间误写Gateway建目录/可写已明确纠正 |
-| 特权入口 | 用户选择/opt/codex-web-provision/create-user，root目录0755/程序0700；内嵌在Deploy准备脚本自动安装，sudo只授权无参数入口及固定服务动作，不授权任意useradd/Shell。辅助程序只建受管普通账号，stdin输入Linux密码、不落参数/日志 |
-| 真实已完成/最后动作 | 本地工具与角色/目录文档修正，原Gateway创建脚本字节未变；新需求同步主规范/计划/覆盖定义，新增AC-21.1-10～14后M=68；原63项及历史记录保留。静态证据见审核报告，不能视为Linux执行结果 |
-| 未实现/未验证 | 没有Web管理后端/界面、Worker注册/就绪及自动绑定事务；root辅助程序、sudoers、真实创建/登录/服务未在VPS执行。旧QWEN只覆盖旧Gateway脚本，不覆盖新增工具或新定义 |
-| 授权与暂停 | 本次获授权修改本地工具、部署文档及受影响定义；用户仍未明确恢复产品R01。继续暂停本Agent产品部署/SSH，不自动以脚本授权推断服务器已更新或R01完成 |
-| 仓库/比较基准 | E:/Workspaces/github/Ltre/codex-cli-helper；dev/2612-s1-TRY；起始HEAD c45e2476edd5764764f213b31c4a7eb97231c2d5，收尾HEAD c45e2476edd5764764f213b31c4a7eb97231c2d5；起始工作区和暂存区为空，可靠旧字节基准.local/task-snapshots/try-deploy-review/；无Git写入 |
-| 运行资源/秘密 | 无Bash/WSL/SSH/VPS命令、后台进程、服务、端口或在途操作；没有读取SSH认证内容。仅读取源码/官方文档并进行本地文本核对，临时基准在忽略的.local |
-| 当前计数/限制 | 产品仍0/3，R01 BLOCKED_ENV且用户暂停；主验收0/68、NOT_RUN=68，15项正文补充也未执行。N=3/每轮120分钟不变，新增能力占原预算，超出保留PARTIAL不增轮/删硬需求 |
-| 下一条具体动作 | 用户在服务器先按工具REVIEW-PROMPT只读核对；明确执行时由root运行更新后的create-deploy-user.sh初始化/升级，再反馈实际结果，秘密只更新私有连接配置。用户明确继续R01后才核对Git/VPS并实现管理页面、受限调用、Worker准备及绑定，不重跑结果未知的账号操作 |
-| 保留与关联 | 根AGENTS/README、用户prompt及历史QA不改，不暂存/提交/推送；[部署说明](../deployment-permissions.md)、[有效变更](../../prompt/routemap/change-requests/20261202-Deploy发布及受限客户创建与Gateway运行分离.md)、[审核](../acceptance/20261202-部署账号权限-auto-50a51ba审核与修正.md)、[R01](R01.md)、[日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog)；2026-12-02 16:02:38 +08:00 |
-
+| 条目／类型 | REVIEW-20261202-DEPLOY-SAFETY；Deploy创建/删除脚本安全复审，非开发轮次 |
+| 本次授权 | 用户表示两脚本未实测，要求检查参数疏忽、BUG、系统破坏与shell注入；沿用已指定dev/2612-s1-TRY做必要最小修正，不执行VPS操作，不恢复R01 |
+| 仓库／现场基准 | E:/Workspaces/github/Ltre/codex-cli-helper；dev/2612-s1-TRY；本次起始及收尾HEAD c311ad7f1389342111d4a286b3f74a8a9689c9ff；起始工作区/暂存区干净。上次c45e247属于历史，本次按用户已提交后的实际基线复审，不回退 |
+| 比较基准／差异 | 起始字节保存在.local/task-snapshots/deploy-safety-review-20261202；本次仅Deploy脚本/配套说明及复审记录/进度/日志/QA变化；无暂存内容，不改Gateway创建脚本、根AGENTS/README或有效计划/规范 |
+| 发现及修正 | 外层两脚本拒绝任何参数（含--dry-run）；创建前核对/home的root属主/非链接/禁止普通用户写；复用HOME须私有；helper末尾读取不再忽略额外NUL。sudo规则未扩大 |
+| 最后成功动作／真实结果 | 完成当前源码审查及Node文本/字节/规则检查，git diff --check通过；依据Bash/userdel等官方手册核对语义，Linux语法及行为尚未执行。详细[复审](../acceptance/20261202-部署账号脚本-auto-c311ad7安全复审.md) |
+| 失败与限制 | 静态核对工具曾解析失败及两次规则误报，已在日志保留并修正核对表达式，未执行系统命令。创建/删除失败可能保留部分状态；useradd/userdel管理员钩子及有效sudo/systemd仍需服务器核对 |
+| 暂停／计数 | R01仍BLOCKED_ENV且用户暂停；产品0/3、0/68，68项及15补充均未实测。本次源码修正不增加任何产品PASS或轮次用量 |
+| 运行资源／秘密 | 无在途Shell/VPS命令、远程连接、服务、后台进程或端口；未读取SSH秘密，不记录认证内容 |
+| 下一次第一步 | 服务器Agent读取tool/create-deploy-user/REVIEW-PROMPT.md，按其仅做sh -n/提取helper的bash -n、sudoers/系统账号钩子等只读校验；未获实际执行授权不创建/删除账号。反馈后据真实基线复核；用户明确恢复后才续R01 |
+| 关联／更新时间 | [本次复审](../acceptance/20261202-部署账号脚本-auto-c311ad7安全复审.md)、[前次审核](../acceptance/20261202-部署账号权限-auto-50a51ba审核与修正.md)、[R01](R01.md)、[验收](acceptance.md)、[日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog)；2026-12-02 21:01:26 +08:00 |
 ## 保留的有效决定
 
 按阶段填写及核心文件修改约束见[有效用户决定](../../prompt/routemap/change-requests/20261202-按阶段填写与核心指引修改约束.md)。框架历史维护与快照异常说明保留在历史日志中，不计入产品交付。当前只完成预检和暂停交接；等待用户明确恢复，不重新立项或生成计划。

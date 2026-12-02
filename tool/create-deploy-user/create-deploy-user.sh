@@ -15,12 +15,13 @@ service_rule='codex-web-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start cod
 sudo_rule='codex-web-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service, NOLOG_INPUT: NOSETENV: /opt/codex-web-provision/create-user ""'
 fail() { echo "$*" >&2; exit 1; }
 
+[ "$#" -eq 0 ] || fail '本脚本不接受参数，也不支持 --dry-run；未执行。'
 [ "$(id -u)" = 0 ] || fail '请由管理员以 root 执行。'
 for cmd in useradd passwd chpasswd getent id cut stat install visudo sudo mktemp grep; do
     command -v "$cmd" >/dev/null 2>&1 || fail "缺少 $cmd，未自动安装。"
 done
 [ -x /bin/bash ] && [ -x /usr/bin/systemctl ] || fail '缺少 Bash 或 /usr/bin/systemctl。'
-for parent in /opt /etc/sudoers.d; do
+for parent in /opt /etc/sudoers.d /home; do
     [ -d "$parent" ] && [ ! -L "$parent" ] || fail "目录异常：$parent"
     [ "$(stat -c %u "$parent")" = 0 ] || fail "目录不由 root 所有：$parent"
     mode=$(stat -c %a "$parent")
@@ -73,6 +74,8 @@ if getent passwd "$deploy_user" >/dev/null; then
     [ "$(getent passwd "$deploy_user" | cut -d: -f6-7)" = "$deploy_home:/bin/bash" ] || fail '已有账号 HOME/Shell 不匹配，未修改。'
     [ -d "$deploy_home" ] && [ ! -L "$deploy_home" ] || fail '已有 HOME 异常，未修改。'
     [ "$(stat -c %u "$deploy_home")" = "$(id -u "$deploy_user")" ] || fail 'HOME 属主不匹配。'
+    home_mode=$(stat -c %a "$deploy_home")
+    [ "$((0$home_mode & 0077))" -eq 0 ] || fail '已有 HOME 向其他用户或组开放，未复用；请管理员核对权限。'
 else
     getent group "$deploy_user" >/dev/null && fail '已有同名组，停止创建。'
     [ ! -e "$deploy_home" ] && [ ! -L "$deploy_home" ] || fail 'HOME 已存在，未覆盖。'
@@ -127,7 +130,7 @@ read_field account 32
 [[ $account =~ ^codex-user-[a-z][a-z0-9-]{0,20}$ ]] || fail '仅允许 codex-user- 前缀、总长不超过32的受管普通账号名。'
 read_field password 256
 [[ -n $password && ${#password} -le 256 && ! $password =~ [[:cntrl:]] ]] || fail '密码为空、过长或包含控制字符。'
-if IFS= read -r -t 2 -n 1 extra; then
+if IFS= read -r -t 2 -n 1 -d '' extra; then
     unset password
     fail '只接受用户名和密码两行。'
 else
