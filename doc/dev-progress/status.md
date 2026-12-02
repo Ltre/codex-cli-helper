@@ -28,18 +28,18 @@
 
 | 字段 | 当前检查点 |
 | --- | --- |
-| 条目／类型 | DEV-20261202-R01-PREFLIGHT；R01启动预检与账号权限讨论，用户明确暂停 |
-| 有效授权与暂停条件 | 原授权R01及VPS测试；用户说“那你先等下，我看看给你什么账号？当时聊需求时关于账号怎么约定的？我忘了”。随后仅澄清账号与请求Hermes提示词，未恢复开发。等用户确认环境准备并明确继续后恢复 |
-| 用户补充与禁止 | 已提供账号为Web业务用户的低权限Linux账号；不因此给它提权。SSH秘密只引用.local/remote-test/ssh-connection.json，不入日志、提交或公开输出。AGENTS／README修改须先申请；归档PROMPT-INIT不读取／修改 |
-| 仓库／Git现场 | E:/Workspaces/github/Ltre/codex-cli-helper；dev/2612-s1；HEAD 74a7944a803852bc33292391ba8645dc746cb4c1。起始工作区／暂存区为空；本次仅记录与私有预检辅助文件，无Git写入操作。起始公共文件可按该HEAD还原比较，记录旧字节副本保存在忽略目录.local/task-snapshots/r01-start-74a7944/ |
-| 最后成功动作 | 已完成严格主机密钥核验下的只读VPS预检；连接已关闭。后续核对主规范第4章并给出Gateway最小权限／创建目的提示词，未创建远端账号或服务 |
-| 正在执行／未知 | 无在途命令、后台开发进程、SSH连接、转发、服务或本次监听端口；Hermes是否执行尚未知 |
-| 环境／私有辅助 | 本地Node v24.17.0不等于目标Node22；私有Paramiko 5.1.0安装于.local/python-deps/，预检辅助为.local/r01/ssh.py；目标Ubuntu24.04 x86_64且systemd可用；完整权限／兼容基线未建立 |
-| 缺项与待决 | 用户决定如何准备专用低权限Gateway、第二普通测试用户、隔离Node22、正常CLI测试会话及管理员一次性系统服务配置。无需向Agent提供能创建用户的账号；可由Hermes用服务器现有管理员身份准备 |
-| 失败／未完成 | 初次本地安装和SSH沙箱网络失败，按工具批准重试成功；产品代码、真实Rollout PoC、IPC、构建、部署、多UID隔离与全部产品验收均未运行，不沿用其他项目结果 |
-| 下一次第一条具体动作 | 先确认用户已明确恢复；读取Hermes准备结果，现场核对Git与权限边界，再以既有私有配置只读复检Node22、Gateway/双Worker条件及真实CLI会话可读性；未获恢复则只答疑 |
-| 最小剩余步骤／停止条件 | 环境准备→G0真实数据PoC→R01主体功能→G1安全测试→VPS构建部署与M1→真实证据收尾；每轮预算不重置，缺项保持。用户继续暂停时停止；不自动进入R02 |
-| 关联记录 | [当日日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog)、[预检明细](../acceptance/20261202-R01-auto-环境预检与暂停.md)、[证据](../../test/evidence/20261202/R01/preflight-summary.json)；无新产品需求变更或问题工单 |
+| 条目／类型 | TOOL-20261202-GATEWAY-SHELL；暂停期间管理员账号准备工具／非新增开发轮次 |
+| 有效范围 | 用户要求纯Shell脚本，指定tool/create-gateway-user/，旁放服务器Codex校验提示词；随后要求停止Windows Bash测试、脚本简单、避免服务器残留。已按此收窄为仅创建用户和同名组 |
+| 暂停状态 | R01继续按用户明确暂停，未恢复产品开发或VPS操作。生成脚本不等于已创建账号；等待服务器校验／执行结果及用户明确继续 |
+| 现场／基准 | E:/Workspaces/github/Ltre/codex-cli-helper；dev/2612-s1；工具任务起始HEAD 0f5d95de785c668bc9b23a53873ad48775af8810，收尾读取HEAD 0f5d95de785c668bc9b23a53873ad48775af8810。起始工作区与暂存区为空；用户此前重命名普通用户脚本的提交保留。按.local/task-snapshots/gateway-shell-request/旧字节比较本次差异，无Git写入 |
+| 最后成功动作 | 精简脚本及README、REVIEW-PROMPT已写入tool/create-gateway-user/；只做本地文本核对，无Linux执行；前次SSH只读连接已关闭 |
+| 准备工具边界 | 仅创建codex-web-gateway系统账号和同名主组，不建HOME／项目目录／配置／服务，不安装软件或修改业务用户；已有账号跳过不代表权限已验证 |
+| 失败与撤回 | Windows Git Bash沙箱启动受限，经批准运行后替身测试首创失败；其余拒绝项不能作有效服务器证明。用户要求停止，已撤回测试源码与复杂目录逻辑，没有继续运行Bash |
+| 资源／秘密 | 无VPS连接、服务、端口或在途命令。先前本地测试临时输出位于忽略的test/.runtime/，不发布到服务器；SSH秘密仍仅引用.local/remote-test/ssh-connection.json，不入记录 |
+| 当前缺项 | 服务器Codex尚未校验最终脚本，用户尚未执行；Gateway账号、Node22、双Worker、真实CLI会话及受限IPC仍待实际核实；产品0/3、0/63，人工未进行 |
+| 下一条具体动作 | 用户将tool/create-gateway-user/内文件交给服务器Codex，先按REVIEW-PROMPT只读校验；收到结果后本Agent先归档反馈，按授权处理；用户明确恢复后才重新核对Git和VPS前置 |
+| 保留事项 | 不改AGENTS／根README／主规范／计划／既有用户脚本或归档PROMPT-INIT；不暂存／提交／推送，不给业务用户提权，不自动R02 |
+| 证据入口 | [工具说明](../../tool/create-gateway-user/README.md)、[校验提示词](../../tool/create-gateway-user/REVIEW-PROMPT.md)、[R01](R01.md)、[日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog)。记录 2026-12-02 11:48:14 +08:00 |
 
 ## 保留的有效决定
 

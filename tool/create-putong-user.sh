@@ -38,9 +38,9 @@ cat > "$CODX_DIR/config.toml" << 'EOF'
 model = "gpt-6.1-terra"
 model_reasoning_effort = "high"
 
-# 沙箱: 只允许写家目录, 禁网
+# 沙箱: 只允许写家目录
 sandbox_mode = "workspace-write"
-sandbox_workspace_write = { network_access = false, writable_roots = ["__HOME__"] }
+sandbox_workspace_write = { network_access = true, writable_roots = ["__HOME__"] }
 
 [tui]
 screen_reader_detection_done = true

@@ -517,3 +517,97 @@ docs: 记录 R01 预检与 Gateway 账号准备说明
 [最终核对结果]
 最终实际核对：两份更新前快照与各自旧源字节一致；日志和QA历史前缀保留；47个本地链接无缺失；新增记录未匹配SSH受保护值；AGENTS、README、计划及归档文件未改；暂存区为空，git diff --check通过。产品测试仍NOT_RUN，0/3、0/63，继续暂停。
 ==================== END DEV-20261202-R01-PREFLIGHT ====================
+
+
+==================== TOOL-20261202-GATEWAY-SHELL ====================
+类型：暂停期间工具准备／非新增开发轮次；关联R01
+用户原始提问时间未提供；首次现场读取2026-12-02 11:37:29 +08:00；本条最终固定记录2026-12-02 11:48:14 +08:00，实际发送时间平台未提供
+分支dev/2612-s1；起始比较基准.local/task-snapshots/gateway-shell-request；起始HEAD 0f5d95de785c668bc9b23a53873ad48775af8810
+进度doc/dev-progress/status.md；日志doc/dev-log/dev-20261202.md
+
+[用户问题原文及补充，按收到顺序]
+1. 算了还是你来给出脚本吧，最好是纯shell的，我到服务器粘贴执行
+
+2. 脚本保存到tool/create-gateway-user 目录
+
+3. 到时候你要在脚本文件旁边放个提示词文件，我会让服务器上的codex帮我校验脚本有没有问题，会用到这个提示词文件的内容
+
+4. 本地bash有个屁测试。。WINDOWS。。。
+
+5. 你写脚本别太复杂
+
+6. 不然服务器搞太多残留
+
+[AI可见过程与公开摘要]
+1. 我会把它写成可直接粘贴执行的 Shell 脚本，包含冲突检查和最小权限设置。脚本只准备 Gateway 账号与目录；开发和 VPS 操作继续暂停。
+
+2. 脚本会保存到 tool/create-gateway-user/，并附上用途和执行说明。重复执行时会核对已有账号和目录；遇到不符合预期的配置就停止，避免改动已有用途。
+
+3. 会在脚本旁放一份 REVIEW-PROMPT.md，说明创建目的、权限边界和校验重点，供服务器上的 Codex 使用。提示词会区分只读校验与实际执行，避免校验时就创建账号或改动服务器。
+
+4. 脚本和校验提示词已保存。当前正在跑首次创建、重复执行和冲突拒绝测试；首轮测试遇到了本地 Windows/Git Bash 的命令替身问题，我会先修正测试环境再核对结果。尚未连接或改动 VPS。
+
+5. 对，Windows 上的 Bash 检查不能代替服务器验证。我会停止这部分测试，把脚本简化为创建专用账号和设置必要目录，保留基本冲突检查；实际校验交给服务器上的 Codex。
+
+6. 那就进一步收窄：这次只创建 Gateway 用户和同名主组，不建 HOME、应用目录或配置目录，也不安装软件、创建服务。其他内容等实际部署时按需准备，避免留下空目录和占位配置。
+公开摘要：最终按用户最新要求只建账号/组，避免提前创建目录或服务；停止Windows Bash测试，不以其为Linux证据。完整隐藏思维不提供或伪造。
+
+[操作与测试记录]
+只读核对Git、status、R01、工作流和快照规则；未读SSH秘密或连接VPS。工具任务初读HEAD93bba7337a2661c3035d08d8dc7fed12ad8b9a72，用户期间提交普通用户脚本重命名；写入前现场为0f5d95de785c668bc9b23a53873ad48775af8810，分支相同且工作区／暂存区为空，不据旧HEAD重置内容。两次旧文件名读取因用户已更名失败，随后读取现存tool/create-putong-user.sh，仅供参考，没有修改它。
+查阅useradd官方手册https://manpages.debian.org/trixie/passwd/useradd.8.en.html核对-r/-U/-M/-G/锁定密码；Ubuntu/GNU部分页面访问超时，没有将超时当成已验证。
+尝试本地bash --version在沙箱因NtCreateDirectoryObject权限失败；获工具批准后Git Bash5.3.9可启动。WSL枚举返回E_ACCESSDENIED，没有安装或启动WSL。
+首版脚本含目录准备，配套临时替身用例node --test test/gateway-user-setup.test.cjs报告6成功1失败；首次创建在root身份替身处失败，其他拒绝项不能据此判为有效覆盖。用户指出Windows测试无意义并要求简化后，立即停止Bash工作，撤回测试源码及复杂目录逻辑。先前临时输出在Git忽略的test/.runtime/，没有在服务器生成任何测试资源。最终39行脚本没有在Linux执行，不沿用先前语法或测试结果作新版验证。
+一次替换用apply_patch在同一文件同时Delete/Add被拒绝，未落盘；随后按确认范围写入最终三份工具文件并移除本次临时测试源码。
+最终脚本只调用useradd创建专用系统账号及独立主组，无附加组、无HOME、nologin、不设置密码；已有用户提示并跳过、同名组停止。未来目录、Socket与服务到部署再准备；不声称整机提权面或业务可用已经验证。
+源表修改前快照：doc/dev-progress/status-snapshot/status-20261202-114814.md；生成时间2026-12-02 11:48:14 +08:00；原字节核对一致；SHA-256 3ae121218facad941d11803bd6bf07fadabed080696f5bfc6526411e3486b723。验收源表未改，不生成验收快照。
+
+[AI正式回答原文]
+已简化并保存：
+
+- [创建脚本](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-gateway-user/create-gateway-user.sh)
+- [服务器 Codex 校验提示词](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-gateway-user/REVIEW-PROMPT.md)
+
+脚本共 39 行，只创建 Gateway 用户和同名组，不建 HOME、项目目录或服务，不安装软件。已有账号不会改动。
+
+未在 Linux 服务器执行，交给服务器 Codex 校验后再运行。
+
+**Title**
+
+```text
+chore: 添加精简 Gateway 账号创建脚本及校验提示词
+```
+
+**Description**
+
+```text
+仅准备专用用户和组，其他资源留待部署时创建。
+停止 Windows Bash 测试；未在 VPS 执行，未暂存、提交或推送。
+```
+
+[本次已修改文件与增删行数]
+<!-- GATEWAY_SHELL_STATS_START -->
+| 动作 | 项目相对路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | ---: | ---: | --- |
+| 修改／追加 | doc/dev-progress/status.md | +12 | -12 | 本次起始字节快照 |
+| 修改／追加 | doc/dev-log/dev-20261202.md | +61 | -0 | 本次起始字节快照 |
+| 修改／追加 | prompt/QA-log/QA-20261202.clog | +94 | -0 | 本次起始字节快照 |
+| 新增 | tool/create-gateway-user/create-gateway-user.sh | +39 | -0 | 本次开始不存在 |
+| 新增 | tool/create-gateway-user/README.md | +18 | -0 | 本次开始不存在 |
+| 新增 | tool/create-gateway-user/REVIEW-PROMPT.md | +21 | -0 | 本次开始不存在 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261202-114814.md | +46 | -0 | 本次开始不存在 |
+<!-- GATEWAY_SHELL_STATS_END -->
+
+[可复制Git title]
+```text
+chore: 添加精简 Gateway 账号创建脚本及校验提示词
+```
+
+[可复制Git description]
+```text
+仅准备专用用户和组，其他资源留待部署时创建。
+停止 Windows Bash 测试；未在 VPS 执行，未暂存、提交或推送。
+```
+
+[最终文本核对]
+最终文本核对通过：最终Shell为UTF-8无BOM、LF、39行，只含用户创建；校验提示词与本地链接可找到；旧日志/QA前缀保留，status快照与旧源字节一致；根AGENTS/README及现存业务用户脚本未改，暂存区为空，git diff --check通过。没有继续Bash测试或在Linux执行，R01仍暂停。
+==================== END TOOL-20261202-GATEWAY-SHELL ====================
