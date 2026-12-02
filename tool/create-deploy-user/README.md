@@ -25,3 +25,17 @@ sh create-deploy-user.sh
 脚本不是事务：创建中途失败可能已留下账号、目录或权限，删除中途失败可能已撤销sudo而保留账号，不表示所有改动都回滚。先核对实际状态再续作。系统 useradd/userdel 的管理员钩子也可能执行额外动作；服务器审核时应只读核对这些钩子，不能仅因没有 -r 就断言系统工具绝不会动其他数据。
 
 身份、所有目录与写入范围、root操作和进程对应统一见[部署权限说明](../../doc/deployment-permissions.md)；服务器只读校验用[REVIEW-PROMPT.md](REVIEW-PROMPT.md)。本次未在Linux运行，也不做Windows Bash测试；旧QWEN报告不覆盖新增能力。部署前必须用实际目标系统校验。
+
+## 创建后的只读检查
+
+将[check-deploy-user.sh](check-deploy-user.sh)同步到服务器，在仓库根以 codex-web-deploy 登录身份执行（不要加 sudo）：
+
+```sh
+sh tool/create-deploy-user/check-deploy-user.sh
+```
+
+脚本只检查身份、组、HOME、发布/辅助目录权限、密码状态、sudo授权和已有服务User；所有sudo调用都带-l，仅查询权限，不执行helper、不创建/删除用户或文件、不启动/停止服务。发布目录用-w判断访问权限，不实际写文件；sudo拒绝样本不能代替对完整授权清单的人工核对。
+
+脚本不会读取root私有辅助程序内容，安装内容/版本是否与仓库一致仍需root另行校对；不接收密码、私钥或SSH连接信息。
+
+输出PASS/FAIL/SKIP；退出码0为已列检查全部通过，1为有FAIL，2为有SKIP待补查。尚未安装Gateway服务时记SKIP，不误判账号创建失败。服务器sudo策略若要求列权限也认证，脚本不弹密码或尝试运行提权命令，由root单独核对。完整sudo清单可能包含主机/规则信息，反馈时不要夹带密码、密钥、Token或SSH连接信息。脚本尚未在本地Linux/目标VPS实测。

@@ -12,8 +12,8 @@
 | 当前产品轮次 | R01 环境预检后暂停；实现状态 BLOCKED_ENV；用户暂停优先于独立开发建议 |
 | 已完成轮数 | **0/3**；BLOCKED_ENV=1，NOT_STARTED=2，其他实现状态=0 |
 | 主验收 | **0/68**；NOT_RUN=68，PASS=0，FAIL=0，BLOCKED=0；[验收汇总](acceptance.md)，15项正文补充检查均未执行 |
-| 实际分支／本次审核起始HEAD | dev/2612-s1-TRY／c311ad7f1389342111d4a286b3f74a8a9689c9ff；用户已提交上次修改，当前按新基线复审；旧审核基线保留在日志/报告 |
-| 环境与限制 | 用户最后提供Gateway旧账号UID994/GID987，当前要求保持nologin；Deploy发布/受限客户创建工具已在本地修正，未在VPS安装/执行；Web后台、Worker注册与绑定尚未实现；实际Node22/双UID/CLI仍待核对 |
+| 实际分支／本次审核起始HEAD | dev/2612-s1-TRY／b9cb86c8cf01f99b77e67465f13842745de6c2e4；前次修改由用户提交，本次是Deploy创建反馈/检查工具任务 |
+| 环境与限制 | 用户已反馈Deploy创建/目录元数据符合预期；UID/组/有效sudo/服务/SSH独立验证仍待反馈；本Agent未连接VPS。Web后台/Worker绑定未实现，实际Node22/CLI仍待核对 |
 | 最近记录 | [R01](R01.md)、[预检明细](../acceptance/20261202-R01-auto-环境预检与暂停.md)、[当日日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog) |
 
 ## 轮次状态
@@ -28,17 +28,18 @@
 
 | 字段 | 当前检查点 |
 | --- | --- |
-| 条目／类型 | REVIEW-20261202-DEPLOY-SAFETY；Deploy创建/删除脚本安全复审，非开发轮次 |
-| 本次授权 | 用户表示两脚本未实测，要求检查参数疏忽、BUG、系统破坏与shell注入；沿用已指定dev/2612-s1-TRY做必要最小修正，不执行VPS操作，不恢复R01 |
-| 仓库／现场基准 | E:/Workspaces/github/Ltre/codex-cli-helper；dev/2612-s1-TRY；本次起始及收尾HEAD c311ad7f1389342111d4a286b3f74a8a9689c9ff；起始工作区/暂存区干净。上次c45e247属于历史，本次按用户已提交后的实际基线复审，不回退 |
-| 比较基准／差异 | 起始字节保存在.local/task-snapshots/deploy-safety-review-20261202；本次仅Deploy脚本/配套说明及复审记录/进度/日志/QA变化；无暂存内容，不改Gateway创建脚本、根AGENTS/README或有效计划/规范 |
-| 发现及修正 | 外层两脚本拒绝任何参数（含--dry-run）；创建前核对/home的root属主/非链接/禁止普通用户写；复用HOME须私有；helper末尾读取不再忽略额外NUL。sudo规则未扩大 |
-| 最后成功动作／真实结果 | 完成当前源码审查及Node文本/字节/规则检查，git diff --check通过；依据Bash/userdel等官方手册核对语义，Linux语法及行为尚未执行。详细[复审](../acceptance/20261202-部署账号脚本-auto-c311ad7安全复审.md) |
-| 失败与限制 | 静态核对工具曾解析失败及两次规则误报，已在日志保留并修正核对表达式，未执行系统命令。创建/删除失败可能保留部分状态；useradd/userdel管理员钩子及有效sudo/systemd仍需服务器核对 |
-| 暂停／计数 | R01仍BLOCKED_ENV且用户暂停；产品0/3、0/68，68项及15补充均未实测。本次源码修正不增加任何产品PASS或轮次用量 |
-| 运行资源／秘密 | 无在途Shell/VPS命令、远程连接、服务、后台进程或端口；未读取SSH秘密，不记录认证内容 |
-| 下一次第一步 | 服务器Agent读取tool/create-deploy-user/REVIEW-PROMPT.md，按其仅做sh -n/提取helper的bash -n、sudoers/系统账号钩子等只读校验；未获实际执行授权不创建/删除账号。反馈后据真实基线复核；用户明确恢复后才续R01 |
-| 关联／更新时间 | [本次复审](../acceptance/20261202-部署账号脚本-auto-c311ad7安全复审.md)、[前次审核](../acceptance/20261202-部署账号权限-auto-50a51ba审核与修正.md)、[R01](R01.md)、[验收](acceptance.md)、[日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog)；2026-12-02 21:01:26 +08:00 |
+| 条目／类型 | DEPLOY-CHECK-20261202；用户创建反馈归档/只读检查工具，非开发轮次 |
+| 授权 | 用户提供Deploy创建后的目录观察，追加要求给脚本由其核对执行；本Agent只整理反馈/编写只读检查，不连接VPS、不恢复R01 |
+| 仓库／基线 | E:/Workspaces/github/Ltre/codex-cli-helper；dev/2612-s1-TRY；本次起始/收尾HEAD b9cb86c8cf01f99b77e67465f13842745de6c2e4；起始工作区/暂存区干净，用户已提交前次变更；基准.local/task-snapshots/deploy-check-20261202 |
+| 已有人工证据 | 用户提供发布目录Deploy:Deploy/0755、helper目录root:root/0755及文件0700、Deploy HOME0700等终端输出；符合元数据预期。由用户提供，未独立复现；提示符不等同UID或实际SSH认证证据，服务器安装SHA未知 |
+| 交付／最后成功动作 | 已保存tool/create-deploy-user/check-deploy-user.sh及执行说明，完成Node静态文本核对；所有sudo带-l仅查询，权限拒绝用例不执行目标，无创建删除/临时文件/服务动作。创建/删除脚本原字节未变 |
+| 未执行／限制 | 新检查脚本未在Linux运行；UID/GID/附加组/有效sudo/密码状态/服务User仍待用户回报。目录-w只判定访问权限，不验证真实发布；root helper内容/版本和全面隔离仍待核对 |
+| 运行／秘密 | 无远程连接、脚本执行、后台进程/服务/端口；未读SSH配置或记录秘密。收到ls时间无时区，不转换/伪称SG执行时间 |
+| 计数／暂停 | R01保持BLOCKED_ENV且用户暂停；0/3、0/68，68项及15补充未执行。本次元数据观察不作为产品验收PASS |
+| 下一条具体动作 | 用户以Deploy登录，在仓库根执行sh tool/create-deploy-user/check-deploy-user.sh（不要sudo），提供输出；按PASS/FAIL/SKIP和有效sudo清单复核。服务缺失SKIP不代表创建失败；需要root补查时列具体项，不自动提权或运行helper |
+| 完成／恢复条件 | 本次完成条件为脚本和反馈记录可审阅；检查实际结果未知，等待用户运行反馈；产品继续开发仍须用户明确恢复，不能因账号初建成功自动启动R01 |
+| 关联／时间 | [人工观察](../acceptance/20261202-Deploy-manual-账号创建与目录权限观察.md)、[脚本说明](../../tool/create-deploy-user/README.md)、[前次安全复审](../acceptance/20261202-部署账号脚本-auto-c311ad7安全复审.md)、[R01](R01.md)、[验收](acceptance.md)、[日志](../dev-log/dev-20261202.md)、[QA](../../prompt/QA-log/QA-20261202.clog)；2026-12-02 22:13:26 +08:00 |
+
 ## 保留的有效决定
 
 按阶段填写及核心文件修改约束见[有效用户决定](../../prompt/routemap/change-requests/20261202-按阶段填写与核心指引修改约束.md)。框架历史维护与快照异常说明保留在历史日志中，不计入产品交付。当前只完成预检和暂停交接；等待用户明确恢复，不重新立项或生成计划。
