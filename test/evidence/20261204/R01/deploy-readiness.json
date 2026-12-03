@@ -1,0 +1,56 @@
+{
+  "recordedAt": "2026-12-04T07:38:17+08:00",
+  "source": "Structured observations transcribed from the actual SSH tool result; not raw terminal output",
+  "command": "python .local/r01/ssh.py runfile .local/r01/readiness-current.py",
+  "sshAuthentication": "PASS; trusted host-key verification retained",
+  "remoteProbeExit": 0,
+  "deployCheck": {
+    "exitCode": 2,
+    "PASS": 26,
+    "FAIL": 0,
+    "SKIP": 5,
+    "skips": [
+      "sudo query /bin/sh",
+      "sudo query /usr/sbin/useradd",
+      "create-user with an extra argument",
+      "manage-services with an extra argument",
+      "systemctl restart ssh.service"
+    ],
+    "skipReason": "Queries returned nonzero without a recognized explicit refusal reason; not counted as security PASS"
+  },
+  "effectiveSudoPolicy": "Only Gateway start/stop/restart and create-user/manage-services zero-argument entries; no extra ALL/shell/useradd permission in the reported effective list",
+  "loginUid": 1002,
+  "projectExists": true,
+  "projectWritable": true,
+  "runtimeNodeExists": false,
+  "buildExists": false,
+  "globalNodeAvailable": false,
+  "nginxInstalled": true,
+  "gateway": {
+    "exists": true,
+    "uid": 994,
+    "gid": 987,
+    "nologin": true,
+    "extraGroups": [],
+    "passwordLockAndServiceSandbox": "NOT_RUN"
+  },
+  "customerCandidates": [
+    {
+      "uid": 1000,
+      "gid": 1000,
+      "homeMode": "0700"
+    },
+    {
+      "uid": 1001,
+      "gid": 1001,
+      "homeMode": "0700"
+    }
+  ],
+  "units": {
+    "codex-web-gateway.service": "not-found",
+    "codex-web-manager.socket": "not-found",
+    "codex-web-worker@.socket": "empty LoadState output; not treated as independently proven absent"
+  },
+  "sideEffects": "No remote file upload, user creation/deletion, helper execution, software installation, service start or listener/tunnel created; normal SSH/sudo audit logs may be written by the server",
+  "realCodexCompatibilityAndMultiUid": "NOT_RUN"
+}

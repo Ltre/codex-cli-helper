@@ -400,3 +400,99 @@ docs: 补齐 Deploy 密码恢复说明并核对配套脚本
 ```
 
 收尾/AI回复记录时间：2026-12-04T07:06:28+08:00；范围内git diff --check退出0；四个sh和根AGENTS/README/PROMPT-INIT及用户prompt字节未改；两份快照原字节一致，报告链接存在。新记录的UTF-8及统计已核对。
+
+
+========== DEPLOY-READINESS-20261204-073444 ==========
+类型：R01部署前评估，非新轮次；起始HEAD 96aac8b32ed5f75e098621054d3a74429da6c0f9，分支dev/2612-s1-TRY，仅用户prompt有既有差异，暂存为空。
+用户发送时间未提供；首次记录2026-12-04T07:34:44+08:00。
+[用户问题原文]
+1、已经执行了最新版的create-deploy-user.sh
+
+输出如下：
+```yaml
+请交互设置 Deploy 登录密码；密码不写入脚本或日志：
+New password:
+Retype new password: 
+passwd: password updated successfully
+Deploy账号、发布目录及限定sudo已准备；未检查/创建/启动业务服务。
+uid=1002(codex-web-deploy) gid=1002(codex-web-deploy) groups=1002(codex-web-deploy)
+已有账号密码保持不变；Gateway准备、Worker、Node、站点等在部署阶段处理。
+```
+
+SSH信息已更新到.local\remote-test\ssh-connection.json
+
+2、目前开发进度如何，当前阶段适合自动化部署测试吗？需要自动化测试前作当前阶段所需的修补吗？
+[补充原文/顺序1；发送时间未提供]
+如果能跑，那就用SSH隧道给我127.0.0.1:任意端口  的前台和后台预览地址
+[AI可见过程说明]
+先核对当前进度、代码和部署入口，再用更新后的SSH做只读检查。已知双入口及Worker串联尚须衔接，先核现场；收到预览补充，沿用当前任务，具备条件后提供本机隧道预览。
+
+[补充原文/顺序2；用户发送时间未提供]
+你可以先记下，之后能跑了，就随时给我基于SSH隧道的HTTP前/后台预览地址
+
+[AI可见过程说明/补充]
+目前仍是 R01 的可构建原型，第一轮尚未完成。代码里有两处已知的部署衔接工作：前后台双入口尚未接入，管理端仍按旧流程判断 Worker 创建结果。我正在核对新账号权限和服务器现场；账号创建成功本身还不能说明整套程序已适合直接部署。
+已记下：后续程序能跑时，我会提供基于 SSH 隧道的本机 HTTP 前台、后台预览地址。
+新 Deploy 账号已成功 SSH 登录，发布目录可写，两个受限管理入口的授权也已安装。服务器尚无项目运行时、构建产物或业务服务，符合刚完成账号准备的状态。接下来应先补齐双入口和“创建客户 → 准备 Worker → 健康检查 → 绑定”的衔接，再开始部署测试。
+
+[操作与测试记录]
+实际SSH一次，command=python .local/r01/ssh.py runfile .local/r01/readiness-current.py，外层退出0/内check退出2，26 PASS/0 FAIL/5 SKIP；完整逐项及边界见doc/acceptance/20261204-Deploy-manual-新账号创建与部署前核验.md，结构化观察test/evidence/20261204/R01/deploy-readiness.json，不是原始逐字终端日志。SSH配置仅在内存读取供认证，未输出/另存SSH秘密，未读取客户会话正文或bootstrap令牌。无Bash/WSL本地执行、产品构建或远端部署。Git起始只有用户prompt修改且暂存为空，保留；全部产品/账号脚本未改。
+
+[AI正式回答原文]
+记下了：**后续能跑时，我会主动给你基于 SSH 隧道的两个 `127.0.0.1` HTTP 预览地址，分别对应前台和后台。** 当前还没有启动程序或隧道。
+
+新 Deploy 已成功 SSH 登录，发布目录可写，两个受限管理入口的安装元数据和允许授权查询符合约定。检查结果为 **26 PASS、0 FAIL、5 SKIP**；5 项是负向 sudo 查询未获得明确原因，不能算完整权限验收通过。
+
+当前仍是 **R01 可构建原型，第一轮未完成**。已有登录、账号绑定、基本网盘、上传下载、会话读取和三栏页面；真实多用户、CLI 兼容和完整浏览器链路尚未验收。
+
+**可以进入分阶段自动化部署测试，但先补两处已知衔接：**
+
+1. 接通前后台双入口，保证各自页面和 API 同源、路由权限明确。
+2. 将客户创建流程接成“创建 Linux 身份 → 准备 Worker → 健康检查 → 绑定”。
+
+随后准备项目内 Node 22、发布构建、启动 systemd 服务并实测。服务器目前没有项目运行时和构建产物，符合尚未部署的状态；本次没有修改产品代码或继续改账号脚本。
+
+Title
+
+```text
+docs: 记录 Deploy 实测与 R01 部署准备及预览约定
+```
+
+Description
+
+```text
+归档新版账号创建反馈和 SSH 只读核验，记录双入口与 Worker 衔接缺口。
+约定可运行后提供 SSH 隧道 HTTP 前后台预览；产品尚未修补或部署。
+未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+<!-- DEPLOY_READINESS_STATS_START -->
+| 路径 | +新增 | -删除 | 比较基准 |
+| --- | ---: | ---: | --- |
+| doc/acceptance/20261204-Deploy-manual-新账号创建与部署前核验.md | +51 | -0 | 本次起始原字节/开始不存在 |
+| doc/dev-log/dev-20261204.md | +49 | -0 | 本次起始原字节/开始不存在 |
+| doc/dev-progress/R01.md | +7 | -0 | 本次起始原字节/开始不存在 |
+| doc/dev-progress/acceptance-snapshot/acceptance-20261204-073817.md | +180 | -0 | 本次起始原字节/开始不存在 |
+| doc/dev-progress/acceptance.md | +5 | -0 | 本次起始原字节/开始不存在 |
+| doc/dev-progress/status-snapshot/status-20261204-073817.md | +47 | -0 | 本次起始原字节/开始不存在 |
+| doc/dev-progress/status.md | +14 | -14 | 本次起始原字节/开始不存在 |
+| doc/r01-build-and-deploy.md | +9 | -4 | 本次起始原字节/开始不存在 |
+| prompt/QA-log/QA-20261204.clog | +96 | -0 | 本次起始原字节/开始不存在 |
+| prompt/routemap/change-requests/20261204-SSH隧道HTTP双入口预览.md | +10 | -0 | 本次起始原字节/开始不存在 |
+| test/evidence/20261204/R01/deploy-readiness.json | +56 | -0 | 本次起始原字节/开始不存在 |
+<!-- DEPLOY_READINESS_STATS_END -->
+
+[可复制Git title]
+```text
+docs: 记录 Deploy 实测与 R01 部署准备及预览约定
+```
+
+[可复制Git description]
+```text
+归档新版账号创建反馈和 SSH 只读核验，记录双入口与 Worker 衔接缺口。
+约定可运行后提供 SSH 隧道 HTTP 前后台预览；产品尚未修补或部署。
+未暂存、提交、推送或操作分支。
+```
+
+收尾核对 2026-12-04T07:39:01+08:00：初次git diff --check检出QA用户原话Retype new password后的尾空格，保留原话不改；普通文档路径diff --check退出0，QA以git -c core.whitespace=-blank-at-eol diff --check检查其余格式退出0。产品/账号脚本无差异，用户prompt及核心指引未改；两快照原字节一致，新记录链接存在。SSH已关闭，无隧道/服务需接管。
