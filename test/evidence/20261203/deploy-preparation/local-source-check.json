@@ -1,0 +1,23 @@
+{
+  "type": "local source consistency only",
+  "baseline": "b5e1b9dc6ea640c8b8bad3ed29f73b83483f9875",
+  "policyConsistency": true,
+  "noBusinessServiceCommandsInPreparation": true,
+  "noInternalDeleteBypass": true,
+  "sharedInputDeadline": true,
+  "nativeHomeModeAndPostconditions": true,
+  "fixedWebPortTemplates": true,
+  "productSourceUnchanged": true,
+  "indexEmpty": true,
+  "diffCheck": true,
+  "linuxShellExecution": "NOT_RUN",
+  "rootCreationDeletion": "NOT_RUN",
+  "sshOrDeployment": false,
+  "sha256": {
+    "check-deploy-user.sh": "97ba547ad4a7dd5cf1ca687cdabfaa86680e03a938fcc795c98e0296c58e86f4",
+    "cleanup-deploy-user.sh": "b19c752bfe341b84034692285c4caf824e3082e10f485c5116570dbcdcefbdd2",
+    "create-deploy-user.sh": "5118d9323bb73b5b324cb3df9c76a3b40d0ce5f1541d675166fc1f489f2b455b",
+    "delete-deploy-user.sh": "ff41860be547d24e123677a1626d1ee601e182cf796f500cea61534638bc0bf2",
+    "manage-services.sh": "ae2b0eed0a4897e625f25ae34bd2c641a19560913f35483712f3e3ff09dd63e3"
+  }
+}

@@ -1,0 +1,214 @@
+{
+  "inspection": {
+    "observedAt": "2026-12-03T08:20:09.646516+08:00",
+    "loginMatchesDeploy": true,
+    "uid": 1002,
+    "gid": 1002,
+    "homeMatchesExpected": true,
+    "shell": "/bin/bash",
+    "groupIds": [
+      1002
+    ],
+    "paths": {
+      "/home/[REDACTED]": {
+        "exists": true,
+        "uid": 1002,
+        "gid": 1002,
+        "mode": "0o700",
+        "link": false,
+        "directory": true,
+        "bytes": 104,
+        "readable": true,
+        "writable": true
+      },
+      "/opt/codex-web-monitor": {
+        "exists": true,
+        "uid": 1002,
+        "gid": 1002,
+        "mode": "0o755",
+        "link": false,
+        "directory": true,
+        "bytes": 113,
+        "readable": true,
+        "writable": true
+      },
+      "/opt/codex-web-provision": {
+        "exists": true,
+        "uid": 0,
+        "gid": 0,
+        "mode": "0o755",
+        "link": false,
+        "directory": true,
+        "bytes": 25,
+        "readable": true,
+        "writable": false
+      },
+      "/opt/codex-web-provision/create-user": {
+        "exists": true,
+        "uid": 0,
+        "gid": 0,
+        "mode": "0o700",
+        "link": false,
+        "directory": false,
+        "bytes": 2997,
+        "readable": false,
+        "writable": false
+      },
+      "/opt/codex-web-provision/manage-services": {
+        "exists": false
+      },
+      "/opt/codex-web-provision/.services.lock": {
+        "exists": false
+      },
+      "/etc/sudoers.d/[REDACTED]": {
+        "exists": true,
+        "uid": 0,
+        "gid": 0,
+        "mode": "0o440",
+        "link": false,
+        "directory": false,
+        "bytes": 258,
+        "readable": false,
+        "writable": false
+      },
+      "/etc/codex-web-monitor": {
+        "exists": false
+      },
+      "/var/lib/codex-web-monitor": {
+        "exists": false
+      },
+      "/home/.[REDACTED]-backups": {
+        "exists": false
+      },
+      "/opt/.[REDACTED]-backups": {
+        "exists": false
+      }
+    },
+    "directoryEntries": {
+      "/opt/codex-web-monitor": [
+        ".review",
+        "dist",
+        "node_modules",
+        "package-lock.json",
+        "package.json",
+        "runtime"
+      ],
+      "/opt/codex-web-provision": [
+        "create-user"
+      ]
+    },
+    "sudoListExit": 0,
+    "sudoCommandLines": [
+      "(root) NOPASSWD: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service, NOSETENV: NOLOG_INPUT: /opt/codex-web-provision/create-user \"\""
+    ],
+    "sudoQueries": {
+      "gatewayStart": {
+        "exit": 0,
+        "explicitlyDenied": false
+      },
+      "gatewayStop": {
+        "exit": 0,
+        "explicitlyDenied": false
+      },
+      "gatewayRestart": {
+        "exit": 0,
+        "explicitlyDenied": false
+      },
+      "createUser": {
+        "exit": 0,
+        "explicitlyDenied": false
+      },
+      "manageServices": {
+        "exit": 1,
+        "explicitlyDenied": false
+      }
+    },
+    "serviceLoadStates": {
+      "codex-web-gateway.service": {
+        "queryExit": 0,
+        "loadState": "not-found"
+      },
+      "codex-web-manager.service": {
+        "queryExit": 0,
+        "loadState": "not-found"
+      },
+      "codex-web-manager.socket": {
+        "queryExit": 0,
+        "loadState": "not-found"
+      },
+      "codex-web-worker@.service": {
+        "queryExit": 1,
+        "loadState": "unknown"
+      },
+      "codex-web-worker@.socket": {
+        "queryExit": 1,
+        "loadState": "unknown"
+      }
+    },
+    "deployProcesses": [
+      {
+        "pid": 251267,
+        "command": "systemd",
+        "isInspection": false
+      },
+      {
+        "pid": 251269,
+        "command": "(sd-pam)",
+        "isInspection": false
+      },
+      {
+        "pid": 251299,
+        "command": "sshd",
+        "isInspection": false
+      },
+      {
+        "pid": 251300,
+        "command": "python3",
+        "isInspection": true
+      }
+    ],
+    "nodeProcesses": [
+      {
+        "pid": 178887,
+        "uid": 1000,
+        "cwdInsideProject": "not-readable"
+      }
+    ],
+    "readOnly": true,
+    "secretsRead": false
+  },
+  "syntax": {
+    "syntaxExit": 0,
+    "sourceSha256": "5274045591924c219372c1f61ddaa5e5fd51915c66e3f713f7a0d9f3838cbcf9",
+    "sourceExecuted": false,
+    "diagnostic": "",
+    "homeTopLevelEntries": [
+      ".bash_history",
+      ".bash_logout",
+      ".bashrc",
+      ".cache",
+      ".npm",
+      ".profile"
+    ],
+    "otherResidues": {
+      "/var/mail/[REDACTED]": {
+        "exists": false
+      },
+      "/var/spool/mail/[REDACTED]": {
+        "exists": false
+      },
+      "/var/lib/systemd/linger/[REDACTED]": {
+        "exists": false
+      },
+      "/run/user/1002": {
+        "exists": true,
+        "uid": 1002,
+        "gid": 1002,
+        "mode": "0o700",
+        "link": false
+      }
+    },
+    "readOnly": true
+  },
+  "note": "Authorized read-only Deploy SSH inspection; no cleanup executed; connection details redacted by private SSH helper."
+}

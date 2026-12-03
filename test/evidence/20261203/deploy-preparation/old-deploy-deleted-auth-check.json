@@ -1,0 +1,10 @@
+{
+  "recordedAt": "2026-12-03 21:33:44 +08:00",
+  "userReportedCleanup": true,
+  "loginCheck": {
+    "status": "ssh_connection_failed",
+    "errorType": "AuthenticationException"
+  },
+  "toolExit": 1,
+  "scope": "Old credential authentication failed; no authenticated server file recheck possible; no credentials stored."
+}

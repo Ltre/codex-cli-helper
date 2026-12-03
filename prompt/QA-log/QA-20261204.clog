@@ -1,0 +1,402 @@
+
+==================== DEPLOY-SOURCE-ATOMIC-20261204 ====================
+类型：报告评价及账号脚本最小安全修复，非新产品轮；原始提问时间未提供，首次完整记录2026-12-04 04:46:12 +08:00（补录于源码修改之后，不冒造事前记录）。实际分支dev/2612-s1-TRY、HEAD b5e1b9d；保留已有差异与用户prompt/report，基准.local/task-snapshots/deploy-source-atomic-20261204，暂存区未改。
+[用户问题原文]
+在linux codex cli 上对create-deploy-user.sh的检测报告如下：
+
+```bash
+# create-deploy-user.sh 当前检测报告
+
+报告生成时间：2026-12-03 20:06:29 UTC。
+
+## 检测对象与前提
+
+本次检查以用户确认的“旧 Deploy 用户已经删除，现在准备创建新的 Deploy 用户”为前提。应用尚未部署，Gateway、Worker、Node、业务单元和站点不存在属于正常准备状态。旧账号是否已在目标机删除由用户提供，本次没有连接目标机重新验证。
+
+已阅读同目录 README.md、REVIEW-PROMPT.md、TEST-STEPS.md。根据用户要求，不追溯 AGENTS.md，不修改源脚本，不执行真实账号创建、删除或业务部署。
+
+| 对象 | 本次检查范围 |
+| --- | --- |
+| create-deploy-user.sh | 主脚本完整逻辑，包括内嵌 create-user |
+| manage-services.sh | 安装方式及相关输入、权限边界；不执行业务动作 |
+| 删除脚本 | 不属于本报告结论的适用范围 |
+
+检测对象的 SHA-256：
+
+~~~text
+create-deploy-user.sh
+5118d9323bb73b5b324cb3df9c76a3b40d0ce5f1541d675166fc1f489f2b455b
+
+manage-services.sh
+ae2b0eed0a4897e625f25ae34bd2c641a19560913f35483712f3e3ff09dd63e3
+~~~
+
+## 当前结论
+
+在源码包可信、按上述账号准备阶段执行的前提下，未发现创建脚本直接越界删除系统文件、递归删除业务数据，或通过用户名、密码进行 shell 注入的代码路径。主流程符合创建新 Deploy 账号和准备限定权限入口的用途。
+
+仍有两个需要加固的边界：辅助脚本源文件的信任校验不足；安装失败时没有整体回滚，sudoers 更新也不是原子替换。它们不等同于已经发现本次新建流程必然误删系统文件，但不能忽略其触发条件和后果。
+
+本结论属于源码审查及有限验证结果，不代表已经在目标机成功完成 root 创建，也不能推广到任意已有部署状态。
+
+## 删除、覆盖和改权范围
+
+### 删除操作
+
+[退出清理，第 89 行](/root/create-deploy-user/create-deploy-user.sh:89)是主脚本唯一的显式删除操作：
+
+~~~sh
+trap 'rm -f -- "$sudo_tmp"; if [ -n "$helper_tmp" ]; then rm -f -- "$helper_tmp"; fi' 0
+~~~
+
+两个变量来自固定受保护目录内的 mktemp：
+
+- /etc/sudoers.d/.codex-web-deploy.XXXXXX
+- /opt/codex-web-provision/.create-user.XXXXXX
+
+路径有引用并使用 --，没有通配符展开，没有递归删除参数。未发现 userdel、groupdel 或清空 HOME、发布目录的调用。
+
+### 预期写入与权限变更
+
+| 目标 | 预期行为与保护 |
+| --- | --- |
+| 系统账号数据库 | 由 useradd、passwd 按系统配置维护新账号及私有组；这是预期系统写入 |
+| /home/codex-web-deploy | 新建 HOME，要求 HOME_MODE=0700；残留 HOME 或同名组存在时停止 |
+| /opt/codex-web-monitor | 设置目录本身为 Deploy 所有、0755；不递归改权，不清空已有内容 |
+| /opt/codex-web-provision | 创建或校正 root 管理的辅助目录 |
+| create-user、manage-services | 安装为 root:root、0700；已有目标需满足类型、权限和管理标记检查 |
+| /etc/sudoers.d/codex-web-deploy | 安装固定授权片段，root:root、0440；已有片段必须匹配已知政策 |
+
+父目录的属主、写权限及相关目标的符号链接检查，能够阻止普通用户通过常见的可写父目录或符号链接替换目标。
+
+发布目录改权是 README 明确约定的行为，不能单独认定为误改缺陷。但脚本不清理旧目录内容；仅运行创建脚本不能证明旧发布文件已经清理完成。
+
+## 输入与 shell 注入检查
+
+[用户名验证，第 129 行](/root/create-deploy-user/create-deploy-user.sh:129)限定 codex-user- 前缀和允许字符，不能输入路径分隔符、空白或 shell 操作符。用户名不会被用作任意路径或任意命令。
+
+[密码验证，第 131 行](/root/create-deploy-user/create-deploy-user.sh:131)限制长度并拒绝控制字符；输入解析还拒绝 NUL、多余字段和未按要求关闭的输入。
+
+[密码写入，第 158 行](/root/create-deploy-user/create-deploy-user.sh:158)使用固定 printf 格式，通过标准输入交给 chpasswd。密码中的命令替换、反引号和分号不会被 shell 再次解释；冒号仍在密码字段内，不会新增用户名记录。
+
+内嵌 helper 使用带引号的 heredoc 生成，未发现 eval、动态 sh -c、动态 bash -c 或把用户输入当 shell 代码执行的逻辑。
+
+## 需要加固的源码边界
+
+### F-01：辅助脚本源文件的信任校验不足
+
+性质：条件性安全风险。
+
+位置：[源文件检查，第 31 行](/root/create-deploy-user/create-deploy-user.sh:31)，安装位于第 180 行。
+
+现有检查只确认 manage-services.sh 是非符号链接普通文件、包含管理标记且 Bash 语法正确。没有验证源文件及其父目录的属主和写权限。注释标记和语法检查不能证明代码来源可信。
+
+触发条件：普通用户能够修改该源文件，或通过可写父目录替换它。
+
+可能后果：被篡改的内容被安装为 root 管理的受限入口，随后经 sudo 执行时可能运行任意 root 命令。此风险依赖源文件可被篡改的前提，并非用户名或密码输入注入。
+
+最小加固建议：先验证源文件及父目录由 root 管理、不可由非 root 写入；再复制到 root 私有临时文件，对同一副本完成检查和安装。
+
+### F-02：安装非事务，sudoers 替换不具备原子性
+
+性质：可靠性和权限状态一致性风险。
+
+位置：[安装步骤，第 178 行](/root/create-deploy-user/create-deploy-user.sh:178)，sudoers 安装位于第 181 行。
+
+账号创建、目录改权、辅助程序安装和授权安装逐项生效。退出 trap 仅清理临时文件，没有恢复已经完成的操作。sudoers 源文件虽然提前通过 visudo 校验，但普通 install 不是同目录原子重命名。
+
+触发条件：执行中断、I/O 错误或安装及后置校验失败。
+
+可能后果：留下已创建账号、部分辅助入口或不完整授权状态；不能将退出失败理解为“系统未发生修改”。
+
+最小加固建议：sudoers 在同目录临时文件中设置最终权限并校验后，采用原子重命名替换；记录各阶段结果并明确失败后的核查、恢复方式。README 已声明脚本不是事务，因此该项也属于已知使用限制，不应描述为已有自动回滚能力。
+
+## 实际验证结果
+
+| 检查项 | 结果 | 验证边界 |
+| --- | --- | --- |
+| 主脚本 sh -n | PASS | 语法检查，不执行主流程 |
+| 提取完整内嵌 create-user 后 bash -n | PASS | 语法检查，不执行账号操作 |
+| manage-services.sh 的 bash -n | PASS | 语法检查，不执行服务动作 |
+| 密码包含命令替换、反引号、分号、变量语法和冒号 | PASS | 先前对截取的输入解析代码做隔离测试，原文保留，测试标记文件未生成 |
+| 用户名包含 shell 操作符或路径穿越 | PASS | 隔离解析测试中均被拒绝 |
+| 密码含 NUL、输入多余行 | PASS | 隔离解析测试中均被拒绝 |
+| 临时目录的 install -d 权限行为 | PASS | 已有目录由 0700 改为 0755，内容保留 |
+| 临时目录跨 UID 改权 | 未验证成功 | 测试环境返回 Invalid argument；不能据此认定目标机改权失败 |
+| 临时副本 visudo -cf | NOT_RUN | 未执行该项验证 |
+| 真实 Deploy 创建、密码设置及系统文件安装 | NOT_RUN | 未运行创建脚本主流程 |
+| 目标机实际 sudo 权限和 SSH 登录 | NOT_RUN | 本次为源码检查 |
+| Gateway、Worker、Node、站点和 TLS 部署 | NOT_RUN | 不属于当前账号准备阶段 |
+
+隔离解析测试不等于完整 helper 的端到端验证，不能据此宣称真实 useradd 或 chpasswd 已成功。
+
+## 适用限制
+
+- 业务环境尚未准备不是本脚本的检查失败项。
+- 本报告不要求当前创建 Gateway 或运行业务服务。
+- 主脚本没有核对已存在同名 Gateway 单元的有效运行身份；若改为用于已有部署的机器，需要另行审查授权与服务执行路径。
+- 没有检测到直接删除路径，不代表系统工具在执行时不会修改其正常维护的账号、日志等系统状态。
+- 本次没有修改源脚本；仅保存本检测报告。
+```
+
+你怎么看
+
+[可公开分析/实际操作]
+认可报告范围及F-01条件性提权、F-02非原子/部分状态问题；不夸大为必然误删，不把业务尚未部署当缺陷。已核两个SHA匹配当前修改前源码。只修改可信Root目录检查、同一私有副本校验/原子发布和阶段失败说明；不加整体自动删除回滚，避免丢数据。内嵌helper、manage及sudo政策字节未改，用户report未改。没有Bash/SSH或Root实际操作，原主脚本PASS不覆盖新版本。浏览visudo手册确认仍需完整政策校验；GNU/POSIX页面不可访问，不伪造引用。隐藏内部思维链不记录。
+[AI正式回答原文]
+我认可这份报告，两个 SHA 也与修改前的文件一致。它把风险和验证范围分得比较清楚，没有把“尚未部署”误判为脚本失败。
+
+两点值得修，我已做最小加固：
+
+- **F-01：**检查源文件及全部父目录由 root 管理、不可被非 root 改写；复制到 root 私有临时文件后，对同一副本校验并安装。
+- **F-02：**helper 和 sudoers 都先设置临时文件权限，再同目录原子替换；失败输出所在阶段。**仍不做整体自动回滚**，避免误删已创建的账号或数据，恢复步骤已写入说明。
+
+修改在 [create-deploy-user.sh](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/create-deploy-user.sh)。权限范围、`manage-services.sh` 和内嵌客户 helper 均未改变，也没有增加业务环境检查。
+
+**本次完成了源码核对；新版 Linux 语法、原子替换和实际 root 创建仍待复验。** 原报告的 PASS 不能直接覆盖修改后的主脚本。
+
+Title
+
+```text
+fix: 加固 Deploy 创建脚本的可信源和原子发布
+```
+
+Description
+
+```text
+校验root源码及父目录，对同一临时副本校验并原子发布。
+失败报告阶段，不自动删账号回滚；新版Linux/root实测待进行。
+未暂存、提交或推送。
+```
+
+统计相对本次起始可靠字节，排除之前未提交改动；私有基准/临时记录工具不纳入提交清单。
+<!-- DEPLOY_SOURCE_ATOMIC_STATS_START -->
+| 路径 | +新增 | -删除 | 基准 |
+| --- | ---: | ---: | --- |
+| doc/acceptance/20261204-Deploy-external-创建脚本可信源与原子发布复核.md | +33 | -0 | 本次起始原字节/开始不存在 |
+| doc/dev-log/dev-20261204.md | +48 | -0 | 本次起始原字节/开始不存在 |
+| doc/dev-progress/acceptance-snapshot/acceptance-20261204-044612.md | +170 | -0 | 本次起始原字节/开始不存在 |
+| doc/dev-progress/acceptance.md | +5 | -0 | 本次起始原字节/开始不存在 |
+| doc/dev-progress/status-snapshot/status-20261204-044612.md | +45 | -0 | 本次起始原字节/开始不存在 |
+| doc/dev-progress/status.md | +7 | -5 | 本次起始原字节/开始不存在 |
+| prompt/QA-log/QA-20261204.clog | +190 | -0 | 本次起始原字节/开始不存在 |
+| prompt/routemap/change-requests/20261204-Deploy可信源码与原子发布加固.md | +12 | -0 | 本次起始原字节/开始不存在 |
+| test/evidence/20261204/deploy-preparation/linux-codex-create-review.md | +133 | -0 | 本次起始原字节/开始不存在 |
+| test/evidence/20261204/deploy-preparation/source-atomic-review.json | +14 | -0 | 本次起始原字节/开始不存在 |
+| tool/create-deploy-user/README.md | +11 | -9 | 本次起始原字节/开始不存在 |
+| tool/create-deploy-user/REVIEW-PROMPT.md | +2 | -0 | 本次起始原字节/开始不存在 |
+| tool/create-deploy-user/TEST-STEPS.md | +4 | -8 | 本次起始原字节/开始不存在 |
+| tool/create-deploy-user/create-deploy-user.sh | +54 | -11 | 本次起始原字节/开始不存在 |
+<!-- DEPLOY_SOURCE_ATOMIC_STATS_END -->
+
+
+========== DEPLOY-COMPANION-20261204 ==========
+类型：配套脚本核对/外部反馈归档/文档修正，非开发轮次。
+用户提问时间及来源：原始发送时间未提供；外部报告保存时间2026-12-03 22:49:51 UTC（2026-12-04 06:49:51 +08:00），不冒充发送或测试时刻。
+首次记录：2026-12-04T07:01:58+08:00；正式回复时间：收尾实际时钟另记。
+项目/分支：codex-cli-helper / dev/2612-s1-TRY；HEAD b5e1b9dc6ea640c8b8bad3ed29f73b83483f9875；起始有未提交改动，无暂存。
+进度/日志：doc/dev-progress/status.md；doc/dev-log/dev-20261204.md。
+
+[用户问题原文]
+到服务器检测了你写的最新版create-deploy-user.sh
+
+如下：
+```bash
+# Deploy 创建脚本加固版复验报告
+
+报告保存时间：2026-12-03 22:49:51 UTC。
+
+## 1. 检测对象与适用阶段
+
+本轮重新检查已加入 F-01、F-02 加固的 create-deploy-user.sh。用户确认旧 Deploy 用户已经删除，当前目标是创建新的 Deploy 用户并准备发布目录、限定 sudo 和受限辅助入口；不属于业务部署或应用卸载。
+
+已阅读同目录 README.md、REVIEW-PROMPT.md、TEST-STEPS.md。按用户要求，不追溯 AGENTS.md。未修改源脚本或说明文档。
+
+本次实际核对的文件与 SHA-256：
+
+| 文件 | SHA-256 |
+| --- | --- |
+| /root/create-deploy-user/create-deploy-user.sh | 051e12e4e23b9067c7161e92b723579ab47b9bd5077fa2777ba14051a7261965 |
+| /root/create-deploy-user/manage-services.sh | ae2b0eed0a4897e625f25ae34bd2c641a19560913f35483712f3e3ff09dd63e3 |
+
+主脚本的哈希已与上一版不同；manage-services.sh 的哈希与上一轮一致。本报告只适用于上述版本，不直接沿用旧版主脚本的 PASS。
+
+## 2. 本轮结论
+
+F-01 的可信源检查及同一副本校验、安装已经落实。F-02 的逐文件同目录原子替换、最终权限预设、失败阶段报告和未发布临时文件清理已经落实。
+
+在当前账号准备阶段，未发现新增的系统文件误删、递归删除业务数据或直接 shell 注入问题。源码核对未发现此次加固扩大受限 sudo 的权限范围。
+
+仍有一项恢复说明遗漏：新账号创建成功后，如果在首次设置密码之前的其他阶段失败，重跑会保留已有账号密码，不会自动补做第一次密码设置。该项应补充恢复说明，详见第 4 节。
+
+真实 root 创建、目标机 sudo 权限及 SSH 登录验证仍为 NOT_RUN。临时样本测试不能视为完整安装成功。
+
+## 3. F-01、F-02 复核结果
+
+### F-01：可信源码与同一副本校验
+
+状态：本次整改目标已落实。
+
+[第 32 行](/root/create-deploy-user/create-deploy-user.sh:32)开始检查主脚本与服务辅助源码，要求它们是 root 所有的非符号链接普通文件，且组和其他用户均不可写。
+
+[第 37 行](/root/create-deploy-user/create-deploy-user.sh:37)开始逐层检查源码目录直到根目录，要求各层目录由 root 管理且不可由非 root 写入。
+
+[第 122 行](/root/create-deploy-user/create-deploy-user.sh:122)创建受保护目录中的临时副本，将服务源码复制进去；管理标记检查与 Bash 语法检查针对该副本执行，最终发布的也是该副本。
+
+本轮隔离验证确认：可信 root 包可以通过；服务源文件可写、主脚本可写、直接父目录可写、更上层祖先目录可写及服务源文件为符号链接时，均被拒绝。
+
+这些权限检查保护源码不被普通用户修改，不代替操作者对初始安装包来源的确认。非 root 属主的负向路径已静态核对，本轮未单独进行跨 UID 改属主测试。
+
+### F-02：原子发布与失败处理
+
+状态：本次整改目标已落实；整体安装仍按设计不提供自动事务回滚。
+
+[第 117 行](/root/create-deploy-user/create-deploy-user.sh:117)先为 sudoers 临时文件设置 root:root、0440，再校验；[第 198 行](/root/create-deploy-user/create-deploy-user.sh:198)为两个 helper 临时文件设置 root:root、0700。
+
+[第 214 行](/root/create-deploy-user/create-deploy-user.sh:214)开始使用 mv -f -T，将各临时文件替换到同目录的固定目标路径。每次发布成功后清空对应临时文件变量。
+
+[第 102 行](/root/create-deploy-user/create-deploy-user.sh:102)的退出处理保存原始退出码、清理尚未发布的临时文件，并在失败时报告当前阶段。没有添加自动删除账号、HOME 或业务数据的回滚操作。
+
+隔离测试中，三个目标分别出现配对的 MOVED_FROM/MOVED_TO 事件，且发布后 inode、内容、root 属主和最终权限与临时文件一致。人为制造中途发布失败后，已发布入口保留，旧 sudoers 样本未被覆盖，其余临时文件被清理，阶段报告正确。
+
+这是各文件分别原子替换，不是三个文件及账号创建组成的整体事务。说明文档已明确此限制。
+
+## 4. 本轮剩余问题：首次密码设置的恢复说明遗漏
+
+编号：R-01。
+
+性质：恢复说明和登录准备流程遗漏，不是文件误删或 shell 注入漏洞。
+
+位置：
+
+- [账号创建，第 202 行](/root/create-deploy-user/create-deploy-user.sh:202)。
+- [仅新账号执行密码设置，第 229 行](/root/create-deploy-user/create-deploy-user.sh:229)。
+- [README 恢复说明，第 42 行](/root/create-deploy-user/README.md:42)。
+
+触发过程：
+
+1. 本次运行创建新账号成功。
+2. 在发布目录、发布辅助入口或核验授权等阶段失败，尚未执行首次 passwd。
+3. 修正原因后重跑，脚本发现账号已存在，进入保留既有密码的分支。
+4. 安装可能补齐，但首次密码设置仍未完成，密码登录准备也可能未完成。
+
+现有 README 只明确提到“在新账号密码设置阶段中断”时手动执行 passwd，没有明确覆盖账号创建成功后、首次设置密码之前的其他失败阶段。
+
+最小修改建议：保留现有“已有账号不自动改密码”的代码行为，将恢复说明补充为：
+
+> 如果账号已经创建，但首次密码设置尚未完成，无论在哪个阶段失败，都应由 root 执行 passwd codex-web-deploy 完成密码设置。重跑创建脚本不会自动重设已有账号密码。
+
+本轮仅报告该遗漏，没有修改 README 或密码处理逻辑。
+
+## 5. 系统文件误删与注入检查
+
+[退出清理，第 105 行](/root/create-deploy-user/create-deploy-user.sh:105)仅遍历三个临时文件变量，使用带引用的 rm -f -- 清理。路径来自固定受保护目录中的 mktemp，没有递归删除参数，也没有 userdel 或 groupdel 调用。
+
+发布使用固定目标路径；HOME 残留、同名组、异常目标和不符合要求的已有授权会触发停止。发布目录只改变目录本身的属主和权限，不清空内容、不递归改权。这符合当前 README 的约定。
+
+内嵌客户 helper 的用户名白名单、密码控制字符限制、固定 printf 格式和标准输入传递方式仍在；未发现把这些输入再次当 shell 代码解释的路径。主脚本没有增加动态 eval、任意 shell 或任意 sudo 入口。
+
+本轮对新版内嵌 helper 重新进行了完整 Bash 语法检查，没有重新执行输入解析或真实客户创建；旧报告的输入测试不作为新版完整流程 PASS。
+
+## 6. 本轮实际验证结果
+
+| 检查项 | 结果 | 实际范围 |
+| --- | --- | --- |
+| 新版主脚本 sh -n | PASS | 重新执行，仅检查语法 |
+| 提取完整内嵌客户 helper 后 bash -n | PASS | 不执行客户 helper |
+| manage-services.sh 的 bash -n | PASS | 不执行服务入口 |
+| 从新版提取 sudo_rule，在临时副本上 visudo -cf | PASS | 新片段解析成功，不安装系统授权 |
+| 可信 root 源码包检查 | PASS | 在隔离样本上执行提取的只读检查逻辑 |
+| 拒绝可写服务源码、可写主脚本 | PASS | 隔离样本 |
+| 拒绝可写直接父目录、可写祖先目录 | PASS | 隔离样本 |
+| 拒绝符号链接服务源码 | PASS | 隔离样本 |
+| 三个文件分别同目录替换 | PASS | 使用脚本中提取的发布逻辑和惰性样本文件 |
+| 发布后的 inode、内容、root 属主及 0700/0700/0440 权限 | PASS | 样本检查 |
+| Linux inotify 重命名事件配对 | PASS | 三组 MOVED_FROM/MOVED_TO 事件与 inode 校验 |
+| 发布前失败，保留退出码 42 | PASS | 提取退出处理逻辑后的隔离测试 |
+| 失败清理未发布临时文件、保留旧目标 | PASS | 样本检查 |
+| 第二个入口发布失败时保留首个已发布入口及旧 sudoers | PASS | 人为制造替换失败，仅作用于隔离目录 |
+| 失败阶段输出 | PASS | 准备临时文件阶段及辅助入口发布阶段 |
+| strace 系统调用跟踪 | NOT_RUN | 环境限制 ptrace；替换验证改用 inotify 与 inode 检查 |
+| 完整创建脚本主流程 | NOT_RUN | 未创建真实账号或安装系统入口 |
+| 真实新账号密码设置、sudo 权限和 SSH 登录 | NOT_RUN | 未在目标机执行 |
+| Gateway、Worker、Node、站点及 TLS 部署 | NOT_RUN | 不属于当前账号准备范围 |
+
+隔离验证使用 root 私有临时目录中的样本文件，未执行真实账号创建、删除、客户 helper 或服务动作，未安装工具。
+
+## 7. 操作边界
+
+本轮未修改 create-deploy-user.sh、manage-services.sh、README 或其他源文件；只保存本报告。
+
+本报告不评价删除脚本的安全性，也不把业务环境尚未准备列为失败。用于已经部署业务的主机或源码发生变化时，需要重新核对相应前提和版本。
+```
+
+你要再检测除了create-deploy-user.sh之外的manage-service.sh、delete-deploy-user.sh、cleanup-deploy-user.sh是否过时
+
+[用户补充原文/顺序1；原始时间未提供]
+别搞得越查越多问题，改得没完没了
+
+[AI思考输出／可见分析摘要]
+以下是实际可见过程说明；不包含内部思维链：
+1. 我会按当前阶段核对这些脚本之间的依赖、授权和清理逻辑，只修过时或不一致之处。另外补上 R-01 的密码恢复说明，保留“已有账号不自动改密码”的行为。
+2. 收住范围。这次只核对三个配套脚本与最新版创建脚本的接口、路径和授权是否一致，修明确的遗漏；兼容的就保留，不再扩展排查或重写框架。R-01 只补说明，不改密码逻辑。
+3. 三个配套脚本与新版创建脚本的路径、授权和调用方式一致，可以沿用，不需要重写。这次只补 R-01 的密码恢复说明：账号已建好但首次密码还没设完，无论在哪一步失败，重跑都不会自动补设密码，需 root 手动执行 `passwd codex-web-deploy`。
+
+[操作与测试记录]
+仓库/分支/工作区/暂存区只读核对后保存本次起始字节；已有差异保留，未写Git。manage-service.sh按实际文件manage-services.sh核对，不新建重命名。外部两个SHA与本地吻合，四个sh本次字节未改。Python政策/入口/包装器/端口比较结果见test/evidence/20261204/deploy-preparation/companion-compatibility.json，外部明细见doc/acceptance/20261204-Deploy-external-加固复验与配套脚本兼容核对.md。Get-Content检查tool/create-deploy-user/report.md时文件不存在，未重建/覆盖；本次用户粘贴报告另存test/evidence/20261204/deploy-preparation/linux-codex-hardened-retest.md。本地Windows未运行Bash/WSL、SSH、Root创建删除或部署。产品进度不增加。
+
+[AI正式回答原文]
+查完了。按接口、路径和授权核对，三个配套脚本均可沿用，**没有修改脚本代码**：
+
+- `manage-services.sh`：安装路径、sudo 入口及两个测试端口一致。
+- `delete-deploy-user.sh`：兼容当前授权，保留准备阶段的归档、删除范围。
+- `cleanup-deploy-user.sh`：仍正确转交删除入口，无需另写一套清理逻辑。
+
+仅补齐了[密码恢复说明](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/README.md)：账号已创建但首次密码未设完时，由 root 执行 `passwd codex-web-deploy`；重跑不会自动补设。
+
+创建脚本仍是报告中的版本。本次未执行真实创建、删除或部署，下一步可以进行 root 实际创建及 Deploy 登录检查。
+
+Title
+
+```text
+docs: 补齐 Deploy 密码恢复说明并核对配套脚本
+```
+
+Description
+
+```text
+补充首次密码未完成时的恢复方法，保留四个脚本及权限范围。
+记录外部复验和本地兼容性核对；未执行真实创建、删除或部署。
+未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+<!-- DEPLOY_COMPANION_STATS_START -->
+| 路径 | +新增 | -删除 | 比较基准 |
+| --- | ---: | ---: | --- |
+| doc/acceptance/20261204-Deploy-external-加固复验与配套脚本兼容核对.md | +39 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-log/dev-20261204.md | +48 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-progress/acceptance-snapshot/acceptance-20261204-070158.md | +175 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-progress/acceptance.md | +5 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-progress/status-snapshot/status-20261204-070158.md | +47 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-progress/status.md | +12 | -12 | 本次起始字节/开始不存在 |
+| prompt/QA-log/QA-20261204.clog | +212 | -0 | 本次起始字节/开始不存在 |
+| test/evidence/20261204/deploy-preparation/companion-compatibility.json | +28 | -0 | 本次起始字节/开始不存在 |
+| test/evidence/20261204/deploy-preparation/linux-codex-hardened-retest.md | +127 | -0 | 本次起始字节/开始不存在 |
+| tool/create-deploy-user/README.md | +3 | -1 | 本次起始字节/开始不存在 |
+| tool/create-deploy-user/TEST-STEPS.md | +1 | -1 | 本次起始字节/开始不存在 |
+<!-- DEPLOY_COMPANION_STATS_END -->
+
+[可复制Git title]
+```text
+docs: 补齐 Deploy 密码恢复说明并核对配套脚本
+```
+
+[可复制Git description]
+```text
+补充首次密码未完成时的恢复方法，保留四个脚本及权限范围。
+记录外部复验和本地兼容性核对；未执行真实创建、删除或部署。
+未暂存、提交、推送或操作分支。
+```
+
+收尾/AI回复记录时间：2026-12-04T07:06:28+08:00；范围内git diff --check退出0；四个sh和根AGENTS/README/PROMPT-INIT及用户prompt字节未改；两份快照原字节一致，报告链接存在。新记录的UTF-8及统计已核对。

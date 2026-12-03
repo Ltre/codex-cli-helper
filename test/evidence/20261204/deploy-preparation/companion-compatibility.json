@@ -1,0 +1,28 @@
+{
+  "scope": "Windows source compatibility and byte comparison only; no shell/SSH/account/deployment execution",
+  "checks": {
+    "service_rule_exact_match": true,
+    "previous_rule_exact_match": true,
+    "sudo_rule_exact_match": true,
+    "service_marker_matches_delete": true,
+    "installed_entry_matches_sudo": true,
+    "zero_argument_entry": true,
+    "cleanup_forwards_quoted_args": true,
+    "ports_preserved": true,
+    "no_business_commands_in_creator": true,
+    "create-deploy-user.sh_unchanged": true,
+    "manage-services.sh_unchanged": true,
+    "delete-deploy-user.sh_unchanged": true,
+    "cleanup-deploy-user.sh_unchanged": true,
+    "external_create_sha_matches": true,
+    "external_manage_sha_matches": true
+  },
+  "sha256": {
+    "create-deploy-user.sh": "051e12e4e23b9067c7161e92b723579ab47b9bd5077fa2777ba14051a7261965",
+    "manage-services.sh": "ae2b0eed0a4897e625f25ae34bd2c641a19560913f35483712f3e3ff09dd63e3",
+    "delete-deploy-user.sh": "ff41860be547d24e123677a1626d1ee601e182cf796f500cea61534638bc0bf2",
+    "cleanup-deploy-user.sh": "b19c752bfe341b84034692285c4caf824e3082e10f485c5116570dbcdcefbdd2"
+  },
+  "linux_account_creation": "NOT_RUN",
+  "linux_delete_cleanup_execution": "NOT_RUN"
+}

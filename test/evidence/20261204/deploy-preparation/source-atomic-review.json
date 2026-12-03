@@ -1,0 +1,14 @@
+{
+  "recordedAt": "2026-12-04 04:46:12 +08:00",
+  "oldCreateSha256": "5118d9323bb73b5b324cb3df9c76a3b40d0ce5f1541d675166fc1f489f2b455b",
+  "newCreateSha256": "051e12e4e23b9067c7161e92b723579ab47b9bd5077fa2777ba14051a7261965",
+  "manageSha256": "ae2b0eed0a4897e625f25ae34bd2c641a19560913f35483712f3e3ff09dd63e3",
+  "reportAndManageUnchanged": true,
+  "embeddedHelperUnchanged": true,
+  "privilegePolicyUnchanged": true,
+  "verification": "Local source/diff comparison only; not Shell execution",
+  "newLinuxSyntax": "NOT_RUN",
+  "rootInstallation": "NOT_RUN",
+  "failureInjection": "NOT_RUN",
+  "sshOrDeployment": false
+}

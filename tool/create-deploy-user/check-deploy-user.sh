@@ -10,7 +10,6 @@ for cmd in id getent cut stat sudo grep; do
     command -v "$cmd" >/dev/null 2>&1 || { echo "缺少 $cmd，未安装。" >&2; exit 1; }
 done
 user=codex-web-deploy
-gateway=codex-web-gateway
 home_dir=/home/codex-web-deploy
 project=/opt/codex-web-monitor
 helper_dir=/opt/codex-web-provision
@@ -28,7 +27,7 @@ metadata() {
     [ ! -L "$1" ] && [ "$(stat -c '%F:%u:%g:%a' -- "$1" 2>/dev/null)" = "$2" ]
 }
 trusted_parent() {
-    [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u -- "$1" 2>/dev/null)" = 0 ] || return 1
+    [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u:%g -- "$1" 2>/dev/null)" = 0:0 ] || return 1
     parent_mode=$(stat -c %a -- "$1" 2>/dev/null) || return 1
     [ "$((0$parent_mode & 0022))" -eq 0 ]
 }
@@ -55,16 +54,6 @@ check 'Deploy 不能直接执行辅助程序' test ! -x "$helper"
 check 'Deploy 不能改写辅助目录' test ! -w "$helper_dir"
 check '服务辅助程序为 root:root/0700，且非链接' metadata "$services" 'regular file:0:0:700'
 check 'Deploy 不能改写服务辅助程序' test ! -w "$services"
-if getent passwd "$gateway" >/dev/null; then
-    check 'Gateway UID 非 0' test "$(id -u "$gateway")" -gt 0
-    check 'Gateway 与 Deploy UID 不同' test "$(id -u "$gateway")" != "$uid"
-    case "$(getent passwd "$gateway" | cut -d: -f7)" in
-        /usr/sbin/nologin|/sbin/nologin) pass 'Gateway 保持 nologin' ;;
-        *) fail 'Gateway 未保持 nologin' ;;
-    esac
-else
-    fail '缺少 Gateway 账号'
-fi
 if password_line=$(passwd -S "$user" 2>/dev/null); then
     check 'Deploy 已设置且未锁定登录密码' test "$(printf '%s\n' "$password_line" | cut -d' ' -f2)" = P
 else
@@ -105,15 +94,6 @@ if sudo -n -l >/dev/null 2>&1; then
     sudo -n -l
 else
     skip '无法免交互列出 sudo 权限；不尝试提权，需 root 核对'
-fi
-if unit_state=$(/usr/bin/systemctl show -p LoadState --value codex-web-gateway.service 2>/dev/null); then
-    case "$unit_state" in
-        loaded) check '已安装 Gateway 服务的 User 正确' test "$(/usr/bin/systemctl show -p User --value codex-web-gateway.service 2>/dev/null)" = "$gateway" ;;
-        not-found) skip 'Gateway 服务尚未安装；不影响账号创建结论' ;;
-        *) fail 'Gateway 服务为 masked 或其他异常加载状态' ;;
-    esac
-else
-    skip '无法查询 systemd；未启动或停止服务'
 fi
 printf '\n结果：PASS=%s FAIL=%s SKIP=%s\n' "$passed" "$failed" "$skipped"
 echo '这不是实际发布、创建客户、服务启动、SSH认证或完整隔离测试。'

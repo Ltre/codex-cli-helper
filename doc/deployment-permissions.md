@@ -2,6 +2,15 @@
 
 > 当前有效约定：Deploy 负责发布，并可运行受限管理后端；Gateway 保持 nologin，运行客户业务入口；每位客户有自己的普通 Linux 用户和 Worker；不新增 codex-web-admin 账号。本文是部署/实现约束，实际准备与验收状态只看 doc/dev-progress/，不据本文宣称程序已部署。
 
+当前只准备Deploy账号及其受限权限；Gateway/Worker/Node/服务/站点不作为账号准备的存在性前置。最新阶段和端口决定见[用户修正](../prompt/routemap/change-requests/20261203-账号准备与部署分阶段及测试端口.md)。
+
+| 测试Web入口 | 页面及其API共用端口 | 边界 |
+| --- | --- | --- |
+| 客户前台 | 13577 | 前台页面与服务于前台的后端接口同源 |
+| 管理后台 | 24688 | 管理页面与服务于管理后台的后端接口同源 |
+
+这不是前端开发服务器与API拆分端口。固定部署模板已预置13577/24688两个Web入口，分别转发至回环3210/3211；内部回环端口不改变上述两个对外端口定义。账号准备不执行模板，不开监听、不碰防火墙。产品原型仍须在后续按两个入口隔离角色/路由并实现管理监听，当前不改产品代码。
+
 ## 1. 账号与进程对应
 
 | 名称／身份 | 登录与权限 | 运行什么 | 不做什么 |
@@ -64,20 +73,22 @@ Deploy新增的受限入口是：sudo -n /opt/codex-web-provision/create-user（
 
 当前已提供Linux账号创建、固定服务和Worker准备工具，产品也有初步管理接口/页面；真实客户创建、Worker健康、绑定事务及失败恢复仍须部署验收，不能把工具或原型完成说成Web自动创建/绑定已可用。Codex安装、ChatGPT登录及CLI启动仍由管理员/用户在原终端处理，不集中认证。
 
+最新客户helper只负责Linux身份，返回workerPrepared=false，不能因此判定Linux创建失败或启用绑定。后续管理流程须另行调用固定Worker准备入口并检查健康，再保存绑定；现有manager原型仍需按此适配，当前任务不继续改产品程序。
+
 ## 5. 初始化与日常发布
 
-1. 不假定Gateway已存在：先查存在性、UID/GID和组、密码锁定/nologin、额外提权与特权Socket、已有服务引用，以及本文第1～3、6节的目录/读写边界。缺失才由管理员/root创建，符合则保留；确定偏差后才定向修正并记录前后结果，不默认删号重建、改UID或递归改权。同名账号用途/共享服务有冲突时先核对影响。原create-gateway-user.sh遇同名账号会直接跳过，跳过不代表核验通过。
-2. 管理员从已审核可信来源运行新版Deploy准备脚本一次：检查/创建Gateway和Deploy、项目权限，安装两个root所有的固定辅助入口与限定sudo；已有匹配Deploy不删号、不改密码/UID。安装/更新特权辅助程序本身仍需管理员，Deploy不能自行改写自己的权限边界。
-3. 首次产品就绪并发布后，Deploy通过manage-services的prepare请求生成固定systemd单元/配置/Socket和状态目录；没有实际Node/构建时拒绝，不安装空服务。服务定义始终归root，程序只以Gateway/Deploy/各客户UID运行，不以root运行Deploy可改的代码。
+1. 当前账号准备：管理员运行create-deploy-user.sh，只创建/复用Deploy、准备其HOME和发布目录、安装固定root入口与限定sudo。不要求Gateway存在，不查询/创建/修正Gateway或业务服务，也不要求构建、Node、Worker、TLS就绪。已有匹配Deploy保留UID/HOME/密码；root辅助源码和权限边界由管理员维护。
+2. 用户实测账号通过并提供/确认登录后才部署：核验Gateway存在性、UID/GID/组、锁定/nologin、额外提权与目录边界；缺失才经受限prepare创建，符合保留，偏差才定向处理，未知用途冲突先核对。原Gateway脚本同名跳过不代表核验完成。
+3. 产品就绪发布后，Deploy调用prepare生成固定服务/配置/Socket/状态目录，此时才检查Node/构建及运行环境。模板预置13577/24688双入口和回环3210/3211，产品监听/角色路由仍须适配验收，不能把旧单入口原型当已完成；程序始终按约定非root身份运行。防火墙由用户处理，不授予或执行防火墙管理动作。
 4. 日常Deploy登录后检查项目目录存在、非链接且可写；缺失/不可写则停止，由管理员重跑准备脚本修复，不给整个/opt开放写权限。
 5. 发布/更新构建产物，确保运行身份可读取；成功后用限定start/stop/restart命令操作codex-web-gateway.service，核对服务身份/状态/应用响应。
 6. 管理后端沿用Deploy身份，由固定管理Socket激活；客户创建成功后通过固定入口登记Worker，Worker健康检查真正就绪后才绑定。Deploy通过受限入口管理本项目Gateway、管理进程及已登记Worker，读项目状态/日志；不授予任意systemctl或全系统日志读取。
 
 Gateway的系统级创建/修正使用root维护的准备步骤；Deploy既有限定sudo及codex-user-客户辅助入口不提供任意系统账号修改权限。最新用户决定见[恢复与按需检查准备要求](../prompt/routemap/change-requests/20261203-恢复R01并按需检查准备Gateway.md)。
 
-项目站点通过固定入口首次绑定未占用域名，随后只处理该域名及唯一Nginx片段/证书；验证配置后重载，失败恢复，不改其他站点。要求真实DNS、已有Nginx/Certbot和ACME账号，不自动注册账号或接受服务条款。精确请求/前置见[工具说明](../tool/create-deploy-user/README.md)。
+站点、HTTPS、实际服务/UID隔离检查均属部署阶段，账号准备期不执行。固定入口只处理限定域名/Nginx片段/证书，校验后重载，失败恢复；不改其他站点，不自动注册ACME或接受条款。请求为prepare、worker UID、start/stop/restart、status/logs、site/certificate/proxy/renew-cert 域名，均从标准输入送入，不接受任意命令/路径；双入口模板适配后才实测。
 
-Deploy就地升级无需删除。当前准备阶段确需清理时用delete-deploy-user.sh默认预览、--apply明确执行（转交同目录cleanup）；发现Gateway服务或Worker模板/实例已安装就拒绝，避免影响业务。适用时仅清理管理进程、本工具授权/入口及Deploy身份，HOME和发布目录分别原子归档到/home与/opt下的root私有备份，再删账号，防止孤立UID复用；Gateway/客户身份、全局状态与客户数据/CLI保留。保护Deploy专用令牌避免GID复用泄漏。不强杀、不强制删号、不递归删除，未知文件/规则或归属冲突停止。delete内部身份删除步骤仍有HOME/发布目录已归档守卫。
+Deploy就地补权无需删除。delete是唯一删除实现，无参数预览、--apply执行；cleanup只是旧命令兼容，没有内部绕过参数。先检查passwd真实HOME、固定路径/归属/链接/完整sudo政策和活动Deploy进程，再将HOME/发布目录同文件系统原子归档到root私有备份后删身份/授权。只用于账号准备期；发现业务单元文件（含未加载实例）或部署配置时停止，不查询/启停服务，不声称检测任意手工业务进程或承担完整应用卸载。Gateway/客户身份及数据保留，不强杀、不递归删除。
 
 本次补齐依据见[完整部署权限与清理决定](../prompt/routemap/change-requests/20261203-补齐Deploy受限部署权限与安全清理.md)。原基础账号检查不能替代新增特权入口的实际安装/开通/服务/清理验证。
 

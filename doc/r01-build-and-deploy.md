@@ -2,6 +2,8 @@
 
 这份说明区分已验证命令与尚待安装的生产链路；当前进度见[总表](dev-progress/status.md)。本轮源码为可构建原型，尚未完成R01或开放生产服务。
 
+最新约定：先由用户完成Deploy账号测试，当前不执行下面部署命令。客户页面及其API共用13577，管理页面及其API共用24688；旧3210及manager的Linux创建/Worker串联留待部署开发阶段适配。见[阶段与双入口决定](../prompt/routemap/change-requests/20261203-账号准备与部署分阶段及测试端口.md)。
+
 ## 已验证的构建和测试
 
 运行时为Node22.23.5，依赖按package-lock锁定。Windows使用项目私有Node运行TypeScript/Vue检查、构建和API测试，不执行本地Bash。标准Node22环境可使用：

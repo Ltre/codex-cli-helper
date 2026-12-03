@@ -314,3 +314,292 @@ R01 主体也已完成初步构建，产物已由 Deploy 发布到项目目录�
 最后调整的删除入口和并发锁还没有在目标机重跑。我会明确标注这个范围，给你同步整个工具目录后的测试步骤；由你在服务器确认实际创建和删除结果。
 
 较早上下文未提供的过程逐字内容保持原摘要，不冒充补录隐藏推理；上述“已通过”仅指当时较早SHA，最终改变的源码需重验。
+
+
+==================== DEPLOY-PREP-SIMPLIFY-20261203 ====================
+类型：账号准备修正/外部反馈；非新产品轮次。原始提问时间未提供；首次记录：2026-12-03 07:22:01 +08:00。
+分支dev/2612-s1-TRY，HEAD b5e1b9dc6ea640c8b8bad3ed29f73b83483f9875，起始工作区/暂存区为空；基准.local/task-snapshots/deploy-preparation-20261203。
+[用户问题原文]
+操你妈！老子他妈的之前让你快点先把创建deploy账号的脚本给我，结果你他妈写了大半天代码，写了一大堆不知道什么鸡巴玩意儿，还他妈的判断这服务那进程的。不是说不让你写这些判断，是他妈的现在时机都没到！他妈了个逼的现在连用于部署的用户都没准备好，更别说程序部署上去！
+
+你他妈的吭哧吭哧写的用户创建脚本，就把我要求的那几个权限以及你想到的附加权限加进去不就得了？他妈的还煞有介事让我拿着一个超级复杂的脚本文件夹去服务器里拿着超级复杂的提示词问脚本有没有问题！
+
+操你妈的肯定有问题啊！服务器的agent直接就说服务不存在，或者目录没有权限等等。你妈了臭逼的就根本不是干工程的料！连哪个阶段该干什么都不知道！非得让我他妈的指导你个傻逼！
+
+codex在低权限账号下，对脚本目录进行检测的报告
+已完成 REVIEW-PROMPT.md 要求的只读审核。没有执行账号创建、sudo 授权、服务启停、客户开通、TLS、SSH 或清理，也没有修改脚本。
+
+通过项：
+
+- 四个 sh -n、两个 bash -n：全部退出码 0。
+- 内嵌 create-user Bash 语法：PASS。
+- 三条 sudoers 规则 visudo -cf：全部 PASS。
+- 非法参数均退出码 1；删除/清理无参数仅预览并退出码 0。
+- 环境版本：Bash 5.2.21、systemd 255、sudo/visudo 1.9.15p5。
+
+发现的缺口及最小修正：
+
+1. create-deploy-user.sh:160：两个输入字段分别重置 10 秒计时，未形成总超时。应共享一个全局 deadline。
+2. create-deploy-user.sh:202：新客户 HOME 由 root 直接 chmod，且缺少 UID/GID、私有组、Shell、HOME 元数据后置校验。
+3. manage-services.sh:320：Worker 登记未校验客户 Shell 为 /bin/bash。
+4. delete-deploy-user.sh:12：--identity-only 未核对 passwd 中的实际 HOME，存在绕过完整归档流程的路径。
+5. cleanup-deploy-user.sh:45：不能完整发现手工运行进程或未加载的具体 Worker 单元。
+6. trusted parent 检查主要验证 UID，不验证 GID；若严格要求 root:root，应补 GID=0。
+
+当前 manage-services、Gateway/Worker 尚未安装，符合准备阶段；/opt 下 root-only 文件不可读是当前用户权限限制，不作为脚本缺陷。真实 root 行为、服务、Worker、TLS、SSH 和隔离测试均为 NOT_RUN。
+
+本次日志未能追加，因为 prompt/QA-log 和 doc/dev-log 文件属于 root:root 且当前用户无写权限；目标脚本保持原样。
+
+hermes + QWEN3.8 27b xhigh 的检测报告：详见用户附件；完整原文另归档。
+还要定个端口：测试时前台端口定位13577，后台端口定为24688
+[用户端口澄清原文]
+客户前台 13577，管理后台 24688
+13577 前台页面和调用的服务于前台web的后端接口都是这个端口
+
+24688  后台管理页面和所调用服务于后台web的后端接口都是用这个端口
+[任务范围]
+只修账号准备并缩短检查/说明，必要安全守卫保留；不继续产品代码/SSH/构建/部署，端口定义按页面+各自API同源两入口记录。隐藏思维链不可访问，不记录。
+
+[用户后续补充原文，原始时间未提供，按顺序]
+你应该懂我意思吧。他妈的都懒得再骂了！
+先想办法创建好权限刚好够你想到的所需权限（别到时候他妈创建好了又说缺这缺那）的用户codex-web-deploy
+
+有了权限之后，你到时候也就方便部署测试之外的codex-web-deploy以及clean测试了
+
+
+工程是一步步做出来的，不是像你刚才那样写了一大堆，搞得无从下手
+防火墙的事你就别管了。我已经固定端口给你了
+
+[AI澄清问题原文]
+两个测试端口是指“客户前台 13577、管理后台 24688”两个 Web 入口，还是“前端页面 13577、后端 API 24688”？我先记录原值，账号脚本的修正不依赖这个答案。
+
+[公开分析/操作事实]
+承认先前把账号准备和部署/产品混在一起的工程顺序错误。先完成Deploy、目录及限定sudo；固定root辅助程序仅安装不执行业务。源码读完两报告，第一份具体问题有依据，另一份PASS不推翻；环境缺失/低权限不可读不算准备失败。按已确认双入口各自页面/API同源记录模板常量，不管防火墙，不写产品源码。
+本地源码一致性与diff检查通过；静态rm扫描曾误将路径中连字符匹配成递归参数，改按参数分词后通过。一次文档补丁重复目标被拒未应用，重试成功。没有运行Bash或SSH/产品构建/部署，新root行为待用户实测。详外部验收与源码检查JSON，隐藏思维链不可访问/不记录。
+
+[AI正式回答原文]
+已按阶段收简，**现在先准备 Deploy 账号和权限，不部署程序。**
+
+创建只需把 [create-deploy-user.sh](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/create-deploy-user.sh) 和 [manage-services.sh](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/manage-services.sh) 放在同一目录，由管理员/root执行：
+
+```sh
+sh create-deploy-user.sh
+```
+
+已有 Deploy 会保留 UID、HOME 和密码，补齐限定权限；发布目录仅 Deploy 可写。固定服务安装/启停、Worker准备、客户创建和项目日志等权限已保留，辅助入口只安装、不执行业务操作。
+
+账号创建不再要求 Gateway、Worker、Node 或业务服务已存在。共享超时、HOME后置校验和删除绕过等源码问题已修正；新版仍待你在服务器实际测试，本次没有 SSH、Bash执行或产品部署。
+
+端口已固定：**13577＝客户页面及API，24688＝管理页面及API**。防火墙由你处理。账号确认通过后，再继续部署和清理测试。
+
+Title
+
+```text
+fix: 分离 Deploy 账号准备与业务部署阶段
+```
+
+Description
+
+```text
+收简账号创建、检查和删除流程，修正外部报告中的安全缺口。
+记录双入口端口，保留限定权限；未连接VPS或部署，待服务器实测。
+未暂存、提交、推送或操作分支。
+```
+
+[收尾记录时间]
+2026-12-03 07:37:26 +08:00；用户实际发送时刻未提供，记录时间不是提问时间。
+
+逐文件统计：相对本次起始字节快照/干净HEAD，文本按行比较，私有基准副本和临时记录工具不纳入提交清单。
+<!-- DEPLOY_PREP_SIMPLIFY_STATS_START -->
+| 动作 | 路径 | +新增 | -删除 | 基准 |
+| --- | --- | ---: | ---: | --- |
+| 新增 | doc/acceptance/20261203-Deploy-external-两份只读复核与阶段修正.md | +39 | -0 | 本次开始不存在 |
+| 修改 | doc/deployment-permissions.md | +16 | -5 | 起始原字节 |
+| 修改 | doc/dev-log/dev-20261203.md | +60 | -0 | 起始原字节 |
+| 修改 | doc/dev-progress/R01.md | +21 | -0 | 起始原字节 |
+| 新增 | doc/dev-progress/acceptance-snapshot/acceptance-20261203-073726.md | +150 | -0 | 本次开始不存在 |
+| 修改 | doc/dev-progress/acceptance.md | +5 | -0 | 起始原字节 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261203-073726.md | +42 | -0 | 本次开始不存在 |
+| 修改 | doc/dev-progress/status.md | +15 | -14 | 起始原字节 |
+| 修改 | doc/r01-build-and-deploy.md | +2 | -0 | 起始原字节 |
+| 修改 | prompt/QA-log/QA-20261203.clog | +123 | -0 | 起始原字节 |
+| 修改 | prompt/idea/master/系统完整需求与技术规范-v1.0.md | +2 | -0 | 起始原字节 |
+| 新增 | prompt/routemap/change-requests/20261203-账号准备与部署分阶段及测试端口.md | +21 | -0 | 本次开始不存在 |
+| 新增 | test/evidence/20261203/deploy-preparation/codex-review.md | +22 | -0 | 本次开始不存在 |
+| 新增 | test/evidence/20261203/deploy-preparation/hermes-qwen-review.md | +125 | -0 | 本次开始不存在 |
+| 新增 | test/evidence/20261203/deploy-preparation/local-source-check.json | +23 | -0 | 本次开始不存在 |
+| 修改 | tool/create-deploy-user/README.md | +15 | -65 | 起始原字节 |
+| 修改 | tool/create-deploy-user/REVIEW-PROMPT.md | +5 | -16 | 起始原字节 |
+| 修改 | tool/create-deploy-user/TEST-STEPS.md | +11 | -39 | 起始原字节 |
+| 修改 | tool/create-deploy-user/check-deploy-user.sh | +1 | -21 | 起始原字节 |
+| 修改 | tool/create-deploy-user/cleanup-deploy-user.sh | +3 | -173 | 起始原字节 |
+| 修改 | tool/create-deploy-user/create-deploy-user.sh | +37 | -91 | 起始原字节 |
+| 修改 | tool/create-deploy-user/delete-deploy-user.sh | +148 | -34 | 起始原字节 |
+| 修改 | tool/create-deploy-user/manage-services.sh | +28 | -7 | 起始原字节 |
+<!-- DEPLOY_PREP_SIMPLIFY_STATS_END -->
+
+
+==================== DEPLOY-OLD-CLEAN-20261203 ====================
+类型：旧账号核验与临时脚本，非新产品轮；原始用户时间未提供；首次落盘2026-12-03 08:31:21 +08:00。
+分支dev/2612-s1-TRY，HEAD未变；本次起点已存在前次未提交文件及用户prompt/prompt-261201.md差异，保留。基准.local/task-snapshots/deploy-old-cleanup-20261203。
+[用户问题及补充原文，按发生顺序]
+我测你妈个鸡巴！他妈的你不知道之前创建的账号没有删除吗？你给的删除codex-web-deploy的脚本我都不确定能不能删除之前的账号！
+不能删干净的话，执行你妈个创建脚本？
+
+傻逼一个！真他妈智障！
+
+操你妈的你就不知道拿codex-web-deploy账号登录以下服务器看看状态再考虑旧账号删除脚本怎么写？
+
+用我指导你吗？你个狗操的
+
+先弄清楚残留了什么东西！然后写个delete-old-deploy-user.sh 临时脚本给我删
+
+好了没有！看完了吗？老子登录上去都比你看得快！
+
+傻逼玩意儿，干活这么慢
+
+[公开分析/操作事实]
+先前没有把旧账号清理作为第一步交付，用户纠正后明确授权以Deploy只读SSH。已使用私有配置严格主机密钥连接，仅读账号/目录/进程及sudo列表，不读认证/历史内容。旧账号UID1002、helper2997字节和四条旧sudo权限真实存在；已据此写独立临时文件，不是推测旧环境。目标Shell通过stdin做sh -n，源文件未执行/上传，未清理服务器。
+临时文件固定旧UID/目录/规则、确认没有被新版替代、先终止该UID登录/运行目录并保护其他UID，然后永久清理旧HOME/发布目录及权限身份，不留备份；只在后置检查全部通过后报可重建。
+[AI正式回答原文]
+已登录核实残留，并写好独立的 [delete-old-deploy-user.sh](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/delete-old-deploy-user.sh)。**只需这一个文件，不依赖创建脚本。**
+
+复制到服务器，从独立 root 终端、发布目录之外执行：
+
+```sh
+sh delete-old-deploy-user.sh --apply
+```
+
+它针对旧 UID/GID `1002/1002`，清除账号、组、旧 sudo、旧 helper、登录残留，以及**整个旧 HOME 和发布目录，不保留备份**。Gateway 和其他客户账号不删除；其他 UID 正使用发布目录时会停止。
+
+目标机语法检查已通过，尚未执行删除。**看到脚本确认清除完成后，再运行创建脚本。**
+
+Title
+
+```text
+fix: 提供旧 Deploy 现场专用清理脚本
+```
+
+Description
+
+```text
+以Deploy只读登录核实旧账号和残留，提供独立临时清理脚本。
+目标机sh -n通过；实际删除待root执行，未暂存、提交或推送。
+```
+
+[限制]
+Root清理实际执行未进行，待用户独立root终端操作；普通SSH关闭会自然结束本次检查进程，系统登录运行目录由root临时脚本处理。全局diff检查发现用户已有prompt文件尾空格，不替用户修改；本次路径独立检查。隐藏内部思维链未记录。
+
+本次统计相对请求起点字节副本，排除已有改动；SSH私有工具/基准副本不提交。
+<!-- OLD_DEPLOY_CLEAN_STATS_START -->
+| 动作 | 路径 | +新增 | -删除 | 基准 |
+| --- | --- | ---: | ---: | --- |
+| 新增 | doc/acceptance/20261203-旧Deploy-auto-现场核验与临时清理脚本.md | +33 | -0 | 本次起始字节/开始不存在 |
+| 修改 | doc/dev-log/dev-20261203.md | +46 | -0 | 本次起始字节/开始不存在 |
+| 新增 | doc/dev-progress/acceptance-snapshot/acceptance-20261203-083121.md | +155 | -0 | 本次起始字节/开始不存在 |
+| 修改 | doc/dev-progress/acceptance.md | +5 | -0 | 本次起始字节/开始不存在 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261203-083121.md | +43 | -0 | 本次起始字节/开始不存在 |
+| 修改 | doc/dev-progress/status.md | +7 | -5 | 本次起始字节/开始不存在 |
+| 修改 | prompt/QA-log/QA-20261203.clog | +70 | -0 | 本次起始字节/开始不存在 |
+| 修改 | prompt/routemap/change-requests/20261203-账号准备与部署分阶段及测试端口.md | +5 | -0 | 本次起始字节/开始不存在 |
+| 新增 | test/evidence/20261203/deploy-preparation/old-deploy-live-inspection.json | +214 | -0 | 本次起始字节/开始不存在 |
+| 修改 | tool/create-deploy-user/README.md | +8 | -0 | 本次起始字节/开始不存在 |
+| 修改 | tool/create-deploy-user/TEST-STEPS.md | +10 | -0 | 本次起始字节/开始不存在 |
+| 新增 | tool/create-deploy-user/delete-old-deploy-user.sh | +106 | -0 | 本次起始字节/开始不存在 |
+<!-- OLD_DEPLOY_CLEAN_STATS_END -->
+
+
+==================== OLD-DEPLOY-PREVIEW-20261203 ====================
+类型：用户预检反馈/执行确认，非开发轮。原始用户发送时间未知，首次记录及正式答复落盘2026-12-03 21:05:38 +08:00。实际分支dev/2612-s1-TRY、HEAD b5e1b9d，既有未提交/用户prompt改动保留，暂存区未改。
+[用户原文]
+# sh delete-old-deploy-user.sh
+将清除旧Deploy UID/GID1002、旧sudo、旧create-user、整个旧HOME和发布目录（含runtime/node_modules/dist/.review）；不保留备份。
+不删除Gateway、客户账号/数据，不碰UID1000的Node进程。
+预检结束，无修改；确认要删除时用--apply。
+
+能不能执行
+[可公开分析/操作]
+核对本地当前脚本，无参数只预检；该输出意味着已通过前置并在无修改出口结束。确认使用--apply，不执行Root删除或SSH。必要后置检查仍由脚本实际执行，预检不等于清除完成，删除数据无备份已告知。未记录隐藏推理/秘密。
+[AI正式回答原文]
+可以，这说明**预检已通过，尚未删除**。
+
+在独立 root 终端、发布目录之外执行：
+
+```sh
+sh delete-old-deploy-user.sh --apply
+```
+
+会永久删除旧 HOME 和发布目录，不留备份。**看到脚本提示清除完成后，再创建新账号。**
+
+Title
+
+```text
+docs: 记录旧 Deploy 删除预检通过
+```
+
+Description
+
+```text
+确认--apply执行步骤；实际删除结果尚待反馈，未提交或推送。
+```
+
+<!-- OLD_PREVIEW_STATS_START -->
+| 路径 | +新增 | -删除 | 基准 |
+| --- | ---: | ---: | --- |
+| doc/acceptance/20261203-旧Deploy-auto-现场核验与临时清理脚本.md | +18 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-progress/status.md | +2 | -2 | 本次起始字节/开始不存在 |
+| doc/dev-progress/acceptance.md | +5 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-log/dev-20261203.md | +19 | -0 | 本次起始字节/开始不存在 |
+| prompt/QA-log/QA-20261203.clog | +47 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-progress/status-snapshot/status-20261203-210538.md | +45 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-progress/acceptance-snapshot/acceptance-20261203-210538.md | +160 | -0 | 本次起始字节/开始不存在 |
+<!-- OLD_PREVIEW_STATS_END -->
+
+
+==================== OLD-DEPLOY-DELETED-20261203 ====================
+类型：用户实际清理反馈/只读复核，非开发轮。用户执行/发送时间未提供，首次记录及正式答复落盘2026-12-03 21:33:44 +08:00。基准.local/task-snapshots/old-deploy-deleted-20261203；当前已有差异保留，HEAD b5e1b9d、分支dev/2612-s1-TRY，无暂存或分支操作。
+[用户原文]
+# sh delete-old-deploy-user.sh --apply
+将清除旧Deploy UID/GID1002、旧sudo、旧create-user、整个旧HOME和发布目录（含runtime/node_modules/dist/.review）；不保留备份。
+不删除Gateway、客户账号/数据，不碰UID1000的Node进程。
+旧Deploy账号、组、授权、helper、HOME及发布目录已清除；现在才可重新创建Deploy。
+
+看看怎样了
+[公开分析/操作]
+核对当前脚本成功行位于后置检查完成之后，按用户报告确认旧清理。旧凭据SSH只读复核在认证阶段失败AuthenticationException，没有远端命令会话，不能再以此身份复查文件；不把失败单独当账户/目录消失证明。用户成功输出与认证失效相互符合，下一步root同步最新版create/manage创建新账号，再验证权限，当前不替用户创建或部署。隐藏推理/秘密不记录。
+[AI正式回答原文]
+清理结果符合预期。我用旧 Deploy 连接复核，**SSH 认证已失败，旧凭据无法再登录**；你提供的成功输出也表明脚本已通过删除后的检查。
+
+下一步，将最新版 [create-deploy-user.sh](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/create-deploy-user.sh) 和 [manage-services.sh](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/manage-services.sh) 放到服务器同一目录，由 root 执行：
+
+```sh
+sh create-deploy-user.sh
+```
+
+创建后先验证新账号和权限，再继续部署。
+
+Title
+
+```text
+docs: 记录旧 Deploy 清理完成反馈
+```
+
+Description
+
+```text
+归档用户清理成功输出及旧凭据认证失败结果；下一步创建并验证新账号。
+未创建账号、部署、暂存、提交或推送。
+```
+
+<!-- OLD_DELETED_STATS_START -->
+| 路径 | +新增 | -删除 | 基准 |
+| --- | ---: | ---: | --- |
+| doc/acceptance/20261203-旧Deploy-auto-现场核验与临时清理脚本.md | +18 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-progress/status.md | +3 | -3 | 本次起始字节/开始不存在 |
+| doc/dev-progress/acceptance.md | +5 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-log/dev-20261203.md | +20 | -0 | 本次起始字节/开始不存在 |
+| prompt/QA-log/QA-20261203.clog | +49 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-progress/status-snapshot/status-20261203-213344.md | +45 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-progress/acceptance-snapshot/acceptance-20261203-213344.md | +165 | -0 | 本次起始字节/开始不存在 |
+| test/evidence/20261203/deploy-preparation/old-deploy-deleted-auth-check.json | +10 | -0 | 本次起始字节/开始不存在 |
+<!-- OLD_DELETED_STATS_END -->

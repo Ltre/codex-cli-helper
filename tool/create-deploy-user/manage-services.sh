@@ -52,6 +52,7 @@ case "$operation" in
 esac
 trusted_dir() {
     [[ -d $1 && ! -L $1 && $(stat -c %u -- "$1") == 0 ]] || fail '系统父目录不可信。'
+    [[ $(stat -c %g -- "$1") == ${2:-0} ]] || fail '系统目录组不符合约定。'
     mode=$(stat -c %a -- "$1")
     (( (8#$mode & 0022) == 0 )) || fail '系统父目录可被普通用户改写。'
 }
@@ -161,7 +162,7 @@ prepare)
         done
     done
     if [[ -e $runtime || -L $runtime ]]; then
-        trusted_dir "$runtime"
+        trusted_dir "$runtime" "$(id -g codex-web-gateway)"
         [[ $(stat -c %g "$runtime") == "$(id -g codex-web-gateway)" ]] || fail '运行目录组冲突。'
     else
         install -d -o root -g codex-web-gateway -m 0750 "$runtime"
@@ -263,7 +264,8 @@ UNIT
         write_managed "$config/gateway.json" <<'JSON'
 {
   "managedBy": "codex-cli-helper: project-services-v1",
-  "host": "127.0.0.1", "port": 3210,
+  "host": "127.0.0.1", "port": 3210, "adminPort": 3211,
+  "clientWebPort": 13577, "adminWebPort": 24688,
   "stateDir": "/var/lib/codex-web-monitor",
   "workerRegistry": "/etc/codex-web-monitor/workers",
   "managerSocket": "/run/codex-web-monitor/manager.sock",
@@ -319,6 +321,7 @@ worker)
     [[ $worker_uid != "$(id -u codex-web-deploy)" ]] || fail '不能把Deploy注册为客户Worker。'
     record=$(getent passwd "$worker_uid") || fail '客户Linux账号不存在。'
     IFS=: read -r name ignored actual_uid actual_gid gecos customer_home shell <<< "$record"
+    [[ $shell == /bin/bash ]] || fail '客户Shell须为/bin/bash。'
     [[ $name =~ ^[a-z_][a-z0-9_-]{0,31}$ && $actual_uid == "$worker_uid" && $actual_gid != 0 ]] || fail '客户身份不符合约束。'
     [[ $customer_home == "/home/$name" && -d $customer_home && ! -L $customer_home ]] || fail '客户HOME不符合约束。'
     [[ $(stat -c %u "$customer_home") == "$worker_uid" ]] || fail '客户HOME属主不符。'
@@ -420,10 +423,11 @@ logs)
     ;;
 site|certificate|proxy|renew-cert)
     domain=$value
-    ipv6_http= ipv6_https=
+    ipv6_http= ipv6_https= ipv6_admin=
     if [[ -r /proc/sys/net/ipv6/conf/all/disable_ipv6 && $(cat /proc/sys/net/ipv6/conf/all/disable_ipv6) == 0 ]]; then
         ipv6_http='listen [::]:80;'
-        ipv6_https='listen [::]:443 ssl;'
+        ipv6_https='listen [::]:13577 ssl;'
+        ipv6_admin='listen [::]:24688 ssl;'
     fi
     trusted_dir "$config"
     if [[ $operation == site ]]; then
@@ -508,10 +512,10 @@ server {
         root /var/lib/codex-web-monitor-acme;
         try_files \$uri =404;
     }
-    location / { return 301 https://$domain\$request_uri; }
+    location / { return 301 https://$domain:13577\$request_uri; }
 }
 server {
-    listen 443 ssl;
+    listen 13577 ssl;
     $ipv6_https
     server_name $domain;
     ssl_certificate /etc/letsencrypt/live/$domain/fullchain.pem;
@@ -520,7 +524,24 @@ server {
     location / {
         proxy_pass http://127.0.0.1:3210;
         proxy_http_version 1.1;
-        proxy_set_header Host \$host;
+        proxy_set_header Host \$host:13577;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 300s;
+    }
+}
+server {
+    listen 24688 ssl;
+    $ipv6_admin
+    server_name $domain;
+    ssl_certificate /etc/letsencrypt/live/$domain/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$domain/privkey.pem;
+    location / {
+        proxy_pass http://127.0.0.1:3211;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host:24688;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-For \$remote_addr;
         proxy_set_header Upgrade \$http_upgrade;

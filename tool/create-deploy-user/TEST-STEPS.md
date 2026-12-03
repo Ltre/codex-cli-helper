@@ -1,54 +1,32 @@
-# 创建／删除测试步骤
+# 本次只测试Deploy账号准备
 
-先让服务器上的Codex按REVIEW-PROMPT.md只读复核，再由你决定执行。请同步本目录全部文件，不能只复制create/delete两个文件：创建会安装manage-services，删除会调用同目录cleanup。密码、SSH信息和初始化令牌不要贴到聊天或测试日志。
+## 创建前
 
-## 1. 先做无副作用检查
+旧环境清理结果以doc/dev-progress/status.md为准，不重复运行只针对旧状态的临时删除脚本。将已审核的创建源码放在root管理的目录（例如/root/create-deploy-user/）；两个源文件及从该目录到根目录的全部父目录不能由非root改写。普通用户目录中的源码会被拒绝，不能靠注释标记或单纯改属主来确认最初来源可信。
 
-在本目录执行：
+将create-deploy-user.sh、manage-services.sh、delete-deploy-user.sh和check-deploy-user.sh放在同一目录。管理员/root先做语法检查，再创建或就地补权：
 
 ~~~sh
 sh -n create-deploy-user.sh
 sh -n delete-deploy-user.sh
-sh -n cleanup-deploy-user.sh
 sh -n check-deploy-user.sh
 bash -n manage-services.sh
-sh delete-deploy-user.sh
-~~~
-
-最后一条只打印清理范围，不改账号或系统。创建脚本不支持--dry-run；删除脚本仅无参数预览、--apply执行，不接受其他组合。不要为了测试输入注入字符串而执行拼接出来的Shell命令；让Codex以独立参数调用检查。
-
-## 2. 测试现有账号原地补齐
-
-由管理员/root执行：
-
-~~~sh
 sh create-deploy-user.sh
 ~~~
 
-现有匹配Deploy保留UID/HOME/密码，只补齐授权和固定root入口；Gateway已符合则保留、缺失才建。随后以Deploy登录，在仓库根运行：
+失败时先看输出的阶段并核对现场，不能假定已回滚。root可用getent passwd codex-web-deploy及visudo -c确认账号/政策；修正原因后重跑，已知现有UID/HOME/密码保留。如果账号已创建但首次密码尚未设置完成，无论在哪个阶段失败，都由root单独执行passwd codex-web-deploy；重跑脚本不会自动重设已有账号密码。
+
+以Deploy登录后执行sh check-deploy-user.sh。检查应只覆盖账号/HOME/发布目录/固定sudo；Gateway、Worker、Node、服务、TLS尚未准备是正常阶段，不测这些业务能力。查询root-only辅助程序元数据即可，不要求低权限账号读其内容；也不要求低权限审核工具能写root所有的仓库日志。
+
+现有Deploy可以直接补权，不必删除。确需测试删除/重建时，退出Deploy会话，由root执行：
 
 ~~~sh
-sh tool/create-deploy-user/check-deploy-user.sh
+sh delete-deploy-user.sh          # 预览
+sh delete-deploy-user.sh --apply  # 归档原HOME/发布目录，再删除账号和本工具授权
+getent passwd codex-web-deploy   # 删除成功应找不到
+sh create-deploy-user.sh         # 需要重建才执行
 ~~~
 
-检查器只查询sudo政策，不实际创建客户或启动服务。Gateway服务尚未安装时SKIP是预期；完整有效sudo清单应只有项目固定命令，无ALL或任意Shell。当前阶段不用调用prepare、客户创建或证书请求；应用部署测试等你确认脚本通过并提供登录信息后继续。
+创建不接受参数；删除只接受无参数或--apply。不要用--dry-run或--identity-only。不要拼接恶意Shell命令来测试输入，应由审核工具用独立参数传递。
 
-## 3. 可选：测试删除后重建
-
-原地补权不必删号。若你确实要验证删除，先退出全部Deploy登录/进程，改用管理员/root终端：
-
-~~~sh
-sh delete-deploy-user.sh
-# 核对预览后才执行：
-sh delete-deploy-user.sh --apply
-getent passwd codex-web-deploy
-getent group codex-web-deploy
-~~~
-
-删除成功时最后两个查询应找不到Deploy。HOME与发布目录先分别原子归档到/home/.codex-web-deploy-backups/及/opt/.codex-web-deploy-backups/的root私有目录，不递归删除，原内容供恢复。Gateway账号、客户账号/数据及全局状态保留。应用Gateway/Worker已安装、活动Deploy会话、未知授权或归属/链接/挂载冲突时，脚本应拒绝；不能以强杀或手工rm -rf绕过。
-
-需要重建时由root再次运行create-deploy-user.sh，为新账号设置密码，再重新登录检查。归档内容不会自动复制回新账号，后续重新发布程序。清理不是事务，失败输出若说明已有步骤完成，请先核对现场再重试。
-
-## 本次复核的真实范围
-
-前一脚本快照已在目标Linux通过语法、sudoers及systemd定义检查；最后增加的delete公开入口、清理前授权校验及服务操作锁仅完成本地源码复核，按用户要求未再连接服务器。最新版仍需你按第1节校验，并实际测试创建/删除；不能把旧快照PASS当作新版实测通过。
+本地是Windows，本次没有运行Bash或SSH，没有实际创建/删除。旧报告的Linux解析结果仅适用于其当时源码；修正版仍由你在目标Linux检查并执行。账号测试确认后再提供/确认登录信息，才进行部署。
