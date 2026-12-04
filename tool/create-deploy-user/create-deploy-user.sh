@@ -122,6 +122,10 @@ install -d -o root -g root -m 0755 -- "$helper_dir"
 services_tmp=$(mktemp "$helper_dir/.manage-services.XXXXXX")
 cp -- "$services_source" "$services_tmp"
 grep -Fxq '# Managed by codex-cli-helper: project-services-v1' "$services_tmp" || fail '服务辅助程序来源标记不符。'
+# 拒绝混装旧配套源码；这不是业务部署检查，也不扩大sudo范围。
+grep -Fxq 'assert_no_sudo() {' "$services_tmp" &&
+    grep -Fxq 'assert_no_sudo codex-web-gateway' "$services_tmp" &&
+    grep -Fxq '    assert_no_sudo "$name"' "$services_tmp" || fail 'manage-services.sh版本过旧或不配套；请同步整个create-deploy-user目录后重试。'
 /bin/bash -n "$services_tmp"
 helper_tmp=$(mktemp "$helper_dir/.create-user.XXXXXX")
 cat > "$helper_tmp" <<'CODEX_USER_HELPER'

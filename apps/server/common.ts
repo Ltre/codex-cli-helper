@@ -29,6 +29,6 @@ export interface WorkerConfig {
   uploadDir: string; trashDir: string; stateDir: string;
 }
 export interface GatewayConfig {
-  host: string; port: number; stateDir: string; workerRegistry: string;
+  host: string; port: number; adminPort?: number; stateDir: string; workerRegistry: string;
   managerSocket: string; bootstrapFile: string; secureCookie?: boolean; allowedOrigins?: string[];
 }

@@ -1,0 +1,4 @@
+{
+  "exit": 0,
+  "output": "{\"unit\": \"codex-web-gateway.service\", \"exit\": 0, \"properties\": [\"MainPID=367979\", \"User=codex-web-gateway\", \"ActiveState=active\"], \"actualProcessUid\": 994}\r\n{\"unit\": \"codex-web-manager.socket\", \"exit\": 0, \"properties\": [\"User=\", \"ActiveState=active\"]}\r\n{\"unit\": \"codex-web-worker@1000.socket\", \"exit\": 0, \"properties\": [\"User=\", \"ActiveState=active\"]}\r\n{\"unit\": \"codex-web-worker@1001.socket\", \"exit\": 0, \"properties\": [\"User=\", \"ActiveState=active\"]}\r\n"
+}

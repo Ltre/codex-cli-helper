@@ -1,0 +1,45 @@
+{
+  "recordedAt": "2026-12-04T09:10:28+08:00",
+  "browserFixture": {
+    "mockApis": true,
+    "key": "public RFC sample, not a user credential",
+    "autoQrVisible": true,
+    "imageLoaded": true,
+    "imageWidth": 280,
+    "imageHeight": 280,
+    "tabClosed": true,
+    "fixtureProcessStopped": true
+  },
+  "scripts": {
+    "windowsPowerShellSyntax": "PASS",
+    "nativeOpenSshVersion": "9.5p2",
+    "nativeOptionsGOnly": "PASS, no authentication or forwarding",
+    "invalidPortSamePortAndAction": "PASS: rejected before SSH",
+    "scriptPositiveInteractiveAuthentication": "NOT_RUN; user executes manually",
+    "linuxShellSyntaxAndInvalidArguments": "PASS",
+    "directLinuxRestartAndStatus": "PASS"
+  },
+  "cleanup": {
+    "agentTunnelPid18944": "absent",
+    "fixturePid24716": "absent",
+    "fixturePid29276": "absent",
+    "agentPersistentTunnel": "none",
+    "ordinarySshCommands": "closed after each command",
+    "userOwnedTunnels": "not terminated"
+  },
+  "liveServer": {
+    "gatewayPid": 370733,
+    "uid": 994,
+    "state": "active",
+    "sourceMatchesBuild": true,
+    "initialAdminRequired": true,
+    "localhostEnrollmentAllowed": true,
+    "forwardedEnrollmentAllowed": false,
+    "indexCacheControl": "no-store"
+  },
+  "limits": [
+    "Real owner QR scan/confirmation NOT_RUN",
+    "True multi-UID and CLI/G0 remain pending",
+    "Native Windows interactive SSH scripts not launched for positive authentication"
+  ]
+}

@@ -66,8 +66,15 @@ deny_query() {
     shift
     if query_message=$(sudo -n -l -- "$@" 2>&1); then
         fail "$label：意外允许"
-    elif printf '%s\n' "$query_message" | grep -Eq 'parse error|syntax error|password.*required|unable to|error initializing|authentication failure'; then
+        return
+    else
+        query_status=$?
+    fi
+    if printf '%s\n' "$query_message" | grep -Eq 'parse error|syntax error|password.*required|unable to|error initializing|authentication failure'; then
         skip "$label：查询故障，不能认定拒绝"
+    elif [ "$query_status" -eq 1 ] && [ -z "$query_message" ]; then
+        # 外层完整清单查询已成功；sudo -l COMMAND 对政策不允许的命令可静默退出1。
+        pass "$label（政策拒绝：退出1、无诊断，仅查询）"
     elif printf '%s\n' "$query_message" | grep -Eq 'not allowed|not permitted|may not run'; then
         pass "$label（明确拒绝，仅查询）"
     else

@@ -2,15 +2,21 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { requireValue, secret } from './common.js';
+import { matchTotp, newTotpSecret } from './totp.js';
 const derive = promisify(scrypt);
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-export interface Account { id: number; username: string; admin: number; enabled: number; worker_uid: number | null; hash: string }
+export interface Account { id: number; username: string; admin: number; enabled: number; worker_uid: number | null; hash: string; totp_secret: string | null; totp_last_step: number }
 export class Accounts {
   db: DatabaseSync;
   constructor(file: string) {
     this.db = new DatabaseSync(file);
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
     this.db.exec('CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY,username TEXT UNIQUE NOT NULL,hash TEXT NOT NULL,admin INTEGER NOT NULL DEFAULT 0,enabled INTEGER NOT NULL DEFAULT 1,worker_uid INTEGER UNIQUE); CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,csrf TEXT NOT NULL,expires INTEGER NOT NULL);');
+    // Existing databases gain columns without losing accounts; old admin sessions remain MFA-incomplete.
+    for (const [table, columns] of Object.entries({ accounts: { totp_secret: 'TEXT', totp_last_step: 'INTEGER NOT NULL DEFAULT -1', totp_pending: 'TEXT', totp_pending_session: 'TEXT', totp_pending_expires: 'INTEGER' }, sessions: { audience: "TEXT NOT NULL DEFAULT 'client'", mfa: 'INTEGER NOT NULL DEFAULT 0' } })) {
+      const existing = new Set((this.db.prepare('PRAGMA table_info(' + table + ')').all() as any[]).map(c => c.name));
+      for (const [column, definition] of Object.entries(columns)) if (!existing.has(column)) this.db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + definition);
+    }
   }
   count() { return Number((this.db.prepare('SELECT count(*) AS n FROM accounts').get() as any).n); }
   list() { return this.db.prepare('SELECT id,username,admin,enabled,worker_uid FROM accounts ORDER BY id').all(); }
@@ -36,19 +42,46 @@ export class Accounts {
     const salt = randomBytes(16).toString('hex'), result = await derive(password, salt, 64) as Buffer;
     return salt + ':' + result.toString('hex');
   }
-  async login(username: string, password: string) {
+  async login(username: string, password: string, options: { audience?: 'client' | 'admin'; code?: string; allowSetup?: boolean } = {}) {
     requireValue(typeof username === 'string' && typeof password === 'string' && password.length <= 256, '账号或密码错误', 401);
     const a = this.db.prepare('SELECT * FROM accounts WHERE username=?').get(username) as unknown as Account | undefined;
     const [salt, expected] = (a?.hash ?? '00000000000000000000000000000000:' + '0'.repeat(128)).split(':');
     const actual = await derive(password, salt, 64) as Buffer;
     requireValue(a && a.enabled && timingSafeEqual(actual, Buffer.from(expected, 'hex')), '账号或密码错误', 401);
+    const audience = options.audience ?? 'client';
+    requireValue(!!a.admin === (audience === 'admin'), '请使用对应的前台或后台入口', 403);
+    if (a.admin) {
+      if (!a.totp_secret) requireValue(options.allowSetup, '请通过SSH隧道的127.0.0.1后台入口绑定TOTP', 403);
+      else {
+        const step = matchTotp(a.totp_secret, options.code);
+        requireValue(step >= 0 && step > a.totp_last_step, 'TOTP无效、已使用或已过期', 401);
+        requireValue(this.db.prepare('UPDATE accounts SET totp_last_step=? WHERE id=? AND totp_last_step<?').run(step, a.id, step).changes === 1, 'TOTP已使用', 401);
+      }
+    }
+    return this.issue(a, audience, !a.admin || !!a.totp_secret);
+  }
+  private issue(a: Account, audience: 'client' | 'admin', mfa: boolean) {
     const token = secret(), csrf = secret();
-    this.db.prepare('INSERT INTO sessions VALUES(?,?,?,?)').run(digest(token), a.id, csrf, Date.now() + 8 * 3600_000);
+    this.db.prepare('INSERT INTO sessions(token,account_id,csrf,expires,audience,mfa) VALUES(?,?,?,?,?,?)').run(digest(token), a.id, csrf, Date.now() + (mfa ? 8 * 3600_000 : 10 * 60_000), audience, mfa ? 1 : 0);
     return { token, csrf, account: a };
+  }
+  beginTotp(id: number, token: string) {
+    const a = this.get(id); requireValue(a?.admin && !a.totp_secret, 'TOTP已绑定或账号无效', 409);
+    const key = newTotpSecret();
+    this.db.prepare('UPDATE accounts SET totp_pending=?,totp_pending_session=?,totp_pending_expires=? WHERE id=? AND totp_secret IS NULL').run(key, digest(token), Date.now() + 10 * 60_000, id);
+    return { secret: key, uri: 'otpauth://totp/' + encodeURIComponent('Codex Web:' + a.username) + '?secret=' + key + '&issuer=Codex%20Web&algorithm=SHA1&digits=6&period=30' };
+  }
+  confirmTotp(id: number, token: string, code: unknown) {
+    const a = this.db.prepare('SELECT * FROM accounts WHERE id=?').get(id) as any;
+    requireValue(a?.admin && !a.totp_secret && a.totp_pending && a.totp_pending_session === digest(token) && a.totp_pending_expires > Date.now(), '绑定请求无效或已过期', 409);
+    const step = matchTotp(a.totp_pending, code); requireValue(step >= 0, 'TOTP验证码无效', 401);
+    const result = this.db.prepare('UPDATE accounts SET totp_secret=totp_pending,totp_last_step=?,totp_pending=NULL,totp_pending_session=NULL,totp_pending_expires=NULL WHERE id=? AND totp_secret IS NULL AND totp_pending_session=?').run(step, id, digest(token));
+    requireValue(result.changes === 1, '绑定状态已改变', 409);
+    this.revoke(id); return this.issue(this.get(id)!, 'admin', true);
   }
   session(token?: string) {
     if (!token || token.length > 128) return;
-    return this.db.prepare('SELECT a.*,s.csrf FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token=? AND s.expires>? AND a.enabled=1').get(digest(token), Date.now()) as unknown as (Account & { csrf: string }) | undefined;
+    return this.db.prepare('SELECT a.*,s.csrf,s.audience,s.mfa FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token=? AND s.expires>? AND a.enabled=1').get(digest(token), Date.now()) as unknown as (Account & { csrf: string; audience: string; mfa: number }) | undefined;
   }
   logout(token: string) { this.db.prepare('DELETE FROM sessions WHERE token=?').run(digest(token)); }
   revoke(id: number) { this.db.prepare('DELETE FROM sessions WHERE account_id=?').run(id); }

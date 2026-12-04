@@ -1,0 +1,28 @@
+{
+  "recordedAt": "2026-12-04T08:26:48+08:00",
+  "head": "51e54b8736a3e609192a1e39fc34fb26c6985cbc",
+  "dirtyImplementation": true,
+  "node": "22.23.5",
+  "artifacts": {
+    "dist/server/entry.js": "0a660f992932288177a3f13934207b47e1bfca22a75d4c7f2c36f37ab77e4931",
+    "dist/web/index.html": "3152b928a1db84b5eebd350206197c20ef005a4db9ed278e8783bf8ef114e640",
+    "dist/web/assets/index-cVBwZcXc.js": "1e6cceb2877520239422bb25f1ced008205c476292ef7eb1d4b28d4be482d402",
+    "dist/web/assets/index-dTezulyI.css": "5a59eec678f623ea35dc7a8315a7daba7fdb0cf56da2187e95360074153c5911",
+    "package-lock.json": "f85a31aade57044d861bb52e067f813521c4c442afe37d6da3430b90c139c2de",
+    "tool/create-deploy-user/manage-services.sh": "01c24fc15d2f6dc0a2ee2ec2eae1b4a9578ec07db2a2e7fd6554151015b5b709",
+    "tool/create-deploy-user/create-deploy-user.sh": "61449d9007dd318addede7b1b142813e4c69ec45514ca373d8e1df58f09e18d8"
+  },
+  "qr": "qrcode 1.5.4, browser local; no real secret captured",
+  "tunnel": {
+    "pid": 18944,
+    "execSession": 85645,
+    "client": "http://127.0.0.1:13577",
+    "admin": "http://127.0.0.1:24688"
+  },
+  "gateway": {
+    "pid": 367979,
+    "uid": 994
+  },
+  "manualAdminEnrollment": "NOT_RUN / pending user",
+  "realCliG0AndFullMultiUid": "NOT_RUN"
+}

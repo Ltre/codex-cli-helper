@@ -10,26 +10,43 @@ import { AppError, equal, privateDirectory, requireValue, type GatewayConfig, ty
 import { server } from './http.js';
 import { FileGuard } from './guard.js';
 
-export async function gateway(config: GatewayConfig, webRoot = path.resolve('dist/web')) {
+// A tunnel preserves a literal loopback Host. Reverse proxies must not qualify for enrollment.
+export function directLoopback(request: any) {
+  const address = request.raw?.socket?.remoteAddress;
+  return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address) && /^(?:127\.0\.0\.1|localhost)(?::[1-9][0-9]{0,4})?$/i.test(request.headers.host ?? '') &&
+    !Object.keys(request.headers).some(k => k.startsWith('x-forwarded-') || ['forwarded', 'via', 'x-real-ip'].includes(k));
+}
+export async function gateway(config: GatewayConfig, webRoot = path.resolve('dist/web'), audience: 'client' | 'admin' = 'client') {
   await privateDirectory(config.stateDir);
   const app = server(true), accounts = new Accounts(path.join(config.stateDir, 'accounts.sqlite'));
   await app.register(cookie);
-  const publicAccount = (a: any) => ({ id: a.id, username: a.username, admin: !!a.admin, enabled: !!a.enabled, workerUid: a.worker_uid });
+  const cookieName = audience === 'admin' ? 'admin_session' : 'session';
+  const publicAccount = (a: any) => ({ id: a.id, username: a.username, admin: !!a.admin, enabled: !!a.enabled, workerUid: a.worker_uid, totpSetupRequired: !!a.admin && !a.totp_secret });
+  const setSession = (request: any, reply: any, result: Awaited<ReturnType<Accounts['login']>>) => {
+    reply.setCookie(cookieName, result.token, { path: '/', httpOnly: true, secure: !directLoopback(request) && config.secureCookie !== false, sameSite: 'strict', maxAge: result.account.admin && !result.account.totp_secret ? 600 : 8 * 3600 });
+    return { account: publicAccount(result.account), csrf: result.csrf };
+  };
   const buckets = new Map<string, { n: number; until: number }>();
   app.addHook('preHandler', async (request, reply) => {
+    const route = request.routeOptions.url || '';
+    if (route.startsWith('/api/')) {
+      const shared = ['/api/login', '/api/me', '/api/logout', '/api/bootstrap'].includes(route);
+      requireValue(shared || (audience === 'admin' ? route.startsWith('/api/admin/') : !route.startsWith('/api/admin/')), '此入口不提供该接口', 404);
+    }
     if (request.url.startsWith('/api/')) reply.header('Cache-Control', 'no-store');
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && request.headers.origin) {
       const origin = request.headers.origin;
-      requireValue((config.allowedOrigins ?? ['https://' + request.headers.host]).includes(origin), '请求来源不允许', 403);
+      requireValue((config.allowedOrigins ?? [(directLoopback(request) ? 'http://' : 'https://') + request.headers.host]).includes(origin), '请求来源不允许', 403);
     }
-    if (['/api/login', '/api/bootstrap'].includes(request.url)) {
+    if (request.method === 'POST' && ['/api/login', '/api/bootstrap', '/api/admin/totp/start', '/api/admin/totp/confirm'].includes(route)) {
       const now = Date.now(), key = request.ip, prior = buckets.get(key), b = !prior || prior.until < now ? { n: 0, until: now + 60_000 } : prior;
       requireValue(++b.n <= 10, '尝试过于频繁，请稍后重试', 429); buckets.set(key, b);
       if (buckets.size > 5000) for (const [k, v] of buckets) if (v.until < now) buckets.delete(k);
     }
   });
-  function auth(request: any, admin = false) {
-    const a = accounts.session(request.cookies.session); requireValue(a, '请先登录', 401);
+  function auth(request: any, admin = false, allowSetup = false) {
+    const a = accounts.session(request.cookies[cookieName]); requireValue(a && a.audience === audience && !!a.admin === (audience === 'admin'), '请先登录', 401);
+    requireValue(!a.admin || a.mfa || allowSetup, '请先通过SSH隧道完成TOTP绑定', 403);
     if (admin) requireValue(a.admin, '需要管理员权限', 403);
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) requireValue(typeof request.headers['x-csrf-token'] === 'string' && equal(request.headers['x-csrf-token'], a.csrf), '请求校验失败', 403);
     return a;
@@ -62,8 +79,9 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const w = await registered(uid), result = await jsonUpstream(w.socket, 'GET', '/health');
     requireValue(result.ok && result.uid === uid, 'Worker实际UID不匹配', 503); return w;
   };
-  app.get('/api/bootstrap', async () => ({ required: accounts.count() === 0 }));
+  app.get('/api/bootstrap', async request => ({ required: audience === 'admin' && accounts.count() === 0, surface: audience, enrollmentAllowed: audience === 'admin' && directLoopback(request) }));
   app.post('/api/bootstrap', async request => {
+    requireValue(audience === 'admin' && directLoopback(request), '管理员初始化只允许SSH隧道的127.0.0.1后台入口', 403);
     const body = request.body as any;
     requireValue(body && typeof body.token === 'string' && body.token.length <= 128, '初始化凭证无效', 403);
     const expected = (await readFile(config.bootstrapFile, 'utf8')).trim();
@@ -72,12 +90,20 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.post('/api/login', async (request, reply) => {
     const body = request.body as any; requireValue(body, '请求无效');
-    const result = await accounts.login(body.username, body.password);
-    reply.setCookie('session', result.token, { path: '/', httpOnly: true, secure: config.secureCookie !== false, sameSite: 'strict', maxAge: 8 * 3600 });
-    return { account: publicAccount(result.account), csrf: result.csrf };
+    const result = await accounts.login(body.username, body.password, { audience, code: body.totp, allowSetup: audience === 'admin' && directLoopback(request) });
+    return setSession(request, reply, result);
   });
-  app.get('/api/me', async request => { const a = auth(request); return { account: publicAccount(a), csrf: a.csrf }; });
-  app.post('/api/logout', async (request, reply) => { auth(request); accounts.logout(request.cookies.session!); reply.clearCookie('session', { path: '/' }); return { ok: true }; });
+  app.get('/api/me', async request => { const a = auth(request, false, true); return { account: publicAccount(a), csrf: a.csrf }; });
+  app.post('/api/logout', async (request, reply) => { auth(request, false, true); accounts.logout(request.cookies[cookieName]!); reply.clearCookie(cookieName, { path: '/' }); return { ok: true }; });
+  app.post('/api/admin/totp/start', async request => {
+    requireValue(directLoopback(request), 'TOTP绑定只允许SSH隧道的127.0.0.1后台入口', 403);
+    const a = auth(request, true, true); return accounts.beginTotp(a.id, request.cookies[cookieName]!);
+  });
+  app.post('/api/admin/totp/confirm', async (request, reply) => {
+    requireValue(directLoopback(request), 'TOTP绑定只允许SSH隧道的127.0.0.1后台入口', 403);
+    const a = auth(request, true, true), result = accounts.confirmTotp(a.id, request.cookies[cookieName]!, (request.body as any)?.totp);
+    return setSession(request, reply, result);
+  });
   app.get('/api/admin/accounts', async request => { auth(request, true); return { accounts: accounts.list() }; });
   app.post('/api/admin/accounts', async request => { auth(request, true); const b = request.body as any; requireValue(b && typeof b.username === 'string', '账号名无效'); return { id: await accounts.create(b.username, b.password) }; });
   app.patch('/api/admin/accounts/:id', async request => {
@@ -102,6 +128,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     auth(request, true); const b = request.body as any;
     requireValue(b && typeof b.accountId === 'number' && accounts.get(b.accountId) && !accounts.get(b.accountId)!.admin && accounts.get(b.accountId)!.worker_uid === null, '需要未绑定的普通Web账号');
     const created = await jsonUpstream(config.managerSocket, 'POST', '/provision', { linuxUser: b.linuxUser, password: b.password });
+    if (!created.workerPrepared) return { ...created, bound: false, error: 'Linux账号已创建，Worker准备未完成；保留UID，请勿重复创建' };
     try { await health(created.uid); accounts.bind(b.accountId, created.uid); }
     catch { return { ...created, bound: false, error: 'Linux账号已创建，但Worker健康检查/绑定未完成；保留结果，请勿重复创建' }; }
     return { ...created, bound: true };
@@ -130,11 +157,11 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     return reply.send(response);
   } });
   const io = new SocketServer(app.server, { serveClient: false, maxHttpBufferSize: 16 * 1024,
-    allowRequest: (request, callback) => callback(null, !request.headers.origin || (config.allowedOrigins ?? ['https://' + request.headers.host]).includes(request.headers.origin)),
+    allowRequest: (request, callback) => callback(null, audience === 'client' && (!request.headers.origin || (config.allowedOrigins ?? [(directLoopback({ raw: request, headers: request.headers }) ? 'http://' : 'https://') + request.headers.host]).includes(request.headers.origin))),
   });
   io.use((socket, next) => {
     const a = accounts.session(app.parseCookie(socket.handshake.headers.cookie || '').session);
-    if (!a) return next(new Error('未登录'));
+    if (!a || a.admin || a.audience !== 'client') return next(new Error('未登录'));
     socket.data.token = app.parseCookie(socket.handshake.headers.cookie || '').session;
     socket.data.uid = a.worker_uid; socket.data.id = a.id; next();
   });
@@ -159,6 +186,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (request.url.startsWith('/api/')) return reply.code(404).send({ error: '接口不存在' });
     requireValue(web, '前端尚未构建', 503);
     const name = String((request.params as any)['*'] || 'index.html');
+    if (name === 'index.html') reply.header('Cache-Control', 'no-store');
     const handle = await web.read(name);
     const ext = path.extname(name), types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
     reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");

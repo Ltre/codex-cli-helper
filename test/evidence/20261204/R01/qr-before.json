@@ -1,0 +1,4 @@
+{
+  "exit": 0,
+  "output": "{\"kind\": \"qr-readonly-diagnosis\", \"hashes\": {\"dist/server/entry.js\": {\"exists\": true, \"matchesCurrentBuild\": true}, \"dist/web/index.html\": {\"exists\": true, \"matchesCurrentBuild\": true}, \"dist/web/assets/index-cVBwZcXc.js\": {\"exists\": true, \"matchesCurrentBuild\": true}}, \"adminBootstrap\": {\"required\": true, \"surface\": \"admin\", \"enrollmentAllowed\": true}, \"htmlCacheControl\": null, \"scriptPaths\": [\"/assets/index-cVBwZcXc.js\"], \"qrLabelInServedBuild\": true, \"qrButtonInServedBuild\": true, \"service\": [\"MainPID=367979\", \"ActiveState=active\"]}\r\n"
+}

@@ -1,0 +1,45 @@
+{
+  "urls": {
+    "client": "http://127.0.0.1:13577",
+    "admin": "http://127.0.0.1:24688"
+  },
+  "checks": [
+    {
+      "surface": "client",
+      "route": "/",
+      "status": 200,
+      "bytes": 363,
+      "assetsReachable": true
+    },
+    {
+      "surface": "client",
+      "route": "/api/bootstrap",
+      "status": 200,
+      "bytes": 63,
+      "state": {
+        "required": false,
+        "surface": "client",
+        "enrollmentAllowed": false
+      }
+    },
+    {
+      "surface": "admin",
+      "route": "/",
+      "status": 200,
+      "bytes": 363,
+      "assetsReachable": true
+    },
+    {
+      "surface": "admin",
+      "route": "/api/bootstrap",
+      "status": 200,
+      "bytes": 60,
+      "state": {
+        "required": true,
+        "surface": "admin",
+        "enrollmentAllowed": true
+      }
+    }
+  ],
+  "separateRoutes": true
+}

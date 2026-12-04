@@ -87,13 +87,15 @@ case "$(getent passwd codex-web-gateway | cut -d: -f7)" in
         ;;
 esac
 [[ $(id -G codex-web-gateway) == "$(id -g codex-web-gateway)" ]] || fail 'Gateway存在额外组。'
-if gateway_policy=$(/usr/bin/sudo -n -l -U codex-web-gateway 2>&1); then
-    fail 'Gateway存在sudo授权，停止操作；不自动删除其他授权。'
-else
-    gateway_policy_status=$?
-    [[ $gateway_policy_status == 1 ]] || fail '无法核对Gateway的sudo权限。'
-    printf '%s\n' "$gateway_policy" | grep -Eq 'not allowed to run sudo|may not run sudo' || fail 'Gateway的sudo查询未明确拒绝。'
-fi
+assert_no_sudo() {
+    local account=$1 policy policy_status
+    if policy=$(/usr/bin/sudo -n -l -U "$account" 2>&1); then policy_status=0; else policy_status=$?; fi
+    # root列出另一账号的政策时，即使“无授权”也可能返回0；必须读取明确的无授权结论。
+    [[ $policy_status == 0 || $policy_status == 1 ]] &&
+        printf '%s\n' "$policy" | grep -Eq "^User $account (is not allowed to|may not) run sudo( on .*)?\\.?$" ||
+        fail '无法确认该业务账号没有sudo授权；保留现场，不自动删改授权。'
+}
+assert_no_sudo codex-web-gateway
 for socket in /run/docker.sock /var/run/docker.sock; do
     if /usr/sbin/runuser -u codex-web-gateway -- /usr/bin/test -w "$socket"; then fail 'Gateway可写Docker Socket，停止操作。'; fi
 done
@@ -328,13 +330,7 @@ worker)
     [[ $(stat -c %a "$customer_home") == 700 ]] || fail '客户HOME须为0700，未自动改整个HOME权限。'
     [[ $(id -G "$name") == "$actual_gid" ]] || fail '客户存在额外组，停止准备。'
     [[ $(id -gn "$name") == "$name" ]] || fail '客户主组不是私有组。'
-    if sudo_policy=$(/usr/bin/sudo -n -l -U "$name" 2>&1); then
-        fail '客户存在sudo授权，不注册为普通客户Worker。'
-    else
-        sudo_status=$?
-        [[ $sudo_status == 1 ]] || fail '无法核对客户sudo权限。'
-        printf '%s\n' "$sudo_policy" | grep -Eq 'not allowed to run sudo|may not run sudo' || fail 'sudo查询未明确拒绝，需管理员核对。'
-    fi
+    assert_no_sudo "$name"
     for socket in /run/docker.sock /var/run/docker.sock; do
         if /usr/sbin/runuser -u "$name" -- /usr/bin/test -w "$socket"; then fail '客户可写Docker Socket，停止注册。'; fi
     done

@@ -103,3 +103,6 @@ Gateway/Worker需用文件接口授权、Linux UID/目录权限、systemd允许�
 临时文件应在明确受控的状态/业务目录中；PrivateTmp意味着独立可写临时区，不等于不写临时文件。只读挂载也不能替代Unix Socket ACL/服务端绑定鉴权。越权路径、链接/竞态、跨UID、输入注入、已有账号修改、额外sudo参数及密码泄漏都需要Linux/接口实测，失败即阻断对应功能，不以静态检查冒充通过。
 
 参考：[主规范](../prompt/idea/master/系统完整需求与技术规范-v1.0.md)、[sudoers](https://manpages.debian.org/trixie/sudo/sudoers.5.en.html)、[systemd执行环境](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)。当前实际状态仍以[进度](dev-progress/status.md)与[验收](dev-progress/acceptance.md)为准。
+
+
+管理员后台密码加TOTP、SSH环回扫码绑定和双入口Cookie/路由隔离按[构建部署与预览说明](r01-build-and-deploy.md#ssh隧道与totp扫码)执行；转Linux源码工作区按[现场接续提示词](linux-development-handoff.md)执行。当前进度仍只看doc/dev-progress。

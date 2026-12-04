@@ -1,53 +1,53 @@
-# R01当前构建与部署入口
+# R01构建、部署与SSH预览
 
-这份说明区分已验证命令与尚待安装的生产链路；当前进度见[总表](dev-progress/status.md)。本轮源码为可构建原型，尚未完成R01或开放生产服务。
+当前任务、运行资源和完成度只查[status检查点](dev-progress/status.md)。本说明保存使用方法，详细结果见[本次验收](acceptance/20261204-R01-auto-双入口TOTP部署与接续.md)。
 
-最新现场：用户已报告新版Deploy创建成功，本次新SSH只读检查已成功；账号准备门槛已推进，下面的实际发布/初始化尚未执行。客户页面及其API共用13577，管理页面及其API共用24688；旧3210及manager的Linux创建/Worker串联留待部署开发阶段适配。见[阶段与双入口决定](../prompt/routemap/change-requests/20261203-账号准备与部署分阶段及测试端口.md)。
+## 构建与发布
 
-## 已验证的构建和测试
+使用Node22，本次Windows私有运行时和VPS项目运行时均为22.23.5。源码和发布目录分开，Linux现场开发按[接续说明与通用提示词](linux-development-handoff.md)。标准源码环境运行npm ci、npm run typecheck、npm test、npm run build，构建输出dist/server及dist/web；测试bundle在dist/test。生产依赖在发布目录按锁文件以npm ci --omit=dev安装，运行时在/opt/codex-web-monitor/runtime，不覆盖全局Node。
 
-运行时为Node22.23.5，依赖按package-lock锁定。Windows使用项目私有Node运行TypeScript/Vue检查、构建和API测试，不执行本地Bash。标准Node22环境可使用：
+qrcode是前端构建依赖，浏览器本地生成二维码，不调用外部服务。当前保留Node SQLite实验性提示与前端大chunk警告，不把它们当性能验收通过。
 
-~~~sh
-npm ci
-npm run typecheck
-npm test
-npm run build
-~~~
+## 一次准备与受限部署
 
-产物在dist/server及dist/web。生产依赖另用npm ci --omit=dev安装在发布目录；Node运行时为/opt/codex-web-monitor/runtime/，不改服务器全局Node。历史曾以Deploy发布并验证；随后旧账号清理删除了该发布目录的运行时/产物。本次只读检查确认尚未重新发布，不将历史PASS当现存安装。
+新主机由root从可信目录运行tool/create-deploy-user/create-deploy-user.sh；同步整个目录，不能只复制主脚本留下旧manage-services.sh。创建器会在改账号前拒绝旧配套文件，仍不要求Gateway、Worker、Node或业务服务存在。完整权限分工见[部署权限说明](deployment-permissions.md)。
 
-Windows单测6 PASS、Linux专用链接检查1 SKIP；目标Linux同一7项全部PASS。覆盖SQLite初始化竞争/认证撤销、路径/文件不覆盖、上传下载/超限清理、链接拒绝、合成JSONL半行与重复文本、权限/CSRF/来源和管理输入拒绝。另以普通Deploy真实传递fd3激活管理进程，非法请求400，未调用sudo。合成JSONL不是实际Codex兼容基线，单UID测试不是双UID隔离验收。
+Root完整sudo政策查询须读取明确“该账号无授权”的结论，不能按返回0一律判断目标账号有权限。check的指定命令查询则在完整清单成功后，把退出1且无输出识别为政策拒绝；无需扩权或重建账号。
 
-## 首次生产服务安装前
+确认固定发布目录存在、非链接且Deploy可写，Node和构建就绪后：
 
-用户已执行新版[Deploy准备工具](../tool/create-deploy-user/README.md)，本次只读查询确认两个root辅助入口的元数据及限定sudo存在；不再要求重复创建Deploy或自行赋予新权限。后续固定prepare/Worker登记/启停等由Deploy执行，无需每次再请求管理员。修改root辅助源码、系统软件安装和未知系统冲突仍由管理员处理。
-
-实际产物就绪后，以Deploy执行：
-
-~~~sh
+```sh
 printf 'prepare\n' | sudo -n /opt/codex-web-provision/manage-services
 printf 'worker 1000\n' | sudo -n /opt/codex-web-provision/manage-services
 printf 'worker 1001\n' | sudo -n /opt/codex-web-provision/manage-services
 printf 'start\n' | sudo -n /opt/codex-web-provision/manage-services
 printf 'status\n' | sudo -n /opt/codex-web-provision/manage-services
-~~~
+```
 
-1000/1001仅为本机已观察到的普通账号UID，必须先核验HOME/组/权限及真实CLI环境；不是可直接在任意主机照搬的固定客户编号。生产主入口只监听127.0.0.1:3210；管理与Worker仅接受systemd的唯一fd3 Socket，不开公网端口。域名/TLS按工具说明配置后，再进行浏览器/安全验收。
+1000/1001是本次已核对客户UID，换机先核实际账号/HOME/组，不照搬。Gateway符合保留，缺失/确定偏差才处理。Socket监听不等于Worker实际运行/CLI兼容已通过。客户开通分为Linux身份创建、Worker准备、Gateway健康检查及绑定；失败保留UID和阶段结果，不自动重建/删除。已创建但未就绪的环境用固定worker UID入口重做准备，再刷新后台选择健康Worker绑定，不能重复点创建。
 
-初始化管理员的令牌由prepare随机生成，Gateway与Deploy各读自己的root保护副本。Deploy副本在/etc/codex-web-monitor/bootstrap-deploy.token；仅在用户本人受控终端读取并输入HTTPS初始化页，禁止粘贴到聊天/日志或由Agent打印。Web密码与Linux初始密码独立，程序关闭HTTP正文日志。
+更新root-only helper是管理员维护，Deploy不得自行替换；新机首装同步完整修正版即可，不为更新程序扩大sudo。
 
-## 本轮未完成与门槛
+## 手动工具入口
 
-- 新root入口元数据/允许授权查询已核对；首次prepare、真实客户创建/失败恢复及多UID服务/隔离尚未执行；必须先核对有效sudo、运行UID和读写正负向边界。
-- 真实Codex版本、正常CLI会话、Rollout格式/落盘时效的G0仍缺证据。当前适配器只读公开event_msg用户/助手文本，隐藏分析/认证事件；不能声明支持全部CLI版本。
-- 当前有登录、管理员账号/绑定/开通接口、文件上传/下载/目录/普通文件重命名/回收恢复、会话原型及三栏页面。上传/文件类型与目录边界有基础测试，实际浏览器操作、跨UID转发和完整安全链尚未验证。
-- 为避免竞态覆盖，目录重命名/目录恢复尚未开放；回收内容保留。网盘高级功能、预览/缩略图、移动端TAB、流式会话完整恢复和CLI真实兼容仍须继续完成；不把这些硬要求改成N/A。
-- 文件列表当前最多2000项、会话索引扫描最多2000个文件/显示500条；这些是原型限制，不是最终需求调整。前端构建有大chunk警告，尚未做拆包及浏览器性能验收。
+- [本机HTTP隧道](../tool/localtest-via-ssh-tunnel/README.md)：只做端口转发，保持终端前台，Ctrl+C或关闭终端结束。
+- [本机远程服务管理](../tool/manage-service-via-ssh-tunnel/README.md)：一次SSH登录执行固定操作，命令完成断开，不保持隧道。
+- [服务器本地服务管理](../tool/manage-service/README.md)：在服务器Deploy终端执行，支持prepare/start/restart/stop/status/logs及中文启动/重启/停止。
 
-真实部署/验收通过后再完善使用步骤；不能用本说明替代[详细验收](acceptance/20261203-R01-auto-受限部署与主体原型验证.md)。
+日常由用户自己建立Web隧道；Agent仅在必要Web测试期间临时建立，测试结束立即关闭，不跨任务保留。共享tool/ssh-connection.ps1只解析参数，不建立连接或管理服务。详细命令集中在各目录说明，不在这里重复维护。
 
+## SSH隧道与TOTP扫码
 
-## SSH隧道HTTP预览约定
+Gateway由codex-web-gateway监听127.0.0.1:3210（客户）和3211（后台），页面/API各自同源，Cookie和路由隔离。正式外部测试端口仍13577/24688；站点/HTTPS另行部署，防火墙由用户处理。隧道建立在用户浏览器所在电脑，仅绑定本机127.0.0.1，分别转发上述两个远端回环端口；本机端口可选空闲值。实际状态见status，地址只有手动建立成功后才可用；私有Windows凭据不构成Linux接续前提。
 
-按[已确认决定](../prompt/routemap/change-requests/20261204-SSH隧道HTTP双入口预览.md)，程序能运行后，Agent建立本机127.0.0.1的SSH隧道并验证两个HTTP预览地址，再主动交给用户；本机端口选实际空闲值。客户页面/API和管理页面/API分别同源，前后台路由及Worker串联须先适配；未运行时不提供虚构地址。SSH凭据只从私有配置读取，不写日志。当前未启动程序或隧道，现场见[本次核验](acceptance/20261204-Deploy-manual-新账号创建与部署前核验.md)。
+1. 用户在自己的SSH终端读取/etc/codex-web-monitor/bootstrap-deploy.token，填入后台隧道初始化页，并自行设置管理员Web账号/密码。令牌不发聊天/日志，Agent不读取令牌或代设真实密码。
+2. 首次密码登录后只有10分钟绑定/退出权限；管理操作必须先完成TOTP。
+3. 进入绑定步骤后自动显示二维码，手机身份验证器扫码，输入6位动态码确认。二维码只在浏览器本地生成；手工密钥是折叠备用项。重新生成会替换待绑定密钥，需扫描新的图。
+4. 确认后旧绑定会话失效，正常后台登录同时要求密码和TOTP。参数SHA1/6位/30秒、相邻一步容差，并拒绝成功验证码重放；刚用过的码不能立即再用于登录。
+5. 绑定/退出/会话失效时清除页面中的密钥及二维码，不把真实二维码截图保存到验收。当前无自动密钥重置入口；遗失验证器须由用户授权维护，不能以普通密码绕过。
+
+初始化/绑定要求真实环回连接、127.0.0.1或localhost Host且无Forwarded/X-Forwarded/Via/X-Real-IP转发头，反向代理不能绑定。直接隧道HTTP使用环回Cookie，反代HTTPS使用Secure Cookie；不得删除代理转发标记来绕过绑定限制。
+
+## 继续验收
+
+单UID回归、合成JSONL、RFC向量及可加载页面不能替代真实双UID/CLI/G0验收。用户先完成扫码绑定、创建Web测试账号并选择健康Worker，再用原终端正常Codex会话核对历史/增量/刷新恢复和文件主链。目录重命名/恢复、完整预览缩略图及完整监听/工具事件等缺口仍在R01交接，不自动开启R02/R03。

@@ -1,0 +1,5 @@
+{
+  "command": "python .local/r01/ssh.py runfile .local/r01/check-creator-contract.py",
+  "exit": 0,
+  "output": "{\"creatorSyntax\": \"PASS\", \"currentCompanionAccepted\": \"PASS\", \"oldCompanionRejected\": \"PASS\", \"rootAccountOperations\": \"NOT_RUN\", \"sudoPolicyChanged\": false}\r\n"
+}

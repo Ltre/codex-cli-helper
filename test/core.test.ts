@@ -11,6 +11,7 @@ import { Rollouts } from '../apps/server/rollouts.js';
 import { gateway } from '../apps/server/gateway.js';
 import { manager } from '../apps/server/manager.js';
 import { worker } from '../apps/server/worker.js';
+import { encodeSecret, totpCode } from '../apps/server/totp.js';
 
 async function temporary() { return mkdtemp(path.join(tmpdir(), 'codex-web-test-')); }
 test('bootstrap concurrency, session revocation and binding uniqueness', async () => {
@@ -68,22 +69,68 @@ test('synthetic Rollout half-line recovery keeps repeated text and hides analysi
 });
 test('Gateway authentication, CSRF, origin, roles and client UID isolation', async () => {
   const dir = await temporary(), tokenFile = path.join(dir, 'token'); await writeFile(tokenFile, 'fixture-bootstrap-token');
-  const app = await gateway({ host: '127.0.0.1', port: 3210, stateDir: dir, workerRegistry: path.join(dir, 'registry'), managerSocket: '', bootstrapFile: tokenFile });
+  const config = { host: '127.0.0.1', port: 3210, stateDir: dir, workerRegistry: path.join(dir, 'registry'), managerSocket: '', bootstrapFile: tokenFile };
+  const webRoot = path.join(dir, 'static'); await mkdir(webRoot); await writeFile(path.join(webRoot, 'index.html'), '<main>fixture</main>');
+  const app = await gateway(config, webRoot, 'admin'), client = await gateway(config, webRoot);
+  const local = { host: '127.0.0.1:24688' };
   try {
-    assert.equal((await app.inject('/api/files')).statusCode, 401);
-    assert.equal((await app.inject({ method: 'POST', url: '/api/bootstrap', payload: { username: 'admin', password: 'Admin password 123', token: 'wrong' } })).statusCode, 403);
-    assert.equal((await app.inject({ method: 'POST', url: '/api/bootstrap', payload: { username: 'admin', password: 'Admin password 123', token: 'fixture-bootstrap-token' } })).statusCode, 200);
-    const login = await app.inject({ method: 'POST', url: '/api/login', payload: { username: 'admin', password: 'Admin password 123' } });
-    const data = login.json(), header = String(login.headers['set-cookie']), cookie = header.split(';')[0]; assert.match(header, /HttpOnly/); assert.match(header, /Secure/); assert.match(header, /SameSite=Strict/); assert.equal('hash' in data.account, false);
+    assert.equal((await app.inject('/')).headers['cache-control'], 'no-store');
+    assert.equal((await app.inject({ url: '/api/bootstrap', headers: { host: 'localhost:24688' } })).json().enrollmentAllowed, true);
+    assert.equal((await app.inject({ url: '/api/bootstrap', headers: { host: 'localhost:24688', 'x-forwarded-for': '127.0.0.1' } })).json().enrollmentAllowed, false);
+    assert.equal((await client.inject('/api/files')).statusCode, 401);
+    assert.equal((await app.inject('/api/files')).statusCode, 404);
+    assert.equal((await client.inject('/api/admin/accounts')).statusCode, 404);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/bootstrap', headers: local, payload: { username: 'admin', password: 'Admin password 123', token: 'wrong' } })).statusCode, 403);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/bootstrap', headers: { ...local, 'x-forwarded-for': '127.0.0.1' }, payload: { username: 'admin', password: 'Admin password 123', token: 'fixture-bootstrap-token' } })).statusCode, 403);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/bootstrap', headers: local, payload: { username: 'admin', password: 'Admin password 123', token: 'fixture-bootstrap-token' } })).statusCode, 200);
+    const setup = await app.inject({ method: 'POST', url: '/api/login', headers: local, payload: { username: 'admin', password: 'Admin password 123' } });
+    assert.doesNotMatch(String(setup.headers['set-cookie']), /Secure/);
+    const setupCookie = String(setup.headers['set-cookie']).split(';')[0], setupHeaders = { ...local, cookie: setupCookie, 'x-csrf-token': setup.json().csrf };
+    assert.equal((await app.inject({ url: '/api/admin/accounts', headers: setupHeaders })).statusCode, 403);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/admin/totp/start', headers: { ...setupHeaders, forwarded: 'for=127.0.0.1' } })).statusCode, 403);
+    const binding = await app.inject({ method: 'POST', url: '/api/admin/totp/start', headers: setupHeaders }); assert.equal(binding.statusCode, 200);
+    const key = binding.json().secret, step = Math.floor(Date.now() / 30_000);
+    const confirm = await app.inject({ method: 'POST', url: '/api/admin/totp/confirm', headers: setupHeaders, payload: { totp: totpCode(key, step) } }); assert.equal(confirm.statusCode, 200);
+    assert.equal((await app.inject({ url: '/api/me', headers: { cookie: setupCookie } })).statusCode, 401);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/login', payload: { username: 'admin', password: 'Admin password 123', totp: totpCode(key, step) } })).statusCode, 401);
+    const login = await app.inject({ method: 'POST', url: '/api/login', headers: { host: 'admin.example', 'x-forwarded-for': '192.0.2.10' }, payload: { username: 'admin', password: 'Admin password 123', totp: totpCode(key, step + 1) } }); assert.equal(login.statusCode, 200);
+    const data = login.json(), header = String(login.headers['set-cookie']), cookie = header.split(';')[0]; assert.match(header, /HttpOnly/); assert.match(header, /Secure/); assert.match(header, /SameSite=Strict/); assert.equal('hash' in data.account, false); assert.equal('totp_secret' in data.account, false);
     assert.equal((await app.inject({ method: 'POST', url: '/api/admin/accounts', headers: { cookie }, payload: { username: 'alice', password: 'Alice password 123' } })).statusCode, 403);
     assert.equal((await app.inject({ method: 'POST', url: '/api/admin/accounts', headers: { cookie, 'x-csrf-token': data.csrf, origin: 'https://evil.example' }, payload: { username: 'alice', password: 'Alice password 123' } })).statusCode, 403);
     assert.equal((await app.inject({ method: 'POST', url: '/api/admin/accounts', headers: { cookie, 'x-csrf-token': data.csrf }, payload: { username: 'alice', password: 'Alice password 123' } })).statusCode, 200);
-    const user = await app.inject({ method: 'POST', url: '/api/login', payload: { username: 'alice', password: 'Alice password 123' } }); const userCookie = String(user.headers['set-cookie']).split(';')[0];
-    assert.equal((await app.inject({ url: '/api/admin/accounts', headers: { cookie: userCookie } })).statusCode, 403);
-    assert.equal((await app.inject({ url: '/api/files?uid=0&socket=/run/docker.sock', headers: { cookie: userCookie } })).statusCode, 409);
-    assert.equal((await app.inject({ method: 'POST', url: '/api/logout', headers: { cookie: userCookie, 'x-csrf-token': user.json().csrf } })).statusCode, 200);
-    assert.equal((await app.inject({ url: '/api/me', headers: { cookie: userCookie } })).statusCode, 401);
-  } finally { await app.close(); await rm(dir, { recursive: true, force: true }); }
+    assert.equal((await client.inject({ method: 'POST', url: '/api/login', payload: { username: 'admin', password: 'Admin password 123' } })).statusCode, 403);
+    const user = await client.inject({ method: 'POST', url: '/api/login', payload: { username: 'alice', password: 'Alice password 123' } }); const userCookie = String(user.headers['set-cookie']).split(';')[0];
+    assert.equal((await app.inject({ url: '/api/admin/accounts', headers: { cookie: userCookie } })).statusCode, 401);
+    assert.equal((await client.inject({ url: '/api/files?uid=0&socket=/run/docker.sock', headers: { cookie: userCookie } })).statusCode, 409);
+    assert.equal((await client.inject({ method: 'POST', url: '/api/logout', headers: { cookie: userCookie, 'x-csrf-token': user.json().csrf } })).statusCode, 200);
+    assert.equal((await client.inject({ url: '/api/me', headers: { cookie: userCookie } })).statusCode, 401);
+  } finally { await Promise.all([app.close(), client.close()]); await rm(dir, { recursive: true, force: true }); }
+});
+test('TOTP matches all RFC6238 SHA1 vectors including dates beyond 2038', () => {
+  const key = encodeSecret(Buffer.from('12345678901234567890'));
+  for (const [time, expected] of [[59,'94287082'],[1111111109,'07081804'],[1111111111,'14050471'],[1234567890,'89005924'],[2000000000,'69279037'],[20000000000,'65353130']] as const) assert.equal(totpCode(key, Math.floor(time / 30), 8), expected);
+});
+test('admin enrollment revokes setup session and rejects missing, expired and replayed OTP', async () => {
+  const dir = await temporary(), accounts = new Accounts(path.join(dir, 'accounts.sqlite'));
+  try {
+    const id = await accounts.bootstrap('admin', 'Admin fixture password');
+    await assert.rejects(accounts.login('admin', 'Admin fixture password', { audience: 'admin' }));
+    const setup = await accounts.login('admin', 'Admin fixture password', { audience: 'admin', allowSetup: true });
+    assert.equal(accounts.session(setup.token)?.mfa, 0);
+    const pending = accounts.beginTotp(id, setup.token), step = Math.floor(Date.now() / 30_000);
+    assert.throws(() => accounts.confirmTotp(id, 'different-session', totpCode(pending.secret, step)));
+    const bound = accounts.confirmTotp(id, setup.token, totpCode(pending.secret, step));
+    assert.equal(accounts.session(setup.token), undefined); assert.equal(accounts.session(bound.token)?.mfa, 1);
+    for (const code of [undefined, totpCode(pending.secret, step - 3), totpCode(pending.secret, step)]) await assert.rejects(accounts.login('admin', 'Admin fixture password', { audience: 'admin', code, allowSetup: true }));
+  } finally { accounts.close(); await rm(dir, { recursive: true, force: true }); }
+});
+test('customer provisioning preserves created UID when Worker preparation fails', async () => {
+  const calls: string[] = [];
+  const app = manager(async (entry, input) => { calls.push(entry); return entry === 'create-user' ? { code: 0, output: JSON.stringify({ linuxUser: 'codex-user-alice', uid: 1234, workerPrepared: false }) } : { code: input === 'worker 1234\n' ? 1 : 99, output: '' }; });
+  try {
+    const r = await app.inject({ method: 'POST', url: '/provision', payload: { linuxUser: 'codex-user-alice', password: 'fixture password 123' } });
+    assert.equal(r.statusCode, 200); assert.equal(r.json().uid, 1234); assert.equal(r.json().workerPrepared, false); assert.deepEqual(calls, ['create-user', 'manage-services']);
+  } finally { await app.close(); }
 });
 test('management API rejects malformed customer requests before privileged invocation', async () => {
   const app = manager();

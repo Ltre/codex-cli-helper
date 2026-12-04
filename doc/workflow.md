@@ -41,6 +41,8 @@
 
 ## 4. 新 Agent 接手或上下文丢失时
 
+使用Deploy账号转到Linux现场时，先按[Linux接续说明与通用提示词](linux-development-handoff.md)核对可写源码工作区，再按下面顺序读取唯一检查点；该说明不另存当前进度。
+
 读取顺序：
 
 ```text

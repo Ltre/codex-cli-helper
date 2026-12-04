@@ -12,7 +12,13 @@ async function main() {
     requireValue(userInfo().username === 'codex-web-gateway', 'Gateway身份不符', 500);
     const config = await jsonFile<GatewayConfig>(process.env.APP_CONFIG || '/etc/codex-web-monitor/gateway.json');
     requireValue(config.host === '127.0.0.1' && config.port === 3210, 'Gateway只能监听固定回环端口', 500);
-    const app = await gateway(config); await app.listen({ host: config.host, port: config.port });
+    requireValue((config.adminPort ?? 3211) === 3211, '后台只能监听固定回环端口', 500);
+    const client = await gateway(config, undefined, 'client'), admin = await gateway(config, undefined, 'admin');
+    await client.listen({ host: config.host, port: config.port });
+    try { await admin.listen({ host: config.host, port: config.adminPort ?? 3211 }); }
+    catch (error) { await client.close(); await admin.close(); throw error; }
+    const stop = async () => { await Promise.all([client.close(), admin.close()]); };
+    process.once('SIGTERM', stop); process.once('SIGINT', stop);
   } else if (role === 'worker') {
     const config = await jsonFile<WorkerConfig>(process.env.APP_CONFIG!); await activated(await worker(config));
   } else if (role === 'manager') {

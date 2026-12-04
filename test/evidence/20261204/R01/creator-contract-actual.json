@@ -1,0 +1,8 @@
+{
+  "command": "python .local/r01/ssh.py runfile .local/r01/check-creator-contract-actual.py",
+  "source": "Actual creator contract extracted and executed in temporary ordinary-Deploy test scope",
+  "creatorSyntax": "PASS",
+  "currentCompanionExit": 0,
+  "actualPreviousCompanionExit": 1,
+  "rootCreation": "NOT_RUN"
+}

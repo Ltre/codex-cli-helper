@@ -496,3 +496,340 @@ docs: 记录 Deploy 实测与 R01 部署准备及预览约定
 ```
 
 收尾核对 2026-12-04T07:39:01+08:00：初次git diff --check检出QA用户原话Retype new password后的尾空格，保留原话不改；普通文档路径diff --check退出0，QA以git -c core.whitespace=-blank-at-eol diff --check检查其余格式退出0。产品/账号脚本无差异，用户prompt及核心指引未改；两快照原字节一致，新记录链接存在。SSH已关闭，无隧道/服务需接管。
+
+
+========== R01-TOTP-20261204-075206 ==========
+首次记录：2026-12-04T07:52:06+08:00；用户发送时间未提供；分支dev/2612-s1-TRY，HEAD51e54b8，起始工作区/暂存区干净。
+[用户原文]
+1、那就继续R01剩余开发
+
+2、再补充一个情况：之后的某个开发阶段，我可能会转到linux服务器上现场开发，账号会使用codex-web-deploy，因此你要让本项目的记录的上下文信息结构（或者叫文档/提示词结构）足以能让服务器端的codex随时理解并完美接续。并在doc目录合适的位置为我提供通用提示词，以便让服务器接续开发
+
+3、后台要使用TOTP验证管理员身份。绑定TOTP密钥时需要使用基于SSH隧道的后台127.0.0.1:任意指定端口的地址
+
+4、你提到“检查结果为 **26 PASS、0 FAIL、5 SKIP**； 5 项是负向 sudo 查询未获得明确原因，不能算完整权限验收通过。”。为什么没有获得明确原因，到底这5项是什么？
+[可见过程说明]
+继续R01，先接通双入口/Worker并落实后台TOTP；补Linux接续文档；只读复查5项sudo查询，不执行其命令。
+
+[用户补充原文；发送时间未提供]
+那你尽快检查这5项跳过的到底有没有问题？是否有必要要求这5项都必须通过检查？确认这5项到底是不是因为还没到时机检查？
+
+现在你不是已经有SSH权限了吗？那就检查。
+
+有问题就尽早解决
+[实际结果]
+已实际SSH：完整sudo清单exit0；五个指定-l查询均exit1、stdoutBytes0、stderrBytes0，属于静默政策拒绝。修检查器不修授权，不执行目标命令，随后复跑。
+
+[用户补充原文；发送时间未提供]
+你上面提到了create-deploy-user.sh脚本有遗漏？并让我使用root权限执行了你提供的补丁脚本。那么你要借此完善create-deploy-user.sh，因为我日后会在其它服务器创建用户，就没那么多机会给你现场修修补补了
+[处理决定]
+缺陷在其安装的manage-services.sh政策判定，修正已在源码；主创建器增加配套版本检查，拒绝混用旧helper，仍不提前检查未部署的业务/Node/服务。不增权、不重建现有账号。用户已确认Root更新成功，prepare/两个Worker登记/start/status实际完成。
+
+[用户补充原文；发送时间未提供]
+你这个TOTP要改成二维码扫描！
+
+[用户补充原文/附件]
+还有，你要检查 服务器最新的 manage-service.sh 是否为正确的版本
+附件原文已保存test/evidence/20261204/R01/server-helper-source.txt；服务器cat输出563行，规范化全文与仓库修正版一致，SHA01c24fc1...。Deploy没有直接读取root-only文件，不冒称服务器独立hash。
+[用户反馈原文]
+已执行，更新成功
+[QR处理]
+采用qrcode1.5.4/@types1.5.6作为仅构建依赖，浏览器本地生成，不向外部服务传秘密。
+
+[AI可见分析与操作摘要/续]
+五项静默拒绝已复跑31/0/0；root helper误判经用户Root更换后实际prepare/Worker登记/start成功。用户服务器cat563行与源码一致，未直接读取root-only文件。二维码由浏览器本地生成，扫码及真实凭据操作留用户本人。已提供两个SSH环回HTTP预览，Node22已发布。Linux现场提示词及唯一交接点已补。实际公开过程说明按本次顺序整理；内部思维链不提供、不伪造。完整步骤/失败/测试见doc/acceptance/20261204-R01-auto-双入口TOTP部署与接续.md、doc/dev-log/dev-20261204.md。
+
+[AI正式回答原文]
+已修改并部署：
+
+- **TOTP 已改为二维码扫描**。刷新[后台](http://127.0.0.1:24688)，点击“显示绑定二维码”；二维码在浏览器本地生成。
+- 你贴出的服务器 `manage-services` **563 行与仓库修正版全文一致**，版本正确。`create-deploy-user.sh` 已补配套检查，以后请同步整个工具目录，避免混装旧 helper。
+- 原来的 5 项都是现在就能查的拒绝边界；判定已修正，实测 **31 PASS、0 FAIL、0 SKIP**。VPS 最新回归 **10 项全部通过**。
+- [Linux 现场接续提示词](E:/Workspaces/github/Ltre/codex-cli-helper/doc/linux-development-handoff.md)已提供，当前中断点、运行资源及下一步保存在进度检查点。
+
+[前台预览](http://127.0.0.1:13577) · [后台预览](http://127.0.0.1:24688)
+
+R01 仍未完成；待你本人扫码绑定后，继续真实账号、双用户与 CLI 主链验收。没有提交 Git。
+
+Title
+
+```text
+feat: 续接 R01 双入口、TOTP扫码与可接续部署
+```
+
+Description
+
+```text
+实现前后台隔离、SSH环回TOTP扫码及Worker分阶段开通，发布可访问预览。
+修复sudo政策判定并防止创建器混装旧helper，补Linux接续提示词与证据。
+Linux10项与账号政策31项通过；真实扫码、CLI及完整多UID验收待进行。
+未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+<!-- R01_TOTP_STATS_START -->
+| 路径 | +新增 | -删除 | 比较基准 |
+| --- | ---: | ---: | --- |
+| apps/server/accounts.ts | +37 | -4 | 起始字节/干净HEAD/开始不存在 |
+| apps/server/common.ts | +1 | -1 | 起始字节/干净HEAD/开始不存在 |
+| apps/server/entry.ts | +7 | -1 | 起始字节/干净HEAD/开始不存在 |
+| apps/server/gateway.ts | +41 | -14 | 起始字节/干净HEAD/开始不存在 |
+| apps/server/manager.ts | +16 | -12 | 起始字节/干净HEAD/开始不存在 |
+| apps/server/totp.ts | +28 | -0 | 起始字节/干净HEAD/开始不存在 |
+| apps/web/src/App.vue | +28 | -9 | 起始字节/干净HEAD/开始不存在 |
+| apps/web/src/prompts.ts | +5 | -0 | 起始字节/干净HEAD/开始不存在 |
+| doc/acceptance/20261204-R01-auto-双入口TOTP部署与接续.md | +42 | -0 | 起始字节/干净HEAD/开始不存在 |
+| doc/deployment-permissions.md | +3 | -0 | 起始字节/干净HEAD/开始不存在 |
+| doc/dev-log/dev-20261204.md | +83 | -0 | 起始字节/干净HEAD/开始不存在 |
+| doc/dev-progress/R01.md | +9 | -0 | 起始字节/干净HEAD/开始不存在 |
+| doc/dev-progress/acceptance-snapshot/acceptance-20261204-082648.md | +185 | -0 | 起始字节/干净HEAD/开始不存在 |
+| doc/dev-progress/acceptance.md | +11 | -4 | 起始字节/干净HEAD/开始不存在 |
+| doc/dev-progress/status-snapshot/status-20261204-082648.md | +47 | -0 | 起始字节/干净HEAD/开始不存在 |
+| doc/dev-progress/status.md | +20 | -20 | 起始字节/干净HEAD/开始不存在 |
+| doc/linux-development-handoff.md | +35 | -0 | 起始字节/干净HEAD/开始不存在 |
+| doc/r01-build-and-deploy.md | +23 | -31 | 起始字节/干净HEAD/开始不存在 |
+| doc/tickets/202612/[已处理]0001-sudo政策查询退出码误判.md | +17 | -0 | 起始字节/干净HEAD/开始不存在 |
+| doc/workflow.md | +2 | -0 | 起始字节/干净HEAD/开始不存在 |
+| package-lock.json | +346 | -0 | 起始字节/干净HEAD/开始不存在 |
+| package.json | +2 | -0 | 起始字节/干净HEAD/开始不存在 |
+| prompt/QA-log/QA-20261204.clog | +133 | -0 | 起始字节/干净HEAD/开始不存在 |
+| prompt/idea/master/系统完整需求与技术规范-v1.0.md | +9 | -0 | 起始字节/干净HEAD/开始不存在 |
+| prompt/routemap/Codex-CLI-Web-Monitor-三轮开发计划-v1.0.md | +8 | -5 | 起始字节/干净HEAD/开始不存在 |
+| prompt/routemap/Codex-CLI-Web-Monitor-验收与需求覆盖-v1.0.md | +11 | -7 | 起始字节/干净HEAD/开始不存在 |
+| prompt/routemap/change-requests/20261204-R01后台TOTP与Linux现场接续.md | +13 | -0 | 起始字节/干净HEAD/开始不存在 |
+| test/core.test.ts | +54 | -12 | 起始字节/干净HEAD/开始不存在 |
+| test/evidence/20261204/R01/creator-contract-actual.json | +8 | -0 | 起始字节/干净HEAD/开始不存在 |
+| test/evidence/20261204/R01/creator-contract.json | +5 | -0 | 起始字节/干净HEAD/开始不存在 |
+| test/evidence/20261204/R01/implementation-manifest.json | +28 | -0 | 起始字节/干净HEAD/开始不存在 |
+| test/evidence/20261204/R01/linux-current-tests.json | +5 | -0 | 起始字节/干净HEAD/开始不存在 |
+| test/evidence/20261204/R01/linux-final-tests.json | +4 | -0 | 起始字节/干净HEAD/开始不存在 |
+| test/evidence/20261204/R01/live-services.json | +4 | -0 | 起始字节/干净HEAD/开始不存在 |
+| test/evidence/20261204/R01/preview-http.json | +45 | -0 | 起始字节/干净HEAD/开始不存在 |
+| test/evidence/20261204/R01/server-helper-comparison.json | +6 | -0 | 起始字节/干净HEAD/开始不存在 |
+| test/evidence/20261204/R01/server-helper-source.txt | +564 | -0 | 起始字节/干净HEAD/开始不存在 |
+| test/evidence/20261204/R01/services-prepared.json | +5 | -0 | 起始字节/干净HEAD/开始不存在 |
+| test/evidence/20261204/R01/sudo-five-recheck.json | +9 | -0 | 起始字节/干净HEAD/开始不存在 |
+| tool/create-deploy-user/README.md | +4 | -0 | 起始字节/干净HEAD/开始不存在 |
+| tool/create-deploy-user/check-deploy-user.sh | +8 | -1 | 起始字节/干净HEAD/开始不存在 |
+| tool/create-deploy-user/create-deploy-user.sh | +4 | -0 | 起始字节/干净HEAD/开始不存在 |
+| tool/create-deploy-user/manage-services.sh | +10 | -14 | 起始字节/干净HEAD/开始不存在 |
+<!-- R01_TOTP_STATS_END -->
+
+[可复制Git title]
+```text
+feat: 续接 R01 双入口、TOTP扫码与可接续部署
+```
+
+[可复制Git description]
+```text
+实现前后台隔离、SSH环回TOTP扫码及Worker分阶段开通，发布可访问预览。
+修复sudo政策判定并防止创建器混装旧helper，补Linux接续提示词与证据。
+Linux10项与账号政策31项通过；真实扫码、CLI及完整多UID验收待进行。
+未暂存、提交、推送或操作分支。
+```
+
+收尾 2026-12-04T08:30:57+08:00：主规范/覆盖/进度70个稳定ID一致；受保护根文件未变，两快照原字节一致；验收/接续/工单链接存在。首次diff --check发现Windows写入CRLF，将本次意外CRLF恢复为原LF（快照和用户原文不改），复查退出0。Git HEAD/分支未变，暂存为空；预览隧道和服务保留，人工扫码尚未反馈。
+
+
+========== MANUAL-TUNNEL-083655 ==========
+用户发送时间未提供；首次记录2026-12-04T08:36:55+08:00；dev/2612-s1-TRY，HEAD51e54b8；已有R01未提交改动保留，暂存为空。
+[用户原文]
+基于SSH隧道的 127.0.0.1 的访问地址，要改成由我来执行建立隧道的脚本，你不要自行启动隧道
+
+现在我测 [http://127.0.0.1:24688/](http://127.0.0.1:24688/) 并没有看到二维码绑定，你他妈的是不是没有重启服务？还是说代码有BUG？操你妈的
+[补充原文1]
+你给我手动建立隧道的脚本
+[补充原文2]
+放到tool目录里，建个子目录
+[可见过程摘要]
+立即改由用户手动建立隧道，停止之前Agent启动的实例；脚本放tool/ssh-tunnel，只静态检查不启动。二维码问题核现场资源和初始化/绑定流程后处理，不猜原因。
+
+[用户补充原文3]
+同时你要给出服务器里直接启动的脚本
+[用户补充原文4]
+或者叫服务重启、服务关闭、服务重新写入等等脚本，根据实际情况来
+[用户补充原文5]
+我把 tool/ssh-tunnel 目录改成了 tool/test-via-ssh-tunnel
+[决定]
+遵循用户改名，使用tool/test-via-ssh-tunnel。服务器用tool/server-service/manage-server.sh白名单子命令。旧Agent隧道exec85645已Ctrl+C结束，PID18944不再存在；新脚本仅解析不启动。
+
+[用户补充原文6]
+允许你测试期间自行建立SSH隧道进行WEB测试，但是你AGENT执行任务时就应该主动关闭相关SSH隧道
+[有效约定]
+日常由用户手动建立；Agent只在必要Web测试期间临时建立，测试结束立即关闭，不跨任务保留。保留本次开始前已有未提交改动和用户目录改名。
+
+[用户补充原文7]
+现在定 tool/localtest-via-ssh-tunnel 为启动SSH隧道测试WEB服务，以localhost或127.0.0.1即可测试
+
+还需要你在tool/manage-service-via-ssh-tunnel 目录开发服务器端服务管理脚本，要支持 prepare、启动、重启、停止、status、logs 子命令
+[决定]
+最终目录按此执行；服务入口兼容中文启动/重启/停止，白名单映射英文。两个中间目录名不再作当前入口；不恢复用户旧名。
+
+[用户补充原文8]
+我看到你是不是刚才把  tool/manage-service 目录改成了 manage-service？
+
+我意思是，你原本写的服务器端直接管理服务的脚本就还是放在 tool/manage-service，然后，通过本地个人电脑测试用的通过SSH隧道管理服务的脚本，就放到 tool/manage-service-via-ssh-tunnel
+[用户纠正原文9]
+我看到你是不是刚才把  tool/manage-service 目录改成了 tool/manage-service？
+
+我意思是，你原本写的服务器端直接管理服务的脚本就还是放在 tool/manage-service，然后，通过本地个人电脑测试用的通过SSH隧道管理服务的脚本，就放到 tool/manage-service-via-ssh-tunnel
+[用户纠正原文10]
+我看到你是不是刚才把  tool/manage-service 目录改成了 tool/manage-service-via-ssh-tunnel？
+
+我意思是，你原本写的服务器端直接管理服务的脚本就还是放在 tool/manage-service，然后，通过本地个人电脑测试用的通过SSH隧道管理服务的脚本，就放到 tool/manage-service-via-ssh-tunnel
+[用户补充原文11]
+注意，这个`tool/localtest-via-ssh-tunnel/`  目录的脚本，就不要负责服务的管理，单纯只建立隧道让HTTP以127.0.0.1/localhost访问服务器的WEB服务
+[最终分工]
+服务器本地sh放manage-service；本机远程PS放manage-service-via-ssh-tunnel；localtest仅HTTP转发，不调用服务管理。公共SSH参数函数放tool/ssh-connection.ps1，只解析连接参数，不建立连接/隧道或执行服务操作。
+
+[用户补充原文12]
+tool/localtest-via-ssh-tunnel/ 启动的隧道，要保留终端前台，让用户随时可以通过关闭终端来关闭隧道。
+
+tool/manage-service-via-ssh-tunnel 其实不应该建立长连接隧道，只是临时登录SSH并执行必要的服务管理命令
+[实现]
+前台Web隧道-N/-L，不-f、不Start-Process；远程管理仅固定SSH命令，无-N/-L，完成自动断开。服务端直接管理脚本单独放tool/manage-service。
+
+[可见分析与操作摘要/收尾]
+用户最终区分三类职责，已纠正中间误放并保留目录选择。二维码实际原因是尚未初始化；最新产物一致，已自动显示并修缓存/localhost，服务已重启。模拟API真实浏览器确认280×280图像，未替真实用户绑定；三类脚本具体边界/失败见doc/acceptance/20261204-R01-manual-隧道分工与二维码入口修正.md。Agent测试隧道及夹具都关闭，用户手动隧道不擅自终止。
+
+[AI正式回答原文]
+已按三种用途分开：
+
+| 位置 | 用途 |
+| --- | --- |
+| [localtest-via-ssh-tunnel](E:/Workspaces/github/Ltre/codex-cli-helper/tool/localtest-via-ssh-tunnel/README.md) | 只建立HTTP隧道，终端前台运行，Ctrl+C或关闭终端结束。 |
+| [manage-service-via-ssh-tunnel](E:/Workspaces/github/Ltre/codex-cli-helper/tool/manage-service-via-ssh-tunnel/README.md) | 本机临时SSH登录执行服务命令，完成后退出，不建立长连接隧道。 |
+| [manage-service](E:/Workspaces/github/Ltre/codex-cli-helper/tool/manage-service/README.md) | 在服务器上直接管理服务。 |
+
+两套管理脚本均支持 `prepare/start/restart/stop/status/logs`，以及中文“启动/重启/停止”。
+
+二维码问题已查明：当时后台尚未初始化，所以显示第一步。现已改成**初始化成功后自动显示二维码**，并完成部署、服务重启及浏览器夹具验证。Agent启动的隧道和临时测试服务均已关闭。
+
+Title
+
+```text
+fix: 分离手动SSH工具并明确TOTP扫码流程
+```
+
+Description
+
+```text
+提供前台HTTP隧道、一次性远程服务命令、服务器本地管理三套入口。
+初始化后自动显示二维码，兼容localhost并禁止首页缓存，已部署重启。
+Windows参数检查和Linux10项回归通过；Agent隧道与临时测试资源已关闭。
+未暂存、提交、推送或操作分支，保留用户已有改动。
+```
+
+[本次修改文件与增删行数]
+<!-- MANUAL_ACCESS_STATS_START -->
+| 路径 | +新增 | -删除 | 比较基准 |
+| --- | ---: | ---: | --- |
+| apps/server/gateway.ts | +3 | -2 | 本次起始字节/开始不存在 |
+| apps/web/src/App.vue | +7 | -3 | 本次起始字节/开始不存在 |
+| doc/acceptance/20261204-R01-manual-隧道分工与二维码入口修正.md | +39 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-log/dev-20261204.md | +71 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-progress/R01.md | +7 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-progress/acceptance-snapshot/acceptance-20261204-091028.md | +192 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-progress/acceptance.md | +6 | -1 | 本次起始字节/开始不存在 |
+| doc/dev-progress/status-snapshot/status-20261204-091028.md | +47 | -0 | 本次起始字节/开始不存在 |
+| doc/dev-progress/status.md | +12 | -12 | 本次起始字节/开始不存在 |
+| doc/linux-development-handoff.md | +1 | -1 | 本次起始字节/开始不存在 |
+| doc/r01-build-and-deploy.md | +11 | -3 | 本次起始字节/开始不存在 |
+| prompt/QA-log/QA-20261204.clog | +141 | -0 | 本次起始字节/开始不存在 |
+| prompt/idea/master/系统完整需求与技术规范-v1.0.md | +2 | -2 | 本次起始字节/开始不存在 |
+| prompt/routemap/Codex-CLI-Web-Monitor-验收与需求覆盖-v1.0.md | +1 | -1 | 本次起始字节/开始不存在 |
+| prompt/routemap/change-requests/20261204-SSH隧道HTTP双入口预览.md | +3 | -0 | 本次起始字节/开始不存在 |
+| prompt/routemap/change-requests/20261204-手动隧道与三类服务工具分工.md | +11 | -0 | 本次起始字节/开始不存在 |
+| test/core.test.ts | +7 | -2 | 本次起始字节/开始不存在 |
+| test/e2e/totp-page-fixture.mjs | +23 | -0 | 本次起始字节/开始不存在 |
+| test/evidence/20261204/R01/linux-manual-final.json | +4 | -0 | 本次起始字节/开始不存在 |
+| test/evidence/20261204/R01/manual-access-summary.json | +45 | -0 | 本次起始字节/开始不存在 |
+| test/evidence/20261204/R01/manual-server.json | +4 | -0 | 本次起始字节/开始不存在 |
+| test/evidence/20261204/R01/qr-after.json | +4 | -0 | 本次起始字节/开始不存在 |
+| test/evidence/20261204/R01/qr-before.json | +4 | -0 | 本次起始字节/开始不存在 |
+| tool/localtest-via-ssh-tunnel/README.md | +27 | -0 | 本次起始字节/开始不存在 |
+| tool/localtest-via-ssh-tunnel/start-tunnel.ps1 | +23 | -0 | 本次起始字节/开始不存在 |
+| tool/manage-service-via-ssh-tunnel/README.md | +20 | -0 | 本次起始字节/开始不存在 |
+| tool/manage-service-via-ssh-tunnel/manage-server.ps1 | +20 | -0 | 本次起始字节/开始不存在 |
+| tool/manage-service/README.md | +22 | -0 | 本次起始字节/开始不存在 |
+| tool/manage-service/manage-server.sh | +23 | -0 | 本次起始字节/开始不存在 |
+| tool/ssh-connection.ps1 | +42 | -0 | 本次起始字节/开始不存在 |
+<!-- MANUAL_ACCESS_STATS_END -->
+
+[可复制Git title]
+```text
+fix: 分离手动SSH工具并明确TOTP扫码流程
+```
+
+[可复制Git description]
+```text
+提供前台HTTP隧道、一次性远程服务命令、服务器本地管理三套入口。
+初始化后自动显示二维码，兼容localhost并禁止首页缓存，已部署重启。
+Windows参数检查和Linux10项回归通过；Agent隧道与临时测试资源已关闭。
+未暂存、提交、推送或操作分支，保留用户已有改动。
+```
+
+收尾 2026-12-04T09:14:19+08:00：根指引未改、快照原字节一致、工具/接续/验收链接存在、70主项一致；排除用户prompt文件后git diff --check通过，用户尾空格原样保留。三种职责及生命周期已核，测试资源关闭；没有Git写入。
+
+
+===== TOOL-INDEX-20261204 / 文档维护 / 非开发轮次 =====
+用户提问时间：原始提问时间未提供。
+首次记录时间：2026-12-04T09:21:19+08:00（本机时钟，Asia/Singapore）。
+项目：codex-cli-helper；分支：dev/2612-s1-TRY；起始HEAD：51e54b8736a3e609192a1e39fc34fb26c6985cbc；暂存为空，保留已有R01及用户改动。
+关联：doc/dev-progress/status.md；doc/dev-log/dev-20261204.md。
+
+[用户问题原文]
+你完善一下 tool/ReadMe.md ，要把tool目录里所有的都写进这个文件，并附上说明
+
+[AI思考输出／可见分析摘要]
+我先核对 `tool/` 的实际内容和各工具用途，再补全 `tool/ReadMe.md`，写清入口、用法和职责。
+目录里还有账号创建、检查、删除工具，以及两份旧的普通用户脚本。我会全部列入索引，并标明执行位置、所需账号和适用阶段；详细步骤仍链接到各子目录说明，保留分层引导。
+
+[操作与测试记录]
+本次核对tool全部23个文件及5个子目录，阅读各README、检查/审核说明和相关脚本，完善tool/ReadMe.md。将账号准备、运行身份、HTTP前台隧道、一次性SSH服务命令、服务器本地管理、共享配置与旧手工脚本分别解释；保留子层详细引导，不复制整套操作步骤。修正原索引的本机绝对链接为仓库内相对链接。
+静态核对结果：23/23文件被索引覆盖，全部Markdown目标存在，无尾随空白；工具实现、根README/AGENTS/PROMPT-INIT和用户prompt原字节未变。git diff --check对本次记录范围无诊断；对未跟踪索引与基准使用git diff --no-index --check，返回1表示内容不同且无空白诊断，另以逐行空白检查确认。未运行产品测试/构建、SSH、创建/删除、服务动作或浏览器；本次是文档维护，产品状态0/3、0/70及R01 PARTIAL不变。
+起始工作区含此前R01及用户改动，暂存为空；沿用当前已指定且匹配的dev/2612-s1-TRY，未作Git写入。原始用户提问时间未提供，首次记录和收尾均为本机真实时钟Asia/Singapore。运行摘要工具两次因标题校验拒绝，换短英文标题后成功，不影响文件操作。
+工作区内容比较基准：.local/task-snapshots/tool-index-20261204-092119/manifest.json；status修改前快照：doc/dev-progress/status-snapshot/status-20261204-092405.md，字节一致；acceptance不变。
+
+[AI正式回答原文]
+AI回复记录时间：2026-12-04T09:24:05+08:00。
+已完善 [tool/ReadMe.md](E:/Workspaces/github/Ltre/codex-cli-helper/tool/ReadMe.md)，覆盖全部 **5 个子目录、23 个文件**，说明用途、执行身份、适用阶段及相关入口，保留子目录分层引导。
+
+覆盖和链接检查通过，工具脚本未改动。
+
+Title
+
+```text
+docs: 补全tool目录全部工具说明
+```
+
+Description
+
+```text
+补齐全部工具、配套文档和共享文件索引，明确用途、身份与阶段。
+核对23个文件覆盖及链接；仅文档维护，未执行部署或修改脚本。
+未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+<!-- TOOL_INDEX_STATS_START -->
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | ---: | ---: | --- |
+| 修改 | tool/ReadMe.md | +62 | -6 | 本次起始字节快照；新文件起始不存在 |
+| 修改 | doc/dev-progress/status.md | +10 | -10 | 本次起始字节快照；新文件起始不存在 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261204-092405.md | +47 | -0 | 本次起始字节快照；新文件起始不存在 |
+| 修改 | doc/dev-log/dev-20261204.md | +40 | -0 | 本次起始字节快照；新文件起始不存在 |
+| 修改 | prompt/QA-log/QA-20261204.clog | +63 | -0 | 本次起始字节快照；新文件起始不存在 |
+<!-- TOOL_INDEX_STATS_END -->
+
+[可复制Git title]
+```text
+docs: 补全tool目录全部工具说明
+```
+
+[可复制Git description]
+```text
+补齐全部工具、配套文档和共享文件索引，明确用途、身份与阶段。
+核对23个文件覆盖及链接；仅文档维护，未执行部署或修改脚本。
+未暂存、提交、推送或操作分支。
+```
