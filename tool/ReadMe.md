@@ -60,7 +60,7 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| [ssh-connection.ps1](ssh-connection.ps1) | 两个 Windows SSH 入口共用的配置读取和参数校验函数，不独立建立连接。读取私有 `.local/remote-test/ssh-connection.json`，使用已核验的 `known_hosts`；认证方式及配置说明见隧道子目录 README。 |
+| [ssh-connection.ps1](ssh-connection.ps1) | 两个 Windows SSH 入口共用的配置读取和参数校验函数，不独立建立连接。读取私有 `.local/remote-test/ssh-connection.json`，同时使用用户和可选项目的已核验 `known_hosts`，保持严格校验；认证方式及配置说明见隧道子目录 README。 |
 | [create-putong-user.sh](create-putong-user.sh) | 旧的 root 手工普通用户创建脚本：创建 Bash/HOME、可能安装 bubblewrap、写入 Codex 配置并检查 CLI 路径。它通过命令行接收密码且会输出密码，配置和提示含历史假设；不作为当前 Web 客户开通入口。 |
 | [delete-putong-user.sh](delete-putong-user.sh) | 旧的 root 手工普通用户删除脚本：交互确认后删除用户/HOME并尝试清理邮件、任务及其他残留，包含递归删除。不是当前 Web 客户删除流程，不用于 Deploy 或 Gateway 清理，也没有默认只预览的约定。 |
 

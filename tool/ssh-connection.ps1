@@ -17,9 +17,15 @@ if ($serverHost.Length -gt 253 -or $serverHost -notmatch '^[A-Za-z0-9:][A-Za-z0-
 if ($loginUser -notmatch '^[a-z_][a-z0-9_-]{0,31}$') { throw 'SSH用户名格式无效。' }
 
 $knownHosts = Join-Path $workspaceRoot '.local/remote-test/known_hosts'
-if (-not (Test-Path -LiteralPath $knownHosts -PathType Leaf)) {
-    throw '缺少已核验的.local/remote-test/known_hosts，请先核验并保存目标主机密钥；本脚本不自动信任未知主机。'
+if ((Test-Path -LiteralPath $knownHosts) -and -not (Test-Path -LiteralPath $knownHosts -PathType Leaf)) {
+    throw '项目known_hosts路径必须为文件。'
 }
+# 同时使用用户已核验的标准记录；项目文件可缺省或为空，不自动接受新密钥。
+# 使用正斜杠，避免OpenSSH把Windows路径中的反斜杠当作转义。
+$knownHostsOption = 'UserKnownHostsFile="' + $knownHosts.Replace('\', '/') + '" ~/.ssh/known_hosts ~/.ssh/known_hosts2'
+# Windows PowerShell 5.1/Legacy传参需要转义内部引号，否则带空格的路径会截断整个文件列表。
+$argumentMode = Get-Variable -Name PSNativeCommandArgumentPassing -ValueOnly -ErrorAction SilentlyContinue
+if (-not $argumentMode -or $argumentMode -eq 'Legacy') { $knownHostsOption = $knownHostsOption.Replace('"', '\"') }
 $sshExe = (Get-Command ssh.exe -CommandType Application -ErrorAction Stop).Source
 $sshArgs = @(
     '-T', '-p', [string]$serverPort, '-l', $loginUser,
@@ -27,7 +33,7 @@ $sshArgs = @(
     '-o', 'ForkAfterAuthentication=no',
     '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ControlPersist=no',
     '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3',
-    '-o', 'StrictHostKeyChecking=yes', '-o', "UserKnownHostsFile=$knownHosts",
+    '-o', 'StrictHostKeyChecking=yes', '-o', $knownHostsOption,
     '-o', 'PermitLocalCommand=no', '-o', 'RemoteCommand=none'
 )
 $keyProperty = $connection.PSObject.Properties['privateKeyPath']

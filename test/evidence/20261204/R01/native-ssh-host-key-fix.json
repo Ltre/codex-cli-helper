@@ -1,0 +1,145 @@
+{
+  "recordedAt": "2026-12-04T19:59:29+08:00",
+  "head": "ba09fd31b584201bb8d72f115c74e8f6768765c3",
+  "baseline": "clean worktree before this task; final shared helper SHA below",
+  "sharedHelperSha256": "84a5b82d306b397a292d6f45fc2a33fbe234e062fd1537070ff8b84a9bdcd7c3",
+  "diagnosis": {
+    "projectKnownHostsEntries": 0,
+    "currentEndpointPresentInProjectFile": false,
+    "currentEndpointPresentInUserFile": true,
+    "userKeyType": "ssh-ed25519"
+  },
+  "nativeLive": [
+    {
+      "kind": "native_service_status",
+      "cwd": "root",
+      "exit": 0,
+      "host_key_rejected": false,
+      "service_output": true
+    },
+    {
+      "kind": "native_service_status",
+      "cwd": "tool",
+      "exit": 0,
+      "host_key_rejected": false,
+      "service_output": true
+    },
+    {
+      "kind": "native_service_status",
+      "cwd": "own_directory",
+      "exit": 0,
+      "host_key_rejected": false,
+      "service_output": true
+    },
+    {
+      "kind": "native_http_tunnel",
+      "cwd": "root",
+      "foreground_process_alive": true,
+      "http": [
+        {
+          "surface": "client",
+          "html_ok": true,
+          "api_status": 200
+        },
+        {
+          "surface": "admin",
+          "html_ok": true,
+          "api_status": 200
+        }
+      ],
+      "ports_closed_after_test": true
+    },
+    {
+      "kind": "native_http_tunnel",
+      "cwd": "tool",
+      "foreground_process_alive": true,
+      "http": [
+        {
+          "surface": "client",
+          "html_ok": true,
+          "api_status": 200
+        },
+        {
+          "surface": "admin",
+          "html_ok": true,
+          "api_status": 200
+        }
+      ],
+      "ports_closed_after_test": true
+    },
+    {
+      "kind": "native_http_tunnel",
+      "cwd": "own_directory",
+      "foreground_process_alive": true,
+      "http": [
+        {
+          "surface": "client",
+          "html_ok": true,
+          "api_status": 200
+        },
+        {
+          "surface": "admin",
+          "html_ok": true,
+          "api_status": 200
+        }
+      ],
+      "ports_closed_after_test": true
+    }
+  ],
+  "hostBoundaries": {
+    "projectOnlyKeyFileWithSpacePath": "PASS: native Windows PowerShell 5.1 handshake found trusted key before authentication",
+    "unknownHostAlias": "PASS: strict host-key rejection before authentication"
+  },
+  "nativeConfigRegression": {
+    "windowsPowerShell": "5.1.26100.9818",
+    "powerShell": "7.6.9",
+    "cases": [
+      "missing project file",
+      "empty project file",
+      "comment-only project file"
+    ],
+    "result": "PASS: user records retained, strict checking enabled, no forking or persistent master",
+    "threePowerShellFilesSyntax": "PASS"
+  },
+  "serverWrapper": {
+    "sha256": "c59b209b8543e3c8f95fcc15834181af0f17db99d128249b6745184e5b3b6ee4",
+    "sourceMatchesLocal": true,
+    "sh_n": "PASS",
+    "invalidArguments": "PASS",
+    "status": [
+      {
+        "cwd": "release",
+        "exit": 0,
+        "gatewayListed": true
+      },
+      {
+        "cwd": "tool",
+        "exit": 0,
+        "gatewayListed": true
+      },
+      {
+        "cwd": "own_directory",
+        "exit": 0,
+        "gatewayListed": true
+      }
+    ]
+  },
+  "commands": [
+    "python .local/r01/check-native-ssh.py",
+    "powershell.exe -NoProfile -ExecutionPolicy Bypass -File .local/r01/check-native-host-boundaries.ps1",
+    "powershell.exe -NoProfile -ExecutionPolicy Bypass -File test/deploy/ssh-client-options.ps1",
+    "& ./test/deploy/ssh-client-options.ps1",
+    "python .local/r01/ssh.py runfile .local/r01/check-current-service-wrapper.py"
+  ],
+  "limits": [
+    "service operations exercised status only; no prepare/start/stop/restart repeated",
+    "HTTP checks used real page and bootstrap routes, not real administrator initialization or TOTP binding",
+    "test-owned process trees were stopped and local ports verified closed; user window-close/Ctrl+C behavior not interactively simulated",
+    "owner rerun pending; R01 PARTIAL and 0/70 unchanged"
+  ],
+  "cleanup": {
+    "allThreeTestTunnelsStopped": true,
+    "oneShotSshConnectionsExited": true,
+    "userOwnedConnectionsUntouched": true
+  }
+}
