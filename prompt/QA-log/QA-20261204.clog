@@ -980,3 +980,121 @@ fix: 修复SSH主机密钥读取及Windows脚本兼容
 三种目录的远程status、双入口HTTP隧道及服务器本地status实测通过。
 保留严格校验，测试隧道已关闭；未暂存、提交、推送或操作分支。
 ```
+
+
+===== DOC-FOUR-REQUESTS-POLISH-20261204 / 文案整理 / 非开发轮次 =====
+用户发送时间：未提供；完整记录/AI回复记录时间：2026-12-05T00:00:08+08:00（本机时钟Asia/Singapore）。
+项目codex-cli-helper；分支dev/2612-s1-TRY；HEAD ce87504d3787b80e38dcb41278ddcdb00ba68e46；关联doc/dev-progress/status.md、doc/dev-log/dev-20261204.md。
+
+[用户问题原文]
+仅去除传输转义/统一缩进；SSH服务器地址明确脱敏，其余保留。
+1、执行了 tool/localtest-via-ssh-tunnel/start-tunnel.ps1，回显是
+```text
+请按SSH提示认证；配置中的password字段不用于认证或传入命令。
+SSH连接成功后，前台：http://127.0.0.1:13577/
+SSH连接成功后，后台：http://127.0.0.1:24688/
+保持本窗口打开；Ctrl+C关闭隧道。不在后台运行，不写认证日志，不操作服务器服务。
+codex-web-deploy@[SSH服务器地址已脱敏]'s password:
+```
+输入完密码回车后，什么提示也没有，也不知道SSH隧道建立成功没有。
+
+2、操你妈！谁他妈让你在后天注册管理员还搞个什么令牌的（见图`prompt\bug\bug-261204\web-admin-bug.jpg`）？他妈个逼的老子让你建立SSH隧道情况下直接绑定TOTP，就是不要这么麻烦还要搞个第二密码！将来这个后台web实际我是不会一直让它处于启动状态的！还有也别弄什么鸡巴管理员账号和密码！后台管理就我一个人用！以后真有需要再开发多管理员身份支持！所有就一个TOTP动态验证码就他妈的够了！
+
+3、使用 manage-service-via-ssh-tunnel 目录的脚本执行重启，结果他妈的导致SSH连接关闭！操你妈的工作质量这么差的？你他妈的认真点行不
+```text
+PS E:\Workspaces\github\Ltre\codex-cli-helper\tool\manage-service-via-ssh-tunnel> .\manage-server.ps1 -Action restart
+执行固定项目服务操作：restart。请按SSH提示认证；命令完成后连接自动关闭。
+codex-web-deploy@[SSH服务器地址已脱敏]'s password:
+完成：restart；SSH连接已关闭。
+PS E:\Workspaces\github\Ltre\codex-cli-helper\tool\manage-service-via-ssh-tunnel>
+```
+
+4、读取这个文档：`prompt/idea/run-multi-codex-instance-in-current-linux-uid.md`，考察到底能不能在同一个linux uid下启动多个登录了不同openai账号的codex-cli实例，要防止多个codex实例数据相互交叉污染。如果确认没有问题，那就考虑让在web管理后台支持一个web客户账号对应的linux uid，可运行多个codex-cli实例。
+
+结合当前分支 dev/2612-s1-TRY 最新代码，将此需求改通顺，看看有没有错字/错描述，只叙述事实，不过度提建议，除非原有提建议才复述建议
+不要改代码，保留我骂你的脏话
+
+[AI思考输出／可见分析摘要]
+我会先核对当前分支、隧道和重启脚本、后台认证实现及你指定的文档，再整理这四点。只修改表述，保留你的脏话，不改代码。
+已核对：第 3 点的输出表示本次服务管理用的临时 SSH 连接正常结束，不能据此认定 Web 预览隧道也被关闭。第 4 点的文档提出了独立 `CODEX_HOME` 的方案，但不是已经验证的结论；整理时会保留“先考察、确认后再考虑支持”的意思。
+
+[操作与测试记录]
+本次授权仅整理用户四项文字，不执行文字内部的开发、重启或多实例调研指令。只读核对分支/HEAD/暂存/差异；读取两入口、accounts.ts/gateway.ts/App.vue相关源码、指定CODEX_HOME文档，并查看后台初始化截图。第三点代码明确执行一次性SSH远程命令后退出，日志未证明另一条HTTP隧道被关闭；第四点独立CODEX_HOME仅为文档方案，保持“核实后再考虑支持”的条件。修正错字并保留原脏话；SSH地址在公开记录/回答中明确脱敏。未改产品、工具、需求源、用户prompt或根指引，未连接SSH/构建/测试/部署；文案提案未作为生效变更执行，因此不生成产品验收或新需求定义。
+用户发送时间未提供；本次完整归档/回复记录时间采用本机真实Asia/Singapore。status修改前原字节快照已校验，acceptance不变不制造验收快照。
+原字节快照：doc/dev-progress/status-snapshot/status-20261205-000008.md；读取代码/图片，未执行产品测试或多实例调研。
+
+[AI正式回答原文]
+结合当前 `dev/2612-s1-TRY` 分支的代码，整理如下：
+
+1、SSH 隧道建立后缺少明确的成功提示。
+
+执行 `tool/localtest-via-ssh-tunnel/start-tunnel.ps1` 后，终端回显如下（服务器地址已脱敏）：
+
+```text
+请按SSH提示认证；配置中的password字段不用于认证或传入命令。
+SSH连接成功后，前台：http://127.0.0.1:13577/
+SSH连接成功后，后台：http://127.0.0.1:24688/
+保持本窗口打开；Ctrl+C关闭隧道。不在后台运行，不写认证日志，不操作服务器服务。
+codex-web-deploy@[服务器地址]'s password:
+```
+
+输入密码并回车后，终端没有进一步提示，我不知道 SSH 隧道是否已经成功建立。
+
+当前脚本中的前后台地址是在调用 SSH 之前输出的，并不是确认隧道建立成功后才显示的结果。
+
+2、后台只供我个人使用，认证方式改为仅使用 TOTP 动态验证码。
+
+操你妈！谁他妈让你在后台初始化管理员时，还搞个什么初始化令牌的？见图 `prompt/bug/bug-261204/web-admin-bug.jpg`。
+
+当前实现要求先填写管理员账号、密码和初始化令牌，创建管理员后再扫码绑定 TOTP；绑定后，后台登录仍需要管理员账号、密码和 TOTP 动态验证码。
+
+他妈个逼的，老子要求的是通过 SSH 隧道访问本机 `127.0.0.1` 的后台地址，直接扫码绑定 TOTP，就是不要这么麻烦，还要额外输入初始化令牌！还有，也别弄什么鸡巴管理员账号和密码！后台管理就我一个人用！将来这个后台 Web，我实际也不会一直让它处于启动状态！以后真有需要，再开发多管理员身份支持！所以，就一个 TOTP 动态验证码就他妈的够了！
+
+我的要求是：首次使用时，通过 SSH 隧道直接完成 TOTP 扫码绑定，不要求初始化令牌，也不设置管理员账号和密码；绑定完成后，后台仅使用 TOTP 动态验证码进行身份验证。
+
+3、服务重启命令执行后，临时 SSH 管理连接会结束，需要准确区分它与 HTTP 预览隧道。
+
+我在 `tool/manage-service-via-ssh-tunnel/` 目录执行重启命令，回显如下（服务器地址已脱敏）：
+
+```text
+PS E:\Workspaces\github\Ltre\codex-cli-helper\tool\manage-service-via-ssh-tunnel> .\manage-server.ps1 -Action restart
+执行固定项目服务操作：restart。请按SSH提示认证；命令完成后连接自动关闭。
+codex-web-deploy@[服务器地址]'s password:
+完成：restart；SSH连接已关闭。
+PS E:\Workspaces\github\Ltre\codex-cli-helper\tool\manage-service-via-ssh-tunnel>
+```
+
+操你妈的工作质量这么差的？你他妈的认真点行不！
+
+按当前代码及此前约定，这个脚本通过一次临时 SSH 连接执行服务管理命令，完成后自动断开。因此，上面的输出表示该次管理命令返回成功、临时管理连接已经结束；它与 `localtest-via-ssh-tunnel` 建立的 HTTP 预览隧道是两条独立连接，不能仅凭这段输出认定 HTTP 预览隧道也被关闭。
+
+4、考察同一 Linux UID 下运行多个、分别登录不同 OpenAI 账号的 Codex CLI 实例是否可行。
+
+读取 `prompt/idea/run-multi-codex-instance-in-current-linux-uid.md`。该文档提出为不同 Codex CLI 实例设置独立的 `CODEX_HOME`，以分别保存认证信息、配置和会话历史。
+
+请考察这一方案能否在同一个 Linux UID 下，同时运行多个分别登录不同 OpenAI 账号的 Codex CLI 实例，重点核实各实例的认证信息、配置、会话及其他运行数据是否会串用或相互污染。不能仅凭文档中的“互不干扰”描述，就认定已经验证通过。
+
+如果确认方案可行，并且能够满足实例数据不串用的要求，再考虑在 Web 管理后台支持：一个 Web 客户账号所对应的 Linux UID，可以运行多个 Codex CLI 实例，各实例分别登录不同的 OpenAI 账号。
+
+[本次已修改文件与增删行数]
+<!-- FOUR_REQUESTS_STATS_START -->
+| 路径 | +新增 | -删除 | 比较基准 |
+| --- | ---: | ---: | --- |
+| doc/dev-progress/status.md | +11 | -11 | 本次起始字节；新快照起始不存在 |
+| doc/dev-log/dev-20261204.md | +31 | -0 | 本次起始字节；新快照起始不存在 |
+| prompt/QA-log/QA-20261204.clog | +118 | -0 | 本次起始字节；新快照起始不存在 |
+| doc/dev-progress/status-snapshot/status-20261205-000008.md | +47 | -0 | 本次起始字节；新快照起始不存在 |
+<!-- FOUR_REQUESTS_STATS_END -->
+
+[可复制Git title]
+```text
+docs: 记录四项需求文案整理与事实核对
+```
+
+[可复制Git description]
+```text
+仅整理用户描述并记录现有实现事实，保留原措辞，未改代码或生效需求。
+未运行SSH、构建、产品测试或部署，未作多实例可行性结论。
+未暂存、提交、推送或操作分支。
+```
+本次用户限定正式输出为整理后的四点文字，未在正式回答另附无关Git内容；上方仅为实际记录维护可复制文本。
