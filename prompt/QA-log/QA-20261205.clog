@@ -594,3 +594,333 @@ Description
 ```
 
 最终差异检查发现App.vue样式抽离后多留了一个EOF空行，已移除；仅空白变化，不影响已验证/发布逻辑，不重复构建。保留用户prompt文件，按起始字节重算统计。
+
+
+===== DOC-REWRITE-EIGHT =====
+类型：文案整理／非开发轮次，关联既有R01反馈；用户原始提问时间未提供，干净HEAD基准记录2026-12-05T12:52:58+08:00，原文/回复记录2026-12-05T13:01:14+08:00，Asia/Singapore。
+项目E:/Workspaces/github/Ltre/codex-cli-helper；dev/2612-s1-TRY；HEAD c7019bdce9f22e131d8f20e834201204e5d72033；起始工作区/暂存为空。
+[用户问题原文（平台转义/空白归一，必要秘密脱敏）]
+问：
+
+1、后台点击`创建Web账号`，没有反应，看console有一条400响应的请求：
+
+```
+fetch("http://127.0.0.1:24688/api/admin/accounts", {
+  "headers": {
+    "accept": "*/*",
+    "accept-language": "zh-CN,zh;q=0.9",
+    "content-type": "application/json",
+    "x-csrf-token": "[已脱敏]"
+  },
+  "body": "{\"username\":\"laoliu\",\"password\":\"[已脱敏，原值11字符]\"}",
+  "method": "POST",
+  "mode": "cors",
+  "credentials": "include"
+});
+```
+Request URL
+http://127.0.0.1:24688/api/admin/accounts
+Request method
+POST
+Status code
+400 Bad Request
+Remote address
+127.0.0.1:24688
+Referrer policy
+no-referrer
+
+后来才发现错误提示在上方，说是密码位数不够，你他妈的提示明显一些不行吗？提示的位置也应该找各自合适的位置，不是统一在顶部就完事了！
+
+2、后台测试web账号绑定linux用户，提交了数据界面没有反应，看到接口像是成功调用了。要有明确成功的提示，而且要明显、醒目、要多逗留两秒。
+
+```
+fetch("http://127.0.0.1:24688/api/admin/provision", {
+  "headers": {
+    "accept": "*/*",
+    "accept-language": "zh-CN,zh;q=0.9",
+    "content-type": "application/json",
+    "x-csrf-token": "[已脱敏]"
+  },
+  "body": "{\"accountId\":2,\"linuxUser\":\"codex-user-laoliu\",\"password\":\"[已脱敏]\"}",
+  "method": "POST",
+  "mode": "cors",
+  "credentials": "include"
+});
+
+返回：{"linuxUser":"codex-user-laoliu","uid":1003,"workerPrepared":true,"bound":true}
+
+fetch("http://127.0.0.1:24688/api/admin/accounts", {
+  "headers": {
+    "accept": "*/*",
+    "accept-language": "zh-CN,zh;q=0.9",
+    "x-csrf-token": "[已脱敏]"
+  },
+  "body": null,
+  "method": "GET",
+  "mode": "cors",
+  "credentials": "include"
+});
+返回：{"accounts":[{"id":2,"username":"laoliu","admin":0,"enabled":1,"worker_uid":1003}]}
+
+fetch("http://127.0.0.1:24688/api/admin/workers", {
+  "headers": {
+    "accept": "*/*",
+    "accept-language": "zh-CN,zh;q=0.9",
+    "x-csrf-token": "[已脱敏]"
+  },
+  "body": null,
+  "method": "GET",
+  "mode": "cors",
+  "credentials": "include"
+});
+返回：{"workers":[{"uid":1000,"ready":true},{"uid":1001,"ready":true},{"uid":1003,"ready":true}]}
+```
+
+现在处于测试阶段，你应该提供最新版本的删除普通用户的脚本，以适配你安装的create-user辅助程序，方便把对应用户的残留删除干净。
+
+3、后台的客户列表，`Linux环境`列，列出的只有UID，根本就不知道是哪个用户名，你他妈的不懂做产品吗？还有，不要列出root组的账号提供绑定。
+
+4、客户的web账号要支持删除，前提是其绑定的linux要解绑。
+
+5、属于本系统创建的普通客户linux账号，要标记，并专门管理。删除这些linux账号，要先检测在系统中的所有残留信息，管理员核对确认可以删除后，才可执行残留删除及账号删除。
+
+6、后台的任何操作记录，要保存到审计记录表中。并提供后台web查阅。
+
+7、后台 客户列表，切换linux环境应该要求在弹出对话框中确认。操作结果或失败提示，要醒目，别他妈操你妈的在顶部不起眼的位置放置死你全家的提示！
+
+8、前台也做得跟狗屎一样！删除个刚新建的目录就提示“操作失败，请检查服务状态”。操你死妈的，他妈的偷懒到不具体提示吗？你爸吃屎了吗？布局也不对！会话列表应该改到最左边，中间是会话内容，最右边才是文件。现在也不知道R01阶段到底支不支持这些功能：新建会话、删除会话、置顶会话、
+
+感觉你他妈的前台功能做得比"E:\Workspaces\github\Ltre\Ltre.biz\codex\codex-chat-demo"还差！这个demo我前两天随便跟AI讲给弄出来大体功能了。你他妈到现在连个用户和部署/管理都没搞太好，更别说主体功能了！demo里连模型强度选择、额度剩余都有了，还能粘贴图片，还能近乎实时回显回答的内容。你能吗？你个狗操的！浪费我一堆时间还不成型！
+这个demo现在正在做“使用方块矩阵的渲染模式生成图片；使技能文件读取不再被沙箱拦住，只要宿主linux uid权限被限制在一定范围即可；codex额度应该像桌面APP那样收起到左边栏的一个小图标中，分为上下两个半圆弧，并以弧长表示5h/week剩余额度，展开可看剩余额度和重置时间”需求，到时候比你进展更快！
+
+结合当前分支 dev/2612-s1-TRY 最新代码，将此需求改通顺，看看有没有错字/错描述，只叙述事实，不过度提建议，除非原有提建议才复述建议
+不要改代码，保留我骂你的脏话
+
+
+[AI思考输出／可见分析摘要]
+我会只读核对当前分支中相关功能的实现，把这份需求整理通顺，并纠正能确认的描述偏差；这次不改产品代码，保留你的脏话。你贴出的明文密码和 CSRF Token 会在整理稿及记录中脱敏。
+已确认几个需要写准确的地方：创建 Web 账号的密码要求是 12～256 个字符；你提供的开通结果表示 UID 1003 已完成 Worker 准备和绑定；现有辅助程序已写入 Codex Web customer 标记，但后台尚无配套的受管用户删除、审计查阅功能。当前会话代码也只有已有日志的只读查看，没有新建、删除、置顶操作入口。
+公开决策摘要：保持八条与用户情绪，改正“没有响应/绑定未成功/没有任何标记/没有删除API”等可能误读，区分已有只读发现与Web主动会话操作。demo的功能与进度保留为用户陈述，未独立验证或移植其隔离权限决定；不扩充实现建议。
+
+[操作与测试记录]
+git rev-parse/branch/status/diff --cached核对干净基准；rg/Get-Content读取App.vue、服务器账号/网关/管理器/Worker/文件/异常处理及create-user生成代码、现行R01计划。旧占位任务卡路径查找未命中，已读实际三轮计划；只读demo README/package，未运行demo。本次没有产品测试、构建、SSH、API回放、部署或清理。仅检查文本与记录链接/差异/脱敏。
+
+[AI正式回答原文]
+【新】问：
+
+请结合当前 `dev/2612-s1-TRY` 分支的代码，核对并处理以下问题。本次文案核对的代码基线为 `7b72c76`。下列请求中的密码、CSRF Token 等敏感信息已脱敏。
+
+1、后台创建 Web 账号失败时，错误提示不明显，位置也不合适。
+
+我点击“创建 Web 账号”后，页面看起来没有反应。查看控制台，才发现以下请求返回了 `400 Bad Request`：
+
+```javascript
+fetch("http://127.0.0.1:24688/api/admin/accounts", {
+  headers: {
+    "accept": "*/*",
+    "accept-language": "zh-CN,zh;q=0.9",
+    "content-type": "application/json",
+    "x-csrf-token": "[已脱敏]"
+  },
+  body: JSON.stringify({
+    username: "laoliu",
+    password: "[已脱敏]"
+  }),
+  method: "POST",
+  mode: "cors",
+  credentials: "include"
+});
+```
+
+后来才发现，页面顶部已经提示密码长度不足。这次输入的密码为 11 个字符，当前代码要求 Web 密码为 12～256 个字符，因此该请求被拒绝。
+
+接口已经返回校验错误，但页面反馈太不明显。你他妈的提示明显一些不行吗？提示也应该放在对应操作合适的位置，不能不管什么错误，都统一扔到页面顶部就完事了！
+
+2、后台创建 Linux 用户并绑定 Web 账号成功后，缺少明确的成功反馈；还需要提供配套的普通用户删除脚本。
+
+我测试的是“为客户 Web 账号创建 Linux 用户并绑定”，调用的是开通接口：
+
+```javascript
+fetch("http://127.0.0.1:24688/api/admin/provision", {
+  headers: {
+    "accept": "*/*",
+    "accept-language": "zh-CN,zh;q=0.9",
+    "content-type": "application/json",
+    "x-csrf-token": "[已脱敏]"
+  },
+  body: JSON.stringify({
+    accountId: 2,
+    linuxUser: "codex-user-laoliu",
+    password: "[已脱敏]"
+  }),
+  method: "POST",
+  mode: "cors",
+  credentials: "include"
+});
+```
+
+返回：
+
+```json
+{
+  "linuxUser": "codex-user-laoliu",
+  "uid": 1003,
+  "workerPrepared": true,
+  "bound": true
+}
+```
+
+随后，`GET /api/admin/accounts` 返回：
+
+```json
+{
+  "accounts": [
+    {
+      "id": 2,
+      "username": "laoliu",
+      "admin": 0,
+      "enabled": 1,
+      "worker_uid": 1003
+    }
+  ]
+}
+```
+
+`GET /api/admin/workers` 返回：
+
+```json
+{
+  "workers": [
+    { "uid": 1000, "ready": true },
+    { "uid": 1001, "ready": true },
+    { "uid": 1003, "ready": true }
+  ]
+}
+```
+
+这些返回表明：Linux 用户已创建，Worker 已准备，Web 账号也已绑定 UID 1003。但界面没有明确的成功提示，导致我无法直接判断操作是否完成。
+
+要有明确、明显、醒目的成功提示，而且要多停留两秒，让我能看清结果。
+
+现在处于测试阶段，还需要提供适配现有 `/opt/codex-web-provision/create-user` 辅助程序的普通客户 Linux 用户删除脚本，方便清理对应测试用户及其残留。当前 `tool/deprecated/delete-putong-user.sh` 是旧脚本，不能把它当成已经适配本系统现行开通流程的最新清理工具。
+
+3、客户列表中的 Linux 环境要显示用户名，不能只显示 UID；root 组账号不得提供绑定。
+
+现在后台客户列表的“Linux 环境”列，只显示类似 `UID 1003` 的内容。当前 `/api/admin/workers` 也只返回 `uid` 和 `ready`，没有用户名信息。
+
+根本不知道这对应哪个 Linux 用户名，你他妈的不懂做产品吗？列表及绑定选项应能明确识别 Linux 用户名和对应 UID。
+
+另外，属于 root 组的 Linux 账号不要列为可绑定选项。
+
+4、客户 Web 账号要支持删除，删除前必须解除 Linux 环境绑定。
+
+当前后台没有客户 Web 账号的删除入口，对应业务接口也尚未实现。
+
+需要支持删除客户 Web 账号。已经绑定 Linux 环境的 Web 账号，必须先解除绑定，才能删除。
+
+5、本系统创建的普通客户 Linux 账号要有归属标记，并提供专门管理；删除前必须先检查残留，由管理员确认。
+
+当前 `create-user` 辅助程序的创建代码，已经通过 `useradd -c` 设置 `Codex Web customer` 备注，但后台尚未提供完整的受管 Linux 账号管理及删除流程。
+
+需要明确标识并专门管理本系统创建的普通客户 Linux 账号。删除这些账号时，应先检测并列出系统中的相关残留信息，供管理员核对；管理员确认可以删除后，才执行残留清理和账号删除。
+
+第 2 项要求的测试用户删除脚本，也应与这里的账号归属及删除确认流程相适配。
+
+6、后台操作要保存审计记录，并能通过后台 Web 查阅。
+
+当前代码尚未实现后台操作审计记录表和对应的 Web 查阅界面。
+
+后台的任何操作都要记录到审计记录表中，并提供后台 Web 查阅入口。
+
+7、更改 Linux 环境绑定前要弹窗确认，操作结果必须醒目，并出现在合适的位置。
+
+当前客户列表中的 Linux 环境选择框，在选项变化后就直接提交绑定变更，没有确认对话框。
+
+更改绑定时，应先弹出对话框，管理员确认后再提交。操作成功或失败，都要有明确、醒目的结果提示，位置应与对应操作相匹配。
+
+别他妈操你妈的在顶部不起眼的位置放置死你全家的提示！
+
+8、前台目录操作的错误反馈不具体，三栏顺序也不符合我的要求；会话主体功能及 R01 支持范围需要说清楚。
+
+前台也做得跟狗屎一样！我把刚新建的目录移入回收站，也就是执行当前界面的删除操作时，只得到一句“操作失败，请检查服务状态”。
+
+操你死妈的，他妈的偷懒到不具体提示吗？你爸吃屎了吗？要把操作失败的具体原因说清楚，不能只给这种笼统提示。当前代码已经有新建目录和移入回收站的接口；这次目录操作失败的具体原因仍需排查，不能直接描述成“没有删除接口”。
+
+桌面三栏顺序也不对。目前从左到右是“文件、会话列表、会话内容”，我要的是：
+
+```text
+会话列表 | 会话内容 | 文件
+```
+
+另外，现在也不知道 R01 阶段到底支不支持以下功能：
+
+- 新建会话。
+- 删除会话。
+- 置顶会话。
+
+当前代码提供的是已有 Codex CLI 会话列表、历史及增量日志的只读查看，没有上述三个操作的页面入口和业务接口。请对照 R01 计划，把现阶段支持什么、没有实现什么说清楚；“发现终端里新建的会话”与“在 Web 中主动新建会话”也要区分清楚。
+
+感觉你他妈的前台功能还不如 `E:\Workspaces\github\Ltre\Ltre.biz\codex\codex-chat-demo`！这个 demo 是我前两天随便跟 AI 讲了一些需求，就弄出来大体功能的。你他妈到现在连用户管理、部署和管理操作都没搞顺，更别说主体功能了！
+
+按我目前的使用情况，demo 里连模型和推理强度选择、剩余额度都有，还能粘贴图片，近乎实时地回显回答内容。你能吗？你个狗操的！浪费我一堆时间还不成型！
+
+当前项目已有粘贴图片上传入口；Web 界面尚未提供模型和推理强度选择、剩余额度展示，会话主体仍以读取已有 CLI 日志为主。不能用“已经有页面或入口”代替主体功能真正可用。
+
+那个 demo 目前还在做以下需求：
+
+- 使用方块矩阵的渲染模式生成图片。
+- 让技能文件读取不再被沙箱拦住；宿主 Linux UID 的权限仍应限制在一定范围内。
+- 剩余额度的展示方式参照桌面 App：默认收起为左侧栏的小图标，由上下两个半圆弧组成，分别用弧长表示 5 小时和每周剩余额度；展开后显示剩余额度与重置时间。
+
+这些是那个 demo 当前正在开发的内容。到时候它比你进展还快！
+
+---
+
+Title
+
+```text
+docs: 整理八项反馈与需求并核对现有实现
+```
+
+Description
+
+```text
+仅整理需求文案、核对源码并归档脱敏反馈；未修改产品代码或执行部署。
+记录当前实现、缺口及待执行事项，保留原有情绪表达。
+未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+<!-- EIGHT_REWRITE_STATS_BEGIN -->
+| 动作 | 项目相对路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 新增 | doc/acceptance/20261205-R01-manual-八项操作反馈与待处理需求.md | +131 | -0 | 干净起始HEAD c7019bd |
+| 修改 | doc/dev-log/dev-20261205.md | +50 | -0 | 干净起始HEAD c7019bd |
+| 修改 | doc/dev-progress/R01.md | +5 | -0 | 干净起始HEAD c7019bd |
+| 新增 | doc/dev-progress/acceptance-snapshot/acceptance-20261205-130114.md | +227 | -0 | 干净起始HEAD c7019bd |
+| 修改 | doc/dev-progress/acceptance.md | +5 | -0 | 干净起始HEAD c7019bd |
+| 新增 | doc/dev-progress/status-snapshot/status-20261205-130114.md | +46 | -0 | 干净起始HEAD c7019bd |
+| 新增 | doc/dev-progress/status-snapshot/status-20261205-130910.md | +45 | -0 | 干净起始HEAD c7019bd |
+| 修改 | doc/dev-progress/status.md | +13 | -14 | 干净起始HEAD c7019bd |
+| 修改 | prompt/QA-log/QA-20261205.clog | +330 | -0 | 干净起始HEAD c7019bd |
+| 新增 | prompt/routemap/change-requests/20261205-八项操作需求整理草案.md | +9 | -0 | 干净起始HEAD c7019bd |
+<!-- EIGHT_REWRITE_STATS_END -->
+
+[可复制Git title与description]
+Title
+
+```text
+docs: 整理八项反馈与需求并核对现有实现
+```
+
+Description
+
+```text
+仅整理需求文案、核对源码并归档脱敏反馈；未修改产品代码或执行部署。
+记录当前实现、缺口及待执行事项，保留原有情绪表达。
+未暂存、提交、推送或操作分支。
+```
+
+记录核验修正：首次全仓库统计纳入任务范围之外的条目，收尾断言停止；初步曾推测换行差异，但未确认。后续明确发现用户同时修改prompt/prompt-261201.md，已保留并排除该用户文件。改按实际记录文件和缓存的干净HEAD逻辑行计算。查询自有统计进程时CIM不可用，未终止任何进程；记录脚本随后因断言自行结束。产品文件没有修改。
+
+2026-12-05T13:09:10+08:00 收尾现场HEAD更新为7b72c769e59ff1864f406c7a278cf968ba73b1f2，较起始c7019bdce9f22e131d8f20e834201204e5d72033仅prompt/prompt-261201.md有提交差异，产品代码完全相同。该提交非本Agent工具执行；保留用户内容，最终改稿注明7b72c76，原起始比较基准仍为c7019bd。status更新前保存doc/dev-progress/status-snapshot/status-20261205-130910.md，SHA256 47a774f3d4be3d6b5184c9a13143ece4fe63c6e314bf42180641fd28fdd90620，字节一致。
