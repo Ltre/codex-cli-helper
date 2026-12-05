@@ -1,0 +1,83 @@
+{
+  "files": [
+    {
+      "file": "dist/server/entry.js",
+      "sha256": "b173b46d23a383bedefb62820cf3f5d476d41f5e225effea82097e38a79702c4",
+      "matchesLocal": true
+    },
+    {
+      "file": "dist/server/entry.js.map",
+      "sha256": "c25f17dfe4392d8a787c94df0da9372e240b92473e7103a3efe4aa1dbf6f3ccb",
+      "matchesLocal": true
+    },
+    {
+      "file": "dist/web/index.html",
+      "sha256": "6fb6db50a4125a92e13f4fc164803d811fa829eb8aba4b40acac614444a71838",
+      "matchesLocal": true
+    },
+    {
+      "file": "dist/web/assets/index-B7XuuAgO.css",
+      "sha256": "a9962f81aa1410e09aed0b1c983f9f9762751235980f8433e6c1b7f01216c92d",
+      "matchesLocal": true
+    },
+    {
+      "file": "dist/web/assets/index-DjqAcDiI.js",
+      "sha256": "8bdeda5b4cd31c04c846bb3ad395266e486ae513358ecdd3576651d96eea690c",
+      "matchesLocal": true
+    }
+  ],
+  "allPublishedFilesMatch": true,
+  "runtime": [
+    {
+      "gateway": [
+        "MainPID=59196",
+        "NRestarts=0",
+        "User=codex-web-gateway",
+        "ActiveState=active",
+        "NeedDaemonReload=no"
+      ],
+      "deployOwnedCodexProcesses": [],
+      "helperMeta": {
+        "create-user": {
+          "uid": 0,
+          "mode": "0o700"
+        },
+        "manage-services": {
+          "uid": 0,
+          "mode": "0o700"
+        },
+        "manage-customers": {
+          "uid": 0,
+          "mode": "0o700"
+        }
+      },
+      "rootHelperContentRead": false
+    },
+    {
+      "http": [
+        {
+          "port": 3210,
+          "status": 200,
+          "surface": "client",
+          "expected": "client",
+          "setupRequired": false
+        },
+        {
+          "port": 3211,
+          "status": 200,
+          "surface": "admin",
+          "expected": "admin",
+          "setupRequired": false
+        }
+      ]
+    }
+  ],
+  "deployment": {
+    "exit": 0,
+    "stdout": "[2/4] 检查Deploy与固定发布目录，建立本次临时发布目录。\n[3/4] 上传校验过的发布包；不包含.local、SSH信息或客户数据。\n[4/4] 核验SHA、准备依赖并发布，按需准备服务定义，最后重启并检查HTTP。\nrelease.tar.gz: OK\n在暂存目录安装生产依赖；失败时尚未停止已运行服务。\n\nadded 198 packages in 11s\n服务定义与本次源码一致，现有运行目录齐全；保留systemd文件，不执行prepare。\nUNIT                          LOAD   ACTIVE   SUB       DESCRIPTION\ncodex-web-gateway.service     loaded active   running   Codex CLI Web Monitor Gateway\ncodex-web-manager.service     loaded inactive dead      Codex Web restricted management process\ncodex-web-worker@1000.service loaded inactive dead      Codex Web Worker UID 1000 (customer-home v2)\ncodex-web-worker@1001.service loaded inactive dead      Codex Web Worker UID 1001 (customer-home v2)\ncodex-web-worker@1003.service loaded inactive dead      Codex Web Worker UID 1003 (customer-home v2)\ncodex-web-worker@1004.service loaded inactive dead      Codex Web Worker UID 1004 (customer-home v2)\ncodex-web-manager.socket      loaded active   listening Codex Web restricted management socket\ncodex-web-worker@1000.socket  loaded active   listening Codex Web Worker socket UID 1000\ncodex-web-worker@1001.socket  loaded active   listening Codex Web Worker socket UID 1001\ncodex-web-worker@1003.socket  loaded active   listening Codex Web Worker socket UID 1003\ncodex-web-worker@1004.socket  loaded active   listening Codex Web Worker socket UID 1004\n\nLegend: LOAD   -> Reflects whether the unit definition was properly loaded.\n        ACTIVE -> The high-level unit activation state, i.e. generalization of SUB.\n        SUB    -> The low-level unit activation state, values depend on unit type.\n\n11 loaded units listed.\nTo show all installed unit files use 'systemctl list-unit-files'.\nPASS: client/admin HTTP health\n发布成功；上个版本保留在 /opt/codex-web-monitor/.deploy-d546dd9038dc42ac8aafb039765e96ff/previous，未删除数据库、TOTP、客户HOME或旧版本。\n部署完成。服务管理连接已退出；浏览器预览请单独运行localtest隧道脚本。\n",
+    "stderr": ""
+  },
+  "realCredentialsRead": false,
+  "customerDeleted": false,
+  "agentTunnelCreated": false
+}

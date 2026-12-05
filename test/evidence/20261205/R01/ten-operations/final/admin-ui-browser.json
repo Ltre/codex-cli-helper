@@ -1,0 +1,215 @@
+{
+  "source": "Actual preinstalled headless Chrome with local public fixture",
+  "browser": "chrome.exe",
+  "results": [
+    {
+      "case": "admin-empty",
+      "width": 1440,
+      "height": 960,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": true,
+        "requestedViewportApplied": true
+      },
+      "metrics": {
+        "width": 1440,
+        "scrollWidth": 1440,
+        "forms": [
+          {
+            "controls": 2,
+            "bottomSpread": 0
+          },
+          {
+            "controls": 3,
+            "bottomSpread": 0
+          }
+        ],
+        "visiblePanels": [],
+        "passwordInputs": 2
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261205/R01/ten-operations/final/admin-empty.png"
+    },
+    {
+      "case": "admin-accounts",
+      "width": 1440,
+      "height": 960,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": true,
+        "requestedViewportApplied": true,
+        "operationFeedback": true
+      },
+      "metrics": {
+        "width": 1440,
+        "scrollWidth": 1440,
+        "forms": [
+          {
+            "controls": 2,
+            "bottomSpread": 0
+          },
+          {
+            "controls": 3,
+            "bottomSpread": 0
+          }
+        ],
+        "visiblePanels": [],
+        "passwordInputs": 2
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261205/R01/ten-operations/final/admin-accounts.png"
+    },
+    {
+      "case": "admin-mobile",
+      "width": 390,
+      "height": 844,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": null,
+        "requestedViewportApplied": true
+      },
+      "metrics": {
+        "width": 390,
+        "scrollWidth": 390,
+        "forms": [
+          {
+            "controls": 2,
+            "bottomSpread": 128
+          },
+          {
+            "controls": 3,
+            "bottomSpread": 208
+          }
+        ],
+        "visiblePanels": [],
+        "passwordInputs": 2
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261205/R01/ten-operations/final/admin-mobile.png"
+    },
+    {
+      "case": "admin-login-slow",
+      "width": 1100,
+      "height": 800,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": true,
+        "expectedContent": true,
+        "desktopControlsAligned": true,
+        "requestedViewportApplied": true
+      },
+      "metrics": {
+        "width": 1100,
+        "scrollWidth": 1100,
+        "forms": [],
+        "visiblePanels": [],
+        "passwordInputs": 0
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261205/R01/ten-operations/final/admin-login-slow.png"
+    },
+    {
+      "case": "client-desktop",
+      "width": 1440,
+      "height": 960,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": true,
+        "requestedViewportApplied": true,
+        "expectedPanelsVisible": true
+      },
+      "metrics": {
+        "width": 1440,
+        "scrollWidth": 1440,
+        "forms": [],
+        "visiblePanels": [
+          "panel session-list",
+          "panel conversation",
+          "panel files"
+        ],
+        "passwordInputs": 0
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261205/R01/ten-operations/final/client-desktop.png"
+    },
+    {
+      "case": "client-mobile",
+      "width": 390,
+      "height": 844,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": null,
+        "requestedViewportApplied": true,
+        "expectedPanelsVisible": true
+      },
+      "metrics": {
+        "width": 390,
+        "scrollWidth": 390,
+        "forms": [],
+        "visiblePanels": [
+          "panel files"
+        ],
+        "passwordInputs": 0
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261205/R01/ten-operations/final/client-mobile.png"
+    },
+    {
+      "case": "client-conversation-mobile",
+      "width": 390,
+      "height": 844,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": null,
+        "requestedViewportApplied": true,
+        "expectedPanelsVisible": true
+      },
+      "metrics": {
+        "width": 390,
+        "scrollWidth": 390,
+        "forms": [],
+        "visiblePanels": [
+          "panel conversation"
+        ],
+        "passwordInputs": 0
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261205/R01/ten-operations/final/client-conversation-mobile.png"
+    }
+  ],
+  "realCredentialsUsed": false,
+  "sshTunnelCreated": false
+}

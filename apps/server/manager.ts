@@ -4,8 +4,8 @@ import { requireValue } from './common.js';
 type Run = (entry: 'create-user' | 'manage-services', input: string) => Promise<{ code: number | null; output: string }>;
 const runHelper: Run = (entry, input) => new Promise((resolve, reject) => {
   const child = spawn('/usr/bin/sudo', ['-n', '/opt/codex-web-provision/' + entry], { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL: 'C' } });
-  let output = ''; const timeout = setTimeout(() => child.kill('SIGTERM'), 60_000);
-  child.stdout.on('data', data => { output += data.toString(); if (output.length > 4096) child.kill('SIGTERM'); });
+  let output = ''; const timeout = setTimeout(() => child.kill('SIGTERM'), 120_000);
+  child.stdout.on('data', data => { output += data.toString(); if (output.length > 2 * 1024 ** 2) child.kill('SIGTERM'); });
   child.stderr.on('data', () => { /* 不返回或记录凭证/PAM原文 */ });
   child.on('error', error => { clearTimeout(timeout); reject(error); });
   child.on('close', code => { clearTimeout(timeout); resolve({ code, output }); });
@@ -13,6 +13,18 @@ const runHelper: Run = (entry, input) => new Promise((resolve, reject) => {
 });
 export function manager(run: Run = runHelper) {
   const app = server(); let busy = false;
+  for (const operation of ['scan', 'delete'] as const) app.post('/customers/' + operation, async (request, reply) => {
+    const b = request.body as any;
+    requireValue(Number.isInteger(b?.uid) && b.uid >= 1000 && b.uid < 65534, '客户UID无效');
+    requireValue(operation !== 'delete' || typeof b.confirmation === 'string' && /^[a-f0-9]{64}$/.test(b.confirmation), '缺少有效扫描确认值');
+    requireValue(!busy, '另一个客户管理操作正在执行，请稍后重试', 409); busy = true;
+    try {
+      const result = await run('manage-services', 'customer-' + operation + ' ' + b.uid + (operation === 'delete' ? ' ' + b.confirmation : '') + '\n');
+      let value; try { value = JSON.parse(result.output); } catch { /* 旧root入口无此操作时明确提示安装配套版本 */ }
+      if (result.code !== 0 || !value) return reply.code(409).send({ error: value?.error || '客户管理入口尚未更新或检查失败。请由root安装本次配套辅助程序后重试；未授予额外sudo权限。' });
+      return value;
+    } finally { busy = false; }
+  });
   app.post('/provision', async (request, reply) => {
     const body = request.body as any;
     requireValue(body && typeof body.linuxUser === 'string' && /^codex-user-[a-z][a-z0-9-]{0,20}$/.test(body.linuxUser), '受管Linux用户名无效');

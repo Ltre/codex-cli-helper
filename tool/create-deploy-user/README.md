@@ -48,3 +48,12 @@ sh delete-deploy-user.sh --apply  # root执行，先退出全部Deploy会话
 如果账号已经创建，但首次密码设置尚未完成，无论在哪个阶段失败，都应由root执行passwd codex-web-deploy完成密码设置。重跑创建脚本不会自动重设已有账号密码。
 
 简短测试步骤见[TEST-STEPS.md](TEST-STEPS.md)，只读审核提示见[REVIEW-PROMPT.md](REVIEW-PROMPT.md)。后续部署与权限分工见[部署文档](../../doc/deployment-permissions.md)。
+
+
+## 当前配套客户清理源码
+
+创建器现在还要求同目录manage-customers.py与Python3，按相同可信源/临时副本校验/逐文件原子发布方式安装为root:root/0700。sudo清单不扩大，Deploy经既有零参数manage-services入口请求固定customer-scan/customer-delete；不能直接读取、改写或任意执行该root文件。源文件必须整组同步，不能只复制创建器。
+
+创建客户的密码边界与后台一致为12～256字节；创建/服务/客户清理共享受保护操作锁。现有Gateway保持nologin。准备期delete-deploy-user同步识别/移除新辅助文件；发现已部署业务仍停止，不清空客户或运行数据。
+
+普通客户的扫描/确认/删除、阻断项和失败恢复见[客户工具说明](../manage-customer-user/README.md)。root更新辅助程序后才使用新增流程。扫描不修改账号或HOME，但会保存root私有待确认计划；真实删除不是整体事务，失败必须核对再扫描。脚本语法/模拟验证不等于真实root删除已通过。

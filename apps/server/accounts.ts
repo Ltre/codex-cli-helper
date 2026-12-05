@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
 import { promisify } from 'node:util';
-import { requireValue, secret } from './common.js';
+import { AppError, requireValue, secret } from './common.js';
 import { matchTotp, newTotpSecret } from './totp.js';
 const derive = promisify(scrypt);
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -12,6 +12,7 @@ export class Accounts {
     this.db = new DatabaseSync(file);
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
     this.db.exec('CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY,username TEXT UNIQUE NOT NULL,hash TEXT NOT NULL,admin INTEGER NOT NULL DEFAULT 0,enabled INTEGER NOT NULL DEFAULT 1,worker_uid INTEGER UNIQUE); CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,csrf TEXT NOT NULL,expires INTEGER NOT NULL);');
+    this.db.exec("CREATE TABLE IF NOT EXISTS admin_audit(id INTEGER PRIMARY KEY,started TEXT NOT NULL,finished TEXT,method TEXT NOT NULL,action TEXT NOT NULL,actor TEXT NOT NULL DEFAULT '未认证',target TEXT NOT NULL DEFAULT '',status INTEGER NOT NULL DEFAULT 0);");
     // Existing databases gain columns without losing accounts; old admin sessions remain MFA-incomplete.
     for (const [table, columns] of Object.entries({ accounts: { totp_secret: 'TEXT', totp_last_step: 'INTEGER NOT NULL DEFAULT -1', totp_pending: 'TEXT', totp_pending_session: 'TEXT', totp_pending_expires: 'INTEGER' }, sessions: { audience: "TEXT NOT NULL DEFAULT 'client'", mfa: 'INTEGER NOT NULL DEFAULT 0' } })) {
       const existing = new Set((this.db.prepare('PRAGMA table_info(' + table + ')').all() as any[]).map(c => c.name));
@@ -25,7 +26,7 @@ export class Accounts {
     requireValue(/^[a-zA-Z0-9_.-]{3,48}$/.test(username), '账号名为3～48个字母、数字或_.-');
     const hash = await this.hash(password);
     try { return Number(this.db.prepare('INSERT INTO accounts(username,hash,admin) VALUES(?,?,0)').run(username, hash).lastInsertRowid); }
-    catch { throw new Error('账号已存在或不能创建'); }
+    catch (error: any) { if (error.code?.includes('CONSTRAINT') || error.message?.includes('UNIQUE')) throw new AppError(409, '账号名已存在，请更换账号名'); throw error; }
   }
   private admin() {
     const rows = this.db.prepare('SELECT * FROM accounts WHERE admin=1 LIMIT 2').all() as unknown as Account[];
@@ -106,8 +107,17 @@ export class Accounts {
   bind(id: number, uid: number | null) {
     const a = this.get(id); requireValue(a && !a.admin, '只给普通Web账号设置Worker');
     try { this.db.prepare('UPDATE accounts SET worker_uid=? WHERE id=?').run(uid, id); }
-    catch { throw new Error('Worker已经绑定其他账号'); }
+    catch { throw new AppError(409, '该Linux环境已经绑定其他Web账号，请先解除原绑定'); }
     this.revoke(id);
   }
+  remove(id: number) {
+    const a = this.get(id); requireValue(a && !a.admin, '客户账号不存在', 404);
+    requireValue(a.worker_uid === null, '请先解除Linux环境绑定，再删除Web账号', 409);
+    this.db.prepare('DELETE FROM accounts WHERE id=? AND admin=0 AND worker_uid IS NULL').run(id);
+  }
+  bound(uid: number) { return !!this.db.prepare('SELECT id FROM accounts WHERE worker_uid=?').get(uid); }
+  auditStart(method: string, action: string) { return Number(this.db.prepare('INSERT INTO admin_audit(started,method,action) VALUES(?,?,?)').run(new Date().toISOString(), method, action.slice(0, 160)).lastInsertRowid); }
+  auditFinish(id: number, status: number, actor: string, target: string) { this.db.prepare('UPDATE admin_audit SET finished=?,status=?,actor=?,target=? WHERE id=?').run(new Date().toISOString(), status, actor, target.slice(0, 160), id); }
+  auditList(before = Number.MAX_SAFE_INTEGER) { return this.db.prepare('SELECT * FROM admin_audit WHERE id<? ORDER BY id DESC LIMIT 50').all(before); }
   close() { this.db.close(); }
 }

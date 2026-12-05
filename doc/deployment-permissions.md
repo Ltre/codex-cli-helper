@@ -1,3 +1,5 @@
+> 2026-12-05有效扩展：客户可在Web交互自己的CLI，Worker单独挂载该客户整个HOME并验证外层隔离。本文早期“Worker只读/CLI只在终端操作”和三业务子目录写范围已由[十项变更](../prompt/routemap/change-requests/20261205-十项反馈修复与主体交互补齐.md)扩展；Gateway/Deploy身份、root辅助入口边界不变，详见[交互说明](codex-interaction.md)。
+
 # 部署账号、进程与文件权限
 
 > 当前有效约定：Deploy 负责发布，并可运行受限管理后端；Gateway 保持 nologin，运行客户业务入口；每位客户有自己的普通 Linux 用户和 Worker；不新增 codex-web-admin 账号。本文是部署/实现约束，实际准备与验收状态只看 doc/dev-progress/，不据本文宣称程序已部署。
@@ -106,3 +108,12 @@ Gateway/Worker需用文件接口授权、Linux UID/目录权限、systemd允许�
 
 
 管理员后台单人仅TOTP、SSH环回扫码绑定和双入口Cookie/路由隔离按[构建部署与预览说明](r01-build-and-deploy.md#ssh隧道与totp扫码)执行；转Linux源码工作区按[现场接续提示词](linux-development-handoff.md)执行。当前进度仍只看doc/dev-progress。
+
+
+## 当前客户交互与清理范围
+
+客户Worker/CLI仍以该客户普通UID运行，自己的HOME/CODEX_HOME可读写，其他HOME在ProtectHome=tmpfs下隐藏，系统/程序产物只读、禁止提权且无有效capabilities。Native CLI需写自己的认证刷新、配置、会话/缓存/生成图及项目文件；Gateway不代写客户数据。Gateway全局账号/审计/会话数据库仍只在/var/lib/codex-web-monitor，由Gateway身份写；审计不存秘密。
+
+/opt/codex-web-provision/manage-customers为root:root/0700，由既有manage-services零参数白名单内部调用，不增加Deploy任意sudo。待确认清理计划位于/opt/codex-web-provision/.customer-plans，root私有；不放发布产物或客户HOME。扫描与删除边界见tool/manage-customer-user/README.md。
+
+未知残留、绑定、活跃非Worker进程或未覆盖文件系统阻止删除。全局数据库与历史审计/系统日志保留，不能以清用户残留为由清除系统文件或其他UID数据。

@@ -7,26 +7,38 @@ browser=next((p for p in [pathlib.Path('C:/Program Files/Google/Chrome/Applicati
 if browser is None:raise SystemExit('Preinstalled Chrome/Edge required; no browser was installed')
 date=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime('%Y%m%d')
 evidence=root/f'test/evidence/{date}/R01';evidence.mkdir(parents=True,exist_ok=True)
+if '--ten-operations' in sys.argv:
+ evidence=evidence/'ten-operations';evidence.mkdir(parents=True,exist_ok=True)
+ if '--final' in sys.argv:evidence=evidence/'final';evidence.mkdir(parents=True,exist_ok=True)
 session=str(time.time_ns());results=[]
 cases=[('admin-empty',1440,960,['--admin-view']),('admin-accounts',1440,960,['--admin-view','--with-accounts']),('admin-mobile',390,844,['--admin-view','--with-accounts']),('admin-login-slow',1100,800,['--login','--bootstrap-delay=1200']),('client-desktop',1440,960,['--client-view']),('client-mobile',390,844,['--client-view','--files-tab']),('client-conversation-mobile',390,844,['--client-view','--conversation-tab'])]
 if '--client-only' in sys.argv:cases=[c for c in cases if c[0].startswith('client-')]
+selected=next((arg.split('=',1)[1] for arg in sys.argv if arg.startswith('--case=')),None)
+if selected:
+ cases=[c for c in cases if c[0]==selected]
+ if not cases:raise SystemExit('Unknown browser fixture case')
 for name,width,height,flags in cases:
  fixture=subprocess.Popen([str(node),'test/e2e/totp-page-fixture.mjs',*flags],cwd=root,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8',creationflags=subprocess.CREATE_NO_WINDOW)
  try:
   info=json.loads(fixture.stdout.readline());profile=root/f'.local/browser-tests/{session}/{name}';profile.mkdir(parents=True)
   screenshot=evidence/f'{name}.png'
   command=[str(node),'test/e2e/chrome-viewport.mjs',str(browser),str(profile),info['url'],str(width),str(height),str(screenshot)]
+  if '--ten-operations' in sys.argv and name=='admin-accounts':command.append('--check-operations')
   process=subprocess.run(command,cwd=root,stdin=subprocess.DEVNULL,capture_output=True,timeout=35,creationflags=subprocess.CREATE_NO_WINDOW)
   dom=process.stdout.decode('utf-8',errors='replace');match=re.search(r'data-ui-metrics="([^"]*)"',dom);metrics=json.loads(html.unescape(match.group(1))) if match else None
   flash='data-password-flash="true"' in dom
   expected='我的文件' if name.startswith('client-') else 'TOTP动态码' if name=='admin-login-slow' else '账号与环境'
   checks={'chromeExit':process.returncode,'screenshotCreated':screenshot.is_file(),'metricsAvailable':metrics is not None,'noHorizontalOverflow':bool(metrics and metrics['scrollWidth']<=metrics['width']),'noLoginPasswordFlash':not flash if name=='admin-login-slow' else None,'expectedContent':expected in dom,'desktopControlsAligned':all(f['bottomSpread']<=2 for f in metrics['forms']) if metrics and width>=1100 else None}
   checks['requestedViewportApplied']=bool(metrics and metrics['width']==width)
+  operations=re.search(r'data-operation-checks="([^"]*)"',dom)
+  if '--ten-operations' in sys.argv and name=='admin-accounts':checks['operationFeedback']=bool(operations and all(json.loads(html.unescape(operations.group(1))).values()))
   if name.startswith('client-'):
    visible=metrics.get('visiblePanels',[]) if metrics else []
    checks['expectedPanelsVisible']=len(visible)==3 if name=='client-desktop' else len(visible)==1 and ('conversation' if name=='client-conversation-mobile' else 'files') in visible[0]
-  passed=process.returncode==0 and checks['screenshotCreated'] and checks['metricsAvailable'] and checks['requestedViewportApplied'] and checks['noHorizontalOverflow'] and checks['expectedContent'] and checks['noLoginPasswordFlash'] is not False and checks['desktopControlsAligned'] is not False and checks.get('expectedPanelsVisible',True)
+   if name=='client-desktop':checks['expectedPanelsVisible']=checks['expectedPanelsVisible'] and ['session-list' in visible[0],'conversation' in visible[1],'files' in visible[2]]==[True,True,True]
+  passed=process.returncode==0 and checks['screenshotCreated'] and checks['metricsAvailable'] and checks['requestedViewportApplied'] and checks['noHorizontalOverflow'] and checks['expectedContent'] and checks['noLoginPasswordFlash'] is not False and checks['desktopControlsAligned'] is not False and checks.get('expectedPanelsVisible',True) and checks.get('operationFeedback',True)
   result={'case':name,'width':width,'height':height,'checks':checks,'metrics':metrics,'pass':passed,'screenshot':screenshot.relative_to(root).as_posix()};results.append(result);print(json.dumps(result),flush=True)
+  if process.returncode:print(process.stderr.decode('utf-8',errors='replace')[-1800:],flush=True)
  finally:
   fixture.terminate()
   try:fixture.wait(timeout=5)

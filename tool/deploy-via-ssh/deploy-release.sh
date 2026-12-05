@@ -98,6 +98,13 @@ if [ "$prepare_needed" = yes ]; then
     printf '%s\n' '存在上述定义变化或准备缺项，调用受限prepare。'
     printf 'prepare\n' | sudo -n "$helper"
     check_service_setup || fail 'prepare后仍不符合本次服务定义；请管理员核对已安装helper版本，未扩大Deploy权限。'
+    # Templates changed: refresh only registered, validated customer instance paths.
+    for worker_config in /etc/codex-web-monitor/workers/[1-9]*.json; do
+        [ -f "$worker_config" ] || continue
+        worker_uid=$(basename "$worker_config" .json)
+        case "$worker_uid" in *[!0-9]*) fail 'Worker注册名无效。';; esac
+        printf 'worker %s\n' "$worker_uid" | sudo -n "$helper"
+    done
 fi
 printf 'restart\n' | sudo -n "$helper"
 printf 'status\n' | sudo -n "$helper"

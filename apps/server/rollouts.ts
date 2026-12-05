@@ -34,7 +34,17 @@ export class Rollouts {
     await walk('', 0);
     found.sort((a, b) => b.modified.localeCompare(a.modified));
     this.files = new Map(found.map(s => [s.id, s.file]));
-    return found.slice(0, 500).map(({ id, modified, size, file }) => ({ id, modified, size, title: path.basename(file) }));
+    return Promise.all(found.slice(0, 500).map(async ({ id, modified, size, file }) => {
+      let nativeId: string | undefined;
+      const handle = await this.guard!.read(file);
+      try {
+        const buffer = Buffer.alloc(32 * 1024), { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+        for (const line of buffer.subarray(0, bytesRead).toString('utf8').split('\n').slice(0, 4)) {
+          try { const meta = JSON.parse(line); if (meta.type === 'session_meta' && typeof meta.payload?.id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(meta.payload.id)) nativeId = meta.payload.id; } catch { /* no raw metadata leaves the adapter */ }
+        }
+      } finally { await handle.close(); }
+      return { id, modified, size, title: path.basename(file), nativeId };
+    }));
   }
   async events(id: string, cursor = 0) {
     requireValue(/^[a-f0-9]{64}$/.test(id) && Number.isSafeInteger(cursor) && cursor >= 0, '会话或游标无效');

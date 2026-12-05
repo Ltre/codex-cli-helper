@@ -1,0 +1,52 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { Codex, quotaView } from '../apps/server/codex.js';
+import { Conversations } from '../apps/server/conversations.js';
+import { Rollouts } from '../apps/server/rollouts.js';
+import { AppError } from '../apps/server/common.js';
+
+test('Isolation failure never starts the external-sandbox CLI', async () => {
+  let launched = false;
+  const cli = new Codex('/home/customer', '/home/customer', (() => { launched = true; throw Error('must not launch'); }) as any, async () => { throw new AppError(503, 'Worker isolation missing'); });
+  try { await assert.rejects(cli.ready, /isolation missing/); assert.equal(launched, false); } finally { cli.close(); }
+});
+
+test('Quota preserves 5h/week windows and never invents missing balances', () => {
+  assert.equal(quotaView({}).available, false);
+  assert.deepEqual(quotaView({ rateLimits: { primary: { usedPercent: 22, windowDurationMins: 300, resetsAt: 1796500000 }, secondary: { usedPercent: 41, windowDurationMins: 10080 } } }).windows.map(w => w.remaining), [78, 59]);
+});
+test('RPC handshake, matching replies, fail-closed approval and isolated environment', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'codex-rpc-fixture-'));
+  const child: any = new EventEmitter(); Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: 0, signalCode: null, kill() {} });
+  let written = '', received: any[] = []; child.stdin.on('data', (chunk: Buffer) => { written += chunk.toString(); let index; while ((index = written.indexOf('\n')) >= 0) { const msg = JSON.parse(written.slice(0, index)); written = written.slice(index + 1); received.push(msg); if (msg.method === 'initialize') child.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\n'); } });
+  const cli = new Codex(home, home, ((args: string[], env: any) => { assert.equal(env.CODEX_HOME, path.join(home, '.codex')); assert.equal(env.OPENAI_API_KEY, undefined); assert.ok(!args.some(a => a.includes('password'))); return child; }) as any, async () => {});
+  try { await cli.ready; assert.ok(received.some(m => m.method === 'initialized')); child.stdout.write('{"id":99,"method":"item/commandExecution/requestApproval","params":{}}\n'); await new Promise(r => setTimeout(r, 10)); assert.equal(received.find(m => m.id === 99).error.code, -32601); }
+  finally { cli.close(); await rm(home, { recursive: true, force: true }); }
+});
+test('New/pin/delete/stream use allowlisted native methods and validated model effort', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'conversations-')); await mkdir(path.join(home, 'state'));
+  const calls: any[] = [], connections: any[] = [];
+  class Fixture extends EventEmitter {
+    ready = Promise.resolve(); closed = false;
+    async request(method: string, params: any) { calls.push({ method, params }); if (method === 'account/read') return { account: { type: 'chatgpt' } }; if (method === 'thread/start') return { thread: { id: 'test-native-thread' } }; if (method === 'model/list') return { data: [{ model: 'test-model', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }] }; if (method === 'turn/start') return { turn: { id: 'turn-test' } }; return {}; }
+    close() { this.closed = true; }
+  }
+  const config = { uid: 1000, socket: '', homeDir: home, sessionsDir: path.join(home, '.codex/sessions'), uploadDir: home, trashDir: home, stateDir: path.join(home, 'state') };
+  const rollouts = new Rollouts(config.sessionsDir), c = new Conversations(config, rollouts, (() => { const f = new Fixture(); connections.push(f); return f; }) as any);
+  try {
+    const { id } = await c.create(); await c.pin(id, true); assert.equal((await c.list())[0].pinned, true);
+    await assert.rejects(c.send(id, { text: 'hi', model: 'test-model', effort: 'bogus' }, []), /推理强度/);
+    await c.send(id, { text: 'hi', model: 'test-model', effort: 'high' }, []);
+    const cli = connections[connections.length - 1]; cli.emit('notification', { method: 'item/agentMessage/delta', params: { threadId: 'different-thread', delta: 'CROSS ACCOUNT' } }); assert.equal(c.live(id).text, '');
+    cli.emit('notification', { method: 'item/agentMessage/delta', params: { threadId: 'test-native-thread', delta: 'increment' } }); assert.equal(c.live(id).text, 'increment');
+    await assert.rejects(c.remove(id), /处理中/);
+    cli.emit('notification', { method: 'turn/completed', params: { threadId: 'test-native-thread', turn: { status: 'completed' } } });
+    await c.remove(id); assert.equal((await c.list()).length, 0); assert.equal(c.live(id).text, ''); assert.ok(calls.some(x => x.method === 'thread/delete'));
+    const turn = calls.find(x => x.method === 'turn/start').params; assert.equal(turn.approvalPolicy, 'never'); assert.equal(turn.sandboxPolicy.type, 'externalSandbox');
+  } finally { c.close(); await rollouts.close(); await rm(home, { recursive: true, force: true }); }
+});

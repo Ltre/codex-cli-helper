@@ -1,0 +1,23 @@
+{
+  "source": "Target VPS stdout from check-ten-linux.py and diagnose-server-cli.py; copied as verified facts, not re-executed by this record",
+  "recordedAt": "2026-12-05T18:17:43+08:00",
+  "existingUid1000DaemonPathVersion": "0.174.0",
+  "existingUid1000CliDirectVersion": "NOT_RUN (Deploy cannot traverse private installation)",
+  "projectCliVersion": "codex-cli 0.174.0",
+  "runtimeUid": 1002,
+  "temporaryOwnHomeOnly": true,
+  "existingCredentialsRead": false,
+  "productionSystemdNamespace": false,
+  "metadataProbeIsolationCheckSubstitution": true,
+  "workerDirectoryCreateTrash": "PASS",
+  "unconfinedInteractiveWorkerRefused": "PASS",
+  "initializeAndModelList": {
+    "status": "PASS",
+    "models": 11
+  },
+  "fixtureThreadCreateAndDelete": "PASS",
+  "emptyHomeQuotaRequiresOwnLogin": "PASS",
+  "providerTurn": "NOT_RUN",
+  "realSkillRead": "NOT_RUN",
+  "actualCustomerDeletion": "NOT_RUN"
+}

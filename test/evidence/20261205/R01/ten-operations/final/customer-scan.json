@@ -1,0 +1,20 @@
+{
+  "source": "Actual installed root manage-services customer-scan 1003",
+  "recordedAt": "2026-12-05T18:17:43+08:00",
+  "scanExit": 0,
+  "uid": 1003,
+  "username": "codex-user-laoliu",
+  "homeEntries": 18,
+  "outsideHomeCount": 0,
+  "processCount": 0,
+  "scannedMounts": [
+    "/"
+  ],
+  "blockers": [
+    "Linux账号仍与Web账号绑定，请先解绑"
+  ],
+  "deleteConfirmationReturned": false,
+  "accountDeleted": false,
+  "homeChanged": false,
+  "earlierFailure": "find argv embedded NUL; stopped before mutation; fixed root helper SHA e893bda69bb25650e9be361c617139d5512809845c7bc759a6d802d7f994b815, installed by user after SHA/AST check"
+}

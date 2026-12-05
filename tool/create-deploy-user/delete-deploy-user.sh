@@ -24,7 +24,7 @@ helper_dir=/opt/codex-web-provision
 created_backup=no
 created_project_backup=no
 trap 'if [ "$created_backup" = yes ]; then rmdir -- "$backup_dir" 2>/dev/null || :; fi; if [ "$created_project_backup" = yes ]; then rmdir -- "$project_backup_dir" 2>/dev/null || :; fi' 0
-printf '%s\n' '范围：撤销本工具sudo，删除Deploy账号/空组，移除两个受管辅助程序。'
+printf '%s\n' '范围：撤销本工具sudo，删除Deploy账号/空组，移除受管辅助程序。'
 printf '%s\n' 'HOME保留到 /home/.codex-web-deploy-backups/ 的root私有备份；不递归删除。'
 printf '%s\n' '发布目录也原子归档到 /opt/.codex-web-deploy-backups/，避免删号后旧UID被复用而接管代码。'
 printf '%s\n' '仅限应用服务尚未安装的准备阶段；保留Gateway账号、全局数据库和全部客户目录/CLI。'
@@ -76,13 +76,14 @@ for unit_root in /etc/systemd/system /run/systemd/system /usr/lib/systemd/system
     done
 done
 if [ -e /etc/codex-web-monitor ] || [ -L /etc/codex-web-monitor ]; then fail '已有部署配置；请按部署阶段卸载流程处理，未删除。'; fi
-for f in "$helper_dir/create-user" "$helper_dir/manage-services"; do
+for f in "$helper_dir/create-user" "$helper_dir/manage-services" "$helper_dir/manage-customers"; do
     [ ! -L "$f" ] || fail '辅助程序是链接，未清理。'
     if [ -e "$f" ]; then
         [ -f "$f" ] && [ "$(stat -c '%u:%g:%a' "$f")" = 0:0:700 ] || fail '辅助程序元数据不符，未清理。'
         case "$f" in
             */create-user) grep -Fxq '# Managed by codex-cli-helper: constrained customer user creation' "$f" || fail '未知辅助文件，未清理。' ;;
             */manage-services) grep -Fxq '# Managed by codex-cli-helper: project-services-v1' "$f" || fail '未知服务辅助文件，未清理。' ;;
+            */manage-customers) grep -Fxq '# Managed by codex-cli-helper: constrained customer cleanup v1' "$f" || fail '未知客户清理文件，未清理。' ;;
         esac
     fi
 done
@@ -159,7 +160,7 @@ if getent group "$deploy_user" >/dev/null; then
     [ -z "$(printf '%s\n' "$group_record" | cut -d: -f4)" ] || fail '同名组仍有成员，已保留。'
     groupdel "$deploy_user"
 fi
-rm -f -- /opt/codex-web-provision/create-user /opt/codex-web-provision/manage-services
+rm -f -- /opt/codex-web-provision/create-user /opt/codex-web-provision/manage-services /opt/codex-web-provision/manage-customers
 rm -f -- /opt/codex-web-provision/.services.lock
 if [ -d "$helper_dir" ] && [ ! -L "$helper_dir" ]; then
     rmdir -- "$helper_dir" 2>/dev/null || :

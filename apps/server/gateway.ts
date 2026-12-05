@@ -10,6 +10,7 @@ import { AppError, equal, privateDirectory, requireValue, type GatewayConfig, ty
 import { server } from './http.js';
 import { FileGuard } from './guard.js';
 import { deployEnrollment } from './enrollment.js';
+import { linuxUsers, bindable, type LinuxUser } from './linux-users.js';
 
 // A tunnel preserves a literal loopback Host. Reverse proxies must not qualify for enrollment.
 export function directLoopback(request: any) {
@@ -17,7 +18,7 @@ export function directLoopback(request: any) {
   return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address) && /^(?:127\.0\.0\.1|localhost)(?::[1-9][0-9]{0,4})?$/i.test(request.headers.host ?? '') &&
     !Object.keys(request.headers).some(k => k.startsWith('x-forwarded-') || ['forwarded', 'via', 'x-real-ip'].includes(k));
 }
-export async function gateway(config: GatewayConfig, webRoot = path.resolve('dist/web'), audience: 'client' | 'admin' = 'client', enrollmentAccess = deployEnrollment) {
+export async function gateway(config: GatewayConfig, webRoot = path.resolve('dist/web'), audience: 'client' | 'admin' = 'client', enrollmentAccess = deployEnrollment, identities: () => Promise<LinuxUser[]> = linuxUsers) {
   await privateDirectory(config.stateDir);
   const app = server(true), accounts = new Accounts(path.join(config.stateDir, 'accounts.sqlite'));
   await app.register(cookie);
@@ -25,10 +26,24 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const canEnroll = async (request: any) => audience === 'admin' && directLoopback(request) && await enrollmentAccess(request);
   const publicAccount = (a: any) => ({ id: a.id, username: a.admin ? '管理员' : a.username, admin: !!a.admin, enabled: !!a.enabled, workerUid: a.worker_uid, totpSetupRequired: !!a.admin && !a.totp_secret });
   const setSession = (request: any, reply: any, result: Awaited<ReturnType<Accounts['login']>>) => {
+    if (result.account.admin) (request as any).auditActor = '管理员';
     reply.setCookie(cookieName, result.token, { path: '/', httpOnly: true, secure: !directLoopback(request) && config.secureCookie !== false, sameSite: 'strict', maxAge: result.account.admin && !result.account.totp_secret ? 600 : 8 * 3600 });
     return { account: publicAccount(result.account), csrf: result.csrf };
   };
   const buckets = new Map<string, { n: number; until: number }>();
+  app.addHook('onRequest', async request => {
+    if (audience === 'admin' && request.url.startsWith('/api/')) (request as any).auditId = accounts.auditStart(request.method, request.url.split('?')[0]);
+  });
+  app.addHook('onSend', async (request, reply, payload) => {
+    if ((request as any).auditId) {
+      const b = request.body as any, target: Record<string, string | number> = {};
+      for (const key of ['accountId', 'uid']) if (Number.isSafeInteger(b?.[key])) target[key] = b[key];
+      for (const key of ['username', 'linuxUser']) if (typeof b?.[key] === 'string' && /^[a-zA-Z0-9_.-]{1,48}$/.test(b[key])) target[key] = b[key];
+      if (typeof payload === 'string') { try { if (JSON.parse(payload)?.bound === false) target.result = 'PARTIAL'; } catch { /* only fixed result metadata is retained */ } }
+      accounts.auditFinish((request as any).auditId, reply.statusCode, (request as any).auditActor || '未认证', JSON.stringify(target));
+    }
+    return payload;
+  });
   app.addHook('preHandler', async (request, reply) => {
     const route = request.routeOptions.url || '';
     if (route.startsWith('/api/')) {
@@ -48,6 +63,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   function auth(request: any, admin = false, allowSetup = false) {
     const a = accounts.session(request.cookies[cookieName]); requireValue(a && a.audience === audience && !!a.admin === (audience === 'admin'), '请先登录', 401);
+    if (a.admin) (request as any).auditActor = '管理员';
     requireValue(!a.admin || a.mfa || allowSetup, '请先通过SSH隧道完成TOTP绑定', 403);
     if (admin) requireValue(a.admin, '需要管理员权限', 403);
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) requireValue(typeof request.headers['x-csrf-token'] === 'string' && equal(request.headers['x-csrf-token'], a.csrf), '请求校验失败', 403);
@@ -99,7 +115,12 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const a = auth(request, true, true), result = accounts.confirmTotp(a.id, request.cookies[cookieName]!, (request.body as any)?.totp);
     return setSession(request, reply, result);
   });
-  app.get('/api/admin/accounts', async request => { auth(request, true); return { accounts: accounts.list() }; });
+  app.get('/api/admin/accounts', async request => {
+    auth(request, true); const users = await identities();
+    return { accounts: accounts.list().map((a: any) => ({ ...a, linuxUser: users.find(u => u.uid === a.worker_uid)?.username ?? null })) };
+  });
+  app.get('/api/admin/audit', async request => { auth(request, true); const before = Number((request.query as any).before ?? Number.MAX_SAFE_INTEGER); requireValue(Number.isSafeInteger(before) && before > 0, '审计游标无效'); return { records: accounts.auditList(Math.min(before, (request as any).auditId || before)) }; });
+  app.delete('/api/admin/accounts/:id', async request => { auth(request, true); accounts.remove(Number((request.params as any).id)); return { ok: true }; });
   app.post('/api/admin/accounts', async request => { auth(request, true); const b = request.body as any; requireValue(b && typeof b.username === 'string', '账号名无效'); return { id: await accounts.create(b.username, b.password) }; });
   app.patch('/api/admin/accounts/:id', async request => {
     auth(request, true); const b = request.body as any; requireValue(b && (b.enabled === undefined || typeof b.enabled === 'boolean'), '账号状态无效');
@@ -107,17 +128,26 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.put('/api/admin/accounts/:id/binding', async request => {
     auth(request, true); const uid = (request.body as any)?.uid;
-    requireValue(uid === null || typeof uid === 'number', '绑定UID无效'); if (uid !== null) await health(uid);
+    requireValue(uid === null || typeof uid === 'number', '绑定UID无效');
+    if (uid !== null) { requireValue((await identities()).some(u => u.uid === uid && bindable(u)), '该Linux账号不符合绑定条件（root组、系统或部署账号不可绑定）', 403); await health(uid); }
     accounts.bind(Number((request.params as any).id), uid); return { ok: true };
   });
   app.get('/api/admin/workers', async request => {
-    auth(request, true); const result = [];
+    auth(request, true); const result = [], users = await identities();
     for (const name of await readdir(config.workerRegistry)) {
       if (!/^[1-9][0-9]{3,4}\.json$/.test(name)) continue;
       const uid = Number(name.slice(0, -5));
-      try { await health(uid); result.push({ uid, ready: true }); } catch { result.push({ uid, ready: false }); }
+      const user = users.find(u => u.uid === uid && bindable(u)); if (!user) continue;
+      try { await health(uid); result.push({ uid, username: user.username, ready: true }); } catch { result.push({ uid, username: user.username, ready: false }); }
     }
     return { workers: result };
+  });
+  app.get('/api/admin/linux-users', async request => { auth(request, true); return { users: (await identities()).filter(u => u.managed && bindable(u)).map(u => ({ ...u, bound: accounts.bound(u.uid) })) }; });
+  for (const operation of ['scan', 'delete'] as const) app.post('/api/admin/linux-users/:uid/' + operation, async request => {
+    auth(request, true); const uid = Number((request.params as any).uid);
+    requireValue((await identities()).some(u => u.uid === uid && u.managed && bindable(u)), '只管理本系统创建的普通客户Linux账号', 403);
+    if (operation === 'delete') requireValue(!accounts.bound(uid), '请先解除该Linux环境的Web绑定', 409);
+    return jsonUpstream(config.managerSocket, 'POST', '/customers/' + operation, { uid, confirmation: (request.body as any)?.confirmation });
   });
   app.post('/api/admin/provision', async request => {
     auth(request, true); const b = request.body as any;
@@ -136,6 +166,9 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['POST', '/api/files/trash', '/files/trash'], ['GET', '/api/files/download', '/files/download'], ['POST', '/api/uploads', '/uploads'],
     ['GET', '/api/trash', '/trash'], ['POST', '/api/trash/restore', '/trash/restore'], ['GET', '/api/sessions', '/sessions'],
     ['GET', '/api/sessions/:id/events', '/sessions/:id/events'],
+    ['POST', '/api/sessions', '/sessions'], ['DELETE', '/api/sessions/:id', '/sessions/:id'], ['PUT', '/api/sessions/:id/pin', '/sessions/:id/pin'],
+    ['POST', '/api/sessions/:id/messages', '/sessions/:id/messages'], ['GET', '/api/sessions/:id/live', '/sessions/:id/live'], ['POST', '/api/sessions/:id/stop', '/sessions/:id/stop'],
+    ['GET', '/api/models', '/models'], ['GET', '/api/quota', '/quota'],
   ];
   for (const [method, url, target] of mappings) app.route({ method: method as any, url, handler: async (request, reply) => {
     const a = auth(request); requireValue(a.worker_uid !== null && !a.admin, '账号尚未绑定可用Worker', 409);

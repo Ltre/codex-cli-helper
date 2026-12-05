@@ -44,6 +44,9 @@ case "$operation" in
     worker)
         [[ $request =~ ^worker\ [1-9][0-9]{3,4}$ ]] || fail 'Worker仅接受普通UID。'
         ;;
+    customer-scan|customer-delete)
+        [[ $request =~ ^customer-scan\ [1-9][0-9]{3,4}$ || $request =~ ^customer-delete\ [1-9][0-9]{3,4}\ [a-f0-9]{64}$ ]] || fail '客户管理请求无效。'
+        ;;
     site|certificate|proxy|renew-cert)
         [[ $request =~ ^(site|certificate|proxy|renew-cert)\ [a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$ ]] || fail '域名格式错误。'
         [[ $value != *..* && $value != *.-* && $value != *-.* ]] || fail '域名格式错误。'
@@ -144,6 +147,16 @@ check_artifacts() {
     [[ -x $project/runtime/bin/node && -f $project/dist/server/entry.js ]] || fail '先发布Node运行时和实际构建；未安装空服务。'
 }
 case "$operation" in
+customer-scan|customer-delete)
+    customer_helper=/opt/codex-web-provision/manage-customers
+    [[ -f $customer_helper && ! -L $customer_helper && $(stat -c '%u:%g:%a' "$customer_helper") == 0:0:700 ]] || fail '客户清理辅助程序未安装或权限异常。'
+    grep -Fxq '# Managed by codex-cli-helper: constrained customer cleanup v1' "$customer_helper" || fail '客户清理辅助程序不配套。'
+    if [[ $operation == customer-scan ]]; then
+        /usr/bin/python3 -I "$customer_helper" scan "$value"
+    else
+        /usr/bin/python3 -I "$customer_helper" delete "$value" "$extra"
+    fi
+    ;;
 prepare)
     check_artifacts
     root_directory "$config" 0755
@@ -246,7 +259,7 @@ UNIT
     write_managed "$units/codex-web-worker@.service" <<'UNIT'
 # Managed by codex-cli-helper: project-services-v1
 [Unit]
-Description=Codex Web Worker UID %i
+Description=Codex Web Worker UID %i (customer-home v2)
 Requires=codex-web-worker@%i.socket
 [Service]
 User=%i
@@ -342,10 +355,11 @@ JSON
     write_managed "$units/codex-web-worker@$worker_uid.service.d/paths.conf" <<UNIT
 # Managed by codex-cli-helper: project-services-v1
 [Service]
-BindReadOnlyPaths=$customer_home/.codex/sessions
-BindPaths=$customer_home/mydir/codex/upload $customer_home/mydir/codex/trash $customer_home/.local/state/codex-web-monitor
-ReadWritePaths=$customer_home/mydir/codex/upload $customer_home/mydir/codex/trash $customer_home/.local/state/codex-web-monitor
-InaccessiblePaths=-$customer_home/.codex/auth.json -$customer_home/.ssh
+# Ordinary customer UID owns its HOME; other HOMEs stay hidden by ProtectHome=tmpfs.
+# One HOME bind keeps upload/trash on the same mount and permits native CLI auth/skills.
+BindPaths=$customer_home
+ReadWritePaths=$customer_home
+Environment=HOME=$customer_home CODEX_HOME=$customer_home/.codex
 UNIT
     /usr/bin/systemctl daemon-reload
     [[ $(/usr/bin/systemctl show -p User --value "codex-web-worker@$worker_uid.service") == "$worker_uid" ]] || fail 'Worker有效运行身份不符，未启动。'

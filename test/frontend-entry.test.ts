@@ -18,7 +18,12 @@ function moduleValue(code: string): any {
   return module.exports;
 }
 const script = compileScript(descriptor, { id: 'entry-regression', inlineTemplate: true, templateOptions: { ssr: true } });
-const compiled = await build({ stdin: { contents: script.content, resolveDir: path.dirname(filename), loader: 'ts' }, bundle: true, packages: 'external', platform: 'node', format: 'cjs', write: false });
+const compiled = await build({ stdin: { contents: script.content, resolveDir: path.dirname(filename), loader: 'ts' }, bundle: true, packages: 'external', platform: 'node', format: 'cjs', write: false,
+  plugins: [{ name: 'vue-ssr-fixture', setup(builder) { builder.onLoad({ filter: /\.vue$/ }, async args => {
+    const { descriptor } = parse(await readFile(args.path, 'utf8'), { filename: args.path });
+    return { contents: compileScript(descriptor, { id: args.path, inlineTemplate: true, templateOptions: { ssr: true } }).content, loader: 'ts', resolveDir: path.dirname(args.path) };
+  }); } }],
+});
 const App = moduleValue(compiled.outputFiles[0].text).default;
 const template = compileTemplate({ source: descriptor.template!.content, filename, id: 'entry-template', ssr: true, ssrCssVars: [] });
 assert.deepEqual(template.errors, []);

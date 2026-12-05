@@ -14,8 +14,10 @@ sudo_file=/etc/sudoers.d/codex-web-deploy
 helper_dir=/opt/codex-web-provision
 helper_file=/opt/codex-web-provision/create-user
 services_file=/opt/codex-web-provision/manage-services
+customers_file=/opt/codex-web-provision/manage-customers
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 services_source=$script_dir/manage-services.sh
+customers_source=$script_dir/manage-customers.py
 service_rule='codex-web-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service'
 previous_rule='codex-web-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service, NOLOG_INPUT: NOSETENV: /opt/codex-web-provision/create-user ""'
 sudo_rule='codex-web-deploy ALL=(root) NOPASSWD: NOSETENV: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service, NOLOG_INPUT: /opt/codex-web-provision/create-user "", /opt/codex-web-provision/manage-services ""'
@@ -26,11 +28,12 @@ fail() { echo "$*" >&2; exit 1; }
 for cmd in useradd passwd chpasswd getent id cut stat install visudo sudo mktemp grep dirname basename cp mv chown chmod; do
     command -v "$cmd" >/dev/null 2>&1 || fail "缺少 $cmd，未自动安装。"
 done
+[ -x /usr/bin/python3 ] || fail '缺少Python3，未安装。'
 [ -x /bin/bash ] || fail '缺少 Bash。'
 [ -x /usr/sbin/useradd ] && [ -x /usr/sbin/chpasswd ] || fail '账号工具绝对路径不符。'
 # 安装包必须先由操作者核对可信来源；不能靠注释标记把普通用户可改的代码提为root入口。
-for source_file in "$script_dir/$(basename -- "$0")" "$services_source"; do
-    [ -f "$source_file" ] && [ ! -L "$source_file" ] && [ "$(stat -c %u "$source_file")" = 0 ] || fail '两个源文件须为root所有的非链接普通文件。'
+for source_file in "$script_dir/$(basename -- "$0")" "$services_source" "$customers_source"; do
+    [ -f "$source_file" ] && [ ! -L "$source_file" ] && [ "$(stat -c %u "$source_file")" = 0 ] || fail '配套源文件须为root所有的非链接普通文件。'
     mode=$(stat -c %a "$source_file")
     [ "$((0$mode & 0022))" -eq 0 ] || fail '源文件允许非root写入，请使用已审核的root私有副本。'
 done
@@ -77,6 +80,11 @@ if [ -e "$services_file" ]; then
     [ -f "$services_file" ] && [ "$(stat -c '%u:%g:%a' "$services_file")" = 0:0:700 ] || fail '服务辅助程序类型/属主/权限异常。'
     grep -Fxq '# Managed by codex-cli-helper: project-services-v1' "$services_file" || fail '同名服务辅助程序并非本工具管理，未覆盖。'
 fi
+[ ! -L "$customers_file" ] || fail '客户清理目标是链接。'
+if [ -e "$customers_file" ]; then
+    [ -f "$customers_file" ] && [ "$(stat -c '%u:%g:%a' "$customers_file")" = 0:0:700 ] || fail '客户清理入口元数据异常。'
+    grep -Fxq '# Managed by codex-cli-helper: constrained customer cleanup v1' "$customers_file" || fail '未知客户清理入口。'
+fi
 new_user=no
 if getent passwd "$deploy_user" >/dev/null; then
     [ "$(id -u "$deploy_user")" -gt 0 ] && [ "$(id -g "$deploy_user")" -gt 0 ] || fail 'Deploy 不得使用特权 ID。'
@@ -99,10 +107,11 @@ stage='准备临时文件'
 sudo_tmp=
 helper_tmp=
 services_tmp=
+customers_tmp=
 finish() {
     finish_status=$?
     trap - 0
-    for temporary_file in "$sudo_tmp" "$helper_tmp" "$services_tmp"; do
+    for temporary_file in "$sudo_tmp" "$helper_tmp" "$services_tmp" "$customers_tmp"; do
         [ -z "$temporary_file" ] || rm -f -- "$temporary_file" || :
     done
     if [ "$finish_status" -ne 0 ]; then
@@ -127,6 +136,10 @@ grep -Fxq 'assert_no_sudo() {' "$services_tmp" &&
     grep -Fxq 'assert_no_sudo codex-web-gateway' "$services_tmp" &&
     grep -Fxq '    assert_no_sudo "$name"' "$services_tmp" || fail 'manage-services.sh版本过旧或不配套；请同步整个create-deploy-user目录后重试。'
 /bin/bash -n "$services_tmp"
+customers_tmp=$(mktemp "$helper_dir/.manage-customers.XXXXXX")
+cp -- "$customers_source" "$customers_tmp"
+grep -Fxq '# Managed by codex-cli-helper: constrained customer cleanup v1' "$customers_tmp" || fail '客户清理来源标记不符。'
+/usr/bin/python3 -I -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$customers_tmp"
 helper_tmp=$(mktemp "$helper_dir/.create-user.XXXXXX")
 cat > "$helper_tmp" <<'CODEX_USER_HELPER'
 #!/bin/bash -p
@@ -163,7 +176,7 @@ read_field() {
 read_field account 32
 [[ $account =~ ^codex-user-[a-z][a-z0-9-]{0,20}$ ]] || fail '仅允许 codex-user- 前缀、总长不超过32的受管普通账号名。'
 read_field password 256
-[[ -n $password && ${#password} -le 256 && ! $password =~ [[:cntrl:]] ]] || fail '密码为空、过长或包含控制字符。'
+[[ ${#password} -ge 12 && ${#password} -le 256 && ! $password =~ [[:cntrl:]] ]] || fail '密码须为12～256字节，且不能包含控制字符。'
 read_seconds=$((input_deadline - SECONDS))
 (( read_seconds > 0 )) || fail '读取输入超时。'
 if IFS= read -r -t "$read_seconds" -n 1 -d '' extra; then
@@ -178,6 +191,13 @@ fi
 [[ $(stat -c %u:%g /home) == 0:0 ]] || { unset password; fail '/home 必须由 root 所有。'; }
 home_mode=$(stat -c %a /home)
 (( (8#$home_mode & 0022) == 0 )) || { unset password; fail '/home 不能允许普通用户写入父目录。'; }
+customer_lock=/opt/codex-web-provision/.services.lock
+[[ ! -L $customer_lock ]] || { unset password; fail '客户管理锁是链接。'; }
+if [[ -e $customer_lock ]]; then
+    [[ -f $customer_lock && $(stat -c '%u:%g:%a:%s' "$customer_lock") == 0:0:600:0 ]] || fail '客户管理锁元数据异常。'
+fi
+exec 9> "$customer_lock"
+/usr/bin/flock -n 9 || { unset password; fail '另一个客户/服务操作正在执行。'; }
 getent passwd "$account" >/dev/null && { unset password; fail '账号已存在，不修改其密码或权限。'; }
 getent group "$account" >/dev/null && { unset password; fail '同名组已存在，停止创建。'; }
 customer_home="/home/$account"
@@ -199,8 +219,8 @@ unset password
 printf '{"linuxUser":"%s","uid":%s,"gid":%s,"workerPrepared":false}\n' "$account" "$created_uid" "$created_gid"
 CODEX_USER_HELPER
 /bin/bash -n "$helper_tmp"
-chown root:root "$helper_tmp" "$services_tmp"
-chmod 0700 "$helper_tmp" "$services_tmp"
+chown root:root "$helper_tmp" "$services_tmp" "$customers_tmp"
+chmod 0700 "$helper_tmp" "$services_tmp" "$customers_tmp"
 stage='创建或核验Deploy账号'
 if [ "$new_user" = yes ]; then
     useradd -m -U -G '' -K HOME_MODE=0700 -d "$deploy_home" -s /bin/bash \
@@ -220,6 +240,8 @@ mv -f -T -- "$helper_tmp" "$helper_file"
 helper_tmp=
 mv -f -T -- "$services_tmp" "$services_file"
 services_tmp=
+mv -f -T -- "$customers_tmp" "$customers_file"
+customers_tmp=
 stage='原子发布sudo授权'
 mv -f -T -- "$sudo_tmp" "$sudo_file"
 sudo_tmp=

@@ -924,3 +924,429 @@ Description
 记录核验修正：首次全仓库统计纳入任务范围之外的条目，收尾断言停止；初步曾推测换行差异，但未确认。后续明确发现用户同时修改prompt/prompt-261201.md，已保留并排除该用户文件。改按实际记录文件和缓存的干净HEAD逻辑行计算。查询自有统计进程时CIM不可用，未终止任何进程；记录脚本随后因断言自行结束。产品文件没有修改。
 
 2026-12-05T13:09:10+08:00 收尾现场HEAD更新为7b72c769e59ff1864f406c7a278cf968ba73b1f2，较起始c7019bdce9f22e131d8f20e834201204e5d72033仅prompt/prompt-261201.md有提交差异，产品代码完全相同。该提交非本Agent工具执行；保留用户内容，最终改稿注明7b72c76，原起始比较基准仍为c7019bd。status更新前保存doc/dev-progress/status-snapshot/status-20261205-130910.md，SHA256 47a774f3d4be3d6b5184c9a13143ece4fe63c6e314bf42180641fd28fdd90620，字节一致。
+
+
+=== TEN-OPERATIONS / 开发续作 R01 ===
+原始提问时间未提供；首次记录 2026-12-05T13:56:22+08:00
+分支 dev/2612-s1-TRY / f57e830e9b5052da27004b1ec61b15f99cbdf64d；起始工作区/暂存为空。
+[用户问题原文，平台转义归一，密码/CSRF脱敏]
+【旧】问：
+
+	1、后台点击`创建Web账号`，没有反应，看console有一条400响应的请求：
+
+		```
+		fetch("http://127.0.0.1:24688/api/admin/accounts", {
+		  "headers": {
+			"accept": "*/*",
+			"accept-language": "zh-CN,zh;q=0.9",
+			"content-type": "application/json",
+			"x-csrf-token": "[CSRF已脱敏]"
+		  },
+		  "body": "{\"username\":\"laoliu\",\"password\":\"[密码已脱敏]\"}",
+		  "method": "POST",
+		  "mode": "cors",
+		  "credentials": "include"
+		});
+		```
+		Request URL
+		http://127.0.0.1:24688/api/admin/accounts
+		Request method
+		POST
+		Status code
+		400 Bad Request
+		Remote address
+		127.0.0.1:24688
+		Referrer policy
+		no-referrer
+
+		后来才发现错误提示在上方，说是密码位数不够，你他妈的提示明显一些不行吗？提示的位置也应该找各自合适的位置，不是统一在顶部就完事了！
+
+	2、后台测试web账号绑定linux用户，提交了数据界面没有反应，看到接口像是成功调用了。要有明确成功的提示，而且要明显、醒目、要多逗留两秒。
+
+		```
+			fetch("http://127.0.0.1:24688/api/admin/provision", {
+			  "headers": {
+				"accept": "*/*",
+				"accept-language": "zh-CN,zh;q=0.9",
+				"content-type": "application/json",
+				"x-csrf-token": "[CSRF已脱敏]"
+			  },
+			  "body": "{\"accountId\":2,\"linuxUser\":\"codex-user-laoliu\",\"password\":\"已脱敏\"}",
+			  "method": "POST",
+			  "mode": "cors",
+			  "credentials": "include"
+			});
+
+			返回：{"linuxUser":"codex-user-laoliu","uid":1003,"workerPrepared":true,"bound":true}
+
+			fetch("http://127.0.0.1:24688/api/admin/accounts", {
+			  "headers": {
+				"accept": "*/*",
+				"accept-language": "zh-CN,zh;q=0.9",
+				"x-csrf-token": "[CSRF已脱敏]"
+			  },
+			  "body": null,
+			  "method": "GET",
+			  "mode": "cors",
+			  "credentials": "include"
+			});
+
+			返回：{
+				"accounts": [
+					{
+						"id": 2,
+						"username": "laoliu",
+						"admin": 0,
+						"enabled": 1,
+						"worker_uid": 1003
+					}
+				]
+			}
+
+			fetch("http://127.0.0.1:24688/api/admin/workers", {
+			  "headers": {
+				"accept": "*/*",
+				"accept-language": "zh-CN,zh;q=0.9",
+				"x-csrf-token": "[CSRF已脱敏]"
+			  },
+			  "body": null,
+			  "method": "GET",
+			  "mode": "cors",
+			  "credentials": "include"
+			});
+			返回：{
+				"workers": [
+					{
+						"uid": 1000,
+						"ready": true
+					},
+					{
+						"uid": 1001,
+						"ready": true
+					},
+					{
+						"uid": 1003,
+						"ready": true
+					}
+				]
+			}
+		```
+
+		现在处于测试阶段，你应该提供最新版本的删除普通用户的脚本，以适配你安装的create-user辅助程序，方便把对应用户的残留删除干净。
+
+
+
+	3、后台的客户列表，`Linux环境`列，列出的只有UID，根本就不知道是哪个用户名，你他妈的不懂做产品吗？还有，不要列出root组的账号提供绑定。
+
+
+	4、客户的web账号要支持删除，前提是其绑定的linux要解绑。
+
+	5、属于本系统创建的普通客户linux账号，要标记，并专门管理。删除这些linux账号，要先检测在系统中的所有残留信息，管理员核对确认可以删除后，才可执行残留删除及账号删除。
+
+	6、后台的任何操作记录，要保存到审计记录表中。并提供后台web查阅。
+
+	7、后台 客户列表，切换linux环境应该要求在弹出对话框中确认。操作结果或失败提示，要醒目，别他妈操你妈的在顶部不起眼的位置放置死你全家的提示！
+
+	8、前台也做得跟狗屎一样！删除个刚新建的目录就提示“操作失败，请检查服务状态”。操你死妈的，他妈的偷懒到不具体提示吗？你爸吃屎了吗？布局也不对！会话列表应该改到最左边，中间是会话内容，最右边才是文件。现在也不知道R01阶段到底支不支持这些功能：新建会话、删除会话、置顶会话。
+
+	9、感觉你他妈的前台功能做得比"E:\Workspaces\github\Ltre\Ltre.biz\codex\codex-chat-demo"还差！这个demo我前两天随便跟AI讲给弄出来大体功能了。你他妈到现在连个用户和部署/管理都没搞太好，更别说主体功能了！demo里连模型强度选择、额度剩余都有了，还能粘贴图片，还能近乎实时回显回答的内容。你能吗？你个狗操的！浪费我一堆时间还不成型！
+	10、还要加需求：生成图片要使用像原生ChatGPT交互那样的方块矩阵的渲染模式；技能文件读取不再被沙箱拦住，只要宿主linux uid权限被限制在一定范围即可；codex额度应该像桌面APP那样收起到左边栏的一个小图标中，分为上下两个半圆弧，并以弧长表示5h/week剩余额度，展开可看剩余额度和重置时间”。你安排到合适的计划位置中。
+
+
+
+【新】问：
+
+
+	1、后台创建 Web 账号失败时，错误提示不明显，位置也不合适。
+
+	我点击“创建 Web 账号”后，页面看起来没有反应。查看控制台，才发现以下请求返回了 `400 Bad Request`：
+
+	```javascript
+	fetch("http://127.0.0.1:24688/api/admin/accounts", {
+	  headers: {
+		"accept": "*/*",
+		"accept-language": "zh-CN,zh;q=0.9",
+		"content-type": "application/json",
+		"x-csrf-token": "[已脱敏]"
+	  },
+	  body: JSON.stringify({
+		username: "laoliu",
+		password: "[已脱敏]"
+	  }),
+	  method: "POST",
+	  mode: "cors",
+	  credentials: "include"
+	});
+	```
+
+	后来才发现，页面顶部已经提示密码长度不足。这次输入的密码为 11 个字符，当前代码要求 Web 密码为 12～256 个字符，因此该请求被拒绝。
+
+	接口已经返回校验错误，但页面反馈太不明显。你他妈的提示明显一些不行吗？提示也应该放在对应操作合适的位置，不能不管什么错误，都统一扔到页面顶部就完事了！
+
+	2、后台创建 Linux 用户并绑定 Web 账号成功后，缺少明确的成功反馈；还需要提供配套的普通用户删除脚本。
+
+	我测试的是“为客户 Web 账号创建 Linux 用户并绑定”，调用的是开通接口：
+
+	```javascript
+	fetch("http://127.0.0.1:24688/api/admin/provision", {
+	  headers: {
+		"accept": "*/*",
+		"accept-language": "zh-CN,zh;q=0.9",
+		"content-type": "application/json",
+		"x-csrf-token": "[已脱敏]"
+	  },
+	  body: JSON.stringify({
+		accountId: 2,
+		linuxUser: "codex-user-laoliu",
+		password: "[已脱敏]"
+	  }),
+	  method: "POST",
+	  mode: "cors",
+	  credentials: "include"
+	});
+	```
+
+	返回：
+
+	```json
+	{
+	  "linuxUser": "codex-user-laoliu",
+	  "uid": 1003,
+	  "workerPrepared": true,
+	  "bound": true
+	}
+	```
+
+	随后，`GET /api/admin/accounts` 返回：
+
+	```json
+	{
+	  "accounts": [
+		{
+		  "id": 2,
+		  "username": "laoliu",
+		  "admin": 0,
+		  "enabled": 1,
+		  "worker_uid": 1003
+		}
+	  ]
+	}
+	```
+
+	`GET /api/admin/workers` 返回：
+
+	```json
+	{
+	  "workers": [
+		{ "uid": 1000, "ready": true },
+		{ "uid": 1001, "ready": true },
+		{ "uid": 1003, "ready": true }
+	  ]
+	}
+	```
+
+	这些返回表明：Linux 用户已创建，Worker 已准备，Web 账号也已绑定 UID 1003。但界面没有明确的成功提示，导致我无法直接判断操作是否完成。
+
+	要有明确、明显、醒目的成功提示，而且要多停留两秒，让我能看清结果。
+
+	现在处于测试阶段，还需要提供适配现有 `/opt/codex-web-provision/create-user` 辅助程序的普通客户 Linux 用户删除脚本，方便清理对应测试用户及其残留。当前 `tool/deprecated/delete-putong-user.sh` 是旧脚本，不能把它当成已经适配本系统现行开通流程的最新清理工具。
+
+	3、客户列表中的 Linux 环境要显示用户名，不能只显示 UID；root 组账号不得提供绑定。
+
+	现在后台客户列表的“Linux 环境”列，只显示类似 `UID 1003` 的内容。当前 `/api/admin/workers` 也只返回 `uid` 和 `ready`，没有用户名信息。
+
+	根本不知道这对应哪个 Linux 用户名，你他妈的不懂做产品吗？列表及绑定选项应能明确识别 Linux 用户名和对应 UID。
+
+	另外，属于 root 组的 Linux 账号不要列为可绑定选项。
+
+	4、客户 Web 账号要支持删除，删除前必须解除 Linux 环境绑定。
+
+	当前后台没有客户 Web 账号的删除入口，对应业务接口也尚未实现。
+
+	需要支持删除客户 Web 账号。已经绑定 Linux 环境的 Web 账号，必须先解除绑定，才能删除。
+
+	5、本系统创建的普通客户 Linux 账号要有归属标记，并提供专门管理；删除前必须先检查残留，由管理员确认。
+
+	当前 `create-user` 辅助程序的创建代码，已经通过 `useradd -c` 设置 `Codex Web customer` 备注，但后台尚未提供完整的受管 Linux 账号管理及删除流程。
+
+	需要明确标识并专门管理本系统创建的普通客户 Linux 账号。删除这些账号时，应先检测并列出系统中的相关残留信息，供管理员核对；管理员确认可以删除后，才执行残留清理和账号删除。
+
+	第 2 项要求的测试用户删除脚本，也应与这里的账号归属及删除确认流程相适配。
+
+	6、后台操作要保存审计记录，并能通过后台 Web 查阅。
+
+	当前代码尚未实现后台操作审计记录表和对应的 Web 查阅界面。
+
+	后台的任何操作都要记录到审计记录表中，并提供后台 Web 查阅入口。
+
+	7、更改 Linux 环境绑定前要弹窗确认，操作结果必须醒目，并出现在合适的位置。
+
+	当前客户列表中的 Linux 环境选择框，在选项变化后就直接提交绑定变更，没有确认对话框。
+
+	更改绑定时，应先弹出对话框，管理员确认后再提交。操作成功或失败，都要有明确、醒目的结果提示，位置应与对应操作相匹配。
+
+	别他妈操你妈的在顶部不起眼的位置放置死你全家的提示！
+
+
+	（从第8条起，不参考你提供的提示词，你写得太烂了，还他妈曲解意思！）
+	8、前台也做得跟狗屎一样！删除个刚新建的目录就提示“操作失败，请检查服务状态”。操你死妈的，他妈的偷懒到不具体提示吗？你爸吃屎了吗？布局也不对！会话列表应该改到最左边，中间是会话内容，最右边才是文件。现在也不知道R01阶段到底支不支持这些功能：新建会话、删除会话、置顶会话。
+
+	9、感觉你他妈的前台功能做得比"E:\Workspaces\github\Ltre\Ltre.biz\codex\codex-chat-demo"还差！这个demo我前两天随便跟AI讲给弄出来大体功能了。你他妈到现在连个用户和部署/管理都没搞太好，更别说主体功能了！demo里连模型强度选择、额度剩余都有了，还能粘贴图片，还能近乎实时回显回答的内容。你能吗？你个狗操的！浪费我一堆时间还不成型！
+	10、还要加需求：生成图片要使用像原生ChatGPT交互那样的方块矩阵的渲染模式；技能文件读取不再被沙箱拦住，只要宿主linux uid权限被限制在一定范围即可；codex额度应该像桌面APP那样收起到左边栏的一个小图标中，分为上下两个半圆弧，并以弧长表示5h/week剩余额度，展开可看剩余额度和重置时间”。你安排到合适的计划位置中。
+
+
+
+[AI可见分析摘要]
+旧/新同发进入实施；1～7按新版、8～10按本次原文。当前只读会话需扩展，目录回收怀疑分离挂载导致EXDEV，未验证前不认定根因。禁止直接删除现有客户和记录凭证。
+
+[用户后续补充原文，按顺序；各原始发送时间未提供]
+1. 你去查服务器的
+2. 我意思是你刚才不是要查codex cli 版本？那你他妈去查服务器的，别看本地的，没用!
+3. 谁说服务器没装codex cli命名正在运行着
+4. 傻逼玩意儿，就你这做事风格，干啥啥不好！
+5. root更新回复：已更新。
+已有 Deploy 账号的密码保持不变；如需设置，由 root 执行 passwd codex-web-deploy。
+Deploy账号、发布目录及限定sudo已准备；未检查/创建/启动业务服务。
+uid=1002(codex-web-deploy) gid=1002(codex-web-deploy) groups=1002(codex-web-deploy)
+已有账号密码保持不变；Gateway准备、Worker、Node、站点等在部署阶段处理。
+6. 清理文件补丁回复：已更新
+7. /opt/codex-web-provision/.manage-customers.a2vwQ1: OK
+8. 刚才断网了，你执行到哪了，继续任务
+
+[root操作请求与结果]
+第一次：要求先复制create-deploy-user.sh/manage-services.sh/manage-customers.py到root私有mktemp目录，再核SHA：4eac6ff9d10622341bbbf0cd7ad69293a3ea63039c6f8b866762852e1b81abf8、57aee6fa9362493567b43cb0ed1b6ec1dbbd64fb15a1ec418738d57fdec92fb6、49fe91400f24740c34a63e67bf658f25ab457a14684fd1df9fb610306bc33ce6，执行创建器更新并清理三个固定临时文件。原因：Deploy不可改root管理入口；不重设密码/创建客户/执行业务启动，也不扩大sudo。用户已执行并给出上面回执。
+第二次：发现find参数NUL错误后，用户root复制修正版到root私有临时文件，核SHA e893bda69bb25650e9be361c617139d5512809845c7bc759a6d802d7f994b815、Python AST再mv到固定manage-customers；用户回复已更新及临时文件OK。错误发生时扫描中止，没有删客户或HOME，之后扫描成功且绑定阻断。
+
+[AI可见过程说明／顺序记录，原始发送时间未提供]
+这次进入实施：第 1～7 条按新版执行，第 8～10 条按你本次原文理解。会先核对当前实现和计划，处理操作反馈、账号管理、目录回收和三栏布局；同时读取 demo 的会话、模型强度和额度实现，把第 10 条正式纳入计划，不再当作对比背景。真实 Linux 用户删除仍按“扫描残留→管理员确认→执行”的顺序处理。
+已确认当前前台主要是会话只读监控，尚未具备你提到的完整交互能力；这次会把需要补上的能力明确纳入计划。目录回收失败也发现了一个需要实测的线索：Worker 的分离挂载可能阻止跨目录移动。账号删除会先提供残留预览和确认流程，不会直接清理现有客户。
+后台接口已补上解绑后删除 Web 账号、用户名与 UID 显示、root 组过滤和审计表。接下来调整页面反馈：错误留在对应表单或客户行，成功结果持续显示，并加醒目通知。绑定变更会先弹窗确认；Linux 删除会先展示扫描结果。
+已确认服务器的 Deploy 环境中没有可用的 Codex CLI。交互功能会独立接入：每位客户仍使用自己的 Linux UID 和登录资料；CLI 未准备好时，页面明确提示，文件和已有会话查看继续可用。客户清理工具也会在发现其他活跃进程、HOME 外文件或未覆盖的文件系统时停止，避免误删。
+明白，适配基准应查目标服务器。我刚才只查了 Deploy 的默认路径，不能据此判断其他客户用户是否安装了 Codex。现在核对服务器上的安装位置、版本和相关进程；本地版本不作为服务器兼容结论。
+查到了，服务器确实有 Codex 在运行，相关进程属于 UID 1000。我之前把 Deploy 路径里找不到说成服务器没装，是判断错了。当前 Deploy 无权读取这些进程的可执行文件链接，我继续查安装路径和版本。
+运行路径已查到：Codex 安装在 UID 1000 用户的 ~/.node/ 下，运行中的 App Server daemon 路径标明版本为 0.174.0。此前“服务器没装”的判断已纠正；后续按这个服务器版本核对适配，不改它现有的安装和登录资料。
+三栏已改成“会话列表｜会话内容｜文件”。主体交互正在补齐新建、删除、置顶、模型与强度选择、图片输入和增量回复。服务器现有 Worker 配置禁止访问客户的 Codex 认证目录，因此还需要更新受保护的辅助程序和 Worker 配置；我会整理成一次可核验的更新，不扩大 Deploy 的 sudo 权限。
+第一轮回归中，账号删除、root 组过滤、审计脱敏、清理参数拒绝和交互接口样本测试已通过。另有两个测试夹具问题已修正：Windows 路径断言，以及新增 Vue 子组件的测试加载方式。正在复跑，并继续核对 Linux 脚本；这些结果还不代表服务器上的真实 Codex 对话已验收。
+收到，辅助程序更新成功。接下来发布构建产物，按需更新服务定义和已登记 Worker 的配置，再重启检查。会验证两项关键结果：新建目录能否正常回收，以及客户进程能否使用自己的 Codex 环境；保留现有客户、TOTP 和数据。
+发布已成功，前后台健康检查通过，已登记 Worker 也已更新为单一客户 HOME 挂载。服务器上的独立临时 HOME 测试通过了目录新建和回收，但 Codex 交互启动检查失败；正在核对服务器 0.174.0 的实际启动参数，先修通这个问题，不把页面有按钮算成功。
+服务器上的 CLI 握手、模型列表，以及仅针对临时测试会话的新建和删除已通过，真实客户认证没有被读取。受管账号扫描实测则发现了一个参数错误：传给 find 的分隔格式写错，扫描已中止，没有删除账号或数据。我正在修正并补上针对这个参数的 Linux 回归。
+修正后的真实扫描已通过：UID 1003 的 HOME 有 18 项残留，未发现 HOME 外的归属文件；因为仍绑定 Web 账号，程序正确拒绝给出删除确认值。账号和 HOME 均保留。接下来做最终发布复核，并补齐需求、验收和接续记录。
+已做到：后台账号管理与反馈、审计、三栏布局和主体交互代码已补齐；服务器上 21 项回归全部通过，UID 1003 的残留扫描也正确拦截了已绑定账号的删除。
+上一版已发布，后续 CLI 适配和少量修补还没完成最后一次发布。现在从这里继续，核对线上版本并补齐验收、计划和交接记录。
+最终版本已发布并核对：线上 5 个产物的 SHA 全部与本地一致，前后台健康检查通过，Gateway 运行正常，原有 TOTP 绑定保留。这次服务定义未变化，部署脚本正确跳过了 prepare。
+最终复核结果是：Linux 回归 21/21、前端回归 11/11、浏览器场景 7/7。正在写入验收与交接记录；真实客户登录后的模型回合和实际 Linux 用户删除仍会明确列为待验收。
+
+[操作与测试记录]
+收尾记录时间 2026-12-05T18:20:34+08:00。完整执行、失败及边界见 doc/acceptance/20261205-R01-auto-十项修复与服务器CLI复核.md；本次公开分析是以上实际可见过程及公开决策摘要，没有保存或伪造隐藏思维链。
+
+[AI正式回答原文]
+已完成最终发布，线上产物与本地一致。
+
+- 后台补齐就地提示、绑定确认、用户名/UID、账号删除、受管 Linux 管理及审计。
+- 前台改为“会话｜内容｜文件”，加入会话操作、模型/强度、图片输入、增量回复和额度界面。
+- Linux 回归 **21/21**、前端回归 **11/11**、浏览器 **7/7**。
+
+### 服务器 CLI 核对
+
+现有 UID1000 的 daemon 路径标明 `0.174.0`；服务器上的同版本 CLI 已通过握手、模型列表及临时会话新建/删除测试。
+
+运行[隧道脚本](E:/Workspaces/github/Ltre/codex-cli-helper/tool/localtest-via-ssh-tunnel/start-tunnel.ps1)后访问：[前台](http://127.0.0.1:13577/)｜[后台](http://127.0.0.1:24688/)。
+
+[客户清理脚本](E:/Workspaces/github/Ltre/codex-cli-helper/tool/manage-customer-user/manage-customer-user.sh)已提供，默认先扫描。UID1003仍绑定，因此正确阻止删除，数据保留。
+
+**真实客户登录后的对话、技能、额度及实际 Linux 删除仍待复验，R01保持PARTIAL。** 图像方块矩阵排入R02，完整网盘R03。[验收记录](E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261205-R01-auto-十项修复与服务器CLI复核.md)｜[接续工单](E:/Workspaces/github/Ltre/codex-cli-helper/doc/tickets/202612/[处理中]0003-R01主体交互与客户管理复验.md)。
+
+Title
+
+```text
+feat: 补齐客户管理与Codex交互并修复操作反馈
+```
+
+Description
+
+```text
+补齐账号解绑删除、受管Linux扫描确认清理、审计与就地反馈。
+调整前台三栏，加入会话、模型强度、图片输入、增量和额度界面。
+发布并完成Linux21项、前端11项及7个浏览器场景验证。
+真实回合、技能及破坏性删除待复验；R01保持PARTIAL。
+未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+最终收尾核查：实际新增Markdown链接、80个唯一主验收ID、已修改文本的SSH秘密扫描、核心指引字节未变、暂存为空及分支/HEAD一致均通过。初次链接校验误将字节快照按快照子目录解析，已改为只核新增正文链接；快照必须保留原字节并按原文件位置理解，未改写历史。正式回答与QA一致，逐文件统计已重算稳定。
+
+<!-- TEN-STATS-START -->
+| 动作 | 文件 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 修改 | apps/server/accounts.ts | 13 | 3 | 本请求起始字节快照 |
+| 新增 | apps/server/codex.ts | 80 | 0 | 本请求起始字节快照 |
+| 新增 | apps/server/conversations.ts | 100 | 0 | 本请求起始字节快照 |
+| 修改 | apps/server/gateway.ts | 38 | 5 | 本请求起始字节快照 |
+| 修改 | apps/server/http.ts | 7 | 2 | 本请求起始字节快照 |
+| 新增 | apps/server/linux-users.ts | 17 | 0 | 本请求起始字节快照 |
+| 修改 | apps/server/manager.ts | 14 | 2 | 本请求起始字节快照 |
+| 修改 | apps/server/rollouts.ts | 11 | 1 | 本请求起始字节快照 |
+| 修改 | apps/server/worker.ts | 22 | 3 | 本请求起始字节快照 |
+| 新增 | apps/web/src/AdminConsole.vue | 123 | 0 | 本请求起始字节快照 |
+| 修改 | apps/web/src/App.vue | 60 | 57 | 本请求起始字节快照 |
+| 新增 | apps/web/src/QuotaBadge.vue | 16 | 0 | 本请求起始字节快照 |
+| 修改 | apps/web/src/theme/layout.css | 44 | 4 | 本请求起始字节快照 |
+| 新增 | doc/acceptance/20261205-R01-auto-十项修复与服务器CLI复核.md | 49 | 0 | 本请求起始字节快照 |
+| 新增 | doc/acceptance/20261205-R01-manual-十项操作反馈与新增需求.md | 283 | 0 | 本请求起始字节快照 |
+| 新增 | doc/codex-interaction.md | 25 | 0 | 本请求起始字节快照 |
+| 修改 | doc/deployment-permissions.md | 11 | 0 | 本请求起始字节快照 |
+| 修改 | doc/dev-log/dev-20261205.md | 119 | 0 | 本请求起始字节快照 |
+| 修改 | doc/dev-progress/R01.md | 20 | 0 | 本请求起始字节快照 |
+| 新增 | doc/dev-progress/acceptance-snapshot/acceptance-20261205-135622.md | 232 | 0 | 本请求起始字节快照 |
+| 新增 | doc/dev-progress/acceptance-snapshot/acceptance-20261205-181743.md | 232 | 0 | 本请求起始字节快照 |
+| 修改 | doc/dev-progress/acceptance.md | 23 | 3 | 本请求起始字节快照 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261205-135622.md | 45 | 0 | 本请求起始字节快照 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261205-181743.md | 50 | 0 | 本请求起始字节快照 |
+| 修改 | doc/dev-progress/status.md | 25 | 32 | 本请求起始字节快照 |
+| 新增 | doc/tickets/202612/[处理中]0003-R01主体交互与客户管理复验.md | 18 | 0 | 本请求起始字节快照 |
+| 修改 | package-lock.json | 123 | 0 | 本请求起始字节快照 |
+| 修改 | package.json | 1 | 0 | 本请求起始字节快照 |
+| 修改 | prompt/QA-log/QA-20261205.clog | 426 | 0 | 本请求起始字节快照 |
+| 修改 | prompt/idea/master/系统完整需求与技术规范-v1.0.md | 18 | 0 | 本请求起始字节快照 |
+| 修改 | prompt/routemap/Codex-CLI-Web-Monitor-三轮开发计划-v1.0.md | 12 | 0 | 本请求起始字节快照 |
+| 修改 | prompt/routemap/Codex-CLI-Web-Monitor-验收与需求覆盖-v1.0.md | 18 | 0 | 本请求起始字节快照 |
+| 修改 | prompt/routemap/change-requests/20261205-八项操作需求整理草案.md | 2 | 0 | 本请求起始字节快照 |
+| 新增 | prompt/routemap/change-requests/20261205-十项反馈修复与主体交互补齐.md | 9 | 0 | 本请求起始字节快照 |
+| 新增 | test/admin-operations.test.ts | 71 | 0 | 本请求起始字节快照 |
+| 新增 | test/conversations.test.ts | 52 | 0 | 本请求起始字节快照 |
+| 新增 | test/deploy/customer-helper-source.py | 27 | 0 | 本请求起始字节快照 |
+| 新增 | test/deploy/operations-linux.ts | 38 | 0 | 本请求起始字节快照 |
+| 修改 | test/e2e/admin-ui-browser.py | 13 | 1 | 本请求起始字节快照 |
+| 修改 | test/e2e/chrome-viewport.mjs | 18 | 0 | 本请求起始字节快照 |
+| 修改 | test/e2e/totp-page-fixture.mjs | 17 | 2 | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/admin-accounts.png | N/A（二进制） | N/A（二进制） | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/admin-empty.png | N/A（二进制） | N/A（二进制） | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/admin-login-slow.png | N/A（二进制） | N/A（二进制） | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/admin-mobile.png | N/A（二进制） | N/A（二进制） | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/admin-ui-browser.json | 200 | 0 | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/client-conversation-mobile.png | N/A（二进制） | N/A（二进制） | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/client-desktop.png | N/A（二进制） | N/A（二进制） | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/client-mobile.png | N/A（二进制） | N/A（二进制） | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/final/admin-accounts.png | N/A（二进制） | N/A（二进制） | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/final/admin-empty.png | N/A（二进制） | N/A（二进制） | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/final/admin-login-slow.png | N/A（二进制） | N/A（二进制） | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/final/admin-mobile.png | N/A（二进制） | N/A（二进制） | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/final/admin-ui-browser.json | 215 | 0 | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/final/client-conversation-mobile.png | N/A（二进制） | N/A（二进制） | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/final/client-desktop.png | N/A（二进制） | N/A（二进制） | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/final/client-mobile.png | N/A（二进制） | N/A（二进制） | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/final/customer-scan.json | 20 | 0 | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/final/linux-tests.txt | 142 | 0 | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/final/native-protocol.json | 23 | 0 | 本请求起始字节快照 |
+| 新增 | test/evidence/20261205/R01/ten-operations/final/published-final.json | 83 | 0 | 本请求起始字节快照 |
+| 修改 | test/frontend-entry.test.ts | 6 | 1 | 本请求起始字节快照 |
+| 修改 | tool/ReadMe.md | 12 | 1 | 本请求起始字节快照 |
+| 修改 | tool/create-deploy-user/README.md | 9 | 0 | 本请求起始字节快照 |
+| 修改 | tool/create-deploy-user/create-deploy-user.sh | 28 | 6 | 本请求起始字节快照 |
+| 修改 | tool/create-deploy-user/delete-deploy-user.sh | 4 | 3 | 本请求起始字节快照 |
+| 新增 | tool/create-deploy-user/manage-customers.py | 182 | 0 | 本请求起始字节快照 |
+| 修改 | tool/create-deploy-user/manage-services.sh | 19 | 5 | 本请求起始字节快照 |
+| 修改 | tool/deploy-via-ssh/deploy-release.sh | 7 | 0 | 本请求起始字节快照 |
+| 新增 | tool/manage-customer-user/README.md | 27 | 0 | 本请求起始字节快照 |
+| 新增 | tool/manage-customer-user/manage-customer-user.sh | 22 | 0 | 本请求起始字节快照 |
+<!-- TEN-STATS-END -->

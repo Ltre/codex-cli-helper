@@ -1,0 +1,142 @@
+TAP version 13
+# (node:58819) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: Linux identity filtering excludes root primary/supplementary group and deployment identities
+ok 1 - Linux identity filtering excludes root primary/supplementary group and deployment identities
+  ---
+  duration_ms: 1.700265
+  type: 'test'
+  ...
+# Subtest: Web deletion enforces unbinding, revokes login and keeps audit independently
+ok 2 - Web deletion enforces unbinding, revokes login and keeps audit independently
+  ---
+  duration_ms: 214.090079
+  type: 'test'
+  ...
+# Subtest: Admin API records safe audit, provides usernames and blocks binding root-group users
+ok 3 - Admin API records safe audit, provides usernames and blocks binding root-group users
+  ---
+  duration_ms: 225.274473
+  type: 'test'
+  ...
+# Subtest: Customer cleanup rejects injected UIDs/tokens before calling privileged entry
+ok 4 - Customer cleanup rejects injected UIDs/tokens before calling privileged entry
+  ---
+  duration_ms: 8.71602
+  type: 'test'
+  ...
+# Subtest: Directory trash retains contents; cross-mount failure reports specific safe diagnostic
+ok 5 - Directory trash retains contents; cross-mount failure reports specific safe diagnostic
+  ---
+  duration_ms: 23.113787
+  type: 'test'
+  ...
+# (node:58831) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: Isolation failure never starts the external-sandbox CLI
+ok 6 - Isolation failure never starts the external-sandbox CLI
+  ---
+  duration_ms: 1.645656
+  type: 'test'
+  ...
+# Subtest: Quota preserves 5h/week windows and never invents missing balances
+ok 7 - Quota preserves 5h/week windows and never invents missing balances
+  ---
+  duration_ms: 1.391959
+  type: 'test'
+  ...
+# Subtest: RPC handshake, matching replies, fail-closed approval and isolated environment
+ok 8 - RPC handshake, matching replies, fail-closed approval and isolated environment
+  ---
+  duration_ms: 24.575036
+  type: 'test'
+  ...
+# Subtest: New/pin/delete/stream use allowlisted native methods and validated model effort
+ok 9 - New/pin/delete/stream use allowlisted native methods and validated model effort
+  ---
+  duration_ms: 23.668128
+  type: 'test'
+  ...
+# (node:58842) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: single internal admin identity, session revocation and customer binding uniqueness
+ok 10 - single internal admin identity, session revocation and customer binding uniqueness
+  ---
+  duration_ms: 370.612104
+  type: 'test'
+  ...
+# Subtest: file paths reject traversal and safe upload, rename and trash never overwrite
+ok 11 - file paths reject traversal and safe upload, rename and trash never overwrite
+  ---
+  duration_ms: 80.280927
+  type: 'test'
+  ...
+# Subtest: symlink reads are refused on Linux
+ok 12 - symlink reads are refused on Linux
+  ---
+  duration_ms: 6.498103
+  type: 'test'
+  ...
+# Subtest: synthetic Rollout half-line recovery keeps repeated text and hides analysis
+ok 13 - synthetic Rollout half-line recovery keeps repeated text and hides analysis
+  ---
+  duration_ms: 10.589692
+  type: 'test'
+  ...
+# Subtest: Gateway authentication, CSRF, origin, roles and client UID isolation
+ok 14 - Gateway authentication, CSRF, origin, roles and client UID isolation
+  ---
+  duration_ms: 259.010942
+  type: 'test'
+  ...
+# Subtest: TOTP matches all RFC6238 SHA1 vectors including dates beyond 2038
+ok 15 - TOTP matches all RFC6238 SHA1 vectors including dates beyond 2038
+  ---
+  duration_ms: 0.452343
+  type: 'test'
+  ...
+# Subtest: Linux enrollment reads the actual loopback TCP peer UID and fails closed without a peer
+ok 16 - Linux enrollment reads the actual loopback TCP peer UID and fails closed without a peer
+  ---
+  duration_ms: 37.978696
+  type: 'test'
+  ...
+# Subtest: admin enrollment revokes setup session and rejects missing, expired and replayed OTP
+ok 17 - admin enrollment revokes setup session and rejects missing, expired and replayed OTP
+  ---
+  duration_ms: 17.439292
+  type: 'test'
+  ...
+# Subtest: TOTP-only upgrade preserves existing key and customers, disables old admin password login
+ok 18 - TOTP-only upgrade preserves existing key and customers, disables old admin password login
+  ---
+  duration_ms: 177.055519
+  type: 'test'
+  ...
+# Subtest: customer provisioning preserves created UID when Worker preparation fails
+ok 19 - customer provisioning preserves created UID when Worker preparation fails
+  ---
+  duration_ms: 12.519355
+  type: 'test'
+  ...
+# Subtest: management API rejects malformed customer requests before privileged invocation
+ok 20 - management API rejects malformed customer requests before privileged invocation
+  ---
+  duration_ms: 9.403359
+  type: 'test'
+  ...
+# Subtest: Worker multipart upload can be downloaded and traversal is rejected
+ok 21 - Worker multipart upload can be downloaded and traversal is rejected
+  ---
+  duration_ms: 45.464733
+  type: 'test'
+  ...
+1..21
+# tests 21
+# suites 0
+# pass 21
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 2636.145153

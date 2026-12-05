@@ -10,6 +10,8 @@ const clientView = process.argv.includes('--client') || clientWorkspace;
 const bootstrapDelay = Number(process.argv.find(arg => arg.startsWith('--bootstrap-delay='))?.split('=')[1] || 0);
 let bound = process.argv.includes('--login') || adminView || clientWorkspace, loggedIn = adminView || clientWorkspace;
 const account = () => ({ id: 1, username: clientWorkspace ? 'alice' : '管理员', admin: !clientWorkspace, workerUid: clientWorkspace ? 1000 : null, totpSetupRequired: !bound });
+const customers = process.argv.includes('--with-accounts') ? [{ id: 2, username: 'alice', enabled: true, admin: false, worker_uid: 1000 }, { id: 3, username: 'bob', enabled: false, admin: false, worker_uid: null }] : [];
+let accountPosts = 0;
 const app = http.createServer(async (request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1');
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
@@ -17,8 +19,21 @@ const app = http.createServer(async (request, response) => {
   if (url.pathname === '/api/me') { if (loggedIn) return json({ account: account(), csrf: 'fixture-only' }); response.writeHead(401, { 'content-type': 'application/json' }); response.end('{"error":"fixture: not logged in"}'); return; }
   if (url.pathname === '/api/admin/totp/start') { loggedIn = true; return json({ account: account(), csrf: 'fixture-only', secret: key, uri: 'otpauth://totp/UI%20fixture?secret=' + key + '&issuer=UI%20fixture&digits=6&period=30' }); }
   if (url.pathname === '/api/admin/totp/confirm') { bound = true; return json({ account: account(), csrf: 'fixture-only' }); }
-  if (url.pathname === '/api/admin/accounts') return json({ accounts: process.argv.includes('--with-accounts') ? [{ id: 2, username: 'alice', enabled: true, admin: false, worker_uid: 1000 }, { id: 3, username: 'bob', enabled: false, admin: false, worker_uid: null }] : [] });
-  if (url.pathname === '/api/admin/workers') return json({ workers: [{ uid: 1000, ready: true }, { uid: 1001, ready: false }] });
+  if (url.pathname === '/api/fixture-state') return json({ accountPosts });
+  if (url.pathname === '/api/admin/accounts') {
+    if (request.method === 'POST') {
+      let data = ''; for await (const chunk of request) data += chunk;
+      const b = JSON.parse(data); accountPosts++;
+      const id = 10 + accountPosts; customers.push({ id, username: b.username, enabled: true, admin: false, worker_uid: null }); return json({ id });
+    }
+    return json({ accounts: customers });
+  }
+  if (url.pathname === '/api/admin/linux-users') return json({ users: [] });
+  if (url.pathname === '/api/admin/audit') return json({ records: [] });
+  if (url.pathname === '/api/models') return json({ models: [{model:'fixture-model',label:'Fixture model',efforts:['medium','high'],defaultEffort:'medium'}] });
+  if (url.pathname === '/api/quota') return json({ available:true, windows:[{minutes:300,remaining:68,resetsAt:1796500000},{minutes:10080,remaining:81,resetsAt:1796800000}] });
+  if (url.pathname.endsWith('/live')) return json({ busy:false,text:'',userText:'',status:'' });
+  if (url.pathname === '/api/admin/workers') return json({ workers: [{ uid: 1000, username:"codex-user-alice", ready: true }, { uid: 1001, username:"codex-user-bob", ready: false }] });
   if (url.pathname === '/api/logout') { loggedIn = false; return json({ ok: true }); }
   if (clientWorkspace && url.pathname === '/api/files') return json({ files: [{ name: 'src', path: 'src', realPath: '/home/demo/project/src', directory: true }, { name: 'README.md', path: 'README.md', realPath: '/home/demo/project/README.md', size: 2840 }, { name: '需求说明.md', path: '需求说明.md', realPath: '/home/demo/project/需求说明.md', size: 8192 }] });
   if (clientWorkspace && url.pathname === '/api/sessions') return json({ sessions: [{ id: 'demo-session', title: '完善项目登录与页面布局', modified: '今天 10:30' }, { id: 'demo-older', title: '检查文件上传与目录权限', modified: '昨天 18:20' }] });

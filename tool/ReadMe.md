@@ -23,7 +23,7 @@
 | 文件 | 说明 |
 | --- | --- |
 | [create-deploy-user/README.md](create-deploy-user/README.md) | 本组工具的使用入口，说明创建、补权、检查、删除及失败恢复。 |
-| [create-deploy-user/create-deploy-user.sh](create-deploy-user/create-deploy-user.sh) | root 创建或为匹配的现有 Deploy 账号补齐配置，准备发布目录、固定 sudo 授权及两个受限辅助入口。需同目录的服务辅助源码；不部署或启动应用。 |
+| [create-deploy-user/create-deploy-user.sh](create-deploy-user/create-deploy-user.sh) | root 创建或为匹配的现有 Deploy 账号补齐配置，准备发布目录、固定 sudo 授权及三个受限辅助程序（后两者仍通过既有manage-services授权进入）。需同目录的服务辅助源码；不部署或启动应用。 |
 | [create-deploy-user/check-deploy-user.sh](create-deploy-user/check-deploy-user.sh) | Deploy 登录后只读核对账号、HOME、目录权限与 sudo 政策；不执行服务管理或创建客户，不把业务尚未部署视为账号准备失败。 |
 | [create-deploy-user/manage-services.sh](create-deploy-user/manage-services.sh) | root 受限服务辅助程序的源码，由创建器安装到 `/opt/codex-web-provision/manage-services`。处理固定项目的服务准备/管理、Worker 登记及限定站点/TLS 操作；日常服务管理使用下面的包装脚本。 |
 | [create-deploy-user/delete-deploy-user.sh](create-deploy-user/delete-deploy-user.sh) | 准备期删除入口：无参数只预览，root 加 `--apply` 才执行。归档 HOME 和发布目录，撤销本工具授权并删除 Deploy 身份；发现已有部署配置或业务单元时停止，不承担应用卸载。 |
@@ -75,3 +75,14 @@
 | [deprecated/delete-putong-user.sh](deprecated/delete-putong-user.sh) | 旧的 root 手工普通用户删除脚本：交互确认后删除用户/HOME并尝试清理邮件、任务及其他残留，包含递归删除。不是当前 Web 客户删除流程，不用于 Deploy 或 Gateway 清理，也没有默认只预览的约定。 |
 
 旧脚本在这里按实际行为列明，不代表已按当前项目权限模型完成审核或验收。
+
+
+## 普通客户管理与交互说明
+
+| 文件/目录 | 用途与执行身份 |
+| --- | --- |
+| [manage-customer-user/](manage-customer-user/README.md) | 服务器端先扫描普通客户残留，管理员核对后带确认值执行删除；不是Deploy删号或旧普通用户脚本。 |
+| [manage-customer-user/manage-customer-user.sh](manage-customer-user/manage-customer-user.sh) | Deploy包装入口，UID白名单、默认仅预览；删除还要求交互输入DELETE。 |
+| [create-deploy-user/manage-customers.py](create-deploy-user/manage-customers.py) | 当前受限root客户扫描/删除实现，由创建器安装root:root/0700，不授予Deploy直接任意执行或编辑权。 |
+
+交互、版本及普通UID/外层隔离边界见[Codex交互说明](../doc/codex-interaction.md)。所有当前结果仍只在doc/dev-progress维护。
