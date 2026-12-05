@@ -6,6 +6,20 @@ const accounts = ref<any[]>([]), workers = ref<any[]>([]), users = ref<any[]>([]
 const name = ref(''), password = ref(''), linuxName = ref(''), linuxPassword = ref(''), forAccount = ref<number>();
 const pending = reactive<Record<string, boolean>>({}), notices = reactive<Record<string, { text: string; type: 'success' | 'error' }>>({});
 const bindingRevision = ref(0);
+const auditCursor = ref<number | null>(null);
+const outcomes: Record<string, { label: string; type: 'success' | 'danger' | 'warning' | 'info' }> = {
+  succeeded: { label: '成功', type: 'success' },
+  failed: { label: '失败', type: 'danger' },
+  running: { label: '处理中', type: 'info' },
+  skipped: { label: '未执行', type: 'info' },
+  unconfirmed: { label: '结果待核对', type: 'warning' },
+};
+const hasBinding = (a: any) => a.worker_uid !== null || a.legacyBinding === true;
+function auditTarget(target: { username?: string; accountId?: number; linuxUser?: string; uid?: number }) {
+  const web = target.username || (target.accountId ? 'Web 账号 #' + target.accountId : '');
+  const linux = [target.linuxUser, Number.isInteger(target.uid) ? 'UID ' + target.uid : ''].filter(Boolean).join(' · ');
+  return [web, linux].filter(Boolean).join(' → ') || '—';
+}
 const fieldErrors = reactive({ name: '', password: '', linuxName: '', linuxPassword: '', forAccount: '' });
 const scan = ref<any>(), scanOpen = ref(false), confirmation = ref('');
 function notice(key: string, text: string, type: 'success' | 'error') {
@@ -28,8 +42,8 @@ async function create() {
 }
 function linuxLabel(uid: number | null, username?: string) { return uid === null ? '未绑定' : (username || workers.value.find(w => w.uid === uid)?.username || '用户名不可用') + ' · UID ' + uid; }
 async function bind(a: any, value?: number) {
-  const uid = value || null; if (uid === a.worker_uid) return;
-  try { await ElMessageBox.confirm('将“' + a.username + '”从 ' + linuxLabel(a.worker_uid, a.linuxUser) + ' 改为 ' + linuxLabel(uid) + '？该客户的现有登录将失效。', uid === null ? '解除 Linux 绑定' : '确认更改 Linux 环境', { confirmButtonText: '确认更改', cancelButtonText: '取消', type: 'warning' }); }
+  const uid = value || null; if (!a.legacyBinding && uid === a.worker_uid) return;
+  try { await ElMessageBox.confirm('将“' + a.username + '”从 ' + (a.legacyBinding ? '历史绑定' : linuxLabel(a.worker_uid, a.linuxUser)) + ' 改为 ' + linuxLabel(uid) + '？该客户的现有登录将失效。', uid === null ? '解除 Linux 绑定' : '确认更改 Linux 环境', { confirmButtonText: '确认更改', cancelButtonText: '取消', type: 'warning' }); }
   catch { bindingRevision.value++; return; }
   await action('row-' + a.id, async () => { await props.request('/admin/accounts/' + a.id + '/binding', 'PUT', { uid }); await refresh(); notice('row-' + a.id, '“' + a.username + '”已' + (uid === null ? '解除 Linux 绑定。' : '绑定 ' + linuxLabel(uid) + '。'), 'success'); });
   bindingRevision.value++;
@@ -58,7 +72,15 @@ async function provision() {
     } finally { linuxPassword.value = ''; }
   });
 }
-async function readAudit(older = false) { await action('audit', async () => { const before = older && audit.value.length ? '?before=' + audit.value[audit.value.length - 1].id : ''; const r = await props.request('/admin/audit' + before); audit.value = older ? [...audit.value, ...r.records] : r.records; }); }
+async function readAudit(older = false) {
+  if (older && auditCursor.value === null) return;
+  await action('audit', async () => {
+    const query = older ? '?before=' + auditCursor.value : '';
+    const result = await props.request('/admin/audit' + query);
+    audit.value = older ? [...audit.value, ...result.records] : result.records;
+    auditCursor.value = result.nextBefore;
+  });
+}
 async function inspect(u: any) {
   await action('user-' + u.uid, async () => { scan.value = await props.request('/admin/linux-users/' + u.uid + '/scan', 'POST', {}); confirmation.value = ''; scanOpen.value = true; });
 }
@@ -71,7 +93,7 @@ onMounted(() => action('accounts', refresh));
 
 <template>
   <main class="admin">
-    <div class="page-heading"><div><span class="eyebrow">管理控制台</span><h1>账号与环境<span class="heading-dot">.</span></h1><p>客户、独立环境与操作轨迹。</p></div><div class="page-meta"><span><b>{{ accounts.length }}</b> 客户账号</span><span><b>{{ accounts.filter(a => a.worker_uid !== null).length }}</b> 已绑定</span></div></div>
+    <div class="page-heading"><div><span class="eyebrow">管理控制台</span><h1>账号与环境<span class="heading-dot">.</span></h1><p>客户、独立环境与操作轨迹。</p></div><div class="page-meta"><span><b>{{ accounts.length }}</b> 客户账号</span><span><b>{{ accounts.filter(hasBinding).length }}</b> 已绑定</span></div></div>
     <el-tabs v-model="tab" @tab-change="(value: string | number) => value === 'audit' && readAudit()">
       <el-tab-pane label="客户账号" name="accounts">
         <section class="admin-panel">
@@ -87,14 +109,14 @@ onMounted(() => action('accounts', refresh));
           <el-table :data="accounts" class="accounts-table" empty-text="暂无客户账号，请先创建一个 Web 账号。">
             <el-table-column prop="username" label="Web 账号" min-width="150" />
             <el-table-column label="状态" width="90"><template #default="s"><el-tag size="small" :type="s.row.enabled ? 'success' : 'info'" effect="plain">{{ s.row.enabled ? '已启用' : '已停用' }}</el-tag></template></el-table-column>
-            <el-table-column label="Linux 环境" min-width="260"><template #default="s"><el-select :key="s.row.id + ':' + s.row.worker_uid + ':' + bindingRevision" :model-value="s.row.worker_uid" clearable :disabled="pending['row-' + s.row.id]" :placeholder="s.row.worker_uid === null ? '未绑定 · 选择环境' : linuxLabel(s.row.worker_uid, s.row.linuxUser)" @change="(value: number | undefined) => bind(s.row, value)"><el-option v-for="w in workers" :key="w.uid" :value="w.uid" :label="linuxLabel(w.uid, w.username) + (w.ready ? ' · 就绪' : ' · 未就绪')" :disabled="!w.ready" /></el-select><p v-if="notices['row-' + s.row.id]" class="row-result" :class="notices['row-' + s.row.id].type" role="status">{{ notices['row-' + s.row.id].text }}</p></template></el-table-column>
-            <el-table-column label="操作" min-width="210"><template #default="s"><el-button text @click="reset(s.row)">改密</el-button><el-button text @click="update(s.row, { enabled: !s.row.enabled }, s.row.username + (s.row.enabled ? ' 已停用。' : ' 已启用。'))">{{ s.row.enabled ? '停用' : '启用' }}</el-button><el-tooltip :content="s.row.worker_uid !== null ? '先在 Linux 环境中清除绑定，再删除' : '删除 Web 账号'"><span><el-button text type="danger" :disabled="s.row.worker_uid !== null || pending.accounts" @click="remove(s.row)">删除</el-button></span></el-tooltip></template></el-table-column>
+            <el-table-column label="Linux 环境" min-width="260"><template #default="s"><el-select :key="s.row.id + ':' + s.row.worker_uid + ':' + bindingRevision" :model-value="s.row.worker_uid" clearable :disabled="pending['row-' + s.row.id]" :placeholder="s.row.legacyBinding ? '历史绑定 · 选择受管环境' : s.row.worker_uid === null ? '未绑定 · 选择环境' : linuxLabel(s.row.worker_uid, s.row.linuxUser)" @change="(value: number | undefined) => bind(s.row, value)"><el-option v-for="w in workers" :key="w.uid" :value="w.uid" :label="linuxLabel(w.uid, w.username) + (w.ready ? ' · 就绪' : ' · 未就绪')" :disabled="!w.ready" /></el-select><el-button v-if="s.row.legacyBinding" text :disabled="pending['row-' + s.row.id]" @click="bind(s.row)">解除旧绑定</el-button><p v-if="notices['row-' + s.row.id]" class="row-result" :class="notices['row-' + s.row.id].type" role="status">{{ notices['row-' + s.row.id].text }}</p></template></el-table-column>
+            <el-table-column label="操作" min-width="210"><template #default="s"><el-button text @click="reset(s.row)">改密</el-button><el-button text @click="update(s.row, { enabled: !s.row.enabled }, s.row.username + (s.row.enabled ? ' 已停用。' : ' 已启用。'))">{{ s.row.enabled ? '停用' : '启用' }}</el-button><el-tooltip :content="hasBinding(s.row) ? '先在 Linux 环境中清除绑定，再删除' : '删除 Web 账号'"><span><el-button text type="danger" :disabled="hasBinding(s.row) || pending.accounts" @click="remove(s.row)">删除</el-button></span></el-tooltip></template></el-table-column>
           </el-table>
         </section>
         <section class="admin-panel">
           <div class="section-heading"><span class="section-index">02</span><div><h2>创建客户 Linux 环境</h2><p>Linux 密码与 Web 密码独立；新建账号自动标记为本系统受管客户。</p></div></div>
           <el-form label-position="top" class="admin-form provision-form" @submit.prevent="provision">
-            <el-form-item label="未绑定 Web 账号" :error="fieldErrors.forAccount"><el-select v-model="forAccount" placeholder="选择客户账号"><el-option v-for="a in accounts.filter(a => a.worker_uid === null)" :key="a.id" :value="a.id" :label="a.username" /></el-select></el-form-item>
+            <el-form-item label="未绑定 Web 账号" :error="fieldErrors.forAccount"><el-select v-model="forAccount" placeholder="选择客户账号"><el-option v-for="a in accounts.filter(a => !hasBinding(a))" :key="a.id" :value="a.id" :label="a.username" /></el-select></el-form-item>
             <el-form-item label="Linux 用户名" :error="fieldErrors.linuxName"><el-input v-model="linuxName" placeholder="codex-user-alice" autocomplete="off" /></el-form-item>
             <el-form-item label="初始 Linux 密码" :error="fieldErrors.linuxPassword"><el-input v-model="linuxPassword" type="password" show-password placeholder="12～256字节" autocomplete="new-password" /></el-form-item>
             <el-button native-type="submit" type="primary" :loading="pending.provision">创建并绑定</el-button>
@@ -109,9 +131,25 @@ onMounted(() => action('accounts', refresh));
         </section>
       </el-tab-pane>
       <el-tab-pane label="操作审计" name="audit">
-        <section class="admin-panel"><div class="table-heading"><span>后台操作审计</span><el-button text :loading="pending.audit" @click="readAudit()">刷新</el-button></div><p>记录后台接口的操作、目标、时间和结果；不记录密码、动态码、令牌或密钥。</p>
+        <section class="admin-panel">
+          <div class="table-heading"><span>后台操作审计</span><el-button text :loading="pending.audit" @click="readAudit()">刷新</el-button></div>
           <el-alert v-if="notices.audit" :title="notices.audit.text" type="error" show-icon :closable="false" />
-          <el-table :data="audit" empty-text="暂无操作记录。"><el-table-column label="时间" min-width="180"><template #default="s">{{ new Date(s.row.started).toLocaleString('zh-CN') }}</template></el-table-column><el-table-column prop="actor" label="身份" width="100" /><el-table-column label="操作" min-width="300"><template #default="s"><code>{{ s.row.method }} {{ s.row.action }}</code><small class="audit-target">{{ s.row.target === '{}' ? '' : s.row.target }}</small></template></el-table-column><el-table-column label="结果" width="100"><template #default="s"><el-tag :type="s.row.status >= 400 ? 'danger' : s.row.status ? 'success' : 'info'" effect="plain">{{ s.row.status || '处理中' }}</el-tag></template></el-table-column></el-table><el-button v-if="audit.length" class="load-audit" :loading="pending.audit" @click="readAudit(true)">加载更早记录</el-button>
+          <el-table :data="audit" row-key="id" empty-text="暂无业务操作记录。">
+            <el-table-column label="时间" min-width="165"><template #default="s">{{ new Date(s.row.started).toLocaleString('zh-CN') }}</template></el-table-column>
+            <el-table-column label="身份" width="105"><template #default="s">管理员 #{{ s.row.actorId }}</template></el-table-column>
+            <el-table-column prop="groupName" label="操作组名" min-width="160" />
+            <el-table-column label="操作目标" min-width="185"><template #default="s">{{ auditTarget(s.row.target) }}</template></el-table-column>
+            <el-table-column label="具体操作及结果" min-width="310">
+              <template #default="s">
+                <div v-for="(step, index) in s.row.steps" :key="index" class="audit-step">
+                  <span>{{ step.action }}</span>
+                  <el-tag :type="outcomes[step.outcome]?.type || 'info'" effect="plain">{{ outcomes[step.outcome]?.label || '结果待核对' }}</el-tag>
+                </div>
+                <span v-if="!s.row.steps.length">结果待核对</span>
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-button v-if="auditCursor !== null" class="load-audit" :loading="pending.audit" @click="readAudit(true)">加载更早记录</el-button>
         </section>
       </el-tab-pane>
     </el-tabs>

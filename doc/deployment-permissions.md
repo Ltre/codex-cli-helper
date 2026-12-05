@@ -112,8 +112,11 @@ Gateway/Worker需用文件接口授权、Linux UID/目录权限、systemd允许�
 
 ## 当前客户交互与清理范围
 
-客户Worker/CLI仍以该客户普通UID运行，自己的HOME/CODEX_HOME可读写，其他HOME在ProtectHome=tmpfs下隐藏，系统/程序产物只读、禁止提权且无有效capabilities。Native CLI需写自己的认证刷新、配置、会话/缓存/生成图及项目文件；Gateway不代写客户数据。Gateway全局账号/审计/会话数据库仍只在/var/lib/codex-web-monitor，由Gateway身份写；审计不存秘密。
+客户Worker/CLI仍以该客户普通UID运行，自己的HOME/CODEX_HOME可读写，其他 HOME 由带显式模式与只读选项的 tmpfs 掩蔽，系统/程序产物只读、禁止提权且无有效capabilities。Native CLI需写自己的认证刷新、配置、会话/缓存/生成图及项目文件；Gateway不代写客户数据。Gateway全局账号/审计/会话数据库仍只在/var/lib/codex-web-monitor，由Gateway身份写；审计不存秘密。
 
 /opt/codex-web-provision/manage-customers为root:root/0700，由既有manage-services零参数白名单内部调用，不增加Deploy任意sudo。待确认清理计划位于/opt/codex-web-provision/.customer-plans，root私有；不放发布产物或客户HOME。扫描与删除边界见tool/manage-customer-user/README.md。
 
 未知残留、绑定、活跃非Worker进程或未覆盖文件系统阻止删除。全局数据库与历史审计/系统日志保留，不能以清用户残留为由清除系统文件或其他UID数据。
+
+
+前台 Worker 模板使用 TemporaryFileSystem 显式配置 /home、/root 和 /run/user，客户自己的 HOME 仍由该 UID 的 drop-in 单独挂载并设为可写。本案旧模板实际产生 root:root/1777 的 /home，Worker 拒绝启动 Codex。新安装会校验配套生成器版本；已有服务器一次更新根辅助程序后，由普通 Deploy 走现有发布流程，已有与之后新注册的 Worker 共用同一模板。

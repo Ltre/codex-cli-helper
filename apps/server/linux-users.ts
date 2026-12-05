@@ -15,3 +15,4 @@ export async function linuxUsers() {
   return parseLinuxUsers(passwd, group);
 }
 export const bindable = (u: LinuxUser) => u.uid >= 1000 && u.uid < 65534 && !u.rootGroup && u.shell === '/bin/bash' && !['codex-web-deploy', 'codex-web-gateway'].includes(u.username);
+export const managedCustomer = (u: LinuxUser) => u.managed && bindable(u);

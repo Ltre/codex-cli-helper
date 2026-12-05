@@ -12,7 +12,6 @@ export class Accounts {
     this.db = new DatabaseSync(file);
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
     this.db.exec('CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY,username TEXT UNIQUE NOT NULL,hash TEXT NOT NULL,admin INTEGER NOT NULL DEFAULT 0,enabled INTEGER NOT NULL DEFAULT 1,worker_uid INTEGER UNIQUE); CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,csrf TEXT NOT NULL,expires INTEGER NOT NULL);');
-    this.db.exec("CREATE TABLE IF NOT EXISTS admin_audit(id INTEGER PRIMARY KEY,started TEXT NOT NULL,finished TEXT,method TEXT NOT NULL,action TEXT NOT NULL,actor TEXT NOT NULL DEFAULT '未认证',target TEXT NOT NULL DEFAULT '',status INTEGER NOT NULL DEFAULT 0);");
     // Existing databases gain columns without losing accounts; old admin sessions remain MFA-incomplete.
     for (const [table, columns] of Object.entries({ accounts: { totp_secret: 'TEXT', totp_last_step: 'INTEGER NOT NULL DEFAULT -1', totp_pending: 'TEXT', totp_pending_session: 'TEXT', totp_pending_expires: 'INTEGER' }, sessions: { audience: "TEXT NOT NULL DEFAULT 'client'", mfa: 'INTEGER NOT NULL DEFAULT 0' } })) {
       const existing = new Set((this.db.prepare('PRAGMA table_info(' + table + ')').all() as any[]).map(c => c.name));
@@ -116,8 +115,5 @@ export class Accounts {
     this.db.prepare('DELETE FROM accounts WHERE id=? AND admin=0 AND worker_uid IS NULL').run(id);
   }
   bound(uid: number) { return !!this.db.prepare('SELECT id FROM accounts WHERE worker_uid=?').get(uid); }
-  auditStart(method: string, action: string) { return Number(this.db.prepare('INSERT INTO admin_audit(started,method,action) VALUES(?,?,?)').run(new Date().toISOString(), method, action.slice(0, 160)).lastInsertRowid); }
-  auditFinish(id: number, status: number, actor: string, target: string) { this.db.prepare('UPDATE admin_audit SET finished=?,status=?,actor=?,target=? WHERE id=?').run(new Date().toISOString(), status, actor, target.slice(0, 160), id); }
-  auditList(before = Number.MAX_SAFE_INTEGER) { return this.db.prepare('SELECT * FROM admin_audit WHERE id<? ORDER BY id DESC LIMIT 50').all(before); }
   close() { this.db.close(); }
 }

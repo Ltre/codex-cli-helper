@@ -119,3 +119,9 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .quota-detail p { margin:8px 0; }
 .quota-detail small { display:block; margin-top:4px; color:var(--app-muted); }
 @media(max-width:900px) { .workspace.tab-conversation > .conversation { display:flex; min-height:calc(100dvh - 140px); } .conversation-history { max-height:55dvh; } .model-controls .el-select:first-child { width:145px; } .model-controls .el-select:last-child { width:85px; } }
+
+.audit-step { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.file-prompt-options { display: grid; gap: 8px; max-height: min(60vh, 560px); overflow: auto; }
+.file-prompt-option { display: flex; justify-content: space-between; align-items: start; gap: 12px; padding: 12px; border: 1px solid var(--app-line); border-radius: 8px; }
+.file-prompt-option > div { min-width: 0; }
+.file-prompt-option p { margin: 5px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }

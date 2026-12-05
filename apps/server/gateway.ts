@@ -10,7 +10,8 @@ import { AppError, equal, privateDirectory, requireValue, type GatewayConfig, ty
 import { server } from './http.js';
 import { FileGuard } from './guard.js';
 import { deployEnrollment } from './enrollment.js';
-import { linuxUsers, bindable, type LinuxUser } from './linux-users.js';
+import { linuxUsers, managedCustomer, type LinuxUser } from './linux-users.js';
+import { BusinessAudit } from './business-audit.js';
 
 // A tunnel preserves a literal loopback Host. Reverse proxies must not qualify for enrollment.
 export function directLoopback(request: any) {
@@ -21,29 +22,16 @@ export function directLoopback(request: any) {
 export async function gateway(config: GatewayConfig, webRoot = path.resolve('dist/web'), audience: 'client' | 'admin' = 'client', enrollmentAccess = deployEnrollment, identities: () => Promise<LinuxUser[]> = linuxUsers) {
   await privateDirectory(config.stateDir);
   const app = server(true), accounts = new Accounts(path.join(config.stateDir, 'accounts.sqlite'));
+  const audit = new BusinessAudit(accounts.db);
   await app.register(cookie);
   const cookieName = audience === 'admin' ? 'admin_session' : 'session';
   const canEnroll = async (request: any) => audience === 'admin' && directLoopback(request) && await enrollmentAccess(request);
   const publicAccount = (a: any) => ({ id: a.id, username: a.admin ? '管理员' : a.username, admin: !!a.admin, enabled: !!a.enabled, workerUid: a.worker_uid, totpSetupRequired: !!a.admin && !a.totp_secret });
   const setSession = (request: any, reply: any, result: Awaited<ReturnType<Accounts['login']>>) => {
-    if (result.account.admin) (request as any).auditActor = '管理员';
     reply.setCookie(cookieName, result.token, { path: '/', httpOnly: true, secure: !directLoopback(request) && config.secureCookie !== false, sameSite: 'strict', maxAge: result.account.admin && !result.account.totp_secret ? 600 : 8 * 3600 });
     return { account: publicAccount(result.account), csrf: result.csrf };
   };
   const buckets = new Map<string, { n: number; until: number }>();
-  app.addHook('onRequest', async request => {
-    if (audience === 'admin' && request.url.startsWith('/api/')) (request as any).auditId = accounts.auditStart(request.method, request.url.split('?')[0]);
-  });
-  app.addHook('onSend', async (request, reply, payload) => {
-    if ((request as any).auditId) {
-      const b = request.body as any, target: Record<string, string | number> = {};
-      for (const key of ['accountId', 'uid']) if (Number.isSafeInteger(b?.[key])) target[key] = b[key];
-      for (const key of ['username', 'linuxUser']) if (typeof b?.[key] === 'string' && /^[a-zA-Z0-9_.-]{1,48}$/.test(b[key])) target[key] = b[key];
-      if (typeof payload === 'string') { try { if (JSON.parse(payload)?.bound === false) target.result = 'PARTIAL'; } catch { /* only fixed result metadata is retained */ } }
-      accounts.auditFinish((request as any).auditId, reply.statusCode, (request as any).auditActor || '未认证', JSON.stringify(target));
-    }
-    return payload;
-  });
   app.addHook('preHandler', async (request, reply) => {
     const route = request.routeOptions.url || '';
     if (route.startsWith('/api/')) {
@@ -63,7 +51,6 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   function auth(request: any, admin = false, allowSetup = false) {
     const a = accounts.session(request.cookies[cookieName]); requireValue(a && a.audience === audience && !!a.admin === (audience === 'admin'), '请先登录', 401);
-    if (a.admin) (request as any).auditActor = '管理员';
     requireValue(!a.admin || a.mfa || allowSetup, '请先通过SSH隧道完成TOTP绑定', 403);
     if (admin) requireValue(a.admin, '需要管理员权限', 403);
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) requireValue(typeof request.headers['x-csrf-token'] === 'string' && equal(request.headers['x-csrf-token'], a.csrf), '请求校验失败', 403);
@@ -116,45 +103,134 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     return setSession(request, reply, result);
   });
   app.get('/api/admin/accounts', async request => {
-    auth(request, true); const users = await identities();
-    return { accounts: accounts.list().map((a: any) => ({ ...a, linuxUser: users.find(u => u.uid === a.worker_uid)?.username ?? null })) };
+    auth(request, true);
+    const users = (await identities()).filter(managedCustomer);
+    return { accounts: accounts.list().map(a => {
+      const user = users.find(u => u.uid === a.worker_uid);
+      return { ...a, worker_uid: user?.uid ?? null, linuxUser: user?.username ?? null, legacyBinding: a.worker_uid !== null && !user };
+    }) };
   });
-  app.get('/api/admin/audit', async request => { auth(request, true); const before = Number((request.query as any).before ?? Number.MAX_SAFE_INTEGER); requireValue(Number.isSafeInteger(before) && before > 0, '审计游标无效'); return { records: accounts.auditList(Math.min(before, (request as any).auditId || before)) }; });
-  app.delete('/api/admin/accounts/:id', async request => { auth(request, true); accounts.remove(Number((request.params as any).id)); return { ok: true }; });
-  app.post('/api/admin/accounts', async request => { auth(request, true); const b = request.body as any; requireValue(b && typeof b.username === 'string', '账号名无效'); return { id: await accounts.create(b.username, b.password) }; });
+  app.get('/api/admin/audit', async request => {
+    auth(request, true);
+    const before = Number((request.query as any).before ?? Number.MAX_SAFE_INTEGER);
+    requireValue(Number.isSafeInteger(before) && before > 0, '审计游标无效');
+    return audit.list(before);
+  });
+  const accountTarget = (accountId: number) => {
+    requireValue(Number.isSafeInteger(accountId) && accountId > 0, '账号 ID 无效');
+    const account = accounts.get(accountId);
+    return { accountId, username: account && !account.admin ? account.username : undefined };
+  };
+  app.delete('/api/admin/accounts/:id', async request => {
+    const actor = auth(request, true);
+    const id = Number((request.params as any).id);
+    const group = audit.start(actor.id, 'Web 客户账号管理', accountTarget(id));
+    await group.run('删除 Web 客户账号', () => accounts.remove(id));
+    return { ok: true };
+  });
+  app.post('/api/admin/accounts', async request => {
+    const actor = auth(request, true), b = request.body as any;
+    requireValue(typeof b?.username === 'string' && /^[a-zA-Z0-9_.-]{3,48}$/.test(b.username), '账号名无效');
+    const group = audit.start(actor.id, 'Web 客户账号管理', { username: b.username });
+    const id = await group.run('创建 Web 客户账号', () => accounts.create(b.username, b.password));
+    group.identify({ accountId: id });
+    return { id };
+  });
   app.patch('/api/admin/accounts/:id', async request => {
-    auth(request, true); const b = request.body as any; requireValue(b && (b.enabled === undefined || typeof b.enabled === 'boolean'), '账号状态无效');
-    await accounts.update(Number((request.params as any).id), b.enabled, b.password); return { ok: true };
+    const actor = auth(request, true), b = request.body as any;
+    requireValue(b && (b.enabled === undefined || typeof b.enabled === 'boolean'), '账号状态无效');
+    requireValue(b.password !== undefined || b.enabled !== undefined, '需要指定有变更的账号字段');
+    const id = Number((request.params as any).id);
+    const group = audit.start(actor.id, 'Web 客户账号管理', accountTarget(id));
+    if (b.password !== undefined) await group.run('修改 Web 客户密码', () => accounts.update(id, undefined, b.password));
+    if (b.enabled !== undefined) await group.run(b.enabled ? '启用 Web 客户账号' : '停用 Web 客户账号', () => accounts.update(id, b.enabled));
+    return { ok: true };
   });
+  const deletingCustomers = new Set<number>();
   app.put('/api/admin/accounts/:id/binding', async request => {
-    auth(request, true); const uid = (request.body as any)?.uid;
-    requireValue(uid === null || typeof uid === 'number', '绑定UID无效');
-    if (uid !== null) { requireValue((await identities()).some(u => u.uid === uid && bindable(u)), '该Linux账号不符合绑定条件（root组、系统或部署账号不可绑定）', 403); await health(uid); }
-    accounts.bind(Number((request.params as any).id), uid); return { ok: true };
+    const actor = auth(request, true), uid = (request.body as any)?.uid;
+    requireValue(uid === null || Number.isSafeInteger(uid), '绑定UID无效');
+    const id = Number((request.params as any).id);
+    const group = audit.start(actor.id, 'Linux 环境绑定', { ...accountTarget(id), uid: uid ?? accounts.get(id)?.worker_uid ?? undefined });
+    await group.run(uid === null ? '解除 Web 客户与 Linux 用户的绑定' : '绑定 Web 客户与 Linux 用户', async () => {
+      if (uid !== null) {
+        const user = (await identities()).find(u => u.uid === uid && managedCustomer(u));
+        requireValue(user, '只允许绑定本系统创建的普通 Linux 客户', 403);
+        group.identify({ linuxUser: user.username });
+        await health(uid);
+        requireValue(!deletingCustomers.has(uid), '该 Linux 客户正在清理，暂不能绑定', 409);
+      }
+      accounts.bind(id, uid);
+    });
+    return { ok: true };
   });
   app.get('/api/admin/workers', async request => {
     auth(request, true); const result = [], users = await identities();
     for (const name of await readdir(config.workerRegistry)) {
       if (!/^[1-9][0-9]{3,4}\.json$/.test(name)) continue;
       const uid = Number(name.slice(0, -5));
-      const user = users.find(u => u.uid === uid && bindable(u)); if (!user) continue;
+      const user = users.find(u => u.uid === uid && managedCustomer(u)); if (!user) continue;
       try { await health(uid); result.push({ uid, username: user.username, ready: true }); } catch { result.push({ uid, username: user.username, ready: false }); }
     }
     return { workers: result };
   });
-  app.get('/api/admin/linux-users', async request => { auth(request, true); return { users: (await identities()).filter(u => u.managed && bindable(u)).map(u => ({ ...u, bound: accounts.bound(u.uid) })) }; });
-  for (const operation of ['scan', 'delete'] as const) app.post('/api/admin/linux-users/:uid/' + operation, async request => {
-    auth(request, true); const uid = Number((request.params as any).uid);
-    requireValue((await identities()).some(u => u.uid === uid && u.managed && bindable(u)), '只管理本系统创建的普通客户Linux账号', 403);
-    if (operation === 'delete') requireValue(!accounts.bound(uid), '请先解除该Linux环境的Web绑定', 409);
-    return jsonUpstream(config.managerSocket, 'POST', '/customers/' + operation, { uid, confirmation: (request.body as any)?.confirmation });
+  app.get('/api/admin/linux-users', async request => { auth(request, true); return { users: (await identities()).filter(managedCustomer).map(u => ({ ...u, bound: accounts.bound(u.uid) })) }; });
+  app.post('/api/admin/linux-users/:uid/scan', async request => {
+    auth(request, true);
+    const uid = Number((request.params as any).uid);
+    requireValue((await identities()).some(u => u.uid === uid && managedCustomer(u)), '只管理本系统创建的普通客户Linux账号', 403);
+    return jsonUpstream(config.managerSocket, 'POST', '/customers/scan', { uid });
+  });
+  app.post('/api/admin/linux-users/:uid/delete', async request => {
+    const actor = auth(request, true), uid = Number((request.params as any).uid);
+    const user = (await identities()).find(u => u.uid === uid && managedCustomer(u));
+    requireValue(user, '只管理本系统创建的普通客户Linux账号', 403);
+    requireValue(!deletingCustomers.has(uid), '该 Linux 客户正在清理', 409);
+    const group = audit.start(actor.id, '删除客户 Linux 环境', { uid, linuxUser: user.username });
+    if (accounts.bound(uid)) {
+      group.record('删除 Linux 用户', 'failed');
+      group.record('清理 Linux 用户残留', 'skipped');
+      throw new AppError(409, '请先解除该Linux环境的Web绑定');
+    }
+    deletingCustomers.add(uid);
+    try {
+      const result = await group.run('删除 Linux 用户', async () => {
+        const value = await jsonUpstream(config.managerSocket, 'POST', '/customers/delete', { uid, confirmation: (request.body as any)?.confirmation });
+        requireValue(value.deleted === true && value.uid === uid && value.username === user.username, '清理结果未确认，请核对客户状态', 502);
+        return value;
+      }, 'unconfirmed');
+      group.record('清理 Linux 用户残留', 'succeeded');
+      return result;
+    } catch (error) {
+      group.record('清理 Linux 用户残留', 'unconfirmed');
+      throw error;
+    } finally { deletingCustomers.delete(uid); }
   });
   app.post('/api/admin/provision', async request => {
-    auth(request, true); const b = request.body as any;
-    requireValue(b && typeof b.accountId === 'number' && accounts.get(b.accountId) && !accounts.get(b.accountId)!.admin && accounts.get(b.accountId)!.worker_uid === null, '需要未绑定的普通Web账号');
-    const created = await jsonUpstream(config.managerSocket, 'POST', '/provision', { linuxUser: b.linuxUser, password: b.password });
-    if (!created.workerPrepared) return { ...created, bound: false, error: 'Linux账号已创建，Worker准备未完成；保留UID，请勿重复创建' };
-    try { await health(created.uid); accounts.bind(b.accountId, created.uid); }
+    const actor = auth(request, true), b = request.body as any;
+    requireValue(Number.isSafeInteger(b?.accountId) && b.accountId > 0, '账号 ID 无效');
+    const target = accounts.get(b.accountId);
+    requireValue(target && !target.admin && target.worker_uid === null, '需要未绑定的普通Web账号');
+    requireValue(typeof b.linuxUser === 'string' && /^codex-user-[a-z][a-z0-9-]{0,20}$/.test(b.linuxUser), '受管Linux用户名无效');
+    const group = audit.start(actor.id, '创建客户 Linux 环境', { ...accountTarget(target.id), linuxUser: b.linuxUser });
+    const bindAction = '绑定 Web 客户与 Linux 用户';
+    let created;
+    try { created = await group.run('创建 Linux 用户', async () => {
+      const result = await jsonUpstream(config.managerSocket, 'POST', '/provision', { linuxUser: b.linuxUser, password: b.password });
+      requireValue(result.linuxUser === b.linuxUser && Number.isInteger(result.uid) && result.uid >= 1000 && result.uid < 65534, 'Linux 创建结果未确认', 502);
+      return result;
+    }, 'unconfirmed'); }
+    catch (error) { group.record(bindAction, 'skipped'); throw error; }
+    group.identify({ uid: created.uid });
+    if (!created.workerPrepared) {
+      group.record(bindAction, 'skipped');
+      return { ...created, bound: false, error: 'Linux账号已创建，Worker准备未完成；保留UID，请勿重复创建' };
+    }
+    try { await group.run(bindAction, async () => {
+      await health(created.uid);
+      requireValue(!deletingCustomers.has(created.uid) && accounts.get(target.id)?.worker_uid === null, '目标绑定状态已改变', 409);
+      accounts.bind(target.id, created.uid);
+    }); }
     catch { return { ...created, bound: false, error: 'Linux账号已创建，但Worker健康检查/绑定未完成；保留结果，请勿重复创建' }; }
     return { ...created, bound: true };
   });

@@ -134,6 +134,7 @@ grep -Fxq '# Managed by codex-cli-helper: project-services-v1' "$services_tmp" |
 # 拒绝混装旧配套源码；这不是业务部署检查，也不扩大sudo范围。
 grep -Fxq 'assert_no_sudo() {' "$services_tmp" &&
     grep -Fxq 'assert_no_sudo codex-web-gateway' "$services_tmp" &&
+    grep -Fxq 'TemporaryFileSystem=/home:ro,mode=0755 /root:ro,mode=0700 /run/user:ro,mode=0755' "$services_tmp" &&
     grep -Fxq '    assert_no_sudo "$name"' "$services_tmp" || fail 'manage-services.sh版本过旧或不配套；请同步整个create-deploy-user目录后重试。'
 /bin/bash -n "$services_tmp"
 customers_tmp=$(mktemp "$helper_dir/.manage-customers.XXXXXX")

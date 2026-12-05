@@ -1,0 +1,80 @@
+{
+  "release": "eb95e47e39694053ac369569940c1cc8",
+  "files": [
+    {
+      "file": "dist/server/entry.js",
+      "sha256": "956585018e3e3d0d7b463acddc5e770fc49bfe7dfe1f3b57c44acb3f92a10a8f",
+      "matchesLocal": true
+    },
+    {
+      "file": "dist/server/entry.js.map",
+      "sha256": "51b52a7b73fefd8d4138d60a91846f065cf7e6e0698d3245dd085478203f7a02",
+      "matchesLocal": true
+    },
+    {
+      "file": "dist/web/assets/index--BvFT8Ub.js",
+      "sha256": "35a3a4ea2e55e474468c97702a6eedf5297548ab6b217d4f085ccbd1633ef942",
+      "matchesLocal": true
+    },
+    {
+      "file": "dist/web/assets/index-CKqOChlL.css",
+      "sha256": "79699da08d739f3af5a3c84a4d071c17cd1d7bd68688137d470eaa833b394c11",
+      "matchesLocal": true
+    },
+    {
+      "file": "dist/web/index.html",
+      "sha256": "cbea4b1feb422c7a2ac4bede7711339e9809235f6b7dee2e91270b8e551d9761",
+      "matchesLocal": true
+    }
+  ],
+  "deploymentExit": 0,
+  "systemdDefinitionsRetained": false,
+  "runtime": {
+    "http": [
+      {
+        "port": 3210,
+        "status": 200,
+        "surface": "client",
+        "expected": "client"
+      },
+      {
+        "port": 3211,
+        "status": 200,
+        "surface": "admin",
+        "expected": "admin"
+      }
+    ],
+    "gateway": [
+      "MainPID=73208",
+      "User=codex-web-gateway",
+      "ActiveState=active",
+      "NeedDaemonReload=no"
+    ]
+  },
+  "recordedAt": "2026-12-05T21:57:35+08:00",
+  "linuxRegression": {
+    "pass": 22,
+    "fail": 0,
+    "skipped": 0,
+    "disposableFixturesOnly": true
+  },
+  "worker": {
+    "uid": 1004,
+    "oldMaskReportedByUser": {
+      "uid": 0,
+      "gid": 0,
+      "mode": "1777"
+    },
+    "temporaryWorkerProbeReportedByUser": {
+      "maskMode": "0755",
+      "customerHomeMode": "0700",
+      "parentWriteDenied": true,
+      "ownerWriteAllowed": true
+    },
+    "newWorkerLog": "Worker UID 1004 的 Codex 隔离检查通过"
+  },
+  "remaining": {
+    "authenticatedProviderTurn": "NOT_RUN",
+    "realCustomerCreationOrDeletion": "NOT_RUN"
+  }
+}

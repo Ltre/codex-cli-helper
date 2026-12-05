@@ -2,14 +2,42 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, lstat, readFile, readdir } from 'node:fs/promises';
 import { AppError, privateDirectory } from './common.js';
+export function checkWorkerMounts(status: string, mountInfo: string, home: string) {
+  const mounts = mountInfo.trim().split('\n').map(line => {
+    const [left, right] = line.split(' - ');
+    const fields = left.split(' ');
+    return { target: fields[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))), options: fields[5].split(','), type: right.split(' ')[0] };
+  });
+  if (!/^NoNewPrivs:\s+1$/m.test(status) || !/^CapEff:\s+0+$/m.test(status)) return '禁止提权或进程能力不符合要求';
+  const root = mounts.filter(m => m.target === '/');
+  if (root.length !== 1 || !root[0].options.includes('ro')) return '系统根目录未只读挂载';
+  const mask = mounts.filter(m => m.target === '/home');
+  if (mask.length !== 1 || mask[0].type !== 'tmpfs') return '共享 HOME 目录未被临时文件系统遮蔽';
+  const customer = mounts.filter(m => m.target === home);
+  if (customer.length !== 1 || !customer[0].options.includes('rw')) return '当前客户 HOME 未独立挂载为可写';
+  if (mounts.some(m => m.target.startsWith('/home/') && m.target !== home && !m.target.startsWith(home + '/'))) return '检测到额外的客户 HOME 挂载';
+}
 export async function verifyOuterIsolation(home: string) {
-  if (process.platform !== 'linux' || !process.getuid || process.getuid() < 1000) throw new AppError(503, 'Codex交互仅允许在受限客户Worker中运行');
-  const status = await readFile('/proc/self/status', 'utf8'), info = await readFile('/proc/self/mountinfo', 'utf8');
-  const mounts = info.split('\n').filter(Boolean).map(line => { const [left, right] = line.split(' - '); const fields = left.split(' '); return { target: fields[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))), options: fields[5].split(','), type: right.split(' ')[0] }; });
-  const at = (target: string, option: string) => mounts.some(m => m.target === target && m.options.includes(option));
-  if (!/^NoNewPrivs:\s+1$/m.test(status) || !/^CapEff:\s+0+$/m.test(status) || !at('/', 'ro') || !at('/home', 'ro') || !mounts.some(m => m.target === '/home' && m.type === 'tmpfs') || !at(home, 'rw')) throw new AppError(503, 'Worker系统隔离尚未生效，已拒绝启动Codex；请检查客户HOME单独挂载、只读系统和禁止提权配置');
+  const reject = (reason: string) => new AppError(503, 'Worker 系统隔离检查失败，已拒绝启动 Codex。' + reason);
+  const uid = process.geteuid?.();
+  if (process.platform !== 'linux' || uid === undefined || uid !== process.getuid?.() || uid < 1000 || uid >= 65534 || !/^\/home\/[a-z_][a-z0-9_-]{0,31}$/.test(home)) throw reject('只允许普通客户 UID 和独立 HOME');
+  const [status, mountInfo, parent, ownHome, entries] = await Promise.all([
+    readFile('/proc/self/status', 'utf8'), readFile('/proc/self/mountinfo', 'utf8'), lstat('/home'), lstat(home), readdir('/home'),
+  ]);
+  const reason = checkWorkerMounts(status, mountInfo, home);
+  if (reason) throw reject(reason);
+  if (!parent.isDirectory() || parent.uid !== 0 || parent.gid !== 0 || (parent.mode & 0o022) !== 0) throw reject('共享 HOME 的目录权限或属主不符，请核对已更新的 Worker 服务模板');
+  if (entries.some(name => name !== path.basename(home))) throw reject('共享 HOME 出现额外条目');
+  if (!ownHome.isDirectory() || ownHome.uid !== uid || (ownHome.mode & 0o077) !== 0) throw reject('客户 HOME 的权限或属主不符');
+  // Check the real permission in addition to the mount options and filesystem metadata.
+  const writable = await access('/home', constants.W_OK).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code === 'EACCES' || error.code === 'EROFS') return false;
+    throw error;
+  });
+  if (writable) throw reject('Worker 可写共享 HOME 目录');
 }
 export function cliError(error: unknown) {
   if (error instanceof AppError) return error;

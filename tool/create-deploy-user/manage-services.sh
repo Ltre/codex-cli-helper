@@ -271,7 +271,8 @@ UMask=0077
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
-ProtectHome=tmpfs
+# Set mount options explicitly. Some systemd versions mount ProtectHome=tmpfs with default 1777.
+TemporaryFileSystem=/home:ro,mode=0755 /root:ro,mode=0700 /run/user:ro,mode=0755
 PrivateTmp=yes
 InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock
 UNIT
@@ -355,7 +356,7 @@ JSON
     write_managed "$units/codex-web-worker@$worker_uid.service.d/paths.conf" <<UNIT
 # Managed by codex-cli-helper: project-services-v1
 [Service]
-# Ordinary customer UID owns its HOME; other HOMEs stay hidden by ProtectHome=tmpfs.
+# Ordinary customer UID owns its HOME; the service's empty /home tmpfs masks other HOMEs.
 # One HOME bind keeps upload/trash on the same mount and permits native CLI auth/skills.
 BindPaths=$customer_home
 ReadWritePaths=$customer_home

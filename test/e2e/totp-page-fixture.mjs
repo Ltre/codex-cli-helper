@@ -29,7 +29,7 @@ const app = http.createServer(async (request, response) => {
     return json({ accounts: customers });
   }
   if (url.pathname === '/api/admin/linux-users') return json({ users: [] });
-  if (url.pathname === '/api/admin/audit') return json({ records: [] });
+  if (url.pathname === '/api/admin/audit') return json({ records: [{ id: 1, actorId: 1, started: '2026-12-05T00:00:00Z', groupName: '创建客户 Linux 环境', target: { username: 'alice', linuxUser: 'codex-user-alice', uid: 1000 }, steps: [{ action: '创建 Linux 用户', outcome: 'succeeded' }, { action: '绑定 Web 客户与 Linux 用户', outcome: 'skipped' }] }], nextBefore: null });
   if (url.pathname === '/api/models') return json({ models: [{model:'fixture-model',label:'Fixture model',efforts:['medium','high'],defaultEffort:'medium'}] });
   if (url.pathname === '/api/quota') return json({ available:true, windows:[{minutes:300,remaining:68,resetsAt:1796500000},{minutes:10080,remaining:81,resetsAt:1796800000}] });
   if (url.pathname.endsWith('/live')) return json({ busy:false,text:'',userText:'',status:'' });

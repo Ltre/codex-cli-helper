@@ -7,6 +7,7 @@ const width = Number(widthText), height = Number(heightText);
 const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-extensions', `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', 'about:blank'], { windowsHide: true, stdio: 'ignore' });
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 let socket;
+let featureChecks;
 try {
   let port;
   for (let i = 0; i < 200; i++) {
@@ -32,6 +33,38 @@ try {
     await wait(50);
   }
   if (!metrics?.result.value) throw Error('UI metrics did not become ready');
+  if (process.argv.includes('--check-file-prompts')) {
+    await send('Page.bringToFront');
+    await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await send('Browser.grantPermissions', { origin: new URL(url).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async()=>{
+      const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+      const buttonFor=(index)=>[...document.querySelectorAll('.files .file')][index].querySelector('[class="file-actions"]').querySelector('button:nth-child(2)');
+      buttonFor(1).click();await wait(400);
+      const options=[...document.querySelectorAll('.file-prompt-option')];
+      const fileOptions=options.length>=4 && options.every(row=>row.textContent.includes('/home/demo/project/README.md'));
+      options[1].querySelector('button').click();await wait(180);
+      const copied=(await navigator.clipboard.readText())===options[1].querySelector('p').textContent;
+      document.querySelector('.el-dialog__headerbtn').click();await wait(450);
+      buttonFor(0).click();await wait(450);
+      const directories=[...document.querySelectorAll('.file-prompt-option')];
+      const directoryOptions=directories.length>=4 && directories.every(row=>row.textContent.includes('/home/demo/project/src/')) && directories.some(row=>row.textContent.includes('创建子目录'));
+      const checks={fileOptions,copied,directoryOptions};document.documentElement.dataset.r01Checks=JSON.stringify(checks);return checks;
+    })()` });
+    featureChecks = result.result.value;
+    if (!featureChecks?.fileOptions || !featureChecks?.copied || !featureChecks?.directoryOptions) throw Error('File prompt dialog regression: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
+  }
+  if (process.argv.includes('--check-business-audit')) {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async()=>{
+      const tab=[...document.querySelectorAll('[role=tab]')].find(item=>item.textContent.includes('操作审计'));
+      tab.click();await new Promise(resolve=>setTimeout(resolve,450));
+      const row=[...document.querySelectorAll('tr')].find(item=>item.textContent.includes('创建客户 Linux 环境'));
+      const checks={group:!!row,steps:row?.querySelectorAll('.audit-step').length===2,status:row?.textContent.includes('成功')&&row?.textContent.includes('未执行')};
+      document.documentElement.dataset.r01Checks=JSON.stringify(checks);return checks;
+    })()` });
+    featureChecks = result.result.value;
+    if (!featureChecks?.group || !featureChecks?.steps || !featureChecks?.status) throw Error('Business audit UI regression: ' + JSON.stringify(featureChecks || result.exceptionDetails?.text));
+  }
   if (process.argv.includes('--check-operations')) {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async()=>{
       const wait=ms=>new Promise(r=>setTimeout(r,ms));
@@ -54,5 +87,6 @@ try {
   await writeFile(screenshot, Buffer.from(image.data, 'base64'));
   const dom = await send('Runtime.evaluate', { expression: 'document.documentElement.outerHTML', returnByValue: true });
   process.stdout.write(dom.result.value);
+  if (featureChecks) process.stdout.write('\nR01_FEATURE_CHECKS=' + JSON.stringify(featureChecks) + '\n');
   await send('Browser.close').catch(() => {});
 } finally { socket?.close(); child.kill(); }

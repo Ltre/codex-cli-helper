@@ -5,10 +5,21 @@ import { PassThrough } from 'node:stream';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { Codex, quotaView } from '../apps/server/codex.js';
+import { Codex, checkWorkerMounts, quotaView } from '../apps/server/codex.js';
 import { Conversations } from '../apps/server/conversations.js';
 import { Rollouts } from '../apps/server/rollouts.js';
 import { AppError } from '../apps/server/common.js';
+
+test('systemd HOME mask may be mounted rw, but other customer mounts and unsafe worker state fail', () => {
+  const home = '/home/codex-user-example';
+  const status = 'NoNewPrivs:\t1\nCapEff:\t0000000000000000\n';
+  const mounts = `36 31 8:2 / / ro,nosuid - xfs /dev/test rw\n37 36 0:2 / /home rw,nosuid - tmpfs tmpfs rw\n38 37 8:2 ${home} ${home} rw,nosuid - xfs /dev/test rw`;
+  assert.equal(checkWorkerMounts(status, mounts, home), undefined);
+  assert.match(checkWorkerMounts(status, mounts + '\n39 37 8:2 /home/other /home/other rw - xfs /dev/test rw', home)!, /额外/);
+  assert.match(checkWorkerMounts(status.replace('NoNewPrivs:\t1', 'NoNewPrivs:\t0'), mounts, home)!, /提权/);
+  assert.match(checkWorkerMounts(status, mounts.replace('/ ro,nosuid', '/ rw,nosuid'), home)!, /根目录/);
+  assert.match(checkWorkerMounts(status, mounts.split('\n').slice(0, 2).join('\n'), home)!, /独立挂载/);
+});
 
 test('Isolation failure never starts the external-sandbox CLI', async () => {
   let launched = false;
@@ -31,9 +42,18 @@ test('RPC handshake, matching replies, fail-closed approval and isolated environ
 test('New/pin/delete/stream use allowlisted native methods and validated model effort', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'conversations-')); await mkdir(path.join(home, 'state'));
   const calls: any[] = [], connections: any[] = [];
+  let starts = 0;
   class Fixture extends EventEmitter {
     ready = Promise.resolve(); closed = false;
-    async request(method: string, params: any) { calls.push({ method, params }); if (method === 'account/read') return { account: { type: 'chatgpt' } }; if (method === 'thread/start') return { thread: { id: 'test-native-thread' } }; if (method === 'model/list') return { data: [{ model: 'test-model', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }] }; if (method === 'turn/start') return { turn: { id: 'turn-test' } }; return {}; }
+    async request(method: string, params: any) {
+      calls.push({ method, params, connection: this });
+      if (method === 'account/read') return { account: { type: 'chatgpt' } };
+      if (method === 'thread/start') return { thread: { id: ++starts === 1 ? 'test-empty-thread' : 'test-native-thread' } };
+      if (method === 'thread/resume' && params.threadId === 'test-empty-thread') throw new Error('no rollout found for thread id test-empty-thread');
+      if (method === 'model/list') return { data: [{ model: 'test-model', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }] };
+      if (method === 'turn/start') return { turn: { id: 'turn-test' } };
+      return {};
+    }
     close() { this.closed = true; }
   }
   const config = { uid: 1000, socket: '', homeDir: home, sessionsDir: path.join(home, '.codex/sessions'), uploadDir: home, trashDir: home, stateDir: path.join(home, 'state') };
@@ -43,6 +63,8 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     await assert.rejects(c.send(id, { text: 'hi', model: 'test-model', effort: 'bogus' }, []), /推理强度/);
     await c.send(id, { text: 'hi', model: 'test-model', effort: 'high' }, []);
     const cli = connections[connections.length - 1]; cli.emit('notification', { method: 'item/agentMessage/delta', params: { threadId: 'different-thread', delta: 'CROSS ACCOUNT' } }); assert.equal(c.live(id).text, '');
+    assert.deepEqual(calls.filter(c => c.connection === cli).map(c => c.method), ['account/read', 'thread/resume', 'thread/start', 'turn/start']);
+    assert.equal(calls.find(c => c.method === 'turn/start').params.threadId, 'test-native-thread');
     cli.emit('notification', { method: 'item/agentMessage/delta', params: { threadId: 'test-native-thread', delta: 'increment' } }); assert.equal(c.live(id).text, 'increment');
     await assert.rejects(c.remove(id), /处理中/);
     cli.emit('notification', { method: 'turn/completed', params: { threadId: 'test-native-thread', turn: { status: 'completed' } } });

@@ -3,7 +3,8 @@ import { activated } from './http.js';
 import { gateway } from './gateway.js';
 import { worker } from './worker.js';
 import { manager } from './manager.js';
-import { jsonFile, requireValue, type GatewayConfig, type WorkerConfig } from './common.js';
+import { AppError, jsonFile, requireValue, type GatewayConfig, type WorkerConfig } from './common.js';
+import { verifyOuterIsolation } from './codex.js';
 async function main() {
   process.umask(0o077);
   requireValue(process.platform === 'linux' && process.getuid!() !== 0, '生产服务仅允许Linux非root身份', 500);
@@ -20,7 +21,15 @@ async function main() {
     const stop = async () => { await Promise.all([client.close(), admin.close()]); };
     process.once('SIGTERM', stop); process.once('SIGINT', stop);
   } else if (role === 'worker') {
-    const config = await jsonFile<WorkerConfig>(process.env.APP_CONFIG!); await activated(await worker(config));
+    const config = await jsonFile<WorkerConfig>(process.env.APP_CONFIG!);
+    await activated(await worker(config));
+    try {
+      await verifyOuterIsolation(config.homeDir);
+      console.info('Worker UID %d 的 Codex 隔离检查通过', config.uid);
+    } catch (error) {
+      const reason = error instanceof AppError ? error.message : '无法读取隔离状态';
+      console.warn('Worker UID %d 的 Codex 隔离检查未通过。%s', config.uid, reason);
+    }
   } else if (role === 'manager') {
     requireValue(userInfo().username === 'codex-web-deploy', '管理进程身份不符', 500); await activated(manager());
   } else throw new Error('未知服务角色');

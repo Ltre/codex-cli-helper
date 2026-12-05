@@ -6,7 +6,7 @@
 
 2026-12-05实测：Windows Codex0.171.0-alpha.13.2在两个临时home中，使用公开假API key并行执行本地`login --with-api-key`，分别落盘到自己的auth.json；退出A后B保持不变。未调用模型、未使用真实凭据。这个结果只证明该版本的文件式凭据分离，不代表Linux双ChatGPT账号、自动续期和真实会话都已验收。可重复脚本见[测试入口](../../test/deploy/codex-homes.py)。
 
-目标VPS当前Deploy环境未找到可执行Codex CLI；本轮没有为研究安装或替换客户CLI，也没有读取客户auth.json。真实Linux双账号登录/刷新/并行会话仍待验证，因此当前后台不增加未经验证的多实例开关。条件通过后再扩展实例登记、会话分组与独立路径；现有Web账号↔UID绑定不变。
+先前仅在 Deploy 的默认路径中未发现 CLI。后续在目标 VPS 确认了 UID 1000 的现有 Codex 进程，其 App Server daemon 路径标明 `0.174.0`。项目的同版本 CLI 另已在空白 HOME 中完成原生协议检查。真实 Linux 同 UID 双账号登录、认证续期及并行会话仍待验证。用户已将此项作为第 6 条[技术考察](../routemap/change-requests/20261205-同一Linux用户运行多个Codex实例考察.md)保存，暂不实现。
 
 ## 避免误串用的条件
 

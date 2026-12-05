@@ -1,0 +1,831 @@
+=== DEC06-EIGHT-WORDING / 文档维护 / 非开发轮次 ===
+用户提问时间及时间来源：原始提问时间未提供。
+首次记录时间：2026-12-06T03:42:38+08:00（首次现场时间核对）；答复落盘时间：2026-12-06T03:46:51+08:00。
+项目、分支、关联：Codex CLI Web Monitor，dev/2612-s2，HEAD b771c2f；doc/dev-progress/status.md、doc/dev-log/dev-20261206.md。
+
+[用户问题原文]
+【旧】问：
+
+1、后台web要提供一键登录web客户的linux终端环境，要有终端环境一致、实时的体验，方便管理员帮客户运维。这个功能的入口你加到受管制linux用户列表中的每个用户的`>_`按钮
+
+2、前台web的路径面包屑不紧凑，居然是分开的，见图`prompt/bug/bug-261205/filepath.jpg`。
+
+3、会话选择模型后，要保存为当前会话偏好，不受来自终端会话的设置影响
+
+4、在输入框底部的“+ 文件”按钮左边增加按钮提示词，点击后弹出浮层对话框，提供常见提示词，例如“请基于 `~/mydir/codex/upload/`，新建目录aaa”、 “请基于`~/mydir/tmp/`，新建多层目录`aaa/bbb`”，你可以帮我想几个实用的提示词，不一定是文件的。
+	用户也可以维护自己常用的提示词，在浮层中点击“+”号新增INPUT框，默认宽度为15字，随着用户输入增加宽度，最长不能超出UI容器范围，当用户按下回车键即可添加输入好的提示词，每个提示词旁边要提供笔按钮直接编辑还有红色垃圾桶按钮可以删除，注意，系统保留的提示词没有笔按钮和垃圾桶按钮即不可编辑和删除。
+
+5、在`codex-user-XXXXX`用户执行codex提示“bash: codex: command not found”。决定还是各linux uid在各自 `~/mydir/codex-cli` 目录安装各自的codex-cli程序，并各自设置自己用户范围内的CODEX环境变量。（本条需求break最初说的管理员手动为各个客户的linux用户配置codex实例，改成在web后台，管理员到受限linux用户列表中为每个用户点击"初始化codex"按钮后自动安装并启动实例，看看能不能直接连设备码登录过程也在web实现，如果实现不了，那就由管理员点击`>_`按钮进行命令行手动登录codex）。暂时否决之前提的“一个linux用户下是否支持运行多个codex实例”需求，因为两个codex实例都可能会最大限度访问到同一个HOME目录范围，即使配置各自的沙盒，也会给管理员造成记忆负担。
+
+6、审批操作也要在WEB界面中支持，不需要限制什么，只要宿主linux uid权限受限就行了
+
+7、简化问题，不搞同一个linux uid启动多个codex实例，也不搞WEB同一个页面支持多个客户账号同时登录且无刷新切换。改成一个web客户可以绑定多个Linux uid，在各个linux uid只各自启动一个codex实例。讨论记录见`prompt/idea/WebCustomerBindMultiLinuxUid/QA-261206.md`，以我最后的决定为准。
+	在一个web客户绑定多个Linux uid，并每个linux uid启动一个codex实例情况下，对客户不要显示linux的东西，只要让客户知道自己有哪几个CODEX实例就行了。
+	后台要为每个linux环境设置易读的备注名，让web客户知道对应的是哪个openai账号登录的codex。
+	
+	前台可以考虑在用户名（`#app > header > div.header-user`）左边放置一个下拉框无缝无刷新`切换Codex实例`组件。
+
+8、为了让服务器的codex web ui用起来感觉像本地codex那样可以灵活操作本地文件，考虑实用golang unison技术开发桌面客户端。这个客户端不重复实现codex本身的功能UI，只负责将本地指定目录挂载到云端目录，被挂载的目录要设置为禁止执行文件。客户端有两个视图，第一个是套壳打开web前台，第二个则是列出所有挂载到服务器的目录列表，可以进入某个被挂载的目录内查看，其内的文件要标注当前文件的是属于上传中还是下载中还是已同步，上传中或下载中的要标注百分比进度，红色表示上传，绿色表示下载。客户端源码放在apps/desktop目录，构建产物放在dist/desktop目录。
+
+结合当前分支 dev/2612-s2 最新代码，将此需求改通顺，看看有没有错字/错描述，只叙述事实，不过度提建议，除非原有提建议才复述建议
+不要改代码，保留我骂你的脏话
+
+[AI思考输出／可见分析摘要]
+我会对照 dev/2612-s2 的现有实现、截图和多 UID 讨论记录，整理成一份【新】提问。需求按你的原意保留，产品代码不动。
+截图里，各级目录之间的间距确实较大。当前代码也确认了两处需要写准确的地方：模型选择是页面级状态，Worker 使用项目依赖里的 Codex，客户终端能否直接执行 codex 是另一回事。第 7 条会按你最后定下的一对多绑定方案整理。
+按照原稿允许的范围补充常用提示词示例。用户已明确替换同 UID 多实例和同页多 Web 登录，讨论中的候选实现不升级为需求。文件同步与文件系统挂载区分。
+
+[操作与测试记录]
+以 git rev-parse、git branch --show-current、git status --short、git diff --cached --name-status 核对仓库和分支。使用 Get-Content、rg 与图片读取核对受管客户列表、文件栏、模型状态、绑定、CLI 启动和审批，读取用户决定及 Unison 官方仓库说明。一条源码查询因 PowerShell 解析花括号失败，改用独立路径完成核对。首次日志写入因控制台编码失败，改用 ASCII JSON 传输修复，再核对中文原文。只做文档与工作区校验，未运行产品、构建、部署或真实客户终端。
+草案：prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md
+用户反馈：doc/acceptance/20261206-R01-manual-面包屑与客户CLI反馈.md
+
+[AI正式回答原文]
+【新】问
+
+结合当前 `dev/2612-s2` 分支的代码，整理以下八条需求。
+
+### 1. 后台为受管 Linux 客户提供一键终端入口
+
+在后台“受管 Linux 客户”列表中，为每个用户增加一个 `>_` 按钮。管理员点击后，直接以该普通 Linux 用户的身份打开交互式终端。终端环境应与平时登录该用户时一致，输入和输出要实时回显，方便管理员帮客户运维。当前列表已有“扫描残留 / 删除”操作，尚无终端入口。
+
+### 2. 缩紧前台文件栏的路径面包屑
+
+前台“我的文件”把每一级目录渲染成独立按钮，截图里“根目录 / 1 / 2”各级之间的间距太大，看起来像分开的控件。把它排成一条紧凑、连续的路径，保留点击各级目录跳转的能力。[问题截图](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/bug/bug-261205/filepath.jpg)
+
+### 3. 按会话保存 Web 端的模型偏好
+
+当前 Web 端的模型选择是页面级状态，发送消息时传入当前选中的模型。在 Web 端为某个会话选择模型后，把它保存为该会话的偏好。切换到其他会话再回来，或重新打开该会话时，仍使用为它选定的模型。终端里为同一会话选择的模型不能覆盖 Web 端保存的偏好。
+
+### 4. 在消息输入区增加常用提示词
+
+在输入框底部的“+ 文件”左边放一个“提示词”按钮。点击后弹出浮层，显示系统内置提示词和用户自己维护的常用提示词。当前工作区已有右侧文件栏的“提示词”入口，消息输入区底部还没有独立的“+ 文件”按钮和常用提示词入口。
+
+以下是几条常用提示词，也包括非文件操作。
+
+- 请在 `~/mydir/codex/upload/` 下新建目录 `aaa`。
+- 请在 `~/mydir/tmp/` 下新建多层目录 `aaa/bbb`。
+- 请总结上面的讨论，列出已经确定的事项和待确认的问题。
+- 请先说明你打算怎么做，等我确认后再执行。
+- 请检查本次改动，列出已经验证和仍待验证的内容。
+
+浮层中点击“+”后，新增一个输入框，初始宽度约为 15 个汉字。输入框随内容增宽，最宽不能超出浮层。按回车保存为一条常用提示词。自定义提示词旁边提供铅笔按钮用于就地编辑，红色垃圾桶按钮用于删除。系统内置提示词没有这两个按钮，也不能编辑或删除。
+
+### 5. 由后台为每个受管 Linux 用户初始化 Codex
+
+我在 `codex-user-XXXXX` 用户的终端执行 `codex` 时，收到 `bash: codex: command not found`。当前 Worker 从项目安装的依赖里直接启动 Codex CLI，客户终端能否通过自己的 `PATH` 找到 `codex` 是另一项配置。
+
+原来由管理员手动给每个客户配置 Codex 实例，现在改为在后台“受管 Linux 客户”列表中，为每个用户提供“初始化 Codex”按钮。点击后，把 Codex CLI 安装到该用户的 `~/mydir/codex-cli`，配置该用户自己的 `PATH`、`CODEX_HOME` 等环境变量，并为该用户启动实例。
+
+考察能否在后台 Web 中走完 Codex 的设备码登录流程。如果不能，就让管理员通过第 1 条的 `>_` 入口打开该用户的终端，手动登录 Codex。
+
+### 6. 在 Web 前台支持 Codex 审批
+
+当前 Web 发起的 Codex 交互使用 `approvalPolicy: 'never'`，页面没有审批入口。要在 Web 界面展示 Codex 发出的审批请求，让客户可以直接同意或拒绝。Web 端无需额外限制可处理的审批类型，执行权限仍由受限的宿主 Linux UID 决定。
+
+### 7. 一个 Web 客户绑定多个 Linux 用户，每个 UID 对应一个 Codex 实例
+
+当前代码通过 `worker_uid` 为每个 Web 客户保存一个 Linux 环境。按我最后的决定，改为一个 Web 客户可绑定多个 Linux 用户，每个 Linux UID 只配置一个 Codex 实例。此前“同一 UID 运行多个 Codex 实例”和“同一页面同时登录多个 Web 客户账号并无刷新切换”两项取消。同一 UID 下的实例会共用 HOME 的访问权限，分别配置沙盒也会增加管理员的记忆负担。[讨论记录](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/idea/WebCustomerBindMultiLinuxUid/QA-261206.md)
+
+后台可以为每个 Linux 环境设置易读的备注名，让 Web 客户知道对应的 Codex 登录的是哪个 OpenAI 账号。前台只显示客户可用的 Codex 实例及备注名，隐藏 Linux 用户名、UID 等环境细节。
+
+可以考虑在前台页头用户名左边放一个“切换 Codex 实例”的下拉框。切换时保持同一个 Web 客户登录，无需刷新页面。会话、文件、额度和正在运行的任务各自归属对应实例。
+
+### 8. 考察 Go 桌面客户端与本地目录同步
+
+为了让服务器上的 Codex Web 前台用起来更接近本地 Codex，考虑用 Go 开发一个轻量桌面客户端，考察用 Unison 在本地指定目录和服务器对应目录之间做双向同步。Unison 提供的是文件同步。如果需要远程文件系统挂载，那是另一项能力。服务器上的对应目录需要禁止执行其中的文件。[Unison 项目说明](https://github.com/bcpierce00/unison)
+
+桌面客户端有两个视图：
+
+1. **Codex 工作台**。嵌入现有 Web 前台，沿用网页的 Codex 功能和界面。
+2. **目录同步**。列出所有与服务器同步的目录。进入目录后，可看到文件处于上传中、下载中或已同步。上传和下载显示百分比进度，红色表示上传，绿色表示下载。
+
+桌面客户端源码放在 `apps/desktop/`，构建产物放在 `dist/desktop/`。
+
+---
+
+本次以本地 `dev/2612-s2` 的 `b771c2f` 和现有工作区为核对基线，交付需求改稿及记录。
+
+**Title**
+
+```text
+docs: 整理终端运维、Codex 实例与前台交互需求
+```
+
+**Description**
+
+```text
+核对八条需求与当前工作区、文件栏截图和多 UID 讨论记录。
+记录模型偏好、常用提示词、CLI 初始化、Web 审批和桌面同步的需求改稿。
+本次为文档整理，未执行开发、构建、部署或 Git 写入。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 新增 | prompt/QA-log/QA-20261206.clog | 143 | 0 | 起始无此文件 |
+| 新增 | doc/dev-log/dev-20261206.md | 34 | 0 | 起始无此文件 |
+| 新增 | prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md | 20 | 0 | 起始无此文件 |
+| 新增 | doc/acceptance/20261206-R01-manual-面包屑与客户CLI反馈.md | 21 | 0 | 起始无此文件 |
+| 追加 | doc/dev-progress/status.md | 9 | 0 | 写入前源文件 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261206-034557.md | 63 | 0 | 起始无此文件 |
+
+[可复制Git title]
+```text
+docs: 整理终端运维、Codex 实例与前台交互需求
+```
+
+[可复制Git description]
+```text
+核对八条需求与当前工作区、文件栏截图和多 UID 讨论记录。
+记录模型偏好、常用提示词、CLI 初始化、Web 审批和桌面同步的需求改稿。
+本次为文档整理，未执行开发、构建、部署或 Git 写入。
+```
+
+
+=== DEC06-CLI-REUSE / 文档维护 / 非开发轮次 ===
+原始提问时间未提供；首次现场核对 2026-12-06T03:47:45+08:00；答复落盘 2026-12-06T03:48:45+08:00。
+项目：Codex CLI Web Monitor，dev/2612-s2 / b771c2f。关联 doc/dev-log/dev-20261206.md 和八项需求草案第 5 条。
+
+[用户问题原文]
+那得说清楚，如果各自用户自己安装codex并运行，能被这个系统的Worker调用吗
+
+[AI思考输出／可见分析摘要]
+我会核对 Worker 现在从哪里启动 Codex，以及它能否复用客户终端里已经运行的进程，把第 5 条这两个条件写清楚。
+Worker 硬编码项目依赖路径并通过它创建的 stdio 管道通信。配置目录相同可共享落盘数据，不能直接调用另一个终端进程。复用客户自装 CLI 仍属需求。
+
+[操作与测试记录]
+只读核对实际分支 dev/2612-s2、HEAD b771c2f 及暂存区，读取 codex.ts 的启动器、conversations.ts 的 Rollout 读取和续接、Worker systemd 配置与交互说明。确认路径、身份和连接方式；未运行服务器、CLI 或构建。
+新增一段草案，不推进 R01 或验收统计。未暂存、提交、推送或切换分支。
+
+[AI正式回答原文]
+**当前版本不会调用客户自己安装的 Codex，也无法接管客户终端里已经运行的 Codex。** Worker 固定从项目依赖启动自己的 App Server，通过标准输入输出与它通信。客户终端中的 `PATH` 不会改变 Worker 的启动路径。[Worker 启动代码](E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/codex.ts:56)
+
+同一 Linux 用户的终端和 Worker 使用同一个 `CODEX_HOME` 时，Web 可以读取已经写入该目录的会话历史。登录状态能否复用，还取决于 Worker 能否读取该目录对应的认证。终端里正在执行的回合仍由原终端进程处理。[现有交互说明](E:/Workspaces/github/Ltre/codex-cli-helper/doc/codex-interaction.md:7)
+
+### 第 5 条补充
+
+> 每个 Linux 用户可以自行在 `~/mydir/codex-cli` 安装 Codex CLI。后台点击“初始化 Codex”时，先检查该目录。已有可用且兼容的安装就复用，缺失才安装。Worker 应以该用户的普通 Linux UID，在自身隔离环境中使用这份 CLI 启动 App Server。Web 与终端使用同一个 `CODEX_HOME`，以便读取该用户的登录状态和已保存的会话。终端里已运行的进程保持独立，Web 从自己的 App Server 发起操作。
+
+已补入[需求草案](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md)。
+
+**Title**
+
+```text
+docs: 澄清 Worker 如何使用客户自装的 Codex
+```
+
+**Description**
+
+```text
+记录现有固定启动路径、共享会话数据和独立进程的边界。
+补充第 5 条对复用客户自装 CLI 的要求，本次仅更新文档。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 追加 | prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md | 8 | 0 | 本次写入前快照 |
+| 追加 | doc/dev-log/dev-20261206.md | 28 | 0 | 本次写入前快照 |
+| 追加 | prompt/QA-log/QA-20261206.clog | 58 | 0 | 本次写入前快照 |
+
+[可复制Git title]
+```text
+docs: 澄清 Worker 如何使用客户自装的 Codex
+```
+
+[可复制Git description]
+```text
+记录现有固定启动路径、共享会话数据和独立进程的边界。
+补充第 5 条对复用客户自装 CLI 的要求，本次仅更新文档。
+```
+
+
+=== DEC06-CLI-ROLES / 架构讨论 / 非开发轮次 ===
+原始提问时间未提供。首次现场核对 2026-12-06T03:49:22+08:00，答复落盘 2026-12-06T03:50:05+08:00。
+项目：Codex CLI Web Monitor，dev/2612-s2 / b771c2f，关联 doc/dev-log/dev-20261206.md 与八项需求草案第 5 条。
+
+[用户问题原文]
+后台配置的并登录各自的普通用户，运行的codex实例好，还是给worker执行codex实例好？我不明白你想的架构
+
+[AI思考输出／可见分析摘要]
+我会把后台配置、OpenAI 登录和 Worker 执行分别由谁负责说清楚，并明确我建议用哪种方式。
+当前 Worker 运行在目标客户的普通 UID 下。建议后台完成初始化，Web 请求由相同 UID 的 Worker 启动 App Server，用户能在终端独立使用同一安装及配置。
+
+[操作与测试记录]
+只读核对 dev/2612-s2 / b771c2f 与暂存区，复核 systemd 的 User=%i、客户 HOME 和 CODEX_HOME 以及项目依赖的 CLI 启动路径。未运行服务器、构建或产品测试。
+用户在讨论架构，没有授权实施，现行计划和轮次继续以原记录为准。未暂存、提交、推送或切换分支。
+
+[AI正式回答原文]
+**我建议由 Worker 按需启动 Codex。Worker 本身就以对应客户的普通 Linux 用户身份运行。** 所以，后台配置用户和 Worker 执行任务，分工如下。
+
+| 谁负责 | 做什么 |
+| --- | --- |
+| 管理后台 | 为这个 Linux 用户准备或复用 `~/mydir/codex-cli` 中的安装，引导登录该环境对应的 OpenAI 账号。登录状态保存在该用户的 Codex 配置目录。 |
+| 客户的 Worker | 收到 Web 请求后，在自己的隔离环境内，以同一个 Linux UID 启动 Codex App Server，使用该用户的配置和已有登录状态。 |
+| 客户终端 | 仍可用同一份安装和同一个 `CODEX_HOME` 手动运行 Codex。终端进程独立运行。 |
+
+举个例子，客户绑定 UID 1004，后台先为 UID 1004 配好 Codex。客户在 Web 上点发送，Gateway 把请求转给 UID 1004 的 Worker，由它启动 Codex 并把回复送回网页。**用户无须为了让 Web 工作而一直开着终端，Worker 也能直接管理自己发起的任务。** 一个 Web 客户绑定多个 UID 时，切换实例就是把请求发给另一个 UID 的 Worker。
+
+当前分支已经按客户 UID 运行 Worker，当前启动的 CLI 来自项目依赖。第 5 条需要实现的是让 Worker 改用对应用户安装的 CLI，并复用该用户可用的登录状态。[Worker 运行身份](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/manage-services.sh:265) · [当前 CLI 启动方式](E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/codex.ts:61)
+
+**Title**
+
+```text
+docs: 说明客户 Codex 的初始化与 Worker 执行分工
+```
+
+**Description**
+
+```text
+记录后台准备安装和登录、客户 UID 的 Worker 按需启动 CLI 的建议。
+核对现有启动方式，本次为架构讨论及日志记录。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 追加 | prompt/QA-log/QA-20261206.clog | 59 | 0 | 本次写入前快照 |
+| 追加 | doc/dev-log/dev-20261206.md | 23 | 0 | 本次写入前快照 |
+
+[可复制Git title]
+```text
+docs: 说明客户 Codex 的初始化与 Worker 执行分工
+```
+
+[可复制Git description]
+```text
+记录后台准备安装和登录、客户 UID 的 Worker 按需启动 CLI 的建议。
+核对现有启动方式，本次为架构讨论及日志记录。
+```
+
+
+=== DEC06-DEVICE-LOGIN / 架构讨论与需求文档 / 非开发轮次 ===
+原始提问时间未提供。首次现场核对 2026-12-06T04:00:11+08:00，答复落盘 2026-12-06T04:02:35+08:00。
+项目 Codex CLI Web Monitor，dev/2612-s2 / b771c2f，关联 doc/dev-log/dev-20261206.md 与八项需求草案第 1、5 条。
+
+[用户问题原文]
+其实我不在意谁来执行codex，而是，必须有个角色负责操控普通客户的linux uid取启动codex, 或者用对应worker启动codex, 而且这个角色必须想办法能让终端登录Codex的界面显示出来，给管理员看也行，返回前台给用户看也行。你说不能让管理员直接Linux上直接登录客户的uid直接跑codex实例直接登录，那我他妈到底要怎么搞？我他妈从来没见过说不能灵活的！我自己另一个速成项目“E:\Workspaces\github\Ltre\Ltre.biz\codex\codex-chat-demo” 它就是在laoliu用户下跑起来的，而且codex实例也是laoliu用户下直接启动的！怎么就不行呢？那我要不采用管理员手动登录客户的linux uid去启动codex实例的话，你他妈告诉我怎么搞！始终要有那个codex登录使用一次性设备码给人看的！操！
+
+[AI思考输出／可见分析摘要]
+管理员可以进入获授权的客户 Linux 用户环境，直接运行 Codex 并完成登录。我会用 openai-docs 技能核对官方设备码流程，再对照你的 demo 和本项目，说明后台怎样把验证码显示给操作的人。
+确认了两点。你的 demo 是 Node 直接拉起同一用户下的 Codex。项目固定的 Codex 0.174.0 也已经有设备码接口，可以把验证链接和一次性码直接显示在网页上。SSH 手动登录和 Web 设备码登录都能保留。
+归纳为手工终端可登录，以及目标 UID Worker 发起结构化设备码流程。具体接入与实测待后续开发。
+
+[操作与测试记录]
+核对 dev/2612-s2 / b771c2f、Worker 和管理入口代码、外部 demo 的 codex-connection.js 与现有 VPS 版本记录。依据 openai-docs 查询官方 CLI 文档、App Server 文档及固定版本的协议和处理器。最初两条源码定位不匹配，最终定位到 request_processors/account_processor.rs。没有访问认证材料、发起登录、连接生产服务、构建或部署。
+未暂存、提交、推送或切换分支。
+
+[AI正式回答原文]
+**可以直接用客户的 Linux 账号登录服务器，运行 Codex 并完成设备码登录。** 前面我没把这条手工路径和 Web 代启动的关系讲清楚。你那个 demo 的代码用 Node 直接启动 Codex。按你说的部署方式，Node 在 `laoliu` 下运行，启动的 Codex 也是 `laoliu` 的进程。本项目完全可以沿用这种普通用户身份运行的方式。[Demo 启动代码](E:/Workspaces/github/Ltre/Ltre.biz/codex/codex-chat-demo/codex-connection.js:6)
+
+### 管理员手动登录
+
+用目标客户账号 SSH 登录，或由已有权限的管理员进入该客户的 shell。该用户装好 Codex 后，执行：
+
+```sh
+CODEX_HOME="$HOME/.codex" codex login --device-auth
+```
+
+终端会显示验证链接和一次性设备码。操作人用自己的浏览器打开链接，登录这个实例要使用的 OpenAI 账号并输入设备码。对应 Worker 使用同一客户 UID 和同一份 `CODEX_HOME`，之后可以使用这次登录。账号或工作区需要启用设备码登录。[官方 CLI 登录说明](https://learn.chatgpt.com/docs/auth#login-on-headless-devices)
+
+### 通过网页登录
+
+1. 管理员在后台选中该受管用户，点 **登录 Codex**。也可以把相同入口放到客户前台，让客户给自己绑定的实例登录。
+2. 服务把请求交给目标 UID 对应的 **Worker**。Worker 在该普通用户身份下启动 Codex App Server，发起设备码登录。
+3. **发起登录的页面直接显示 Codex 返回的验证链接和一次性设备码。** 操作人在浏览器完成授权，Worker 等到 Codex 回报成功后，页面显示已登录。设备码只用于当次显示，审计只记操作与结果。
+
+项目固定的 Codex **0.174.0 已实现这个设备码接口**。所以网页登录可以直接显示链接和码。后台的 `>_` 仍可提供真实终端，方便管理员手动运行命令。**日常用 Web 时，Worker 直接启动对应客户的 Codex，不必维持一个 SSH 窗口。** [0.174.0 登录实现](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server/src/request_processors/account_processor.rs#L751) · [官方设备码接口](https://learn.chatgpt.com/docs/app-server#3b-log-in-with-chatgpt-device-code-flow)
+
+这两条路径已写入[第 1、5 条需求草案](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md)。当前产品还没接入网页登录按钮和终端入口，这次核对了源码，未发起真实账号登录。
+
+**Title**
+
+```text
+docs: 补充客户 Codex 的终端与网页设备码登录流程
+```
+
+**Description**
+
+```text
+明确客户 UID 的执行身份、手工终端路径和 Worker 发起的网页设备码流程。
+核对 Codex 0.174.0 的设备码接口，本次仅更新需求草案与记录。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 追加 | prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md | 9 | 0 | 本次写入前快照 |
+| 追加 | prompt/QA-log/QA-20261206.clog | 71 | 0 | 本次写入前快照 |
+| 追加 | doc/dev-log/dev-20261206.md | 26 | 0 | 本次写入前快照 |
+
+[可复制Git title]
+```text
+docs: 补充客户 Codex 的终端与网页设备码登录流程
+```
+
+[可复制Git description]
+```text
+明确客户 UID 的执行身份、手工终端路径和 Worker 发起的网页设备码流程。
+核对 Codex 0.174.0 的设备码接口，本次仅更新需求草案与记录。
+```
+
+
+=== DEC06-WORKER-SCOPE / 架构讨论 / 非开发轮次 ===
+原始提问时间未提供。首次现场核对 2026-12-06T04:10:11+08:00，答复落盘 2026-12-06T04:11:05+08:00。
+项目 Codex CLI Web Monitor，dev/2612-s2 / b771c2f，关联 doc/dev-log/dev-20261206.md。
+
+[用户问题原文]
+所以当时讨论的worker到底起到什么作用？如果用管理员使用终端登录web客户的linux uid执行codex实例，那么属于这个linux uid的Worker到底能不能正常工作？
+
+[AI思考输出／可见分析摘要]
+我会对照原规范和当前的 Worker 代码，确认它负责哪些功能，以及客户终端运行 Codex 时，Web 还能做哪些事。
+原方案是普通 UID 下的文件服务和已落盘会话监控，CLI 由人在终端启动。后续 Web 交互由 Worker 另启 App Server。Worker 与终端进程生命周期独立，同一会话的两个写入者没有跨进程协调。
+
+[操作与测试记录]
+核对 E:/Workspaces/github/Ltre/codex-cli-helper、dev/2612-s2 / b771c2f 和空暂存差异，并阅读原需求的 User Worker、十项变更、systemd、Gateway 路由及 Worker 的文件与会话接口。静态查验只跟踪 Web 回合，终端经 Rollout 文件可见；未运行 VPS、真实账号、构建或产品测试。
+本次为架构澄清，无实施操作或轮次状态调整。未暂存、提交、推送或切换分支。
+
+[AI正式回答原文]
+**能。管理员用客户的 Linux 账号在终端运行 Codex，该 UID 的 Worker 仍能独立工作。** 例如管理员进入 UID 1004 的终端运行 Codex，systemd 管理的 UID 1004 Worker 仍处理这个客户的 Web 请求。关闭管理员的终端也不会关闭 Worker。[Worker 服务定义](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/manage-services.sh:245)
+
+### 当时为什么要有 Worker
+
+Worker 是 **Web 在客户 Linux 用户身份下读写数据的服务进程**。原方案里，Codex 由人在终端操作。Gateway 根据 Web 账号的绑定关系，把请求交给对应 UID 的 Worker。Worker 负责读取该用户的 Codex 会话记录，处理上传、下载、网盘和回收站。这样，每个客户的文件和会话都由自己的 Linux 权限处理。[原需求规范](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/idea/master/系统完整需求与技术规范-v1.0.md:213)
+
+### 终端正在跑 Codex 时，Web 能做什么
+
+- **文件操作照常。** Worker 可以接收上传、列目录或下载文件，这些功能独立于 Codex 进程。
+- **能看到已落盘的终端会话。** 终端 Codex 用该用户的 `~/.codex` 时，Worker 会读取里面的会话记录。网页看到的是 Codex 已写入磁盘的内容。
+- **Web 也能发起自己的 Codex 回合。** 后来补了 Web 交互，Worker 会另起一个同 UID 的 App Server。手动登录所保存的认证可被 Worker 读取时，这个 App Server 可以使用它。Web 的“停止”只控制 Worker 自己启动的回合。要从 Web 继续终端里的同一会话，先等终端当前回合结束，现有代码没有协调两个进程同时写同一会话。[Worker 接口](E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/worker.ts:8) · [发送与停止实现](E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/conversations.ts:74)
+
+因此，**你可以由管理员在客户终端完成 Codex 登录，再让客户正常使用 Web。** Worker 一直负责这个客户的 Web 文件和会话服务。这次核对了原规范和现有代码，未在 VPS 上执行真实账号的终端与 Web 并行验证。
+
+**Title**
+
+```text
+docs: 澄清 Worker 职责及与客户终端 Codex 的关系
+```
+
+**Description**
+
+```text
+记录原始会话监控与文件职责、后续 Web 交互及同 UID 终端并存的边界。
+本次核对源码并补充问答记录。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 追加 | prompt/QA-log/QA-20261206.clog | 61 | 0 | 本次写入前快照 |
+| 追加 | doc/dev-log/dev-20261206.md | 25 | 0 | 本次写入前快照 |
+
+[可复制Git title]
+```text
+docs: 澄清 Worker 职责及与客户终端 Codex 的关系
+```
+
+[可复制Git description]
+```text
+记录原始会话监控与文件职责、后续 Web 交互及同 UID 终端并存的边界。
+本次核对源码并补充问答记录。
+```
+
+
+=== DEC06-DEVICE-DIRECT / 答疑 / 非开发轮次 ===
+原始提问时间未提供。首次现场核对 2026-12-06T04:16:48+08:00；答复落盘 2026-12-06T04:17:16+08:00。
+Codex CLI Web Monitor / dev/2612-s2 / b771c2f，关联 doc/dev-log/dev-20261206.md。
+
+[用户问题原文]
+就问你，codex App Server有没有能力实现替代CLI登录一次性设备验证码的界面？即直接通过App Server将一次性验证码转到WEB界面上，直达web客户？
+
+[AI思考输出／可见分析摘要]
+我按已核对的 Codex 0.174.0 接口回答。
+协议有设备码登录类型，接口返回验证链接与一次性码，Web 可直接显示。应用接线仍待实现。
+
+[操作与测试记录]
+核对 dev/2612-s2、HEAD b771c2f 和暂存区。复用本次讨论已核对的 OpenAI 官方 App Server 文档以及固定 0.174.0 的协议源码。只读问答，未发起设备授权或运行产品。
+
+[AI正式回答原文]
+**有。Codex App Server 0.174.0 可以直接把一次性设备码交给 Web 页面，无需打开 CLI 终端。** Worker 调用 `account/login/start`，指定 `chatgptDeviceCode`，就能拿到验证链接 `verificationUrl` 和一次性码 `userCode`，直接显示给发起登录的 Web 客户。[0.174.0 源码](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server-protocol/src/protocol/v2/account.rs#L163) · [官方接口说明](https://learn.chatgpt.com/docs/app-server#3b-log-in-with-chatgpt-device-code-flow)
+
+客户打开 OpenAI 验证页输入该码。授权完成后，App Server 会通知 Web 更新登录状态。**接口已经具备，本项目当前还没接入。**
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 追加 | prompt/QA-log/QA-20261206.clog | 36 | 0 | 写入前快照 |
+| 追加 | doc/dev-log/dev-20261206.md | 20 | 0 | 写入前快照 |
+
+[可复制Git title]
+```text
+docs: 记录 App Server 设备码直达 Web 的答复
+```
+
+[可复制Git description]
+```text
+说明固定版本的设备码接口和网页显示流程。本次仅记录问答与日志；未暂存、提交、推送或切换分支。
+```
+
+
+=== DEC06-DEVICE-PREREQUISITE / 答疑 / 非开发轮次 ===
+原始提问时间未提供，首次现场核对 2026-12-06T04:20:17+08:00，答复落盘 2026-12-06T04:21:12+08:00。
+项目 Codex CLI Web Monitor，dev/2612-s2 / b771c2f，关联 doc/dev-log/dev-20261206.md。
+
+[用户问题原文]
+要这种程度的接入支持，需要到openai官方去注册认证开发者吗？
+
+[AI思考输出／可见分析摘要]
+我会核对两个条件，接入方是否需要注册 OAuth 应用，以及用户账号是否需要开启设备码登录。
+官方文档说明 OAuth 由 Codex 管理，网页接入内置流程无需独立应用。用户账号或工作区需允许设备码登录。
+
+[操作与测试记录]
+核对 dev/2612-s2 / b771c2f 和暂存差异，查阅 OpenAI 官方 App Server 认证模式与设备码前置说明，并复核 0.174.0 的登录处理器。只读核对，未注册账号、请求真实设备码、执行构建或部署。
+
+[AI正式回答原文]
+**不需要。** 你这个方案调用的是官方 Codex App Server 内置的 ChatGPT 设备码登录。Codex 自己发起并完成 OpenAI 授权，你的 Web 负责显示验证链接、一次性码和登录结果。这个流程无需注册或认证开发者、另建 OAuth 应用，也无需申请 OpenAI API Key。[App Server 认证说明](https://learn.chatgpt.com/docs/app-server#authentication-modes)
+
+**需要开启的是用户账号的设备码登录。** 个人用户在 ChatGPT 安全设置中开启，组织工作区由管理员在工作区权限中启用。客户用有 Codex 使用权限的 ChatGPT 账号，在 OpenAI 的验证页完成登录。[设备码登录前置条件](https://learn.chatgpt.com/docs/auth#login-on-headless-devices)
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 追加 | prompt/QA-log/QA-20261206.clog | 36 | 0 | 写入前快照 |
+| 追加 | doc/dev-log/dev-20261206.md | 20 | 0 | 写入前快照 |
+
+[可复制Git title]
+```text
+docs: 记录 Codex 网页设备码登录的前置条件
+```
+
+[可复制Git description]
+```text
+区分内置 OAuth 流程与用户设备码授权设置。本次仅记录问答与日志，未暂存、提交、推送或切换分支。
+```
+
+
+=== DEC06-OTHER-AUTH-MODES / 答疑 / 非开发轮次 ===
+原始提问时间未提供；首次现场核对 2026-12-06T04:22:32+08:00；答复落盘 2026-12-06T04:23:19+08:00。
+项目 Codex CLI Web Monitor，dev/2612-s2 / b771c2f，关联 doc/dev-log/dev-20261206.md。
+
+[用户问题原文]
+我用codex-cli时，未登录状态下有三种方式，除了一次性设备码之外，另外两种，也是不需要去官方注册什么资格的吗？
+
+[AI思考输出／可见分析摘要]
+我会核对另外两个常见入口的条件，区分 ChatGPT 账号登录和使用 OpenAI API Key。
+版本源码显示第三项入口为其他方式并含 API Key 或其他服务商。浏览器 OAuth 由 Codex 管理，API Key 需要有 API 平台的访问权限，个别模型和功能可能有账号验证门槛。
+
+[操作与测试记录]
+核对 dev/2612-s2 / b771c2f 和暂存差异。读取官方 0.174.0 登录菜单源码，确认另两个入口的名称。核对 Codex 认证文档、API Key 快速入门、OpenAI 计费与验证说明。未发起登录或申请凭据。
+
+[AI正式回答原文]
+**这两个入口都没有通用的“认证开发者资格”要求，但各自的账号条件不同。** Codex CLI 0.174.0 的另外两个入口是 **Sign in with ChatGPT** 和 **Sign in another way**。[0.174.0 登录菜单源码](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/tui/src/onboarding/auth.rs#L1513)
+
+- **使用 ChatGPT 登录**：用有 Codex 使用权限的 ChatGPT 账号在浏览器完成授权。接入方无需注册开发者或另建 OAuth 应用，也不需要 API Key。[Codex 认证说明](https://learn.chatgpt.com/docs/auth#sign-in-with-chatgpt)
+- **使用其他方式登录 → OpenAI API Key**：需要有 OpenAI API 平台的访问权限，并创建或取得有效的 API Key。**API 用量单独计费**。某些模型或功能可能要求账号或组织完成验证。这个菜单也可能提供其他服务商，选用时按对应服务商的要求开通。[API Key 开通说明](https://developers.openai.com/api/docs/quickstart#create-and-export-an-api-key) · [API 计费](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform) · [验证要求](https://help.openai.com/en/articles/10910291-api-organization-verification)
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 追加 | prompt/QA-log/QA-20261206.clog | 37 | 0 | 写入前快照 |
+| 追加 | doc/dev-log/dev-20261206.md | 20 | 0 | 写入前快照 |
+
+[可复制Git title]
+```text
+docs: 记录 Codex CLI 浏览器与 API Key 登录条件
+```
+
+[可复制Git description]
+```text
+核对 0.174.0 登录菜单、OAuth、API 权限和单独计费。仅记录问答和日志，未暂存、提交、推送或切换分支。
+```
+
+
+=== DEC06-FRONT-LOGIN / 需求讨论 / 非开发轮次 ===
+原始提问时间未提供，首次现场核对 2026-12-06T04:32:20+08:00；答复落盘 2026-12-06T04:34:48+08:00。
+项目 Codex CLI Web Monitor，dev/2612-s2 / b771c2f，关联 doc/dev-log/dev-20261206.md。
+
+[用户问题原文]
+那就是能用。要登录的openai自己账号去进行处理就行了。
+
+那原需求里的第5条：
+```go
+5、在`codex-user-XXXXX`用户执行codex提示“bash: codex: command not found”。决定还是各linux uid在各自 `~/mydir/codex-cli` 目录安装各自的codex-cli程序，并各自设置自己用户范围内的CODEX环境变量。（本条需求break最初说的管理员手动为各个客户的linux用户配置codex实例，改成在web后台，管理员到受限linux用户列表中为每个用户点击"初始化codex"按钮后自动安装并启动实例，看看能不能直接连设备码登录过程也在web实现，如果实现不了，那就由管理员点击`>_`按钮进行命令行手动登录codex）。暂时否决之前提的“一个linux用户下是否支持运行多个codex实例”需求，因为两个codex实例都可能会最大限度访问到同一个HOME目录范围，即使配置各自的沙盒，也会给管理员造成记忆负担。
+```
+
+就继续保留支持管理员手动用普通客户的linux uid安装并启动codex的兜底操作，优先在前台web客户登录且没有在运行codex实例时，先利用app server显示出多种登录方式的选择，界面上推荐用户使用一次性设备码（提醒用户先去网页版chaggpt设置里打开相关选项）
+
+你看看如何
+
+（讨论阶段，不要改代码）
+
+[用户补充原文，平台时间未提供，于 2026-12-06T04:34:48+08:00 合并记录]
+前台web用户登录进来后通过worker检测不到运行在其linux uid下的codex实例或codex实例没有登录账号，就引导以三种方式登录
+
+你看看我这个要求的表述对不对
+
+[AI思考输出／可见分析摘要]
+我会核对登录页的触发条件和三种入口在远程部署时的差异，再把这次讨论补到第 5 条草案。
+管理员保留普通 UID 终端兜底，客户前台优先显示登录方式。用户补充明确将实例未运行和无可用登录状态作为两个并列触发条件，按字面保留逻辑或。设备码默认推荐；浏览器回调仍需验证。
+我按你补充的条件更新第 5 条：未检测到运行中的实例，或者实例未登录，前台都显示三种登录方式。
+
+[操作与测试记录]
+核对 dev/2612-s2 / b771c2f、既有第 5 条记录和 account/read 的调用。对照 OpenAI 官方文档确认设备码开关、验证链接及默认浏览器回调。未改产品源码、运行产品、发起登录或部署。
+
+[AI正式回答原文]
+**表述是对的，关键是保留「或」。** 建议把「Codex 实例没有登录账号」改成「该实例没有可用的 Codex 登录状态」，这样也涵盖登录过期的情况。检测范围是客户当前打开的 Codex 实例及其对应的 Linux UID。
+
+> Web 客户登录本系统并打开已绑定的 Codex 实例后，由对应 Linux UID 的 Worker 检查实例的运行和登录状态。**未检测到该实例正在运行，或该实例没有可用的 Codex 登录状态时，前台显示三种登录方式**，供客户选择一次性设备码（推荐）、浏览器登录 ChatGPT 或 OpenAI API Key。登录由该 UID 下的 App Server 处理。选择设备码时，页面提醒客户先在网页版 ChatGPT 的「设置 → 安全」中开启设备码登录，再显示官方验证链接和一次性设备码。管理员仍可用对应的普通 Linux 用户，通过终端手动安装、启动和登录 Codex。
+
+按这个写法，**即使已有可用的账号授权，只要没检测到运行中的实例，也会显示登录方式选择页。** 这符合你这次明确的触发条件。已补入[第 5 条需求草案](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md)，本次只更新文档。
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 追加 | prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md | 9 | 0 | 写入前快照 |
+| 追加 | prompt/QA-log/QA-20261206.clog | 57 | 0 | 写入前快照 |
+| 追加 | doc/dev-log/dev-20261206.md | 22 | 0 | 写入前快照 |
+
+[可复制Git title]
+```text
+docs: 更新前台 Codex 登录与手动兜底需求
+```
+
+[可复制Git description]
+```text
+补充前台登录方式、设备码推荐和普通 UID 终端兜底，明确进程与登录状态的不同触发条件。
+本次仅整理需求和问答，未暂存、提交、推送或切换分支。
+```
+
+
+=== DEC06-FIRST-USE-INSTALL / 需求讨论 / 非开发轮次 ===
+原始提问时间未提供。首次现场核对 2026-12-06T04:38:38+08:00；答复落盘 2026-12-06T04:39:36+08:00。
+Codex CLI Web Monitor，dev/2612-s2 / b771c2f，关联 doc/dev-log/dev-20261206.md 与需求草案第 5 条。
+
+[用户问题原文]
+流程好像应该是：web客户登录，通过worker检测到codex实例未执行，先执行，执行后发现没有登录，那就引导登录？
+
+同意「该实例没有可用的 Codex 登录状态」表述。
+
+想起还差一步，如果不进行后台管理员手动安装codex的兜底操作，那前台web客户登录后还来得及吗？能及时调用web客户专属的Worker去安装codex吗？
+
+[AI思考输出／可见分析摘要]
+我会核对 Worker 能否在 Codex 尚未安装时先启动，以及它是否能写入客户自己的安装目录。这两点决定首次进前台时能不能自动补装。
+Worker 不要求客户先装 Codex，目标 HOME 可写。建议已有绑定的客户首次打开实例时由其 Worker 从本地固定包准备 CLI，再启动 App Server 检查是否需要登录。
+
+[操作与测试记录]
+只读核对 dev/2612-s2 / b771c2f、暂存差异、Worker 路由、会话构造和 account/read、systemd 配置及发布的 Node 运行时。没有在服务器安装或启动任何 Codex，未运行产品构建。
+
+[AI正式回答原文]
+**对，顺序应该是先准备并启动 Codex，再检查登录状态。** 实例没运行，只需要启动它。启动后确认「该实例没有可用的 Codex 登录状态」时，才显示三种登录方式。已有有效登录就直接进入工作台。
+
+**首次进入前台时，可以由客户专属的 Worker 自动安装 Codex。** 前提是客户的 Linux 账号已创建、Worker 已登记，并且 Web 账号已绑定到它。当前 Worker 用项目自带的 Node 启动，启动时不依赖客户已安装 Codex。它可以用客户的普通 UID 把 CLI 安装到自己的 `~/mydir/codex-cli`，无需管理员为每个客户手工安装。[Worker 启动代码](E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/worker.ts:8) · [客户 HOME 配置](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/manage-services.sh:361)
+
+首次使用按下面的顺序处理。
+
+1. 客户登录 Web 并打开已绑定的实例，Gateway 请求该 UID 的 Worker 准备 Codex。
+2. Worker 检查 `~/mydir/codex-cli`。已有可用版本就复用，缺失就安装。部署时可以备好一份固定版本的本地安装包，首次使用就不用临时联网下载。前台显示准备进度，同一 UID 的重复请求共用一次安装。
+3. Worker 启动 App Server，再检查登录状态。需要登录时才显示三种方式，推荐一次性设备码。
+
+**当前版本还没有这条自动安装流程。** 已把这个顺序补到[第 5 条需求草案](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md)，管理员手动安装和启动仍作为兜底。
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 追加 | prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md | 8 | 0 | 写入前快照 |
+| 追加 | prompt/QA-log/QA-20261206.clog | 50 | 0 | 写入前快照 |
+| 追加 | doc/dev-log/dev-20261206.md | 22 | 0 | 写入前快照 |
+
+[可复制Git title]
+```text
+docs: 明确首次使用时的 Codex 安装与登录顺序
+```
+
+[可复制Git description]
+```text
+补充按 UID 自动准备、按需启动与可用登录状态检查的需求讨论。
+仅更新文档，未暂存、提交、推送或切换分支。
+```
+
+
+=== DEC06-ADMIN-INSTALL / 需求讨论 / 非开发轮次 ===
+原始提问时间未提供。首次现场核对 2026-12-06T04:46:37+08:00；答复落盘 2026-12-06T04:47:41+08:00。
+项目 Codex CLI Web Monitor，dev/2612-s2 / b771c2f，关联 doc/dev-log/dev-20261206.md 和第 5 条草案。
+
+[用户问题原文]
+还是说其实后台管理界面在创建linux环境时，就可以自动以客户linux身份登录终端并检测安装程序有没有，没有就安装？安装完之后先不启动codex。
+而是等前台web客户登录账号后，先用专属worker检查codex实例是否存在，不存在就启动，如果找不到程序，那这个就直接报错联系管理员，启动成功后，检查是否登录openai账号，如果用户选择一次性设备码，就并提醒用户去chatgpt网页版去改设置
+
+[用户补充原文，平台时间未提供，随本次答复归档]
+安装的事，我觉得应该在后台管理阶段来做，分工明确
+
+[AI思考输出／可见分析摘要]
+我会对照后台现有的开通流程，确认自动安装可以接在哪一步，以及前台首次启动时怎样区分程序缺失和账号未登录。
+用户确认安装职责放后台。注册后由目标 Worker 以客户 UID 检查和安装，前台只按需启动 App Server 并检查登录。保留同 UID 的人工终端兜底。
+
+[操作与测试记录]
+核对 dev/2612-s2 / b771c2f 和暂存区，检查后台 provision、管理进程的 Worker 注册、Worker 的普通 UID 与 HOME 写入范围，以及现有 Codex 启动和状态查询。用于确认新增步骤落点，未运行产品、构建或部署。
+
+[AI正式回答原文]
+**可以，就按这个分工定。后台把 Codex 装好，前台负责按需启动和引导登录。**
+
+| 阶段 | 处理方式 |
+| --- | --- |
+| **后台创建 Linux 环境** | 创建普通 Linux 用户并登记 Worker 后，由该 Worker 以客户 UID 检查 `~/mydir/codex-cli`。已有可用安装就复用，缺失就安装。装好后标记「Codex 已安装」，先不启动 App Server，也不发起 OpenAI 登录。安装可以由 Worker 直接执行，无需打开交互式终端。 |
+| **客户进入前台** | 客户打开已绑定的实例时，专属 Worker 检查对应的 App Server，未运行就启动。如果找不到 Codex 程序，前台明确提示「找不到 Codex 程序，请联系管理员」。安装问题回后台处理。 |
+| **启动后检查登录** | 已有可用的 Codex 登录状态，直接进入工作台；否则展示三种登录方式。选择一次性设备码时，提醒客户先在网页版 ChatGPT 的「设置 → 安全」开启设备码登录，再显示验证链接和一次性码，由客户本人完成授权。 |
+
+管理员仍可通过客户的 Linux 终端手动安装和启动，作为兜底。已把这版流程补入[第 5 条需求草案](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md)，取代上一版「前台首次使用时自动安装」的方案。
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 修改及追加 | prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md | 10 | 1 | 写入前快照 |
+| 追加 | prompt/QA-log/QA-20261206.clog | 48 | 0 | 写入前快照 |
+| 追加 | doc/dev-log/dev-20261206.md | 22 | 0 | 写入前快照 |
+
+[可复制Git title]
+```text
+docs: 明确后台安装 Codex 与前台按需启动的分工
+```
+
+[可复制Git description]
+```text
+将后台开通时的检查安装定为第 5 条最新口径，保留手动兜底并明确前台缺失提示及登录顺序。
+仅更新文档和问答，未暂存、提交、推送或切换分支。
+```
+
+
+=== DEC06-ADMIN-INSTALL-REVIEW / 方案复核 / 非开发轮次 ===
+原始提问时间未提供，首次现场核对 2026-12-06T04:49:04+08:00；答复落盘 2026-12-06T04:50:02+08:00。
+项目 Codex CLI Web Monitor，dev/2612-s2 / b771c2f，关联 doc/dev-log/dev-20261206.md 与第 5 条草案。
+
+[用户问题原文]
+你确定这么个流程没问题吧？别我说什么就跟什么，到时候又踩坑还要改方案
+
+[AI思考输出／可见分析摘要]
+我会按现有代码检查几个容易踩坑的点，包括已有客户怎么补装、安装失败后怎么重试，以及网页登录时 App Server 能否一直等到授权完成。
+方案分工合理，后台已能登记 Worker。现有 launcher 路径仍是发布依赖，前台登录不能复用只包一次 RPC 的进程关闭方式，且浏览器回调有部署前置。以独立的安装操作和目标机验收覆盖这些问题。
+
+[操作与测试记录]
+核对 dev/2612-s2 / b771c2f 及暂存区。读后台开通、当前 CLI 启动路径、短请求关闭 App Server 的方式、Worker HOME 权限及已存 VPS 验收记录，并查 OpenAI 官方登录回调和完成通知。未修改源码、执行真实安装、重新部署或发起认证。
+
+[AI正式回答原文]
+**后台安装、前台按需启动，这个分工可以定。** 我核对了现有实现，真正容易踩坑的是下面三处，得在开发前写清楚。
+
+1. **安装成功要以目标 UID 实际可执行为准。** 当前 Worker 仍从项目的 `node_modules` 启动 Codex。光把程序装进 `~/mydir/codex-cli`，Web 仍会用旧入口。安装后应以客户 UID 检查实际入口和版本，Worker 也应使用这份已校验的安装。后台要让已有客户单独检查、补装或重试，安装失败时保留已创建的 Linux 账号和 Worker。[当前启动代码](E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/codex.ts:61)
+2. **设备码显示出来后，发起登录的 App Server 必须继续运行。** 当前一些 App Server 调用在请求完成后就关闭进程，登录不能套用这个模式。否则用户看到了码，回来时负责等待授权的进程已经退出。Worker 应跟踪同一次登录，直到成功、失败、取消或过期。刷新网页或开第二个标签页时，应能查看原来的登录状态。[现有短请求实现](E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/conversations.ts:61) · [官方登录完成通知](https://learn.chatgpt.com/docs/app-server#3b-log-in-with-chatgpt-device-code-flow)
+3. **浏览器登录要在实际 VPS 上验证回调。** App Server 在 VPS 上监听本地回调，客户浏览器却会把 `localhost` 指向自己的电脑。设备码流程可以先落地。普通浏览器登录的回调走通后，再对客户启用这个入口。[官方浏览器登录说明](https://learn.chatgpt.com/docs/app-server#3a-log-in-with-chatgpt-browser-flow)
+
+建议上线前用**一个新用户和一个已有用户**在 VPS 上各走一遍。要验证安装失败可单独重试、已登录能直接进入，以及设备码授权后能发出首条消息并收到回复。我已把这三点补进[第 5 条需求草案](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md)。本次是源码和方案复核，尚未做这条新流程的端到端测试。
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 追加 | prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md | 8 | 0 | 写入前快照 |
+| 追加 | prompt/QA-log/QA-20261206.clog | 42 | 0 | 写入前快照 |
+| 追加 | doc/dev-log/dev-20261206.md | 22 | 0 | 写入前快照 |
+
+[可复制Git title]
+```text
+docs: 复核 Codex 后台安装与前台登录方案
+```
+
+[可复制Git description]
+```text
+补充用户 CLI 启动路径、补装重试、设备码登录进程生命周期和浏览器回调的验收建议。
+仅更新讨论文档与问答，未暂存、提交、推送或切换分支。
+```
+
+
+=== DEC06-SHARED-CLI / 方案核对 / 非开发轮次 ===
+原始提问时间未提供。首次现场核对 2026-12-06T05:06:33+08:00；答复落盘 2026-12-06T05:08:38+08:00。
+项目 Codex CLI Web Monitor，dev/2612-s2 / b771c2f，关联 doc/dev-log/dev-20261206.md 与第 5 条草案。
+
+[用户问题原文]
+我他妈才发现服务器有 /opt/codex-web-monitor/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl 目录有codex的程序，你确定这个是能直接用的吗？那如果不打算往 `~/mydir/codex-cli`   装codex了，只需要设置 CODEX_HOME=~/.codex目录 并直接以客户的专属worker启动  服务器 /opt/开头目录里的CODEX-CLI ，是否可行？
+如果可行，那是不是其实后台管理web也就不需要安装codex了？
+
+[AI思考输出／可见分析摘要]
+我会核对当前 Worker 的启动路径，再到服务器只读验证这份 Codex 程序，确认每个客户是否还需要单独安装。
+实测通过。VPS 上的原生二进制和项目启动器都返回 codex-cli 0.174.0，UID 1004 的 Worker 也处于运行状态。当前 Worker 源码用的正是这份共享安装。
+共享程序与客户身份、认证状态独立。采用共享安装方案时，后台无需为每个 UID 单独装 CLI。
+
+[操作与测试记录]
+核对 dev/2612-s2 / b771c2f、暂存区、Worker 启动器、systemd 模板、依赖锁与现有 VPS 协议证据。首次 sandbox 内 SSH 报 DNS gaierror，经授权后用现有 Deploy SSH 辅助程序只读执行 uname -m、正式启动器 --version、原生二进制 stat 与 --version、systemctl show Worker 的 User/WorkingDirectory/ActiveState。命令退出 0，架构 x86_64，两个入口的版本都为 codex-cli 0.174.0，原生文件 0755，UID1004 Worker active。连接退出，无隧道、服务启停、安装、产品构建、凭据读取或模型调用。
+
+[AI正式回答原文]
+**可行。后台管理 Web 不用再为每个客户安装 Codex。** 我前面按每个用户单独安装来推演，漏了先验证能否沿用现有发布包。这次在 VPS 上实测，你指出的目录里有可直接运行的 `bin/codex`，它和项目的正式启动器都返回 **`codex-cli 0.174.0`**。
+
+当前 Worker **本来就是这样启动的**。它用项目的 Node 执行 `/opt/codex-web-monitor/node_modules/@openai/codex/bin/codex.js`，由启动器选用你看到的 Linux 二进制。建议沿用这个入口，路径不必写死到 `vendor/` 里的平台目录。[现有 Worker 启动代码](E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/codex.ts:56)
+
+**共用一份程序，每个客户保留自己的 UID、HOME 和 `CODEX_HOME`。** Worker 把 `CODEX_HOME` 设为对应客户的绝对路径，例如 `/home/codex-user-xxxxx/.codex`。客户的认证、配置和会话仍留在各自目录里。[Worker 身份与目录配置](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/manage-services.sh:361)
+
+分工可以简化为 **部署时安装一次共享 CLI，后台创建 Linux 用户和登记 Worker，前台按需启动 App Server，再检查客户的 OpenAI 登录状态**。如果共享程序缺失，由管理员检查服务器发布。人工兜底也可以用同一份 CLI，无须先装到用户 HOME。
+
+已把实测结果和这个简化方案补入[第 5 条需求草案](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md)。这次验证了服务器程序可执行和 Worker 运行状态，未用客户账号发起真实模型请求。
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 追加 | prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md | 8 | 0 | 写入前快照 |
+| 追加 | prompt/QA-log/QA-20261206.clog | 46 | 0 | 写入前快照 |
+| 追加 | doc/dev-log/dev-20261206.md | 24 | 0 | 写入前快照 |
+
+[可复制Git title]
+```text
+docs: 实测并记录 Worker 可复用服务器共享 Codex
+```
+
+[可复制Git description]
+```text
+记录目标 VPS 的原生二进制、包装入口版本及 Worker 身份，补充后台免逐用户安装的方案。
+仅更新草案与记录，未修改源码或部署。
+```
+
+
+=== DEC06-CODEX-SHARED-DECISION / 需求确认 / 非开发轮次 ===
+原始提问时间未提供。首次现场核对 2026-12-06T05:23:12+08:00；答复落盘 2026-12-06T05:24:15+08:00。
+项目 Codex CLI Web Monitor，dev/2612-s2 / b771c2f，关联 doc/dev-log/dev-20261206.md 和八项需求草案第 1、5 条。
+
+[用户问题原文]
+那就后台不用安装codex，但是要定下来实例的运行方式，指定为web客户的专属Linux账号HOME目录内的`.codex`目录。
+后台的受限linux客户列表 继续保留 为每个客户提供`>_`按钮的需求（由管理员一键点击后直接以对应的linux客户身份在web页面操作终端），放弃`初始化codex`按钮。
+
+前台则是 由客户专属worker检测当前linux uid下是否存在codex实例，如没有就以约定的CODEX启动方式，由客户专属worker执行，并通过判断是否登录openai账号，如没有则在web前台页面呈现登录要求，以及后续的登录流程完善。
+
+[AI思考输出／可见分析摘要]
+我会把共享 CLI、每个客户的 CODEX_HOME、后台 >_ 入口和取消「初始化 Codex」写成第 1、5 条的确定口径。
+服务器部署统一准备 CLI，客户的 Worker 以该 UID 按需启动 App Server 并检查登录。仅保留管理员终端和开通管理，历史的逐客户安装方案已被用户否决。
+
+[操作与测试记录]
+只读核对 dev/2612-s2 / b771c2f 与暂存区，确认代码已沿用共享 CLI 启动器及客户 HOME/CODEX_HOME；查阅前序服务器证据、八项草案、进度和既有验收定义。本次只更新需求文档和问答，未开发、构建、部署或登录。
+
+[AI正式回答原文]
+已定稿。**服务器共用一份 Codex CLI，每个实例以客户的普通 Linux UID 运行，`CODEX_HOME` 固定为该客户的 `$HOME/.codex`。** 这个目录保存该客户的认证、配置和会话。
+
+- **后台**负责创建受管 Linux 客户和登记 Worker。取消「初始化 Codex」按钮。受管客户列表每行保留 **`>_`**，管理员点一下即可在网页上以对应客户的 Linux 身份操作交互式终端。
+- **前台**在客户打开已绑定的实例时，由对应 Worker 检查是否已有可供 Web 使用的 App Server。需要启动时，用服务器共享 CLI，以该客户的 UID 和 `CODEX_HOME` 启动。共享程序缺失或启动失败时，给出具体错误并提示联系管理员。
+- **登录**在 App Server 启动后判断。已有可用的 Codex 登录状态就直接进入工作台，否则显示三种登录方式，推荐一次性设备码，并提示先在网页版 ChatGPT 中开启设备码登录。授权完成后，前台更新登录状态。
+
+已更新[第 1、5 条需求草案](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md)。本次只确认流程和更新文档。
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 修改及追加 | prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md | 11 | 2 | 写入前快照 |
+| 追加 | prompt/QA-log/QA-20261206.clog | 45 | 0 | 写入前快照 |
+| 追加 | doc/dev-log/dev-20261206.md | 22 | 0 | 写入前快照 |
+
+[可复制Git title]
+```text
+docs: 确认共享 Codex、后台终端及前台登录约定
+```
+
+[可复制Git description]
+```text
+固化每客户 UID 和 CODEX_HOME、取消初始化按钮及 App Server 按需启动流程。
+本次仅更新需求草案与记录，未暂存、提交、推送或切换分支。
+```
+
+
+=== DEC06-MERGE-ONE-FIVE / 文案整理 / 非开发轮次 ===
+原始提问时间未提供。首次现场核对 2026-12-06T05:30:06+08:00；答复落盘 2026-12-06T05:30:43+08:00。
+项目 Codex CLI Web Monitor，dev/2612-s2 / b771c2f，关联 doc/dev-log/dev-20261206.md 与既有第 1、5 条。
+
+[用户问题原文]
+你把理顺需求后的第1和第5条合并成一条发给我
+
+[AI思考输出／可见分析摘要]
+我会把已确认的后台终端、共享 CLI 和前台登录流程合并成一条可直接使用的需求。
+合并的是交付文案。正式草案的原编号仍保留供溯源，最新用户决定优先于已撤回的逐用户安装讨论。
+
+[操作与测试记录]
+只读核对 dev/2612-s2 / b771c2f 与暂存差异，读取已确认第 1、5 条最新规定。仅整理回复与记录，未更新正式需求草案、产品源码、部署或验收状态。
+
+[AI正式回答原文]
+### 1. 客户 Linux 终端与 Codex 实例的启动和登录
+
+后台「受管 Linux 客户」列表的每一行提供一个 `>_` 按钮。管理员点击后，直接在网页打开对应客户的 Linux 终端，以该客户的普通 Linux 用户身份操作。终端环境与该用户正常登录时一致，输入和输出实时回显，方便管理员协助运维。
+
+**Codex CLI 随服务器部署统一安装。** 后台负责开通受管 Linux 用户并登记专属 Worker，取消「初始化 Codex」按钮。每个 Linux UID 对应一套 Codex 运行环境。Worker 使用服务器的共享 CLI 启动 App Server，`HOME` 指向该客户的 Linux HOME，`CODEX_HOME` 固定为该客户的 `$HOME/.codex`，分别保存各客户的认证、配置和会话。
+
+**前台按需启动并检查登录。** Web 客户打开已绑定的 Codex 实例后，专属 Worker 检查该 UID 下是否已有可供 Web 使用的 App Server。未运行时，按上述约定启动。如果共享程序缺失或启动失败，前台显示具体原因，并提示联系管理员。
+
+App Server 启动后，Worker 检查该实例是否有可用的 Codex 登录状态。已有可用登录就直接进入工作台，否则提供三种登录方式供客户选择 **一次性设备码（推荐）**、**在浏览器登录 ChatGPT** 或 **使用 OpenAI API Key**。客户选择设备码时，先提示在网页版 ChatGPT 的「设置 → 安全」中启用设备码登录，再显示官方验证链接和一次性码。由客户本人在 OpenAI 页面完成授权，前台显示登录结果。授权成功后进入工作台，失败或过期时提示重试。
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 追加 | prompt/QA-log/QA-20261206.clog | 42 | 0 | 写入前快照 |
+| 追加 | doc/dev-log/dev-20261206.md | 20 | 0 | 写入前快照 |
+
+[可复制Git title]
+```text
+docs: 记录后台终端与前台 Codex 登录的合并文案
+```
+
+[可复制Git description]
+```text
+合并第 1、5 条的已确认内容，记录于问答和每日日志。未暂存、提交、推送或切换分支。
+```

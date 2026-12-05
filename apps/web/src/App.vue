@@ -6,7 +6,7 @@ import { io, type Socket } from 'socket.io-client';
 import { ElMessageBox, ElNotification } from 'element-plus';
 import AdminConsole from './AdminConsole.vue';
 import QuotaBadge from './QuotaBadge.vue';
-import { filePrompt } from './prompts';
+import { filePrompt, filePromptOptions, type PromptItem } from './prompts';
 import QRCode from 'qrcode';
 import { totpUriWithName } from './totp-label';
 const account = ref<any>(), csrf = ref(''), error = ref(''), busy = ref(false), bootstrap = ref(false);
@@ -57,7 +57,7 @@ let socket: Socket | undefined, timer: ReturnType<typeof setInterval> | undefine
 const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
 const messages = computed(() => events.value.map(e => ({ ...e, html: DOMPurify.sanitize(md.render(e.text)) })));
 const clientKey = () => account.value ? account.value.id + ':' + account.value.workerUid : '';
-function clearClientState() { draft.value = ''; attachments.value = []; live.value = undefined; modelList.value = []; model.value = ''; effort.value = ''; quota.value = undefined; quotaError.value = ''; composerError.value = ''; modelError.value = ''; fileNotice.value = ''; sessionNotice.value = ''; }
+function clearClientState() { showingPrompts.value = false; promptItem.value = undefined; draft.value = ''; attachments.value = []; live.value = undefined; modelList.value = []; model.value = ''; effort.value = ''; quota.value = undefined; quotaError.value = ''; composerError.value = ''; modelError.value = ''; fileNotice.value = ''; sessionNotice.value = ''; }
 async function api(url: string, method = 'GET', body?: any) {
   const requestingIdentity = clientKey();
   const response = await fetch('/api' + url, { method, credentials: 'same-origin', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), 'x-csrf-token': csrf.value }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -106,6 +106,26 @@ async function remove(file: any) { if (!confirm('将“' + file.name + '”移�
 async function showTrash() { await run(async () => { trash.value = (await api('/trash')).entries; showingTrash.value = true; }); }
 async function restore(id: string) { await run(async () => { await api('/trash/restore', 'POST', { id }); await showTrash(); await refreshFiles(); }); }
 async function copy(value: string) { await run(async () => { await navigator.clipboard.writeText(value); }); }
+const promptItem = ref<PromptItem>();
+const showingPrompts = ref(false);
+const copiedPrompt = ref<number>();
+const promptCopyError = ref('');
+const promptOptions = computed(() => promptItem.value ? filePromptOptions(promptItem.value) : []);
+function showPrompts(item: PromptItem) {
+  promptItem.value = item;
+  copiedPrompt.value = undefined;
+  promptCopyError.value = '';
+  showingPrompts.value = true;
+}
+async function copyPromptOption(text: string, index: number) {
+  promptCopyError.value = '';
+  try {
+    await navigator.clipboard.writeText(text);
+    copiedPrompt.value = index;
+  } catch {
+    promptCopyError.value = '写入剪贴板失败，可选中提示词手动复制。';
+  }
+}
 async function copyPrompt(items: { realPath: string; directory?: boolean }[]) { if (items.length) await copy(filePrompt(items)); }
 async function sendFiles(items: FileList | File[]) {
   const identity = clientKey();
@@ -182,7 +202,17 @@ onUnmounted(() => { socket?.disconnect(); if (timer) clearInterval(timer); docum
     <section class="panel conversation"><div class="panel-heading"><h2>会话内容</h2><small v-if="live?.busy" role="status">{{ live.status }}</small></div><div class="conversation-history"><p v-if="!selected" class="conversation-empty">选择左侧会话，或直接输入消息开始新会话。</p><article v-for="m in messages" :key="m.id" class="message" :class="m.role"><small>{{ m.role === 'user' ? '你' : 'Codex' }} · {{ m.time }}</small><div v-html="m.html"></div></article><article v-if="live?.userText && !events.some(e => e.role === 'user' && e.text === live.userText)" class="message user"><small>你</small><p>{{ live.userText }}</p></article><article v-if="live?.text && (live.busy || !events.some(e => e.role === 'assistant' && e.text === live.text))" class="message assistant"><small>Codex · {{ live.status }}</small><div v-html="DOMPurify.sanitize(md.render(live.text))"></div></article><el-alert v-if="live?.error" :title="live.error" type="error" :closable="false" show-icon /></div>
       <form class="composer" @submit.prevent="sendMessage"><el-alert v-if="composerError" :title="composerError" type="error" show-icon @close="composerError = ''" /><div v-if="attachments.length" class="composer-attachments"><el-tag v-for="(image, i) in attachments" :key="image.path" closable @close="attachments.splice(i, 1)">{{ image.name }}</el-tag></div><el-input v-model="draft" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" placeholder="向 Codex 发送消息，可粘贴图片；Enter 换行，Ctrl+Enter 发送" aria-label="发送给Codex的消息" @keydown.ctrl.enter.prevent="sendMessage" /><div class="composer-tools"><div class="model-controls"><el-select v-model="model" placeholder="默认模型" aria-label="Codex模型" :disabled="!modelList.length"><el-option v-for="m in modelList" :key="m.model" :label="m.label" :value="m.model" /></el-select><el-select v-model="effort" placeholder="默认强度" aria-label="推理强度" :disabled="!selectedModel?.efforts?.length"><el-option v-for="e in selectedModel?.efforts || []" :key="e" :value="e" :label="e" /></el-select></div><el-button v-if="live?.busy" @click="stopReply">停止</el-button><el-button v-else native-type="submit" type="primary" :loading="sending" :disabled="!draft.trim() && !attachments.length">发送 ↗</el-button></div><p v-if="modelError" class="model-error">{{ modelError }} <el-button text @click="loadModels">重试</el-button></p></form>
     </section>
-    <section class="panel files" @dragover.prevent @drop.prevent="sendFiles(Array.from($event.dataTransfer?.files || []))"><h2>我的文件</h2><el-alert v-if="fileNotice" :title="fileNotice" :type="fileNotice.includes('失败') ? 'error' : 'success'" show-icon @close="fileNotice = ''" /><div class="toolbar"><el-button @click="run(async () => { directory = directory.split('/').slice(0,-1).join('/'); await refreshFiles(); })" :disabled="!directory">上级</el-button><el-button @click="folder">新建目录</el-button><el-button @click="showTrash">回收站</el-button></div><p class="path"><el-button text @click="run(async () => { directory = ''; await refreshFiles(); })">根目录</el-button><el-button v-for="c in crumbs" :key="c.path" text @click="run(async () => { directory = c.path; await refreshFiles(); })">/ {{ c.name }}</el-button></p><el-button v-if="checked.length" @click="copyPrompt(files.filter(f => checked.includes(f.path)))">复制所选提示词（{{ checked.length }}）</el-button><label class="upload"><span class="upload-title">上传文件 <span aria-hidden="true">↥</span></span><small>拖入文件、粘贴截图或点击选择</small><input type="file" aria-label="选择要上传的文件" multiple @change="e => sendFiles((e.target as HTMLInputElement).files!)" /></label><div v-for="u in uploads" :key="u.name + u.result" class="upload-result"><span>{{ u.name }}</span><el-progress :percentage="u.progress" /><template v-if="u.result?.startsWith('/')"><el-button text @click="copy(u.result!)">复制实际路径</el-button><el-button text @click="copyPrompt([{ realPath: u.result! }])">复制提示词</el-button></template><small v-else>{{ u.result }}</small></div><small v-if="files.length >= 2000">当前只显示前2000项，请进入子目录查看。</small><div v-for="f in files" :key="f.path" class="file"><div class="file-head"><input v-if="!f.unsupported" v-model="checked" type="checkbox" :value="f.path" :aria-label="'选择' + f.name" /><button class="file-name" :disabled="f.unsupported" @click="f.directory ? run(async () => { directory = f.path; await refreshFiles(); }) : undefined"><svg viewBox="0 0 20 20" aria-hidden="true"><path v-if="f.directory" d="M2.5 5h5l2 2h8v9h-15z" /><path v-else d="M5 2.5h7l3 3v12H5z M12 2.5v4h3" /></svg><span>{{ f.name }}</span></button><small>{{ f.unsupported ? '不支持链接' : f.directory ? '目录' : Math.ceil(f.size / 1024) + ' KB' }}</small></div><div v-if="!f.unsupported" class="file-actions"><el-button text @click="copy(f.realPath)">路径</el-button><el-button text @click="copyPrompt([f])">提示词</el-button><el-button v-if="!f.directory" text @click="renameFile(f)">重命名</el-button><a v-if="!f.directory" :href="'/api/files/download?path=' + encodeURIComponent(f.path)">下载</a><el-button text type="danger" @click="remove(f)">回收</el-button></div></div></section>
+    <section class="panel files" @dragover.prevent @drop.prevent="sendFiles(Array.from($event.dataTransfer?.files || []))"><h2>我的文件</h2><el-alert v-if="fileNotice" :title="fileNotice" :type="fileNotice.includes('失败') ? 'error' : 'success'" show-icon @close="fileNotice = ''" /><div class="toolbar"><el-button @click="run(async () => { directory = directory.split('/').slice(0,-1).join('/'); await refreshFiles(); })" :disabled="!directory">上级</el-button><el-button @click="folder">新建目录</el-button><el-button @click="showTrash">回收站</el-button></div><p class="path"><el-button text @click="run(async () => { directory = ''; await refreshFiles(); })">根目录</el-button><el-button v-for="c in crumbs" :key="c.path" text @click="run(async () => { directory = c.path; await refreshFiles(); })">/ {{ c.name }}</el-button></p><el-button v-if="checked.length" @click="copyPrompt(files.filter(f => checked.includes(f.path)))">复制所选提示词（{{ checked.length }}）</el-button><label class="upload"><span class="upload-title">上传文件 <span aria-hidden="true">↥</span></span><small>拖入文件、粘贴截图或点击选择</small><input type="file" aria-label="选择要上传的文件" multiple @change="e => sendFiles((e.target as HTMLInputElement).files!)" /></label><div v-for="u in uploads" :key="u.name + u.result" class="upload-result"><span>{{ u.name }}</span><el-progress :percentage="u.progress" /><template v-if="u.result?.startsWith('/')"><el-button text @click="copy(u.result!)">复制实际路径</el-button><el-button text @click="copyPrompt([{ realPath: u.result! }])">复制提示词</el-button></template><small v-else>{{ u.result }}</small></div><small v-if="files.length >= 2000">当前只显示前2000项，请进入子目录查看。</small><div v-for="f in files" :key="f.path" class="file"><div class="file-head"><input v-if="!f.unsupported" v-model="checked" type="checkbox" :value="f.path" :aria-label="'选择' + f.name" /><button class="file-name" :disabled="f.unsupported" @click="f.directory ? run(async () => { directory = f.path; await refreshFiles(); }) : undefined"><svg viewBox="0 0 20 20" aria-hidden="true"><path v-if="f.directory" d="M2.5 5h5l2 2h8v9h-15z" /><path v-else d="M5 2.5h7l3 3v12H5z M12 2.5v4h3" /></svg><span>{{ f.name }}</span></button><small>{{ f.unsupported ? '不支持链接' : f.directory ? '目录' : Math.ceil(f.size / 1024) + ' KB' }}</small></div><div v-if="!f.unsupported" class="file-actions"><el-button text @click="copy(f.realPath)">路径</el-button><el-button text @click="showPrompts(f)">提示词</el-button><el-button v-if="!f.directory" text @click="renameFile(f)">重命名</el-button><a v-if="!f.directory" :href="'/api/files/download?path=' + encodeURIComponent(f.path)">下载</a><el-button text type="danger" @click="remove(f)">回收</el-button></div></div></section>
   </main>
+  <el-dialog v-model="showingPrompts" :title="promptItem?.directory ? '目录提示词' : '文件提示词'" width="min(680px, 94vw)">
+    <p class="path">{{ promptItem?.realPath }}</p>
+    <el-alert v-if="promptCopyError" :title="promptCopyError" type="error" show-icon :closable="false" />
+    <div class="file-prompt-options">
+      <div v-for="(option, index) in promptOptions" :key="option.label" class="file-prompt-option">
+        <div><strong>{{ option.label }}</strong><p>{{ option.text }}</p></div>
+        <el-button :aria-label="'复制' + option.label" @click="copyPromptOption(option.text, index)">{{ copiedPrompt === index ? '已复制' : '复制' }}</el-button>
+      </div>
+    </div>
+  </el-dialog>
   <el-dialog v-model="showingTrash" title="回收站"><p>原路径存在同名文件时不会覆盖。目录恢复尚未开放，内容会保留。</p><div v-for="t in trash" :key="t.id" class="trash-row"><span>{{ t.path }}</span><el-button @click="restore(t.id)">恢复文件</el-button></div></el-dialog>
 </template>

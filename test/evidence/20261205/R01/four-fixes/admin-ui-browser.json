@@ -1,0 +1,112 @@
+{
+  "source": "Actual preinstalled headless Chrome with local public fixture",
+  "browser": "chrome.exe",
+  "results": [
+    {
+      "case": "admin-accounts",
+      "width": 1440,
+      "height": 960,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": true,
+        "requestedViewportApplied": true,
+        "r01FourFixes": {
+          "group": true,
+          "steps": true,
+          "status": true
+        }
+      },
+      "metrics": {
+        "width": 1440,
+        "scrollWidth": 1440,
+        "forms": [
+          {
+            "controls": 2,
+            "bottomSpread": 0
+          },
+          {
+            "controls": 3,
+            "bottomSpread": 0
+          }
+        ],
+        "visiblePanels": [],
+        "passwordInputs": 2
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261205/R01/four-fixes/admin-accounts.png"
+    },
+    {
+      "case": "client-desktop",
+      "width": 1440,
+      "height": 960,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": true,
+        "requestedViewportApplied": true,
+        "r01FourFixes": {
+          "fileOptions": true,
+          "copied": true,
+          "directoryOptions": true
+        },
+        "expectedPanelsVisible": true
+      },
+      "metrics": {
+        "width": 1440,
+        "scrollWidth": 1440,
+        "forms": [],
+        "visiblePanels": [
+          "panel session-list",
+          "panel conversation",
+          "panel files"
+        ],
+        "passwordInputs": 0
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261205/R01/four-fixes/client-desktop.png"
+    },
+    {
+      "case": "client-mobile",
+      "width": 390,
+      "height": 844,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": null,
+        "requestedViewportApplied": true,
+        "r01FourFixes": {
+          "fileOptions": true,
+          "copied": true,
+          "directoryOptions": true
+        },
+        "expectedPanelsVisible": true
+      },
+      "metrics": {
+        "width": 390,
+        "scrollWidth": 390,
+        "forms": [],
+        "visiblePanels": [
+          "panel files"
+        ],
+        "passwordInputs": 0
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261205/R01/four-fixes/client-mobile.png"
+    }
+  ],
+  "realCredentialsUsed": false,
+  "sshTunnelCreated": false
+}
