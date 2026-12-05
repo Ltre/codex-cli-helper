@@ -1,0 +1,14 @@
+{
+  "result": "PASS",
+  "version": "codex-cli 0.171.0-alpha.13.2",
+  "platform": "nt",
+  "parallelFixtureLogins": true,
+  "authFilesSeparated": true,
+  "logoutARespectsB": true,
+  "credentialStore": "file",
+  "limitations": [
+    "Dummy API keys only; not two real ChatGPT accounts",
+    "No model calls, token refresh, real sessions, or project writes exercised",
+    "Same UID is not an access-control boundary"
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "recordedAt": "2026-12-05T06:46:34+08:00",
+  "head": "958e0cafc71206205fe57751df3bc729d071e320",
+  "windowsNode22": {
+    "pass": 10,
+    "fail": 0,
+    "skip": 2
+  },
+  "linuxNode22": {
+    "pass": 12,
+    "fail": 0,
+    "skip": 0
+  },
+  "typecheck": "PASS",
+  "finalHashes": {
+    "dist/server/entry.js": "ffb5b9796a426a1af94dea349c76099d4fe7a4febac103314d5bf23b55a9c017",
+    "dist/web/index.html": "de85d1aa42f2d1d78f663799777561a36e32af6f2dda68b000007c1bb08b7831"
+  },
+  "gatewayPid": 481877,
+  "gatewayUid": 994,
+  "humanEnrollment": "NOT_RUN",
+  "linuxRealDualOpenAiAccounts": "NOT_RUN",
+  "tunnelsClosed": true,
+  "fixturesAbsent": [
+    32308,
+    37432,
+    8380
+  ],
+  "buildWarnings": [
+    "Node22 SQLite experimental",
+    "frontend chunk >500kB"
+  ],
+  "rootHelper": "Existing installed helper retained; new repository provisioner no longer generates tokens, not installed as root during this task"
+}

@@ -1,0 +1,38 @@
+{
+  "shellParseExit": 0,
+  "testsExit": 0,
+  "tests": "TAP version 13\n# Subtest: 服务定义未变，业务辅助逻辑变化不会触发prepare\nok 1 - 服务定义未变，业务辅助逻辑变化不会触发prepare\n  ---\n  duration_ms: 71.656755\n  type: 'test'\n  ...\n# Subtest: 实际服务模板改变时才要求prepare，并给出文件名\nok 2 - 实际服务模板改变时才要求prepare，并给出文件名\n  ---\n  duration_ms: 50.828937\n  type: 'test'\n  ...\n# Subtest: 首次部署缺少定义和运行目录时要求prepare\nok 3 - 首次部署缺少定义和运行目录时要求prepare\n  ---\n  duration_ms: 45.32145\n  type: 'test'\n  ...\n# Subtest: 服务文件被普通用户写入的异常不能当作待自动覆盖项\nok 4 - 服务文件被普通用户写入的异常不能当作待自动覆盖项\n  ---\n  duration_ms: 38.317865\n  type: 'test'\n  ...\n# Subtest: 模板提取失败时停止，不伪称无需prepare\nok 5 - 模板提取失败时停止，不伪称无需prepare\n  ---\n  duration_ms: 40.068389\n  type: 'test'\n  ...\n1..5\n# tests 5\n# suites 0\n# pass 5\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 353.580745\n",
+  "definitions": {
+    "/etc/systemd/system/codex-web-gateway.service": {
+      "inode": 522290,
+      "mtimeNs": 1796423580530305500,
+      "sha256": "2b840b338f39179b1dd9a07601ee4dd76b70d27dc0052f466f86c6d00f38c273"
+    },
+    "/etc/systemd/system/codex-web-manager.service": {
+      "inode": 522283,
+      "mtimeNs": 1796423580548305200,
+      "sha256": "9704891e01a913f043056b9fbadee605092227bfeacc87d9cc486e3f5004e9c7"
+    },
+    "/etc/systemd/system/codex-web-manager.socket": {
+      "inode": 522289,
+      "mtimeNs": 1796423580539305200,
+      "sha256": "c9973a706f3c6ca521c29d8257ecd595e7b8c7f8c8152c1bbaed2ea72b1b62c1"
+    },
+    "/etc/systemd/system/codex-web-worker@.service": {
+      "inode": 522285,
+      "mtimeNs": 1796423580568305000,
+      "sha256": "c44f38f5df468d6aba6291fb40619b7bb9773374816bec9ba8dd9a552bf57c7e"
+    },
+    "/etc/systemd/system/codex-web-worker@.socket": {
+      "inode": 522284,
+      "mtimeNs": 1796423580558305000,
+      "sha256": "cb307688f682badc5868b712294eb489bbb440ad8f9027c3899787f01ebdc960"
+    },
+    "/etc/tmpfiles.d/codex-web-monitor.conf": {
+      "inode": 13593328,
+      "mtimeNs": 1796423580518305800,
+      "sha256": "f8a142305639d6e075b67de7ec63ccec487ce865aaa76f5093bb3c94fb54d15e"
+    }
+  },
+  "gatewayPid": "481877"
+}

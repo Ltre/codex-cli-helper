@@ -11,6 +11,8 @@
 | [localtest-via-ssh-tunnel/](localtest-via-ssh-tunnel/README.md) | 建立本机 HTTP 预览隧道，访问服务器的客户前台和管理后台。 | 浏览器所在的 Windows 电脑；通过 SSH 认证。 |
 | [manage-service-via-ssh-tunnel/](manage-service-via-ssh-tunnel/README.md) | 从个人电脑临时 SSH 登录，执行固定服务管理命令后退出。 | Windows 电脑；远端使用 `codex-web-deploy`。 |
 | [manage-service/](manage-service/README.md) | 已登录服务器时，直接管理本项目服务。 | Linux 服务器；`codex-web-deploy`。 |
+| [deploy-via-ssh/](deploy-via-ssh/README.md) | 完整构建、打包、SSH/SCP发布及生产依赖安装，按实际需要准备服务定义，最后重启并检查HTTP。 | Windows电脑；远端`codex-web-deploy`，发布到约定的`/opt/codex-web-monitor/`。 |
+| [deprecated/](deprecated/) | 保留旧的手工普通用户脚本，不作为当前Web开通、部署或清理入口。 | 历史Linux root脚本，执行前另行核对用途。 |
 
 账号准备与业务部署分阶段进行：创建 Deploy 时准备发布目录和授权入口，不要求应用已经部署。实际发布、运行身份、目录权限与写入边界见[部署身份与权限说明](../doc/deployment-permissions.md)，构建发布步骤见[部署与预览说明](../doc/r01-build-and-deploy.md)。
 
@@ -56,12 +58,20 @@
 
 两套服务管理脚本均支持 `prepare/start/restart/stop/status/logs`，以及中文“启动/重启/停止”。`prepare` 按已安装的受限 helper 模板写入/重写项目服务定义，不发布构建、不清空数据库或 TOTP；需要先满足各子目录说明中的部署前置条件。三类工具均不配置防火墙。
 
-## 根目录共享文件与旧手工脚本
+## 构建与SSH发布
+
+| 文件 | 说明 |
+| --- | --- |
+| [deploy-via-ssh/README.md](deploy-via-ssh/README.md) | 完整部署步骤、服务准备的判断依据、前置环境与失败范围。 |
+| [deploy-via-ssh/deploy.ps1](deploy-via-ssh/deploy.ps1) | Windows完整部署入口，无参数构建并发布、按需准备服务定义后重启验证；不提供运维选择参数，不建立HTTP预览隧道。可在本目录或项目根调用。 |
+| [deploy-via-ssh/deploy-release.sh](deploy-via-ssh/deploy-release.sh) | 上传到本次私有暂存目录，由Deploy准备私有运行时/生产依赖、对照源码及现场定义按需prepare，切换产物后重启并检查HTTP；不接收任意目录或命令。 |
+
+## 共享文件与历史脚本
 
 | 文件 | 说明 |
 | --- | --- |
 | [ssh-connection.ps1](ssh-connection.ps1) | 两个 Windows SSH 入口共用的配置读取和参数校验函数，不独立建立连接。读取私有 `.local/remote-test/ssh-connection.json`，同时使用用户和可选项目的已核验 `known_hosts`，保持严格校验；认证方式及配置说明见隧道子目录 README。 |
-| [create-putong-user.sh](create-putong-user.sh) | 旧的 root 手工普通用户创建脚本：创建 Bash/HOME、可能安装 bubblewrap、写入 Codex 配置并检查 CLI 路径。它通过命令行接收密码且会输出密码，配置和提示含历史假设；不作为当前 Web 客户开通入口。 |
-| [delete-putong-user.sh](delete-putong-user.sh) | 旧的 root 手工普通用户删除脚本：交互确认后删除用户/HOME并尝试清理邮件、任务及其他残留，包含递归删除。不是当前 Web 客户删除流程，不用于 Deploy 或 Gateway 清理，也没有默认只预览的约定。 |
+| [deprecated/create-putong-user.sh](deprecated/create-putong-user.sh) | 旧的 root 手工普通用户创建脚本：创建 Bash/HOME、可能安装 bubblewrap、写入 Codex 配置并检查 CLI 路径。它通过命令行接收密码且会输出密码，配置和提示含历史假设；不作为当前 Web 客户开通入口。 |
+| [deprecated/delete-putong-user.sh](deprecated/delete-putong-user.sh) | 旧的 root 手工普通用户删除脚本：交互确认后删除用户/HOME并尝试清理邮件、任务及其他残留，包含递归删除。不是当前 Web 客户删除流程，不用于 Deploy 或 Gateway 清理，也没有默认只预览的约定。 |
 
 旧脚本在这里按实际行为列明，不代表已按当前项目权限模型完成审核或验收。

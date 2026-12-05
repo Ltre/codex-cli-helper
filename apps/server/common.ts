@@ -30,5 +30,5 @@ export interface WorkerConfig {
 }
 export interface GatewayConfig {
   host: string; port: number; adminPort?: number; stateDir: string; workerRegistry: string;
-  managerSocket: string; bootstrapFile: string; secureCookie?: boolean; allowedOrigins?: string[];
+  managerSocket: string; secureCookie?: boolean; allowedOrigins?: string[];
 }

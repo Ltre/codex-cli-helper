@@ -13,8 +13,12 @@ $client = Get-ProjectSshClient -WorkspaceRoot $workspaceRoot -ConnectionFile $Co
 # Action已经过白名单校验；只发固定入口，不接收任意服务名、路径或命令。
 $remoteCommand = "printf '%s\n' '$Action' | sudo -n /opt/codex-web-provision/manage-services"
 $sshArgs = @($client.Arguments) + @('--', $client.HostName, $remoteCommand)
-Write-Host "执行固定项目服务操作：$Action。请按SSH提示认证；命令完成后连接自动关闭。"
+$previousEncoding = [Console]::OutputEncoding
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+try {
+Write-Host "执行固定项目服务操作：$Action。请按SSH提示认证；这次临时管理连接完成后退出，不影响另行建立的HTTP隧道。"
 & $client.Executable @sshArgs
 if ($LASTEXITCODE -ne 0) { throw "远程服务操作失败，退出码$LASTEXITCODE；未重试或扩大权限。" }
 
-Write-Host "完成：$Action；SSH连接已关闭。"
+Write-Host "完成：$Action；本次临时SSH管理连接已结束，另行建立的HTTP隧道不受影响。"
+} finally { [Console]::OutputEncoding = $previousEncoding }

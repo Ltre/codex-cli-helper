@@ -1,0 +1,43 @@
+{
+  "source": "Summary of actual SSH check-totp-name-release.py output; local headless browser uses separate mock data",
+  "deploymentId": "1ae7e6c733a2444aa244454a3b24a567",
+  "gateway": {
+    "pid": 23043,
+    "user": "codex-web-gateway",
+    "active": true,
+    "restarts": 0,
+    "needDaemonReload": false
+  },
+  "clientPageStatus": 200,
+  "clientApiStatus": 200,
+  "adminPageStatus": 200,
+  "adminApiStatus": 200,
+  "adminRequiresInitialBinding": false,
+  "htmlSha256": "9f98b06d08cbf8cd47598217ac82c0b77df3841ad014131fbd55d4c646034657",
+  "script": "/assets/index-VTXgeQgy.js",
+  "scriptStatus": 200,
+  "scriptSha256": "66599e3d5adeea57253e7c2256745dbe681c95fa83b70a6cd23ea3762b6b4004",
+  "unchangedSystemdAndTmpfilesCount": 6,
+  "actualEnrollmentRequested": false,
+  "realTotpSecretRead": false,
+  "unitTests": {
+    "total": 23,
+    "pass": 21,
+    "fail": 0,
+    "linuxOnlySkip": 2
+  },
+  "firstPaintTests": {
+    "pass": 5,
+    "baselineFirstPaintFailsAsExpected": true
+  },
+  "deploymentOutput": {
+    "exit": 0,
+    "stdout": "[2/4] 检查Deploy与固定发布目录，建立本次临时发布目录。\n[3/4] 上传校验过的发布包；不包含.local、SSH信息或客户数据。\n[4/4] 核验SHA、准备依赖并发布，按需准备服务定义，最后重启并检查HTTP。\nrelease.tar.gz: OK\n在暂存目录安装生产依赖；失败时尚未停止已运行服务。\n\nadded 196 packages in 8s\n服务定义与本次源码一致，现有运行目录齐全；保留systemd文件，不执行prepare。\nUNIT                          LOAD   ACTIVE   SUB       DESCRIPTION\ncodex-web-gateway.service     loaded active   running   Codex CLI Web Monitor Gateway\ncodex-web-manager.service     loaded inactive dead      Codex Web restricted management process\ncodex-web-worker@1000.service loaded inactive dead      Codex Web Worker UID 1000\ncodex-web-worker@1001.service loaded inactive dead      Codex Web Worker UID 1001\ncodex-web-manager.socket      loaded active   listening Codex Web restricted management socket\ncodex-web-worker@1000.socket  loaded active   listening Codex Web Worker socket UID 1000\ncodex-web-worker@1001.socket  loaded active   listening Codex Web Worker socket UID 1001\n\nLegend: LOAD   -> Reflects whether the unit definition was properly loaded.\n        ACTIVE -> The high-level unit activation state, i.e. generalization of SUB.\n        SUB    -> The low-level unit activation state, values depend on unit type.\n\n7 loaded units listed.\nTo show all installed unit files use 'systemctl list-unit-files'.\nPASS: client/admin HTTP health\n发布成功；上个版本保留在 /opt/codex-web-monitor/.deploy-1ae7e6c733a2444aa244454a3b24a567/previous，未删除数据库、TOTP、客户HOME或旧版本。\n部署完成。服务管理连接已退出；浏览器预览请单独运行localtest隧道脚本。\n",
+    "stderr": ""
+  },
+  "initialDnsFailure": {
+    "exit": 1,
+    "stdout": "[2/4] 检查Deploy与固定发布目录，建立本次临时发布目录。\n警告: 本次服务器暂存目录：/opt/codex-web-monitor/.deploy-2fefa0073f9d4d628920e1b98dc1ccc0；若已切换，旧版在其中previous目录。\n",
+    "stderr": "ssh: Could not resolve hostname [redacted]: \\262\\273\\326\\252\\265\\300\\325\\342\\321\\371\\265\\304\\326\\367\\273\\372\\241\\243 \r\n远程部署步骤失败，退出码255；请按上述阶段核查，未自动删除旧版本。\r\n所在位置 E:\\Workspaces\\github\\Ltre\\codex-cli-helper\\tool\\deploy-via-ssh\\deploy.ps1:19 字符: 32\r\n+ ... TCODE -ne 0) { throw \"远程部署步骤失败，退出码$LASTEXITCODE；请按上述阶段核查，未自动删除旧版本。\" }\r\n+                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\r\n    + CategoryInfo          : OperationStopped: (远程部署步骤失败，退出码255；请按上述阶段核查，未自动删除旧版本。:Strin\r\ng) [], RuntimeException\r\n    + FullyQualifiedErrorId : 远程部署步骤失败，退出码255；请按上述阶段核查，未自动删除旧版本。\r\n \r\n"
+  }
+}

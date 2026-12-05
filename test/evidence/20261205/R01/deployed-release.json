@@ -1,0 +1,29 @@
+{
+  "loginUid": 1002,
+  "shellSyntax": "PASS",
+  "malformedDeploymentArguments": "PASS",
+  "http": [
+    {
+      "surface": "client",
+      "status": 200,
+      "enrollmentAllowed": false,
+      "required": false
+    },
+    {
+      "surface": "admin",
+      "status": 200,
+      "enrollmentAllowed": true,
+      "required": true
+    }
+  ],
+  "forwardedEnrollmentRejected": true,
+  "service": [
+    "MainPID=481877",
+    "ActiveState=active"
+  ],
+  "gatewayUid": 994,
+  "hashes": {
+    "dist/server/entry.js": "ffb5b9796a426a1af94dea349c76099d4fe7a4febac103314d5bf23b55a9c017",
+    "dist/web/index.html": "de85d1aa42f2d1d78f663799777561a36e32af6f2dda68b000007c1bb08b7831"
+  }
+}

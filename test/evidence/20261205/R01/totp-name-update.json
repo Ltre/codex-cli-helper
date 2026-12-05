@@ -1,0 +1,111 @@
+{
+  "http": [
+    {
+      "port": 3210,
+      "pageStatus": 200,
+      "pageSha256": "8fcb3664ac15a87fab0cebf4617758c9102375d02539314b2c462655ff2fc675",
+      "scripts": [
+        {
+          "path": "/assets/index-DZ3SA6xw.js",
+          "status": 200,
+          "sha256": "7136f1286f77c718efea671363b8314f9df8a48bca02e24a47a44b36c92333b8",
+          "issuerPlaceholderPresent": true,
+          "accountPlaceholderPresent": true
+        }
+      ],
+      "apiStatus": 200,
+      "surface": "client",
+      "expectedSurface": "client",
+      "setupRequired": false
+    },
+    {
+      "port": 3211,
+      "pageStatus": 200,
+      "pageSha256": "8fcb3664ac15a87fab0cebf4617758c9102375d02539314b2c462655ff2fc675",
+      "scripts": [
+        {
+          "path": "/assets/index-DZ3SA6xw.js",
+          "status": 200,
+          "sha256": "7136f1286f77c718efea671363b8314f9df8a48bca02e24a47a44b36c92333b8",
+          "issuerPlaceholderPresent": true,
+          "accountPlaceholderPresent": true
+        }
+      ],
+      "apiStatus": 200,
+      "surface": "admin",
+      "expectedSurface": "admin",
+      "setupRequired": true
+    }
+  ],
+  "gateway": {
+    "MainPID": "20538",
+    "NRestarts": "0",
+    "User": "codex-web-gateway",
+    "ActiveState": "active",
+    "NeedDaemonReload": "no"
+  },
+  "serviceDefinitions": [
+    {
+      "path": "/etc/systemd/system/codex-web-gateway.service",
+      "unchanged": true
+    },
+    {
+      "path": "/etc/systemd/system/codex-web-manager.service",
+      "unchanged": true
+    },
+    {
+      "path": "/etc/systemd/system/codex-web-manager.socket",
+      "unchanged": true
+    },
+    {
+      "path": "/etc/systemd/system/codex-web-worker@.service",
+      "unchanged": true
+    },
+    {
+      "path": "/etc/systemd/system/codex-web-worker@.socket",
+      "unchanged": true
+    },
+    {
+      "path": "/etc/tmpfiles.d/codex-web-monitor.conf",
+      "unchanged": true
+    }
+  ],
+  "actualEnrollmentRequested": false,
+  "realTotpSecretRead": false,
+  "serverConfigChangedByCheck": false,
+  "tests": {
+    "typecheck": "PASS",
+    "build": "PASS",
+    "windows": {
+      "pass": 16,
+      "fail": 0,
+      "skip": 2,
+      "total": 18
+    },
+    "nameCases": 6,
+    "browserUi": "NOT_RUN: browser automation failed with expired continuation after timeout",
+    "actualGoogleAuthenticatorScan": "NOT_RUN: user required"
+  },
+  "publishFailure": {
+    "exit": 1,
+    "output": "{\"exit\": 1, \"stdout\": \"[2/4] \\u68c0\\u67e5Deploy\\u4e0e\\u56fa\\u5b9a\\u53d1\\u5e03\\u76ee\\u5f55\\uff0c\\u5efa\\u7acb\\u672c\\u6b21\\u4e34\\u65f6\\u53d1\\u5e03\\u76ee\\u5f55\\u3002\\n\\u8b66\\u544a: \\u672c\\u6b21\\u670d\\u52a1\\u5668\\u6682\\u5b58\\u76ee\\u5f55\\uff1a/opt/codex-web-monitor/.deploy-418f393f04ee4477a437bb2c7aa40f68\\uff1b\\u82e5\\u5df2\\u5207\\u6362\\uff0c\\u65e7\\u7248\\u5728\\u5176\\u4e2dprevious\\u76ee\\u5f55\\u3002\\n\", \"stderr\": \"ssh: Could not resolve hostname [redacted]: \\\\262\\\\273\\\\326\\\\252\\\\265\\\\300\\\\325\\\\342\\\\321\\\\371\\\\265\\\\304\\\\326\\\\367\\\\273\\\\372\\\\241\\\\243 \\r\\n\\u8fdc\\u7a0b\\u90e8\\u7f72\\u6b65\\u9aa4\\u5931\\u8d25\\uff0c\\u9000\\u51fa\\u7801255\\uff1b\\u8bf7\\u6309\\u4e0a\\u8ff0\\u9636\\u6bb5\\u6838\\u67e5\\uff0c\\u672a\\u81ea\\u52a8\\u5220\\u9664\\u65e7\\u7248\\u672c\\u3002\\r\\n\\u6240\\u5728\\u4f4d\\u7f6e E:\\\\Workspaces\\\\github\\\\Ltre\\\\codex-cli-helper\\\\tool\\\\deploy-via-ssh\\\\deploy.ps1:19 \\u5b57\\u7b26: 32\\r\\n+ ... TCODE -ne 0) { throw \\\"\\u8fdc\\u7a0b\\u90e8\\u7f72\\u6b65\\u9aa4\\u5931\\u8d25\\uff0c\\u9000\\u51fa\\u7801$LASTEXITCODE\\uff1b\\u8bf7\\u6309\\u4e0a\\u8ff0\\u9636\\u6bb5\\u6838\\u67e5\\uff0c\\u672a\\u81ea\\u52a8\\u5220\\u9664\\u65e7\\u7248\\u672c\\u3002\\\" }\\r\\n+                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\\r\\n    + CategoryInfo          : OperationStopped: (\\u8fdc\\u7a0b\\u90e8\\u7f72\\u6b65\\u9aa4\\u5931\\u8d25\\uff0c\\u9000\\u51fa\\u7801255\\uff1b\\u8bf7\\u6309\\u4e0a\\u8ff0\\u9636\\u6bb5\\u6838\\u67e5\\uff0c\\u672a\\u81ea\\u52a8\\u5220\\u9664\\u65e7\\u7248\\u672c\\u3002:Strin\\r\\ng) [], RuntimeException\\r\\n    + FullyQualifiedErrorId : \\u8fdc\\u7a0b\\u90e8\\u7f72\\u6b65\\u9aa4\\u5931\\u8d25\\uff0c\\u9000\\u51fa\\u7801255\\uff1b\\u8bf7\\u6309\\u4e0a\\u8ff0\\u9636\\u6bb5\\u6838\\u67e5\\uff0c\\u672a\\u81ea\\u52a8\\u5220\\u9664\\u65e7\\u7248\\u672c\\u3002\\r\\n \\r\\n\"}\r\n"
+  },
+  "deployments": {
+    "prefix-only-deployment.json": {
+      "exit": 0,
+      "stdout": "[2/4] 检查Deploy与固定发布目录，建立本次临时发布目录。\n[3/4] 上传校验过的发布包；不包含.local、SSH信息或客户数据。\n[4/4] 核验SHA、准备依赖并发布，按需准备服务定义，最后重启并检查HTTP。\nrelease.tar.gz: OK\n在暂存目录安装生产依赖；失败时尚未停止已运行服务。\n\nadded 196 packages in 8s\n服务定义与本次源码一致，现有运行目录齐全；保留systemd文件，不执行prepare。\nUNIT                          LOAD   ACTIVE   SUB       DESCRIPTION\ncodex-web-gateway.service     loaded active   running   Codex CLI Web Monitor Gateway\ncodex-web-manager.service     loaded inactive dead      Codex Web restricted management process\ncodex-web-worker@1000.service loaded inactive dead      Codex Web Worker UID 1000\ncodex-web-worker@1001.service loaded inactive dead      Codex Web Worker UID 1001\ncodex-web-manager.socket      loaded active   listening Codex Web restricted management socket\ncodex-web-worker@1000.socket  loaded active   listening Codex Web Worker socket UID 1000\ncodex-web-worker@1001.socket  loaded active   listening Codex Web Worker socket UID 1001\n\nLegend: LOAD   -> Reflects whether the unit definition was properly loaded.\n        ACTIVE -> The high-level unit activation state, i.e. generalization of SUB.\n        SUB    -> The low-level unit activation state, values depend on unit type.\n\n7 loaded units listed.\nTo show all installed unit files use 'systemctl list-unit-files'.\nPASS: client/admin HTTP health\n发布成功；上个版本保留在 /opt/codex-web-monitor/.deploy-7b951e8c8130433eaea34629dcfd35d3/previous，未删除数据库、TOTP、客户HOME或旧版本。\n部署完成。服务管理连接已退出；浏览器预览请单独运行localtest隧道脚本。\n",
+      "stderr": ""
+    },
+    "two-sided-before-placeholder-deployment.json": {
+      "exit": 0,
+      "stdout": "[2/4] 检查Deploy与固定发布目录，建立本次临时发布目录。\n[3/4] 上传校验过的发布包；不包含.local、SSH信息或客户数据。\n[4/4] 核验SHA、准备依赖并发布，按需准备服务定义，最后重启并检查HTTP。\nrelease.tar.gz: OK\n在暂存目录安装生产依赖；失败时尚未停止已运行服务。\n\nadded 196 packages in 8s\n服务定义与本次源码一致，现有运行目录齐全；保留systemd文件，不执行prepare。\nUNIT                          LOAD   ACTIVE   SUB       DESCRIPTION\ncodex-web-gateway.service     loaded active   running   Codex CLI Web Monitor Gateway\ncodex-web-manager.service     loaded inactive dead      Codex Web restricted management process\ncodex-web-worker@1000.service loaded inactive dead      Codex Web Worker UID 1000\ncodex-web-worker@1001.service loaded inactive dead      Codex Web Worker UID 1001\ncodex-web-manager.socket      loaded active   listening Codex Web restricted management socket\ncodex-web-worker@1000.socket  loaded active   listening Codex Web Worker socket UID 1000\ncodex-web-worker@1001.socket  loaded active   listening Codex Web Worker socket UID 1001\n\nLegend: LOAD   -> Reflects whether the unit definition was properly loaded.\n        ACTIVE -> The high-level unit activation state, i.e. generalization of SUB.\n        SUB    -> The low-level unit activation state, values depend on unit type.\n\n7 loaded units listed.\nTo show all installed unit files use 'systemctl list-unit-files'.\nPASS: client/admin HTTP health\n发布成功；上个版本保留在 /opt/codex-web-monitor/.deploy-ff49fef659f641d48ff7b31fcab5dc6c/previous，未删除数据库、TOTP、客户HOME或旧版本。\n部署完成。服务管理连接已退出；浏览器预览请单独运行localtest隧道脚本。\n",
+      "stderr": ""
+    },
+    "deployment-ops.json": {
+      "exit": 0,
+      "stdout": "[2/4] 检查Deploy与固定发布目录，建立本次临时发布目录。\n[3/4] 上传校验过的发布包；不包含.local、SSH信息或客户数据。\n[4/4] 核验SHA、准备依赖并发布，按需准备服务定义，最后重启并检查HTTP。\nrelease.tar.gz: OK\n在暂存目录安装生产依赖；失败时尚未停止已运行服务。\n\nadded 196 packages in 8s\n服务定义与本次源码一致，现有运行目录齐全；保留systemd文件，不执行prepare。\nUNIT                          LOAD   ACTIVE   SUB       DESCRIPTION\ncodex-web-gateway.service     loaded active   running   Codex CLI Web Monitor Gateway\ncodex-web-manager.service     loaded inactive dead      Codex Web restricted management process\ncodex-web-worker@1000.service loaded inactive dead      Codex Web Worker UID 1000\ncodex-web-worker@1001.service loaded inactive dead      Codex Web Worker UID 1001\ncodex-web-manager.socket      loaded active   listening Codex Web restricted management socket\ncodex-web-worker@1000.socket  loaded active   listening Codex Web Worker socket UID 1000\ncodex-web-worker@1001.socket  loaded active   listening Codex Web Worker socket UID 1001\n\nLegend: LOAD   -> Reflects whether the unit definition was properly loaded.\n        ACTIVE -> The high-level unit activation state, i.e. generalization of SUB.\n        SUB    -> The low-level unit activation state, values depend on unit type.\n\n7 loaded units listed.\nTo show all installed unit files use 'systemctl list-unit-files'.\nPASS: client/admin HTTP health\n发布成功；上个版本保留在 /opt/codex-web-monitor/.deploy-a616be42fcb74cae9ad69e4bc65dfd91/previous，未删除数据库、TOTP、客户HOME或旧版本。\n部署完成。服务管理连接已退出；浏览器预览请单独运行localtest隧道脚本。\n",
+      "stderr": ""
+    }
+  },
+  "fixturePort3525Closed": true
+}

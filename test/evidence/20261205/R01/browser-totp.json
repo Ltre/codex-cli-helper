@@ -1,0 +1,20 @@
+{
+  "source": "CUA observed frontend fixture using only public test key",
+  "directEnrollment": {
+    "qrLoaded": true,
+    "width": 280,
+    "passwordFields": 0,
+    "initializationTokenField": false,
+    "inputCount": 1
+  },
+  "boundLogin": {
+    "inputCount": 1,
+    "inputType": "text",
+    "maxlength": 6,
+    "autocomplete": "one-time-code",
+    "passwordFields": 0
+  },
+  "ownerRealEnrollment": "NOT_RUN",
+  "fixturesStopped": true,
+  "firstSandboxPreview": "connection timeout; rerun fixture outside sandbox succeeded"
+}

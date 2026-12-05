@@ -1,15 +1,26 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import MarkdownIt from 'markdown-it';
 import DOMPurify from 'dompurify';
 import { io, type Socket } from 'socket.io-client';
 import { ElMessageBox } from 'element-plus';
 import { filePrompt } from './prompts';
 import QRCode from 'qrcode';
+import { totpUriWithName } from './totp-label';
 const account = ref<any>(), csrf = ref(''), error = ref(''), busy = ref(false), bootstrap = ref(false);
-const username = ref(''), password = ref(''), token = ref('');
-const surface = ref('client'), enrollmentAllowed = ref(false), totp = ref(''), totpSecret = ref(''), totpUri = ref('');
-const totpQr = ref('');
+const username = ref(''), password = ref('');
+const surface = ref<'client' | 'admin'>(), initializing = ref(true), enrollmentAllowed = ref(false), totp = ref(''), totpSecret = ref(''), totpUri = ref('');
+const totpQr = ref(''), totpName = ref('Codex Web'), totpAccountName = ref('管理员'), totpNameError = ref('');
+let qrVersion = 0;
+watch([totpUri, totpName, totpAccountName], async ([uri, name, accountName]) => {
+  const version = ++qrVersion;
+  totpQr.value = ''; totpNameError.value = '';
+  if (!uri) return;
+  try {
+    const image = await QRCode.toDataURL(totpUriWithName(uri, name, accountName), { width: 280, margin: 4, errorCorrectionLevel: 'M' });
+    if (version === qrVersion) totpQr.value = image;
+  } catch (e: any) { if (version === qrVersion) totpNameError.value = e.message || '二维码生成失败'; }
+});
 const files = ref<any[]>([]), directory = ref(''), sessions = ref<any[]>([]), selected = ref(''), events = ref<any[]>([]), cursor = ref(0), generation = ref('');
 const uploads = ref<{ name: string; progress: number; result?: string }[]>([]), trash = ref<any[]>([]), showingTrash = ref(false);
 const accounts = ref<any[]>([]), workers = ref<any[]>([]), newName = ref(''), newPassword = ref('');
@@ -21,13 +32,12 @@ const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
 const messages = computed(() => events.value.map(e => ({ ...e, html: DOMPurify.sanitize(md.render(e.text)) })));
 async function api(url: string, method = 'GET', body?: any) {
   const response = await fetch('/api' + url, { method, credentials: 'same-origin', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), 'x-csrf-token': csrf.value }, body: body === undefined ? undefined : JSON.stringify(body) });
-  const value = await response.json(); if (!response.ok) { if (response.status === 401 && account.value && url !== '/login') { account.value = undefined; csrf.value = ''; totpSecret.value = ''; totpUri.value = ''; totpQr.value = ''; socket?.disconnect(); } throw new Error(value.error || '请求失败'); } return value;
+  const value = await response.json(); if (!response.ok) { if (response.status === 401 && account.value && url !== '/login') { account.value = undefined; csrf.value = ''; totpSecret.value = ''; totpUri.value = ''; totpQr.value = ''; socket?.disconnect(); } throw Object.assign(new Error(value.error || '请求失败'), { status: response.status }); } return value;
 }
 async function run(action: () => Promise<any>) { error.value = ''; try { return await action(); } catch (e: any) { error.value = e.message || '操作失败'; } }
-async function login() { busy.value = true; await run(async () => { const r = await api('/login', 'POST', { username: username.value, password: password.value, totp: totp.value }); password.value = ''; totp.value = ''; totpSecret.value = ''; totpUri.value = ''; totpQr.value = ''; account.value = r.account; csrf.value = r.csrf; await start(); }); busy.value = false; }
-async function beginTotp() { await run(async () => { const r = await api('/admin/totp/start', 'POST'); const image = await QRCode.toDataURL(r.uri, { width: 280, margin: 4, errorCorrectionLevel: 'M' }); totpSecret.value = r.secret; totpUri.value = r.uri; totpQr.value = image; }); }
-async function confirmTotp() { await run(async () => { const r = await api('/admin/totp/confirm', 'POST', { totp: totp.value }); account.value = r.account; csrf.value = r.csrf; totp.value = ''; totpSecret.value = ''; totpUri.value = ''; totpQr.value = ''; await start(); }); }
-async function initialize() { await run(async () => { await api('/bootstrap', 'POST', { username: username.value, password: password.value, token: token.value }); token.value = ''; bootstrap.value = false; await login(); }); }
+async function login() { busy.value = true; await run(async () => { const r = await api('/login', 'POST', surface.value === 'admin' ? { totp: totp.value } : { username: username.value, password: password.value }); password.value = ''; totp.value = ''; totpSecret.value = ''; totpUri.value = ''; totpQr.value = ''; account.value = r.account; csrf.value = r.csrf; await start(); }); busy.value = false; }
+async function beginTotp() { await run(async () => { const r = await api('/admin/totp/start', 'POST'); account.value = r.account; csrf.value = r.csrf; totpSecret.value = r.secret; totpUri.value = r.uri; }); }
+async function confirmTotp() { if (!totpQr.value) return; await run(async () => { const r = await api('/admin/totp/confirm', 'POST', { totp: totp.value }); account.value = r.account; csrf.value = r.csrf; bootstrap.value = false; totp.value = ''; totpSecret.value = ''; totpUri.value = ''; totpQr.value = ''; await start(); }); }
 async function logout() { await run(async () => { await api('/logout', 'POST'); account.value = undefined; csrf.value = ''; totpSecret.value = ''; totpUri.value = ''; totpQr.value = ''; totp.value = ''; selected.value = ''; events.value = []; files.value = []; sessions.value = []; uploads.value = []; socket?.disconnect(); }); }
 async function refreshFiles() { files.value = (await api('/files?path=' + encodeURIComponent(directory.value))).files; checked.value = []; }
 async function refreshSessions() { sessions.value = (await api('/sessions')).sessions; }
@@ -87,36 +97,89 @@ async function provision() {
   await run(async () => { const r = await api('/admin/provision', 'POST', { accountId: provisionFor.value, linuxUser: linuxName.value, password: linuxPassword.value }); linuxPassword.value = ''; if (!r.bound) error.value = r.error + '；已创建UID=' + r.uid; else linuxName.value = ''; await refreshAdmin(); });
   linuxPassword.value = ''; busy.value = false;
 }
+async function initialize() {
+  initializing.value = true; error.value = '';
+  try {
+    const state = await api('/bootstrap');
+    if (state.surface !== 'client' && state.surface !== 'admin') throw new Error('无法识别当前入口');
+    surface.value = state.surface; enrollmentAllowed.value = state.enrollmentAllowed; bootstrap.value = state.required;
+    try { const r = await api('/me'); account.value = r.account; csrf.value = r.csrf; await start(); }
+    catch (e: any) {
+      if (e.status !== 401) throw e;
+      if (surface.value === 'admin' && bootstrap.value && enrollmentAllowed.value) await beginTotp();
+    }
+  } catch (e: any) { surface.value = undefined; account.value = undefined; csrf.value = ''; error.value = '页面加载失败：' + (e.message || '请重试'); }
+  finally { initializing.value = false; }
+}
 onMounted(async () => {
   document.addEventListener('paste', paste);
-  const state = await api('/bootstrap'); surface.value = state.surface; enrollmentAllowed.value = state.enrollmentAllowed; bootstrap.value = state.required;
-  try { const r = await api('/me'); account.value = r.account; csrf.value = r.csrf; await start(); } catch { bootstrap.value = (await api('/bootstrap')).required; }
+  await initialize();
   timer = setInterval(() => { if (selected.value && account.value && !account.value.admin) void run(readSession); }, 2000);
 });
 onUnmounted(() => { socket?.disconnect(); if (timer) clearInterval(timer); document.removeEventListener('paste', paste); });
 </script>
 
 <template>
-  <header><div><strong>Codex 辅助工作台</strong><small>文件与会话 · 原终端操作 Codex</small></div><div v-if="account">{{ account.username }} <el-button @click="logout">退出</el-button></div></header>
+  <header class="app-header"><div class="brand"><span class="brand-mark" aria-hidden="true">&gt;_</span><div><strong>Codex 辅助工作台</strong><small>{{ surface === 'admin' ? '管理后台' : '文件与会话' }}</small></div></div><div v-if="account" class="header-user"><span class="session-dot" aria-hidden="true"></span><span>{{ account.username }}</span><el-button text @click="logout">退出</el-button></div></header>
   <el-alert v-if="error" class="notice" :title="error" type="error" show-icon :closable="true" @close="error = ''" />
-  <main v-if="!account" class="login"><h1>{{ bootstrap ? '第1步：初始化管理员' : surface === 'admin' ? '管理后台登录' : '客户工作台登录' }}</h1><p v-if="surface === 'admin'">首次使用：创建管理员 → 扫码绑定TOTP → 管理后台。请使用SSH隧道的127.0.0.1后台地址。</p><p v-if="bootstrap">先用初始化令牌创建管理员，成功后自动进入二维码绑定；此步骤尚不显示二维码。</p><el-form @submit.prevent="bootstrap ? initialize() : login()"><el-form-item label="账号"><el-input v-model="username" autocomplete="username" /></el-form-item><el-form-item label="密码"><el-input v-model="password" type="password" show-password autocomplete="current-password" /></el-form-item><el-form-item v-if="bootstrap" label="初始化令牌"><el-input v-model="token" type="password" autocomplete="off" /></el-form-item><el-form-item v-if="surface === 'admin' && !bootstrap" label="TOTP动态码"><el-input v-model="totp" maxlength="6" inputmode="numeric" autocomplete="one-time-code" placeholder="首次绑定前可留空" /></el-form-item><el-button native-type="submit" type="primary" :loading="busy" :disabled="bootstrap && !enrollmentAllowed">{{ bootstrap ? '创建管理员' : '登录' }}</el-button></el-form></main>
-  <main v-else-if="account.totpSetupRequired" class="login"><h1>第2步：扫码绑定管理员TOTP</h1><p>使用手机身份验证器扫描下方二维码，再输入生成的6位动态码完成绑定。二维码仅在浏览器本地生成。</p><el-button v-if="!totpSecret" @click="beginTotp">显示绑定二维码</el-button><template v-else><img :src="totpQr" alt="TOTP绑定二维码" width="280" height="280" style="max-width:100%;height:auto" /><el-button @click="beginTotp">重新生成二维码</el-button><details><summary>无法扫码？手工添加密钥</summary><p class="path"><code>{{ totpSecret }}</code></p><el-button @click="copy(totpSecret)">复制备用密钥</el-button></details><el-form @submit.prevent="confirmTotp"><el-form-item label="身份验证器动态码"><el-input v-model="totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code" /></el-form-item><el-button native-type="submit" type="primary">验证并完成绑定</el-button></el-form></template></main>
-  <main v-else-if="account.admin" class="admin"><h1>账号与环境</h1><p>Web密码与Linux密码独立。管理员通过这里管理账号，客户数据由各自环境处理。</p><el-form inline @submit.prevent="createAccount"><el-form-item label="Web账号"><el-input v-model="newName" /></el-form-item><el-form-item label="初始Web密码"><el-input v-model="newPassword" type="password" autocomplete="new-password" /></el-form-item><el-button native-type="submit" type="primary">创建Web账号</el-button></el-form><el-button @click="run(refreshAdmin)">刷新环境</el-button>
-    <el-table :data="accounts"><el-table-column prop="username" label="账号" /><el-table-column label="状态"><template #default="s">{{ s.row.admin ? '管理员' : s.row.enabled ? '启用' : '停用' }}</template></el-table-column><el-table-column label="Linux环境"><template #default="s"><el-select v-if="!s.row.admin" :model-value="s.row.worker_uid" clearable placeholder="待绑定" @change="(value: number | undefined) => bind(s.row.id, value || null)"><el-option v-for="w in workers" :key="w.uid" :value="w.uid" :label="'UID ' + w.uid + (w.ready ? ' · 就绪' : ' · 不可用')" :disabled="!w.ready" /></el-select></template></el-table-column><el-table-column label="操作"><template #default="s"><el-button @click="reset(s.row)">改Web密码</el-button><el-button v-if="!s.row.admin" @click="toggle(s.row)">{{ s.row.enabled ? '停用' : '启用' }}</el-button></template></el-table-column></el-table>
-    <h2>创建客户Linux环境</h2><el-form inline @submit.prevent="provision"><el-form-item label="未绑定Web账号"><el-select v-model="provisionFor" style="width:180px"><el-option v-for="a in accounts.filter(a => !a.admin && a.worker_uid === null)" :key="a.id" :value="a.id" :label="a.username" /></el-select></el-form-item><el-form-item label="Linux用户名"><el-input v-model="linuxName" placeholder="codex-user-alice" /></el-form-item><el-form-item label="初始Linux密码"><el-input v-model="linuxPassword" type="password" autocomplete="new-password" /></el-form-item><el-button native-type="submit" :loading="busy">创建并绑定</el-button></el-form>
+  <main v-if="initializing || !surface" class="login" role="status"><p>{{ initializing ? '正在加载页面…' : '页面未能加载，请重试。' }}</p><el-button v-if="!initializing" @click="initialize">重新加载</el-button></main>
+  <main v-else-if="!account" class="login"><h1>{{ surface === 'admin' ? (bootstrap ? '扫码绑定后台TOTP' : '管理后台登录') : '客户工作台登录' }}</h1><template v-if="surface === 'admin' && bootstrap"><p v-if="!enrollmentAllowed">首次绑定请通过SSH隧道访问127.0.0.1或localhost后台地址。</p><template v-else><p>正在准备绑定二维码，无需管理员账号、密码或初始化令牌。</p><el-button @click="beginTotp">显示绑定二维码</el-button></template></template><el-form v-else @submit.prevent="login"><template v-if="surface === 'client'"><el-form-item label="账号"><el-input v-model="username" autocomplete="username" /></el-form-item><el-form-item label="密码"><el-input v-model="password" type="password" show-password autocomplete="current-password" /></el-form-item></template><el-form-item v-else label="TOTP动态码"><el-input v-model="totp" maxlength="6" inputmode="numeric" autocomplete="one-time-code" placeholder="输入身份验证器的6位动态码" /></el-form-item><el-button native-type="submit" type="primary" :loading="busy">登录</el-button></el-form></main>
+  <main v-else-if="account.totpSetupRequired" class="login">
+    <h1>扫码绑定后台TOTP</h1>
+    <p>先填写身份验证器中的备注名称，再扫码并输入6位动态码完成绑定。二维码仅在浏览器本地生成。</p>
+    <el-form label-position="top" @submit.prevent>
+      <el-form-item label="身份验证器备注" :error="totpNameError">
+        <div style="display:flex;align-items:center;gap:8px;width:100%">
+          <el-input v-model="totpName" aria-label="发行方（冒号左侧）" maxlength="64" placeholder="发行方" style="flex:1;min-width:0" />
+          <span aria-hidden="true">:</span>
+          <el-input v-model="totpAccountName" aria-label="账号标识（冒号右侧）" maxlength="64" placeholder="账号标识" style="flex:1;min-width:0" />
+        </div>
+      </el-form-item>
+    </el-form>
+    <p>左右两部分分别替换“Codex Web”和“管理员”，修改后二维码自动更新。</p>
+    <el-button v-if="!totpSecret" @click="beginTotp">显示绑定二维码</el-button>
+    <template v-else>
+      <p v-if="totpQr">扫码备注：{{ totpName.trim() }}:{{ totpAccountName.trim() }}</p>
+      <img v-if="totpQr" :src="totpQr" alt="TOTP绑定二维码" width="280" height="280" style="max-width:100%;height:auto" />
+      <p v-else-if="!totpNameError">正在更新二维码…</p>
+      <el-button @click="beginTotp">重新生成二维码</el-button>
+      <details><summary>无法扫码？手工添加密钥</summary><p class="path"><code>{{ totpSecret }}</code></p><el-button @click="copy(totpSecret)">复制备用密钥</el-button></details>
+      <el-form @submit.prevent="confirmTotp"><el-form-item label="身份验证器动态码"><el-input v-model="totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code" /></el-form-item><el-button native-type="submit" type="primary" :disabled="!totpQr">验证并完成绑定</el-button></el-form>
+    </template>
+  </main>
+  <main v-else-if="account.admin" class="admin">
+    <div class="page-heading"><div><span class="eyebrow">管理控制台</span><h1>账号与环境<span class="heading-dot">.</span></h1><p>客户账号、独立环境，在这里统一管理。</p></div><div class="page-meta"><span><b>{{ accounts.length }}</b> 客户账号</span><span><b>{{ accounts.filter(a => a.worker_uid !== null).length }}</b> 已绑定</span></div></div>
+    <section class="admin-panel">
+      <div class="section-heading"><span class="section-index">01</span><div><h2>Web 账号</h2><p>创建客户的前台登录账号。</p></div></div>
+      <el-form label-position="top" class="admin-form account-form" @submit.prevent="createAccount">
+        <el-form-item label="Web 账号"><el-input v-model="newName" placeholder="输入客户账号" autocomplete="off" /></el-form-item>
+        <el-form-item label="初始 Web 密码"><el-input v-model="newPassword" type="password" placeholder="至少 12 个字符" autocomplete="new-password" show-password /></el-form-item>
+        <el-button native-type="submit" type="primary">创建 Web 账号</el-button>
+      </el-form>
+      <div class="table-heading"><span>客户列表 <span class="count-badge">{{ accounts.length }}</span></span><el-button text @click="run(refreshAdmin)">刷新列表</el-button></div>
+      <el-table :data="accounts" class="accounts-table" empty-text="暂无客户账号，请先创建一个 Web 账号。">
+        <el-table-column prop="username" label="Web 账号" min-width="180" />
+        <el-table-column label="状态" width="112"><template #default="s"><el-tag size="small" :type="s.row.enabled ? 'success' : 'info'" effect="plain">{{ s.row.enabled ? '已启用' : '已停用' }}</el-tag></template></el-table-column>
+        <el-table-column label="Linux 环境" min-width="220"><template #default="s"><el-select v-if="!s.row.admin" :model-value="s.row.worker_uid" clearable placeholder="选择要绑定的环境" @change="(value: number | undefined) => bind(s.row.id, value || null)"><el-option v-for="w in workers" :key="w.uid" :value="w.uid" :label="'UID ' + w.uid + (w.ready ? ' · 就绪' : ' · 不可用')" :disabled="!w.ready" /></el-select></template></el-table-column>
+        <el-table-column label="操作" width="188"><template #default="s"><div class="row-actions"><el-button text size="small" @click="reset(s.row)">重置密码</el-button><el-button v-if="!s.row.admin" text size="small" :type="s.row.enabled ? 'danger' : 'primary'" @click="toggle(s.row)">{{ s.row.enabled ? '停用' : '启用' }}</el-button></div></template></el-table-column>
+      </el-table>
+    </section>
+    <section class="admin-panel environment-panel">
+      <div class="section-heading"><span class="section-index">02</span><div><h2>Linux 环境</h2><p>为未绑定的客户创建独立环境。Web 密码与 Linux 密码分别设置。</p></div></div>
+      <el-form label-position="top" class="admin-form environment-form" @submit.prevent="provision">
+        <el-form-item label="未绑定的 Web 账号"><el-select v-model="provisionFor" placeholder="选择客户账号"><el-option v-for="a in accounts.filter(a => !a.admin && a.worker_uid === null)" :key="a.id" :value="a.id" :label="a.username" /></el-select></el-form-item>
+        <el-form-item label="Linux 用户名"><el-input v-model="linuxName" placeholder="codex-user-alice" autocomplete="off" /></el-form-item>
+        <el-form-item label="初始 Linux 密码"><el-input v-model="linuxPassword" type="password" placeholder="设置独立的登录密码" autocomplete="new-password" show-password /></el-form-item>
+        <el-button native-type="submit" type="primary" :loading="busy">创建并绑定</el-button>
+      </el-form>
+    </section>
   </main>
   <main v-else-if="!account.workerUid" class="login"><h1>环境尚未绑定</h1><p>请管理员准备环境并绑定后，重新登录。</p></main>
   <nav v-if="account && !account.admin && account.workerUid" class="mobile-tabs"><el-button v-for="(label, key) in { files: '文件', sessions: '会话列表', conversation: '会话内容' }" :key="key" :type="mobileTab === key ? 'primary' : 'default'" @click="mobileTab = key">{{ label }}</el-button></nav>
     <main v-if="account && !account.admin && account.workerUid" class="workspace" :class="'tab-' + mobileTab">
-    <section class="panel files" @dragover.prevent @drop.prevent="sendFiles(Array.from($event.dataTransfer?.files || []))"><h2>我的文件</h2><div class="toolbar"><el-button @click="run(async () => { directory = directory.split('/').slice(0,-1).join('/'); await refreshFiles(); })" :disabled="!directory">上级</el-button><el-button @click="folder">新建目录</el-button><el-button @click="showTrash">回收站</el-button></div><p class="path"><el-button text @click="run(async () => { directory = ''; await refreshFiles(); })">根目录</el-button><el-button v-for="c in crumbs" :key="c.path" text @click="run(async () => { directory = c.path; await refreshFiles(); })">/ {{ c.name }}</el-button></p><el-button v-if="checked.length" @click="copyPrompt(files.filter(f => checked.includes(f.path)))">复制所选提示词（{{ checked.length }}）</el-button><label class="upload">选择文件 / 拖到这里 / 粘贴截图<input type="file" multiple @change="e => sendFiles((e.target as HTMLInputElement).files!)" /></label><div v-for="u in uploads" :key="u.name + u.result" class="upload-result"><span>{{ u.name }}</span><el-progress :percentage="u.progress" /><template v-if="u.result?.startsWith('/')"><el-button text @click="copy(u.result!)">复制实际路径</el-button><el-button text @click="copyPrompt([{ realPath: u.result! }])">复制提示词</el-button></template><small v-else>{{ u.result }}</small></div><small v-if="files.length >= 2000">当前只显示前2000项，请进入子目录查看。</small><div v-for="f in files" :key="f.path" class="file"><input v-if="!f.unsupported" v-model="checked" type="checkbox" :value="f.path" :aria-label="'选择' + f.name" /><button class="file-name" :disabled="f.unsupported" @click="f.directory ? run(async () => { directory = f.path; await refreshFiles(); }) : undefined">{{ f.directory ? '▣' : '▤' }} {{ f.name }}</button><small>{{ f.unsupported ? '不支持链接' : f.directory ? '目录' : Math.ceil(f.size / 1024) + ' KB' }}</small><div v-if="!f.unsupported"><el-button text @click="copy(f.realPath)">路径</el-button><el-button text @click="copyPrompt([f])">提示词</el-button><el-button v-if="!f.directory" text @click="renameFile(f)">重命名</el-button><a v-if="!f.directory" :href="'/api/files/download?path=' + encodeURIComponent(f.path)">下载</a><el-button text type="danger" @click="remove(f)">回收</el-button></div></div></section>
-    <section class="panel session-list"><h2>Codex 会话</h2><el-button @click="run(refreshSessions)">刷新</el-button><p v-if="!sessions.length">暂无可读取的会话，请在原终端启动并操作 Codex。</p><button v-for="s in sessions" :key="s.id" class="session" :class="{ active: selected === s.id }" @click="choose(s.id)"><strong>{{ s.title }}</strong><small>{{ s.modified }}</small></button></section>
+    <section class="panel files" @dragover.prevent @drop.prevent="sendFiles(Array.from($event.dataTransfer?.files || []))"><h2>我的文件</h2><div class="toolbar"><el-button @click="run(async () => { directory = directory.split('/').slice(0,-1).join('/'); await refreshFiles(); })" :disabled="!directory">上级</el-button><el-button @click="folder">新建目录</el-button><el-button @click="showTrash">回收站</el-button></div><p class="path"><el-button text @click="run(async () => { directory = ''; await refreshFiles(); })">根目录</el-button><el-button v-for="c in crumbs" :key="c.path" text @click="run(async () => { directory = c.path; await refreshFiles(); })">/ {{ c.name }}</el-button></p><el-button v-if="checked.length" @click="copyPrompt(files.filter(f => checked.includes(f.path)))">复制所选提示词（{{ checked.length }}）</el-button><label class="upload"><span class="upload-title">上传文件 <span aria-hidden="true">↥</span></span><small>拖入文件、粘贴截图或点击选择</small><input type="file" aria-label="选择要上传的文件" multiple @change="e => sendFiles((e.target as HTMLInputElement).files!)" /></label><div v-for="u in uploads" :key="u.name + u.result" class="upload-result"><span>{{ u.name }}</span><el-progress :percentage="u.progress" /><template v-if="u.result?.startsWith('/')"><el-button text @click="copy(u.result!)">复制实际路径</el-button><el-button text @click="copyPrompt([{ realPath: u.result! }])">复制提示词</el-button></template><small v-else>{{ u.result }}</small></div><small v-if="files.length >= 2000">当前只显示前2000项，请进入子目录查看。</small><div v-for="f in files" :key="f.path" class="file"><div class="file-head"><input v-if="!f.unsupported" v-model="checked" type="checkbox" :value="f.path" :aria-label="'选择' + f.name" /><button class="file-name" :disabled="f.unsupported" @click="f.directory ? run(async () => { directory = f.path; await refreshFiles(); }) : undefined"><svg viewBox="0 0 20 20" aria-hidden="true"><path v-if="f.directory" d="M2.5 5h5l2 2h8v9h-15z" /><path v-else d="M5 2.5h7l3 3v12H5z M12 2.5v4h3" /></svg><span>{{ f.name }}</span></button><small>{{ f.unsupported ? '不支持链接' : f.directory ? '目录' : Math.ceil(f.size / 1024) + ' KB' }}</small></div><div v-if="!f.unsupported" class="file-actions"><el-button text @click="copy(f.realPath)">路径</el-button><el-button text @click="copyPrompt([f])">提示词</el-button><el-button v-if="!f.directory" text @click="renameFile(f)">重命名</el-button><a v-if="!f.directory" :href="'/api/files/download?path=' + encodeURIComponent(f.path)">下载</a><el-button text type="danger" @click="remove(f)">回收</el-button></div></div></section>
+    <section class="panel session-list"><div class="panel-heading"><h2>Codex 会话</h2><el-button text @click="run(refreshSessions)">刷新</el-button></div><p v-if="!sessions.length">暂无可读取的会话，请在原终端启动并操作 Codex。</p><button v-for="s in sessions" :key="s.id" class="session" :class="{ active: selected === s.id }" @click="choose(s.id)"><strong>{{ s.title }}</strong><small>{{ s.modified }}</small></button></section>
     <section class="panel conversation"><h2>会话内容</h2><p v-if="!selected">选择左侧会话，只读查看已落盘的问答。</p><article v-for="m in messages" :key="m.id" class="message" :class="m.role"><small>{{ m.role === 'user' ? '用户' : 'Codex' }} · {{ m.time }}</small><div v-html="m.html"></div></article></section>
   </main>
   <el-dialog v-model="showingTrash" title="回收站"><p>原路径存在同名文件时不会覆盖。目录恢复尚未开放，内容会保留。</p><div v-for="t in trash" :key="t.id" class="trash-row"><span>{{ t.path }}</span><el-button @click="restore(t.id)">恢复文件</el-button></div></el-dialog>
 </template>
-
-<style>
-.mobile-tabs{display:none}@media(max-width:900px){.mobile-tabs{display:flex;justify-content:center;padding:10px;background:white;position:sticky;top:0;z-index:5}.workspace>.panel{display:none;max-height:none;min-height:calc(100vh - 140px)}.workspace.tab-files>.files,.workspace.tab-sessions>.session-list,.workspace.tab-conversation>.conversation{display:block}}
-
-*{box-sizing:border-box}body{margin:0;background:#f4f6f9;color:#213047;font-family:system-ui,"Microsoft YaHei",sans-serif}header{height:76px;background:#152b42;color:white;display:flex;align-items:center;justify-content:space-between;padding:0 28px}header strong{font-size:20px}header small{display:block;margin-top:5px;color:#afc4d9}h1{font-size:26px}h2{font-size:18px;margin:0 0 20px}.notice{margin:10px;width:calc(100% - 20px)}.login{max-width:460px;margin:8vh auto;background:white;padding:36px;border-radius:16px}.admin{padding:28px}.admin h2{margin-top:35px}.workspace{display:grid;grid-template-columns:minmax(290px,28%) minmax(220px,24%) minmax(350px,1fr);height:calc(100vh - 76px);gap:1px;background:#dbe3eb}.panel{background:white;padding:22px;overflow:auto}.toolbar{display:flex;gap:4px;flex-wrap:wrap}.toolbar .el-button+.el-button{margin:0}.path{overflow-wrap:anywhere;color:#60758b}.upload{display:block;border:1px dashed #8ba8c0;border-radius:9px;padding:18px 8px;text-align:center;font-size:13px;color:#4a6c89;cursor:pointer}.upload input{max-width:100%;margin-top:10px}.upload-result{margin:12px 0;font-size:12px}.file{padding:12px 0;border-bottom:1px solid #edf1f5}.file-name{border:0;background:none;text-align:left;cursor:pointer;font-size:14px;color:#243c55;max-width:100%;overflow-wrap:anywhere}.file small{display:block;color:#718296;margin:4px}.file .el-button{margin:0 2px}.file a{font-size:12px;color:#3786c5;text-decoration:none}.session{display:block;width:100%;text-align:left;border:0;border-radius:8px;background:#f6f8fa;margin:10px 0;padding:14px;cursor:pointer}.session strong{display:block;font-weight:500;overflow-wrap:anywhere}.session small{display:block;color:#728397;margin-top:7px;font-size:11px}.session.active{background:#e6f1fa;box-shadow:inset 3px 0 #247ab6}.message{padding:20px;border-radius:12px;margin:15px 0;background:#f6f8fa;overflow-wrap:anywhere}.message.user{background:#eaf3fb}.message small{color:#658098}.message pre{overflow:auto;background:#172c40;color:#e3edf5;padding:14px;border-radius:8px}.message img{max-width:100%}.message a{color:#286eaa}.trash-row{display:flex;justify-content:space-between;gap:10px;margin:12px 0}@media(max-width:900px){.workspace{display:flex;flex-direction:column;height:auto}.panel{max-height:55vh;min-height:220px}.conversation{max-height:80vh}.login{margin:30px 12px}header{padding:14px;height:auto;gap:8px}header strong{font-size:17px}}
-</style>

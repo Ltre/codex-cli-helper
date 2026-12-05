@@ -1,0 +1,30 @@
+[data-theme="dark"] {
+  color-scheme: dark;
+  --app-bg: #191c1e;
+  --app-surface: #23272a;
+  --app-subtle: #2a2f32;
+  --app-ink: #e8e9e5;
+  --app-muted: #a1a7a7;
+  --app-line: #373d40;
+  --app-accent: #d6b17a;
+  --app-accent-soft: #39332a;
+  --app-header-bg: #111416;
+  --app-header-text: #f2f3ee;
+  --app-header-muted: #a5aaa9;
+  --el-color-primary: #c4d1ca;
+  --el-color-primary-light-3: #a4b4aa;
+  --el-color-primary-light-5: #7f9387;
+  --el-color-primary-light-7: #52635a;
+  --el-color-primary-light-8: #3b4a41;
+  --el-color-primary-light-9: #303a34;
+  --el-color-primary-dark-2: #dce6df;
+  --el-text-color-primary: var(--app-ink);
+  --el-text-color-regular: #c1c6c3;
+  --el-text-color-secondary: var(--app-muted);
+  --el-border-color: #434c4a;
+  --el-border-color-light: var(--app-line);
+  --el-border-color-lighter: #303639;
+  --el-bg-color: var(--app-surface);
+  --el-fill-color-blank: var(--app-surface);
+  --el-fill-color-light: var(--app-subtle);
+}

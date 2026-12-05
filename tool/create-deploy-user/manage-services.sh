@@ -270,45 +270,13 @@ UNIT
   "clientWebPort": 13577, "adminWebPort": 24688,
   "stateDir": "/var/lib/codex-web-monitor",
   "workerRegistry": "/etc/codex-web-monitor/workers",
-  "managerSocket": "/run/codex-web-monitor/manager.sock",
-  "bootstrapFile": "/etc/codex-web-monitor/bootstrap-gateway.token"
+  "managerSocket": "/run/codex-web-monitor/manager.sock"
 }
 JSON
     else
         managed_target "$config/gateway.json"
     fi
-    for f in "$config/bootstrap-gateway.token" "$config/bootstrap-deploy.token"; do
-        [[ ! -L $f ]] || fail '初始化令牌路径是链接，未覆盖。'
-        if [[ -e $f ]]; then
-            [[ -f $f && $(stat -c %u "$f") == 0 ]] || fail '初始化令牌元数据冲突。'
-            mode=$(stat -c %a "$f")
-            [[ $mode == 600 || $mode == 640 ]] || fail '初始化令牌权限不符。'
-            [[ $(stat -c %s "$f") == 65 ]] && grep -Exq '[0-9a-f]{64}' "$f" || fail '初始化令牌格式不符，未覆盖。'
-        fi
-    done
-    if [[ ! -e $config/bootstrap-gateway.token && ! -e $config/bootstrap-deploy.token ]]; then
-        temporary=$(mktemp "$config/.bootstrap.XXXXXX")
-        OPENSSL_CONF=/dev/null OPENSSL_MODULES=/nonexistent /usr/bin/openssl rand -hex 32 > "$temporary"
-        install -T -o root -g codex-web-gateway -m 0640 "$temporary" "$config/bootstrap-gateway.token"
-        install -T -o root -g codex-web-deploy -m 0640 "$temporary" "$config/bootstrap-deploy.token"
-        rm -f -- "$temporary"; temporary=
-    else
-        # 上次初始化中途失败只缺一份时，从已验证的root副本恢复，不换令牌。
-        if [[ ! -e $config/bootstrap-gateway.token ]]; then
-            install -T -o root -g codex-web-gateway -m 0640 "$config/bootstrap-deploy.token" "$config/bootstrap-gateway.token"
-        elif [[ ! -e $config/bootstrap-deploy.token ]]; then
-            install -T -o root -g codex-web-deploy -m 0640 "$config/bootstrap-gateway.token" "$config/bootstrap-deploy.token"
-        fi
-        for f in "$config/bootstrap-gateway.token" "$config/bootstrap-deploy.token"; do
-            [[ -f $f && ! -L $f && $(stat -c %u "$f") == 0 ]] || fail '初始化令牌文件不完整或冲突，不覆盖。'
-            mode=$(stat -c %a "$f")
-            (( (8#$mode & 0022) == 0 )) || fail '初始化令牌可被普通用户改写，停止。'
-        done
-        cmp -s "$config/bootstrap-gateway.token" "$config/bootstrap-deploy.token" || fail '初始化令牌不一致，未覆盖。'
-        chgrp codex-web-gateway "$config/bootstrap-gateway.token"
-        chgrp codex-web-deploy "$config/bootstrap-deploy.token"
-        chmod 0640 "$config/bootstrap-gateway.token" "$config/bootstrap-deploy.token"
-    fi
+    # 单人后台仅TOTP；不再生成或读取旧初始化令牌，已有文件原样保留。
     /usr/bin/systemctl daemon-reload
     [[ $(/usr/bin/systemctl show -p User --value codex-web-gateway.service) == codex-web-gateway ]] || fail 'Gateway有效身份不符，未启动。'
     [[ $(/usr/bin/systemctl show -p User --value codex-web-manager.service) == codex-web-deploy ]] || fail '管理进程有效身份不符，未启动。'

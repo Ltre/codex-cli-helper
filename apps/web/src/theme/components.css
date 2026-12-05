@@ -1,0 +1,15 @@
+.el-button { font-weight: 500; }
+.el-button--primary { --el-button-text-color: #fff; --el-button-hover-text-color: #fff; --el-button-active-text-color: #fff; }
+[data-theme="dark"] .el-button--primary { --el-button-text-color: #202326; --el-button-hover-text-color: #202326; --el-button-active-text-color: #202326; }
+.el-input__wrapper, .el-select__wrapper { transition: box-shadow .15s ease; }
+.el-dialog { --el-dialog-border-radius: var(--app-radius); }
+.accounts-table { --el-table-header-bg-color: var(--app-subtle); --el-table-header-text-color: var(--app-muted); --el-table-row-hover-bg-color: var(--app-subtle); font-size: 12px; }
+.accounts-table .el-table__cell { padding: 10px 0; }
+.accounts-table th.el-table__cell { font-size: 11px; font-weight: 500; }
+.accounts-table .el-table__empty-block { min-height: 100px; }
+.accounts-table .el-table__empty-text { font-size: 12px; line-height: 1.6; padding: 16px; }
+.accounts-table .el-select { width: 100%; }
+.accounts-table .el-tag { font-size: 10px; height: 22px; }
+.login .el-form-item__label { font-size: 12px; }
+.login .el-form-item__error { line-height: 1.5; }
+:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 3px; }

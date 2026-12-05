@@ -19,22 +19,35 @@ export class Accounts {
     }
   }
   count() { return Number((this.db.prepare('SELECT count(*) AS n FROM accounts').get() as any).n); }
-  list() { return this.db.prepare('SELECT id,username,admin,enabled,worker_uid FROM accounts ORDER BY id').all(); }
+  list() { return this.db.prepare('SELECT id,username,admin,enabled,worker_uid FROM accounts WHERE admin=0 ORDER BY id').all(); }
   get(id: number) { return this.db.prepare('SELECT * FROM accounts WHERE id=?').get(id) as unknown as Account | undefined; }
-  async create(username: string, password: string, admin = false) {
+  async create(username: string, password: string) {
     requireValue(/^[a-zA-Z0-9_.-]{3,48}$/.test(username), '账号名为3～48个字母、数字或_.-');
     const hash = await this.hash(password);
-    try { return Number(this.db.prepare('INSERT INTO accounts(username,hash,admin) VALUES(?,?,?)').run(username, hash, admin ? 1 : 0).lastInsertRowid); }
+    try { return Number(this.db.prepare('INSERT INTO accounts(username,hash,admin) VALUES(?,?,0)').run(username, hash).lastInsertRowid); }
     catch { throw new Error('账号已存在或不能创建'); }
   }
-  async bootstrap(username: string, password: string) {
-    requireValue(typeof username === 'string' && /^[a-zA-Z0-9_.-]{3,48}$/.test(username), '账号名无效');
-    const hash = await this.hash(password);
+  private admin() {
+    const rows = this.db.prepare('SELECT * FROM accounts WHERE admin=1 LIMIT 2').all() as unknown as Account[];
+    requireValue(rows.length <= 1, '检测到多个旧管理员，请先核对迁移，未选择或重置任何密钥', 409);
+    return rows[0];
+  }
+  adminConfigured() { return !!this.admin()?.totp_secret; }
+  startAdminEnrollment() {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      requireValue(this.count() === 0, '管理员已初始化', 409);
-      const id = Number(this.db.prepare('INSERT INTO accounts(username,hash,admin) VALUES(?,?,1)').run(username, hash).lastInsertRowid);
-      this.db.exec('COMMIT'); return id;
+      let a = this.admin();
+      requireValue(!a?.totp_secret, 'TOTP已绑定，请使用动态码登录', 409);
+      if (!a) {
+        // 仅保留会话关联所需的内部身份，不创建可用的账号密码登录凭证。
+        const id = Number(this.db.prepare('INSERT INTO accounts(username,hash,admin) VALUES(?,?,1)').run('__admin_' + secret().slice(0, 16), '').lastInsertRowid);
+        a = this.get(id)!;
+      }
+      requireValue(a.enabled, '后台身份已停用，未修改原状态', 403);
+      this.revoke(a.id);
+      const setup = this.issue(a, 'admin', false);
+      const enrollment = this.beginTotp(a.id, setup.token);
+      this.db.exec('COMMIT'); return { ...setup, ...enrollment };
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   async hash(password: string) {
@@ -42,23 +55,21 @@ export class Accounts {
     const salt = randomBytes(16).toString('hex'), result = await derive(password, salt, 64) as Buffer;
     return salt + ':' + result.toString('hex');
   }
-  async login(username: string, password: string, options: { audience?: 'client' | 'admin'; code?: string; allowSetup?: boolean } = {}) {
+  async login(username: string, password: string) {
     requireValue(typeof username === 'string' && typeof password === 'string' && password.length <= 256, '账号或密码错误', 401);
     const a = this.db.prepare('SELECT * FROM accounts WHERE username=?').get(username) as unknown as Account | undefined;
-    const [salt, expected] = (a?.hash ?? '00000000000000000000000000000000:' + '0'.repeat(128)).split(':');
+    const [salt, expected] = (a && !a.admin && a.hash ? a.hash : '00000000000000000000000000000000:' + '0'.repeat(128)).split(':');
     const actual = await derive(password, salt, 64) as Buffer;
-    requireValue(a && a.enabled && timingSafeEqual(actual, Buffer.from(expected, 'hex')), '账号或密码错误', 401);
-    const audience = options.audience ?? 'client';
-    requireValue(!!a.admin === (audience === 'admin'), '请使用对应的前台或后台入口', 403);
-    if (a.admin) {
-      if (!a.totp_secret) requireValue(options.allowSetup, '请通过SSH隧道的127.0.0.1后台入口绑定TOTP', 403);
-      else {
-        const step = matchTotp(a.totp_secret, options.code);
-        requireValue(step >= 0 && step > a.totp_last_step, 'TOTP无效、已使用或已过期', 401);
-        requireValue(this.db.prepare('UPDATE accounts SET totp_last_step=? WHERE id=? AND totp_last_step<?').run(step, a.id, step).changes === 1, 'TOTP已使用', 401);
-      }
-    }
-    return this.issue(a, audience, !a.admin || !!a.totp_secret);
+    requireValue(a && !a.admin && a.enabled && timingSafeEqual(actual, Buffer.from(expected, 'hex')), '账号或密码错误', 401);
+    return this.issue(a, 'client', true);
+  }
+  loginAdmin(code: unknown) {
+    const a = this.admin();
+    requireValue(a?.enabled && a.totp_secret, '请先通过SSH隧道扫码绑定TOTP', 401);
+    const step = matchTotp(a.totp_secret, code);
+    requireValue(step >= 0 && step > a.totp_last_step, 'TOTP无效、已使用或已过期', 401);
+    requireValue(this.db.prepare('UPDATE accounts SET totp_last_step=? WHERE id=? AND totp_last_step<?').run(step, a.id, step).changes === 1, 'TOTP已使用', 401);
+    return this.issue(a, 'admin', true);
   }
   private issue(a: Account, audience: 'client' | 'admin', mfa: boolean) {
     const token = secret(), csrf = secret();
@@ -69,7 +80,7 @@ export class Accounts {
     const a = this.get(id); requireValue(a?.admin && !a.totp_secret, 'TOTP已绑定或账号无效', 409);
     const key = newTotpSecret();
     this.db.prepare('UPDATE accounts SET totp_pending=?,totp_pending_session=?,totp_pending_expires=? WHERE id=? AND totp_secret IS NULL').run(key, digest(token), Date.now() + 10 * 60_000, id);
-    return { secret: key, uri: 'otpauth://totp/' + encodeURIComponent('Codex Web:' + a.username) + '?secret=' + key + '&issuer=Codex%20Web&algorithm=SHA1&digits=6&period=30' };
+    return { secret: key, uri: 'otpauth://totp/' + encodeURIComponent('Codex Web:管理员') + '?secret=' + key + '&issuer=Codex%20Web&algorithm=SHA1&digits=6&period=30' };
   }
   confirmTotp(id: number, token: string, code: unknown) {
     const a = this.db.prepare('SELECT * FROM accounts WHERE id=?').get(id) as any;
@@ -87,7 +98,7 @@ export class Accounts {
   revoke(id: number) { this.db.prepare('DELETE FROM sessions WHERE account_id=?').run(id); }
   async update(id: number, enabled?: boolean, password?: string) {
     const a = this.get(id); requireValue(a, '账号不存在', 404);
-    requireValue(!a.admin || enabled !== false, '不能停用管理员');
+    requireValue(!a.admin, '此接口仅管理客户账号，不修改后台TOTP身份');
     if (password !== undefined) this.db.prepare('UPDATE accounts SET hash=? WHERE id=?').run(await this.hash(password), id);
     if (enabled !== undefined) this.db.prepare('UPDATE accounts SET enabled=? WHERE id=?').run(enabled ? 1 : 0, id);
     this.revoke(id);

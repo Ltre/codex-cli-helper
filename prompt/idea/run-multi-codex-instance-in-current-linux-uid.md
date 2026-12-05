@@ -1,51 +1,31 @@
-# 同一 Linux 用户下运行多个不同 OpenAI 账号的 Codex 实例
+# 同一 Linux UID 下运行不同 OpenAI 账号的 Codex 实例
 
-## 原理
+## 核实结论与范围
 
-Codex 的认证和配置存放在 `CODEX_HOME` 目录（默认为 `~/.codex`）。
-每个实例使用独立的 `CODEX_HOME` 路径，即可实现多账号并行运行，互不干扰。
+独立`CODEX_HOME`可分开本地状态，但“各设一个目录就一定互不干扰”过于绝对。官方说明配置、文件式认证、历史、日志等位于Codex home；认证也可能使用系统钥匙串，SQLite还可指定独立目录。[状态位置](https://learn.chatgpt.com/docs/config-file/config-advanced)、[认证存储](https://learn.chatgpt.com/docs/auth)、[SQLite配置](https://learn.chatgpt.com/docs/config-file/config-reference)
 
-## 操作步骤
+2026-12-05实测：Windows Codex0.171.0-alpha.13.2在两个临时home中，使用公开假API key并行执行本地`login --with-api-key`，分别落盘到自己的auth.json；退出A后B保持不变。未调用模型、未使用真实凭据。这个结果只证明该版本的文件式凭据分离，不代表Linux双ChatGPT账号、自动续期和真实会话都已验收。可重复脚本见[测试入口](../../test/deploy/codex-homes.py)。
 
-### 1. 启动第二个实例（首次）
+目标VPS当前Deploy环境未找到可执行Codex CLI；本轮没有为研究安装或替换客户CLI，也没有读取客户auth.json。真实Linux双账号登录/刷新/并行会话仍待验证，因此当前后台不增加未经验证的多实例开关。条件通过后再扩展实例登记、会话分组与独立路径；现有Web账号↔UID绑定不变。
 
-```bash
-CODEX_HOME=~/.codex-account2 codex
+## 避免误串用的条件
+
+- 每实例使用不同且真实独立的`CODEX_HOME`，不能通过符号链接指向同一位置。
+- 明确采用`cli_auth_credentials_store="file"`，并分别由本人登录；不要复制正在刷新的真实凭据作测试，不把auth.json发给Agent、聊天或仓库。使用keyring/auto时应先核实该版本的凭据命名规则，不能直接套用文件式结论。
+- 若使用`CODEX_SQLITE_HOME`或`sqlite_home`，也给每实例独立目录，避免全局环境变量把不同home的索引指向同一数据库。[官方独立任务说明](https://learn.chatgpt.com/docs/environments/network-file-systems)
+- 工作目录、项目级`.codex`配置、Git工作树和实际代码文件可由多个实例共同访问；独立home不会自动分开这些内容。同UID的进程也没有彼此防读写的Linux权限边界，不能把它描述成不同Linux用户之间的安全隔离。
+- CLI/IDE/桌面应用、环境变量和共享终端必须明确使用哪个home；不能只改一个实例的启动命令，就假定其他客户端也切换到了相同实例。
+
+## 第二实例的命令示例
+
+以下仅为按条件手动验证的示例，不代表目标VPS已完成该验证：
+
+```sh
+mkdir -p "$HOME/.codex-account2/sqlite"
+chmod 700 "$HOME/.codex-account2" "$HOME/.codex-account2/sqlite"
+CODEX_HOME="$HOME/.codex-account2" CODEX_SQLITE_HOME="$HOME/.codex-account2/sqlite" codex -c 'cli_auth_credentials_store="file"'
 ```
 
-首次运行时该目录为空，Codex 会引导登录流程，登录第二个 OpenAI 账号。
+第二个终端使用另一个home和SQLite目录，分别完成本人登录后验证账号、会话、重启和续期。命令前的单次环境赋值只作用于目标进程，不在共享shell中全局export来回切换。Codex是否支持该SQLite环境变量及受管认证政策，以实际CLI版本为准。
 
-### 2. 日常使用（不污染当前 shell）
-
-**单次赋值（推荐，仅当前命令生效）**
-
-```bash
-CODEX_HOME=~/.codex-account2 codex
-```
-
-**别名（写入 ~/.bashrc 或 ~/.zshrc）**
-
-```bash
-alias codex2='CODEX_HOME=~/.codex-account2 codex'
-```
-
-之后 `source` 一次，`codex` 走账号1，`codex2` 走账号2。
-
-### 3. 长期同时运行
-
-用 tmux 或不同终端窗口，各自独立设置环境：
-
-```bash
-# 终端1 / tmux window 1（账号1，默认）
-codex
-
-# 终端2 / tmux window 2（账号2）
-export CODEX_HOME=~/.codex-account2
-codex
-```
-
-## 注意事项
-
-- **不要用 `export CODEX_HOME=...` 在共享 shell 中修改**，否则后续在该 shell 里执行 `codex` 都会指向被修改后的目录。
-- 单次赋值 `CODEX_HOME=... codex` 和别名方式都只作用于目标进程，不改变 shell 状态。
-- 每个 `CODEX_HOME` 目录独立存储认证 token、会话历史等，删除对应目录即可清除该账号的本地数据。
+删除某个home只会删除那里的文件，不等于清除系统钥匙串、外置SQLite/日志或项目目录中的全部数据；不能再把它写成完整账号清理方式。

@@ -9,6 +9,7 @@ import { Accounts } from './accounts.js';
 import { AppError, equal, privateDirectory, requireValue, type GatewayConfig, type WorkerConfig } from './common.js';
 import { server } from './http.js';
 import { FileGuard } from './guard.js';
+import { deployEnrollment } from './enrollment.js';
 
 // A tunnel preserves a literal loopback Host. Reverse proxies must not qualify for enrollment.
 export function directLoopback(request: any) {
@@ -16,12 +17,13 @@ export function directLoopback(request: any) {
   return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address) && /^(?:127\.0\.0\.1|localhost)(?::[1-9][0-9]{0,4})?$/i.test(request.headers.host ?? '') &&
     !Object.keys(request.headers).some(k => k.startsWith('x-forwarded-') || ['forwarded', 'via', 'x-real-ip'].includes(k));
 }
-export async function gateway(config: GatewayConfig, webRoot = path.resolve('dist/web'), audience: 'client' | 'admin' = 'client') {
+export async function gateway(config: GatewayConfig, webRoot = path.resolve('dist/web'), audience: 'client' | 'admin' = 'client', enrollmentAccess = deployEnrollment) {
   await privateDirectory(config.stateDir);
   const app = server(true), accounts = new Accounts(path.join(config.stateDir, 'accounts.sqlite'));
   await app.register(cookie);
   const cookieName = audience === 'admin' ? 'admin_session' : 'session';
-  const publicAccount = (a: any) => ({ id: a.id, username: a.username, admin: !!a.admin, enabled: !!a.enabled, workerUid: a.worker_uid, totpSetupRequired: !!a.admin && !a.totp_secret });
+  const canEnroll = async (request: any) => audience === 'admin' && directLoopback(request) && await enrollmentAccess(request);
+  const publicAccount = (a: any) => ({ id: a.id, username: a.admin ? '管理员' : a.username, admin: !!a.admin, enabled: !!a.enabled, workerUid: a.worker_uid, totpSetupRequired: !!a.admin && !a.totp_secret });
   const setSession = (request: any, reply: any, result: Awaited<ReturnType<Accounts['login']>>) => {
     reply.setCookie(cookieName, result.token, { path: '/', httpOnly: true, secure: !directLoopback(request) && config.secureCookie !== false, sameSite: 'strict', maxAge: result.account.admin && !result.account.totp_secret ? 600 : 8 * 3600 });
     return { account: publicAccount(result.account), csrf: result.csrf };
@@ -79,28 +81,21 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const w = await registered(uid), result = await jsonUpstream(w.socket, 'GET', '/health');
     requireValue(result.ok && result.uid === uid, 'Worker实际UID不匹配', 503); return w;
   };
-  app.get('/api/bootstrap', async request => ({ required: audience === 'admin' && accounts.count() === 0, surface: audience, enrollmentAllowed: audience === 'admin' && directLoopback(request) }));
-  app.post('/api/bootstrap', async request => {
-    requireValue(audience === 'admin' && directLoopback(request), '管理员初始化只允许SSH隧道的127.0.0.1后台入口', 403);
-    const body = request.body as any;
-    requireValue(body && typeof body.token === 'string' && body.token.length <= 128, '初始化凭证无效', 403);
-    const expected = (await readFile(config.bootstrapFile, 'utf8')).trim();
-    requireValue(equal(body.token, expected), '初始化凭证无效', 403);
-    await accounts.bootstrap(body.username, body.password); return { ok: true };
-  });
+  app.get('/api/bootstrap', async request => ({ required: audience === 'admin' && !accounts.adminConfigured(), surface: audience, enrollmentAllowed: await canEnroll(request) }));
   app.post('/api/login', async (request, reply) => {
     const body = request.body as any; requireValue(body, '请求无效');
-    const result = await accounts.login(body.username, body.password, { audience, code: body.totp, allowSetup: audience === 'admin' && directLoopback(request) });
+    const result = audience === 'admin' ? accounts.loginAdmin(body.totp) : await accounts.login(body.username, body.password);
     return setSession(request, reply, result);
   });
   app.get('/api/me', async request => { const a = auth(request, false, true); return { account: publicAccount(a), csrf: a.csrf }; });
   app.post('/api/logout', async (request, reply) => { auth(request, false, true); accounts.logout(request.cookies[cookieName]!); reply.clearCookie(cookieName, { path: '/' }); return { ok: true }; });
-  app.post('/api/admin/totp/start', async request => {
-    requireValue(directLoopback(request), 'TOTP绑定只允许SSH隧道的127.0.0.1后台入口', 403);
-    const a = auth(request, true, true); return accounts.beginTotp(a.id, request.cookies[cookieName]!);
+  app.post('/api/admin/totp/start', async (request, reply) => {
+    requireValue(await canEnroll(request), 'TOTP绑定只允许Deploy SSH隧道的127.0.0.1后台入口', 403);
+    const setup = accounts.startAdminEnrollment();
+    return { ...setSession(request, reply, setup), secret: setup.secret, uri: setup.uri };
   });
   app.post('/api/admin/totp/confirm', async (request, reply) => {
-    requireValue(directLoopback(request), 'TOTP绑定只允许SSH隧道的127.0.0.1后台入口', 403);
+    requireValue(await canEnroll(request), 'TOTP绑定只允许Deploy SSH隧道的127.0.0.1后台入口', 403);
     const a = auth(request, true, true), result = accounts.confirmTotp(a.id, request.cookies[cookieName]!, (request.body as any)?.totp);
     return setSession(request, reply, result);
   });

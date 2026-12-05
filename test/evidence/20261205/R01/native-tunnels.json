@@ -1,0 +1,91 @@
+[
+  {
+    "kind": "native_service_status",
+    "cwd": "root",
+    "exit": 0,
+    "host_key_rejected": false,
+    "service_output": true
+  },
+  {
+    "kind": "native_service_status",
+    "cwd": "tool",
+    "exit": 0,
+    "host_key_rejected": false,
+    "service_output": true
+  },
+  {
+    "kind": "native_service_status",
+    "cwd": "own_directory",
+    "exit": 0,
+    "host_key_rejected": false,
+    "service_output": true
+  },
+  {
+    "kind": "native_http_tunnel",
+    "cwd": "root",
+    "foreground_process_alive": true,
+    "http": [
+      {
+        "surface": "client",
+        "html_ok": true,
+        "api_status": 200,
+        "deployEnrollmentAllowed": null
+      },
+      {
+        "surface": "admin",
+        "html_ok": true,
+        "api_status": 200,
+        "deployEnrollmentAllowed": true
+      }
+    ],
+    "ready_notification_after_auth": true,
+    "ports_closed_after_test": true
+  },
+  {
+    "kind": "native_http_tunnel",
+    "cwd": "tool",
+    "foreground_process_alive": true,
+    "http": [
+      {
+        "surface": "client",
+        "html_ok": true,
+        "api_status": 200,
+        "deployEnrollmentAllowed": null
+      },
+      {
+        "surface": "admin",
+        "html_ok": true,
+        "api_status": 200,
+        "deployEnrollmentAllowed": true
+      }
+    ],
+    "ready_notification_after_auth": true,
+    "ports_closed_after_test": true
+  },
+  {
+    "kind": "native_http_tunnel",
+    "cwd": "own_directory",
+    "foreground_process_alive": true,
+    "http": [
+      {
+        "surface": "client",
+        "html_ok": true,
+        "api_status": 200,
+        "deployEnrollmentAllowed": null
+      },
+      {
+        "surface": "admin",
+        "html_ok": true,
+        "api_status": 200,
+        "deployEnrollmentAllowed": true
+      }
+    ],
+    "ready_notification_after_auth": true,
+    "ports_closed_after_test": true
+  },
+  {
+    "kind": "occupied_port_rejected",
+    "nonzero_exit": true,
+    "existing_listener_preserved": true
+  }
+]

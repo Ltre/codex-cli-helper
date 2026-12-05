@@ -1,0 +1,77 @@
+{
+  "source": "Actual preinstalled headless Chrome with local public fixture",
+  "browser": "chrome.exe",
+  "results": [
+    {
+      "case": "client-desktop",
+      "width": 1440,
+      "height": 960,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": true,
+        "requestedViewportApplied": true
+      },
+      "metrics": {
+        "width": 1440,
+        "scrollWidth": 1440,
+        "forms": [],
+        "passwordInputs": 0
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261205/R01/client-desktop.png"
+    },
+    {
+      "case": "client-mobile",
+      "width": 390,
+      "height": 844,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": null,
+        "requestedViewportApplied": true
+      },
+      "metrics": {
+        "width": 390,
+        "scrollWidth": 390,
+        "forms": [],
+        "passwordInputs": 0
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261205/R01/client-mobile.png"
+    },
+    {
+      "case": "client-conversation-mobile",
+      "width": 390,
+      "height": 844,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": null,
+        "requestedViewportApplied": true
+      },
+      "metrics": {
+        "width": 390,
+        "scrollWidth": 390,
+        "forms": [],
+        "passwordInputs": 0
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261205/R01/client-conversation-mobile.png"
+    }
+  ],
+  "realCredentialsUsed": false,
+  "sshTunnelCreated": false
+}

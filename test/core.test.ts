@@ -12,13 +12,16 @@ import { gateway } from '../apps/server/gateway.js';
 import { manager } from '../apps/server/manager.js';
 import { worker } from '../apps/server/worker.js';
 import { encodeSecret, totpCode } from '../apps/server/totp.js';
+import { loopbackPeerUid } from '../apps/server/enrollment.js';
+import { createServer } from 'node:http';
 
 async function temporary() { return mkdtemp(path.join(tmpdir(), 'codex-web-test-')); }
-test('bootstrap concurrency, session revocation and binding uniqueness', async () => {
+test('single internal admin identity, session revocation and customer binding uniqueness', async () => {
   const dir = await temporary(), a = new Accounts(path.join(dir, 'accounts.sqlite'));
   try {
-    const results = await Promise.allSettled([a.bootstrap('admin-one', 'Strong password ONE'), a.bootstrap('admin-two', 'Strong password TWO')]);
-    assert.equal(results.filter(x => x.status === 'fulfilled').length, 1); assert.equal(a.count(), 1);
+    const first = a.startAdminEnrollment(), secondSetup = a.startAdminEnrollment();
+    assert.equal(first.account.id, secondSetup.account.id); assert.equal(a.count(), 1);
+    assert.equal(a.session(first.token), undefined); assert.equal(a.session(secondSetup.token)?.mfa, 0);
     const id = await a.create('alice', 'Alice password 123'), second = await a.create('bob', 'Bob password 456');
     const login = await a.login('alice', 'Alice password 123'); assert.equal(a.session(login.token)?.id, id);
     assert.equal((a.db.prepare('SELECT token FROM sessions').get() as any).token.includes(login.token), false);
@@ -68,10 +71,11 @@ test('synthetic Rollout half-line recovery keeps repeated text and hides analysi
   } finally { await reader.close(); await rm(dir, { recursive: true, force: true }); }
 });
 test('Gateway authentication, CSRF, origin, roles and client UID isolation', async () => {
-  const dir = await temporary(), tokenFile = path.join(dir, 'token'); await writeFile(tokenFile, 'fixture-bootstrap-token');
-  const config = { host: '127.0.0.1', port: 3210, stateDir: dir, workerRegistry: path.join(dir, 'registry'), managerSocket: '', bootstrapFile: tokenFile };
+  const dir = await temporary();
+  const config = { host: '127.0.0.1', port: 3210, stateDir: dir, workerRegistry: path.join(dir, 'registry'), managerSocket: '' };
   const webRoot = path.join(dir, 'static'); await mkdir(webRoot); await writeFile(path.join(webRoot, 'index.html'), '<main>fixture</main>');
-  const app = await gateway(config, webRoot, 'admin'), client = await gateway(config, webRoot);
+  // inject没有真实TCP对端；此用例只替换UID查询，Host/Origin/转发头仍走真实校验。
+  const app = await gateway(config, webRoot, 'admin', async () => true), client = await gateway(config, webRoot);
   const local = { host: '127.0.0.1:24688' };
   try {
     assert.equal((await app.inject('/')).headers['cache-control'], 'no-store');
@@ -80,25 +84,28 @@ test('Gateway authentication, CSRF, origin, roles and client UID isolation', asy
     assert.equal((await client.inject('/api/files')).statusCode, 401);
     assert.equal((await app.inject('/api/files')).statusCode, 404);
     assert.equal((await client.inject('/api/admin/accounts')).statusCode, 404);
-    assert.equal((await app.inject({ method: 'POST', url: '/api/bootstrap', headers: local, payload: { username: 'admin', password: 'Admin password 123', token: 'wrong' } })).statusCode, 403);
-    assert.equal((await app.inject({ method: 'POST', url: '/api/bootstrap', headers: { ...local, 'x-forwarded-for': '127.0.0.1' }, payload: { username: 'admin', password: 'Admin password 123', token: 'fixture-bootstrap-token' } })).statusCode, 403);
-    assert.equal((await app.inject({ method: 'POST', url: '/api/bootstrap', headers: local, payload: { username: 'admin', password: 'Admin password 123', token: 'fixture-bootstrap-token' } })).statusCode, 200);
-    const setup = await app.inject({ method: 'POST', url: '/api/login', headers: local, payload: { username: 'admin', password: 'Admin password 123' } });
+    assert.equal((await app.inject({ method: 'POST', url: '/api/bootstrap', headers: local, payload: { token: 'not-used' } })).statusCode, 404);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/admin/totp/start', headers: { host: 'admin.example' } })).statusCode, 403);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/admin/totp/start', headers: { ...local, 'x-forwarded-for': '127.0.0.1' } })).statusCode, 403);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/admin/totp/start', headers: { ...local, origin: 'https://evil.example' } })).statusCode, 403);
+    const setup = await app.inject({ method: 'POST', url: '/api/admin/totp/start', headers: local });
+    assert.equal(setup.statusCode, 200); assert.equal(setup.json().account.totpSetupRequired, true);
     assert.doesNotMatch(String(setup.headers['set-cookie']), /Secure/);
     const setupCookie = String(setup.headers['set-cookie']).split(';')[0], setupHeaders = { ...local, cookie: setupCookie, 'x-csrf-token': setup.json().csrf };
     assert.equal((await app.inject({ url: '/api/admin/accounts', headers: setupHeaders })).statusCode, 403);
     assert.equal((await app.inject({ method: 'POST', url: '/api/admin/totp/start', headers: { ...setupHeaders, forwarded: 'for=127.0.0.1' } })).statusCode, 403);
-    const binding = await app.inject({ method: 'POST', url: '/api/admin/totp/start', headers: setupHeaders }); assert.equal(binding.statusCode, 200);
-    const key = binding.json().secret, step = Math.floor(Date.now() / 30_000);
+    const key = setup.json().secret, step = Math.floor(Date.now() / 30_000);
     const confirm = await app.inject({ method: 'POST', url: '/api/admin/totp/confirm', headers: setupHeaders, payload: { totp: totpCode(key, step) } }); assert.equal(confirm.statusCode, 200);
     assert.equal((await app.inject({ url: '/api/me', headers: { cookie: setupCookie } })).statusCode, 401);
-    assert.equal((await app.inject({ method: 'POST', url: '/api/login', payload: { username: 'admin', password: 'Admin password 123', totp: totpCode(key, step) } })).statusCode, 401);
-    const login = await app.inject({ method: 'POST', url: '/api/login', headers: { host: 'admin.example', 'x-forwarded-for': '192.0.2.10' }, payload: { username: 'admin', password: 'Admin password 123', totp: totpCode(key, step + 1) } }); assert.equal(login.statusCode, 200);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/login', payload: { totp: totpCode(key, step) } })).statusCode, 401);
+    const login = await app.inject({ method: 'POST', url: '/api/login', headers: { host: 'admin.example', 'x-forwarded-for': '192.0.2.10' }, payload: { totp: totpCode(key, step + 1) } }); assert.equal(login.statusCode, 200);
     const data = login.json(), header = String(login.headers['set-cookie']), cookie = header.split(';')[0]; assert.match(header, /HttpOnly/); assert.match(header, /Secure/); assert.match(header, /SameSite=Strict/); assert.equal('hash' in data.account, false); assert.equal('totp_secret' in data.account, false);
     assert.equal((await app.inject({ method: 'POST', url: '/api/admin/accounts', headers: { cookie }, payload: { username: 'alice', password: 'Alice password 123' } })).statusCode, 403);
     assert.equal((await app.inject({ method: 'POST', url: '/api/admin/accounts', headers: { cookie, 'x-csrf-token': data.csrf, origin: 'https://evil.example' }, payload: { username: 'alice', password: 'Alice password 123' } })).statusCode, 403);
     assert.equal((await app.inject({ method: 'POST', url: '/api/admin/accounts', headers: { cookie, 'x-csrf-token': data.csrf }, payload: { username: 'alice', password: 'Alice password 123' } })).statusCode, 200);
-    assert.equal((await client.inject({ method: 'POST', url: '/api/login', payload: { username: 'admin', password: 'Admin password 123' } })).statusCode, 403);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/admin/totp/start', headers: local })).statusCode, 409);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/login', payload: { username: 'admin', password: 'Admin password 123' } })).statusCode, 401);
+    assert.equal((await client.inject({ method: 'POST', url: '/api/login', payload: { totp: totpCode(key, step + 1) } })).statusCode, 401);
     const user = await client.inject({ method: 'POST', url: '/api/login', payload: { username: 'alice', password: 'Alice password 123' } }); const userCookie = String(user.headers['set-cookie']).split(';')[0];
     assert.equal((await app.inject({ url: '/api/admin/accounts', headers: { cookie: userCookie } })).statusCode, 401);
     assert.equal((await client.inject({ url: '/api/files?uid=0&socket=/run/docker.sock', headers: { cookie: userCookie } })).statusCode, 409);
@@ -110,18 +117,45 @@ test('TOTP matches all RFC6238 SHA1 vectors including dates beyond 2038', () => 
   const key = encodeSecret(Buffer.from('12345678901234567890'));
   for (const [time, expected] of [[59,'94287082'],[1111111109,'07081804'],[1111111111,'14050471'],[1234567890,'89005924'],[2000000000,'69279037'],[20000000000,'65353130']] as const) assert.equal(totpCode(key, Math.floor(time / 30), 8), expected);
 });
+test('Linux enrollment reads the actual loopback TCP peer UID and fails closed without a peer', { skip: process.platform !== 'linux' }, async () => {
+  const app = createServer(async (request, response) => { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify({ uid: await loopbackPeerUid({ raw: request }) })); });
+  await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
+  try {
+    const response = await fetch('http://127.0.0.1:' + (app.address() as any).port);
+    assert.equal((await response.json() as any).uid, process.getuid!());
+    assert.equal(await loopbackPeerUid({ raw: { socket: { remotePort: 0, localPort: 3211 } } }), undefined);
+  } finally { app.closeAllConnections(); await new Promise<void>(resolve => app.close(() => resolve())); }
+});
 test('admin enrollment revokes setup session and rejects missing, expired and replayed OTP', async () => {
   const dir = await temporary(), accounts = new Accounts(path.join(dir, 'accounts.sqlite'));
   try {
-    const id = await accounts.bootstrap('admin', 'Admin fixture password');
-    await assert.rejects(accounts.login('admin', 'Admin fixture password', { audience: 'admin' }));
-    const setup = await accounts.login('admin', 'Admin fixture password', { audience: 'admin', allowSetup: true });
+    const setup = accounts.startAdminEnrollment(), id = setup.account.id;
     assert.equal(accounts.session(setup.token)?.mfa, 0);
-    const pending = accounts.beginTotp(id, setup.token), step = Math.floor(Date.now() / 30_000);
+    const pending = setup, step = Math.floor(Date.now() / 30_000);
     assert.throws(() => accounts.confirmTotp(id, 'different-session', totpCode(pending.secret, step)));
     const bound = accounts.confirmTotp(id, setup.token, totpCode(pending.secret, step));
     assert.equal(accounts.session(setup.token), undefined); assert.equal(accounts.session(bound.token)?.mfa, 1);
-    for (const code of [undefined, totpCode(pending.secret, step - 3), totpCode(pending.secret, step)]) await assert.rejects(accounts.login('admin', 'Admin fixture password', { audience: 'admin', code, allowSetup: true }));
+    for (const code of [undefined, totpCode(pending.secret, step - 3), totpCode(pending.secret, step)]) assert.throws(() => accounts.loginAdmin(code));
+    assert.throws(() => accounts.startAdminEnrollment());
+  } finally { accounts.close(); await rm(dir, { recursive: true, force: true }); }
+});
+test('TOTP-only upgrade preserves existing key and customers, disables old admin password login', async () => {
+  const dir = await temporary(), file = path.join(dir, 'accounts.sqlite');
+  let accounts = new Accounts(file);
+  try {
+    const key = encodeSecret(Buffer.from('12345678901234567890'));
+    accounts.db.prepare('INSERT INTO accounts(username,hash,admin,totp_secret) VALUES(?,?,1,?)').run('legacy-admin', await accounts.hash('Old admin password'), key);
+    const customer = await accounts.create('alice', 'Alice password 123');
+    accounts.close(); accounts = new Accounts(file);
+    assert.equal(accounts.adminConfigured(), true); assert.throws(() => accounts.startAdminEnrollment());
+    await assert.rejects(accounts.login('legacy-admin', 'Old admin password'));
+    assert.equal((await accounts.login('alice', 'Alice password 123')).account.id, customer);
+    const step = Math.floor(Date.now() / 30_000), session = accounts.loginAdmin(totpCode(key, step));
+    assert.equal(accounts.session(session.token)?.admin, 1);
+    assert.equal(accounts.get(session.account.id)?.totp_secret, key);
+    assert.deepEqual(accounts.list().map((a: any) => a.username), ['alice']);
+    assert.throws(() => accounts.loginAdmin(totpCode(key, step)));
+    await assert.rejects(accounts.update(session.account.id, undefined, 'Unwanted admin password'));
   } finally { accounts.close(); await rm(dir, { recursive: true, force: true }); }
 });
 test('customer provisioning preserves created UID when Worker preparation fails', async () => {

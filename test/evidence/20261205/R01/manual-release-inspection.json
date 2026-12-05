@@ -1,0 +1,399 @@
+{
+  "checkedAt": "2026-12-05T09:58:26+08:00",
+  "loginUid": 1002,
+  "units": [
+    {
+      "unit": "codex-web-gateway.service",
+      "queryExit": 0,
+      "MainPID": "17709",
+      "Result": "success",
+      "NRestarts": "0",
+      "ExecMainStartTimestamp": "Sat 2026-12-05 01:54:09 UTC",
+      "User": "codex-web-gateway",
+      "Group": "codex-web-gateway",
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "running",
+      "FragmentPath": "/etc/systemd/system/codex-web-gateway.service",
+      "NeedDaemonReload": "no"
+    },
+    {
+      "unit": "codex-web-manager.service",
+      "queryExit": 0,
+      "MainPID": "0",
+      "Result": "success",
+      "NRestarts": "0",
+      "ExecMainStartTimestamp": "",
+      "User": "[REDACTED]",
+      "Group": "",
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "FragmentPath": "/etc/systemd/system/codex-web-manager.service",
+      "NeedDaemonReload": "no"
+    },
+    {
+      "unit": "codex-web-worker@1000.service",
+      "queryExit": 0,
+      "MainPID": "0",
+      "Result": "success",
+      "NRestarts": "0",
+      "ExecMainStartTimestamp": "",
+      "User": "1000",
+      "Group": "",
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "FragmentPath": "/etc/systemd/system/codex-web-worker@.service",
+      "NeedDaemonReload": "no"
+    },
+    {
+      "unit": "codex-web-worker@1001.service",
+      "queryExit": 0,
+      "MainPID": "0",
+      "Result": "success",
+      "NRestarts": "0",
+      "ExecMainStartTimestamp": "",
+      "User": "1001",
+      "Group": "",
+      "LoadState": "loaded",
+      "ActiveState": "inactive",
+      "SubState": "dead",
+      "FragmentPath": "/etc/systemd/system/codex-web-worker@.service",
+      "NeedDaemonReload": "no"
+    },
+    {
+      "unit": "codex-web-manager.socket",
+      "queryExit": 0,
+      "Result": "success",
+      "User": "",
+      "Group": "",
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "listening",
+      "FragmentPath": "/etc/systemd/system/codex-web-manager.socket",
+      "NeedDaemonReload": "no"
+    },
+    {
+      "unit": "codex-web-worker@1000.socket",
+      "queryExit": 0,
+      "Result": "success",
+      "User": "",
+      "Group": "",
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "listening",
+      "FragmentPath": "/etc/systemd/system/codex-web-worker@.socket",
+      "NeedDaemonReload": "no"
+    },
+    {
+      "unit": "codex-web-worker@1001.socket",
+      "queryExit": 0,
+      "Result": "success",
+      "User": "",
+      "Group": "",
+      "LoadState": "loaded",
+      "ActiveState": "active",
+      "SubState": "listening",
+      "FragmentPath": "/etc/systemd/system/codex-web-worker@.socket",
+      "NeedDaemonReload": "no"
+    }
+  ],
+  "gatewayProcess": {
+    "pid": 17709,
+    "uids": [
+      994,
+      994,
+      994,
+      994
+    ],
+    "gids": [
+      987,
+      987,
+      987,
+      987
+    ],
+    "noNewPrivs": "1"
+  },
+  "gatewayRestartedSinceBaseline": true,
+  "definitions": [
+    {
+      "path": "/etc/systemd/system/codex-web-gateway.service",
+      "unchanged": true,
+      "current": {
+        "inode": 522290,
+        "mtimeNs": 1796423580530305500,
+        "sha256": "2b840b338f39179b1dd9a07601ee4dd76b70d27dc0052f466f86c6d00f38c273"
+      }
+    },
+    {
+      "path": "/etc/systemd/system/codex-web-manager.service",
+      "unchanged": true,
+      "current": {
+        "inode": 522283,
+        "mtimeNs": 1796423580548305200,
+        "sha256": "9704891e01a913f043056b9fbadee605092227bfeacc87d9cc486e3f5004e9c7"
+      }
+    },
+    {
+      "path": "/etc/systemd/system/codex-web-manager.socket",
+      "unchanged": true,
+      "current": {
+        "inode": 522289,
+        "mtimeNs": 1796423580539305200,
+        "sha256": "c9973a706f3c6ca521c29d8257ecd595e7b8c7f8c8152c1bbaed2ea72b1b62c1"
+      }
+    },
+    {
+      "path": "/etc/systemd/system/codex-web-worker@.service",
+      "unchanged": true,
+      "current": {
+        "inode": 522285,
+        "mtimeNs": 1796423580568305000,
+        "sha256": "c44f38f5df468d6aba6291fb40619b7bb9773374816bec9ba8dd9a552bf57c7e"
+      }
+    },
+    {
+      "path": "/etc/systemd/system/codex-web-worker@.socket",
+      "unchanged": true,
+      "current": {
+        "inode": 522284,
+        "mtimeNs": 1796423580558305000,
+        "sha256": "cb307688f682badc5868b712294eb489bbb440ad8f9027c3899787f01ebdc960"
+      }
+    },
+    {
+      "path": "/etc/tmpfiles.d/codex-web-monitor.conf",
+      "unchanged": true,
+      "current": {
+        "inode": 13593328,
+        "mtimeNs": 1796423580518305800,
+        "sha256": "f8a142305639d6e075b67de7ec63ccec487ce865aaa76f5093bb3c94fb54d15e"
+      }
+    }
+  ],
+  "artifactHashes": {
+    "dist/server/entry.js": "ffb5b9796a426a1af94dea349c76099d4fe7a4febac103314d5bf23b55a9c017",
+    "dist/server/entry.js.map": "1fd68508d7a889bf7fd0870ccc22cbb2837069dc8f8206e5f7c107de31a23793",
+    "dist/web/index.html": "de85d1aa42f2d1d78f663799777561a36e32af6f2dda68b000007c1bb08b7831",
+    "dist/web/assets/index-dTezulyI.css": "5a59eec678f623ea35dc7a8315a7daba7fdb0cf56da2187e95360074153c5911",
+    "dist/web/assets/index-f-A6MYZB.js": "77ab54b623101bd09e505c41ee1f50c6f2bf16c9c75f971f3cc76c17738532b5",
+    "package.json": "1f6302b58e8cc62aee6baf57a28ba1a6c5ad14cb53dd03a46007d9847f79190e",
+    "package-lock.json": "f85a31aade57044d861bb52e067f813521c4c442afe37d6da3430b90c139c2de",
+    "tool/manage-service/manage-server.sh": "c59b209b8543e3c8f95fcc15834181af0f17db99d128249b6745184e5b3b6ee4",
+    "tool/manage-service/README.md": "e1142cf6784bcee56b01336b7d8b6cf798b545d96046bd58ef4e7a745a2b7615"
+  },
+  "http": [
+    {
+      "port": 3210,
+      "surfaceExpected": "client",
+      "pageStatus": 200,
+      "pageSha256": "de85d1aa42f2d1d78f663799777561a36e32af6f2dda68b000007c1bb08b7831",
+      "assets": [
+        {
+          "path": "/assets/index-f-A6MYZB.js",
+          "status": 200,
+          "sha256": "77ab54b623101bd09e505c41ee1f50c6f2bf16c9c75f971f3cc76c17738532b5"
+        },
+        {
+          "path": "/assets/index-dTezulyI.css",
+          "status": 200,
+          "sha256": "5a59eec678f623ea35dc7a8315a7daba7fdb0cf56da2187e95360074153c5911"
+        }
+      ],
+      "apiStatus": 200,
+      "surface": "client",
+      "adminSetupRequired": false
+    },
+    {
+      "port": 3211,
+      "surfaceExpected": "admin",
+      "pageStatus": 200,
+      "pageSha256": "de85d1aa42f2d1d78f663799777561a36e32af6f2dda68b000007c1bb08b7831",
+      "assets": [
+        {
+          "path": "/assets/index-f-A6MYZB.js",
+          "status": 200,
+          "sha256": "77ab54b623101bd09e505c41ee1f50c6f2bf16c9c75f971f3cc76c17738532b5"
+        },
+        {
+          "path": "/assets/index-dTezulyI.css",
+          "status": 200,
+          "sha256": "5a59eec678f623ea35dc7a8315a7daba7fdb0cf56da2187e95360074153c5911"
+        }
+      ],
+      "apiStatus": 200,
+      "surface": "admin",
+      "adminSetupRequired": true
+    }
+  ],
+  "sockets": [
+    {
+      "name": "manager.sock",
+      "directMetadata": "NOT_RUN",
+      "reason": "Deploy cannot traverse root:Gateway runtime directory"
+    },
+    {
+      "name": "worker-1000.sock",
+      "directMetadata": "NOT_RUN",
+      "reason": "Deploy cannot traverse root:Gateway runtime directory"
+    },
+    {
+      "name": "worker-1001.sock",
+      "directMetadata": "NOT_RUN",
+      "reason": "Deploy cannot traverse root:Gateway runtime directory"
+    }
+  ],
+  "nodeVersion": "v22.23.5",
+  "productionDependencies": {
+    "exit": 0,
+    "topLevelCount": 18,
+    "problemCount": 3
+  },
+  "recentLogs": {
+    "queryExit": 0,
+    "sampleLimit": 100,
+    "linesRead": 43,
+    "startupFailureMessagesInSample": 0,
+    "rawMessagesSaved": false
+  },
+  "releaseStage": {
+    "path": "/opt/codex-web-monitor/.deploy-efcac042bcd64596ad3da0e20ae58c73",
+    "exists": true,
+    "archiveRemoved": true,
+    "previousContents": [
+      "dist",
+      "node_modules",
+      "package-lock.json",
+      "package.json"
+    ]
+  },
+  "publicationDirectory": {
+    "isDirectory": true,
+    "isLink": false,
+    "uid": 1002,
+    "gid": 1002,
+    "mode": "0o755",
+    "deployWritable": true
+  },
+  "stateDirectory": {
+    "isDirectory": true,
+    "isLink": false,
+    "uid": 994,
+    "gid": 987,
+    "mode": "0o700",
+    "deployWritable": false
+  },
+  "oldFailedStage": {
+    "exists": true,
+    "processesFound": []
+  },
+  "serverConfigurationChanged": false,
+  "previewTunnelCreated": false,
+  "authenticationSecretsRead": false,
+  "additionalDetails": {
+    "dependencyQueryExit": 0,
+    "dependencyNotices": [
+      {
+        "category": "extraneous",
+        "package": "@emnapi/runtime@1.11.3"
+      },
+      {
+        "category": "extraneous",
+        "package": "@img/sharp-wasm32@0.35.6"
+      },
+      {
+        "category": "extraneous",
+        "package": "tslib@2.9.1"
+      }
+    ],
+    "runtimeDirectory": {
+      "uid": 0,
+      "gid": 987,
+      "mode": "0o750"
+    },
+    "sockets": [
+      {
+        "name": "manager.sock",
+        "SocketUser": "[REDACTED]",
+        "SocketGroup": "codex-web-gateway",
+        "SocketMode": "0660",
+        "Listen": "/run/codex-web-monitor/manager.sock (Stream)",
+        "Result": "success",
+        "ActiveState": "active",
+        "SubState": "listening",
+        "presentInKernelUnixSockets": true
+      },
+      {
+        "name": "worker-1000.sock",
+        "SocketUser": "1000",
+        "SocketGroup": "codex-web-gateway",
+        "SocketMode": "0660",
+        "Listen": "/run/codex-web-monitor/worker-1000.sock (Stream)",
+        "Result": "success",
+        "ActiveState": "active",
+        "SubState": "listening",
+        "presentInKernelUnixSockets": true
+      },
+      {
+        "name": "worker-1001.sock",
+        "SocketUser": "1001",
+        "SocketGroup": "codex-web-gateway",
+        "SocketMode": "0660",
+        "Listen": "/run/codex-web-monitor/worker-1001.sock (Stream)",
+        "Result": "success",
+        "ActiveState": "active",
+        "SubState": "listening",
+        "presentInKernelUnixSockets": true
+      }
+    ],
+    "configurationChanged": false
+  },
+  "localArtifactComparison": [
+    {
+      "file": "dist/server/entry.js",
+      "matchesLocal": true,
+      "sha256": "ffb5b9796a426a1af94dea349c76099d4fe7a4febac103314d5bf23b55a9c017"
+    },
+    {
+      "file": "dist/server/entry.js.map",
+      "matchesLocal": true,
+      "sha256": "1fd68508d7a889bf7fd0870ccc22cbb2837069dc8f8206e5f7c107de31a23793"
+    },
+    {
+      "file": "dist/web/index.html",
+      "matchesLocal": true,
+      "sha256": "de85d1aa42f2d1d78f663799777561a36e32af6f2dda68b000007c1bb08b7831"
+    },
+    {
+      "file": "dist/web/assets/index-dTezulyI.css",
+      "matchesLocal": true,
+      "sha256": "5a59eec678f623ea35dc7a8315a7daba7fdb0cf56da2187e95360074153c5911"
+    },
+    {
+      "file": "dist/web/assets/index-f-A6MYZB.js",
+      "matchesLocal": true,
+      "sha256": "77ab54b623101bd09e505c41ee1f50c6f2bf16c9c75f971f3cc76c17738532b5"
+    },
+    {
+      "file": "package.json",
+      "matchesLocal": true,
+      "sha256": "1f6302b58e8cc62aee6baf57a28ba1a6c5ad14cb53dd03a46007d9847f79190e"
+    },
+    {
+      "file": "package-lock.json",
+      "matchesLocal": true,
+      "sha256": "f85a31aade57044d861bb52e067f813521c4c442afe37d6da3430b90c139c2de"
+    },
+    {
+      "file": "tool/manage-service/manage-server.sh",
+      "matchesLocal": true,
+      "sha256": "c59b209b8543e3c8f95fcc15834181af0f17db99d128249b6745184e5b3b6ee4"
+    },
+    {
+      "file": "tool/manage-service/README.md",
+      "matchesLocal": true,
+      "sha256": "e1142cf6784bcee56b01336b7d8b6cf798b545d96046bd58ef4e7a745a2b7615"
+    }
+  ]
+}

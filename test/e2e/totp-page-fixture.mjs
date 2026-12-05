@@ -4,17 +4,34 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 const web = path.resolve('dist/web');
 const key = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+const adminView = process.argv.includes('--admin-view');
+const clientWorkspace = process.argv.includes('--client-view');
+const clientView = process.argv.includes('--client') || clientWorkspace;
+const bootstrapDelay = Number(process.argv.find(arg => arg.startsWith('--bootstrap-delay='))?.split('=')[1] || 0);
+let bound = process.argv.includes('--login') || adminView || clientWorkspace, loggedIn = adminView || clientWorkspace;
+const account = () => ({ id: 1, username: clientWorkspace ? 'alice' : '管理员', admin: !clientWorkspace, workerUid: clientWorkspace ? 1000 : null, totpSetupRequired: !bound });
 const app = http.createServer(async (request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1');
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
-  if (url.pathname === '/api/bootstrap') return json({ required: false, surface: 'admin', enrollmentAllowed: true });
-  if (url.pathname === '/api/me') return json({ account: { id: 1, username: 'ui-fixture-only', admin: true, workerUid: null, totpSetupRequired: true }, csrf: 'fixture-only' });
-  if (url.pathname === '/api/admin/totp/start') return json({ secret: key, uri: 'otpauth://totp/UI%20fixture?secret=' + key + '&issuer=UI%20fixture&digits=6&period=30' });
+  if (url.pathname === '/api/bootstrap') { if (bootstrapDelay) await new Promise(resolve => setTimeout(resolve, bootstrapDelay)); return json({ required: !bound, surface: clientView ? 'client' : 'admin', enrollmentAllowed: true }); }
+  if (url.pathname === '/api/me') { if (loggedIn) return json({ account: account(), csrf: 'fixture-only' }); response.writeHead(401, { 'content-type': 'application/json' }); response.end('{"error":"fixture: not logged in"}'); return; }
+  if (url.pathname === '/api/admin/totp/start') { loggedIn = true; return json({ account: account(), csrf: 'fixture-only', secret: key, uri: 'otpauth://totp/UI%20fixture?secret=' + key + '&issuer=UI%20fixture&digits=6&period=30' }); }
+  if (url.pathname === '/api/admin/totp/confirm') { bound = true; return json({ account: account(), csrf: 'fixture-only' }); }
+  if (url.pathname === '/api/admin/accounts') return json({ accounts: process.argv.includes('--with-accounts') ? [{ id: 2, username: 'alice', enabled: true, admin: false, worker_uid: 1000 }, { id: 3, username: 'bob', enabled: false, admin: false, worker_uid: null }] : [] });
+  if (url.pathname === '/api/admin/workers') return json({ workers: [{ uid: 1000, ready: true }, { uid: 1001, ready: false }] });
+  if (url.pathname === '/api/logout') { loggedIn = false; return json({ ok: true }); }
+  if (clientWorkspace && url.pathname === '/api/files') return json({ files: [{ name: 'src', path: 'src', realPath: '/home/demo/project/src', directory: true }, { name: 'README.md', path: 'README.md', realPath: '/home/demo/project/README.md', size: 2840 }, { name: '需求说明.md', path: '需求说明.md', realPath: '/home/demo/project/需求说明.md', size: 8192 }] });
+  if (clientWorkspace && url.pathname === '/api/sessions') return json({ sessions: [{ id: 'demo-session', title: '完善项目登录与页面布局', modified: '今天 10:30' }, { id: 'demo-older', title: '检查文件上传与目录权限', modified: '昨天 18:20' }] });
+  if (clientWorkspace && url.pathname.includes('/events')) return json({ events: [{ id: 'message-1', role: 'user', text: '请检查项目结构，并优化页面在手机上的使用体验。', time: '10:30' }, { id: 'message-2', role: 'assistant', text: '已检查项目结构。接下来会统一表单间距，保留清晰的操作入口。\n\n```ts\nconst ready = await initialize();\n```', time: '10:31' }], cursor: 2, generation: 'demo' });
   if (url.pathname.startsWith('/api/')) { response.writeHead(404); response.end(); return; }
   const file = path.resolve(web, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
   if (!file.startsWith(web + path.sep)) { response.writeHead(403); response.end(); return; }
   try {
-    const body = await readFile(file), ext = path.extname(file);
+    let body = await readFile(file); const ext = path.extname(file);
+    if (ext === '.html') {
+      const probe = `<script>document.documentElement.dataset.passwordFlash='false';let sessionChosen=false;new MutationObserver(()=>{if(${!adminView && !clientWorkspace}&&document.querySelector('input[type="password"],input[autocomplete="username"]'))document.documentElement.dataset.passwordFlash='true';if(${clientWorkspace}&&!sessionChosen&&document.querySelector('.session')){sessionChosen=true;document.querySelector('.session').click();}if(${process.argv.includes('--files-tab')}&&document.querySelector('.mobile-tabs button:first-child'))document.querySelector('.mobile-tabs button:first-child').click();if(${process.argv.includes('--conversation-tab')}&&document.querySelector('.mobile-tabs button:last-child'))document.querySelector('.mobile-tabs button:last-child').click();}).observe(document.documentElement,{subtree:true,childList:true});setTimeout(()=>{const forms=[...document.querySelectorAll('.admin-form')].map(form=>{const controls=[...form.querySelectorAll('.el-input__wrapper,.el-select__wrapper')];const button=form.querySelector(':scope>button');const bottoms=controls.map(e=>e.getBoundingClientRect().bottom);if(button)bottoms.push(button.getBoundingClientRect().bottom);return{controls:controls.length,bottomSpread:bottoms.length?Math.max(...bottoms)-Math.min(...bottoms):0}});document.documentElement.dataset.uiMetrics=JSON.stringify({width:innerWidth,scrollWidth:document.documentElement.scrollWidth,forms,visiblePanels:[...document.querySelectorAll('.workspace>.panel')].filter(e=>getComputedStyle(e).display!=='none').map(e=>e.className),passwordInputs:document.querySelectorAll('input[type="password"]').length});},2000);</script>`;
+      body = Buffer.from(body.toString().replace('<head>', '<head>' + probe));
+    }
     response.writeHead(200, { 'content-type': ext === '.js' ? 'text/javascript' : ext === '.css' ? 'text/css' : 'text/html; charset=utf-8', 'cache-control': 'no-store' }); response.end(body);
   } catch { response.writeHead(404); response.end(); }
 });

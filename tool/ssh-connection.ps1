@@ -26,7 +26,7 @@ $knownHostsOption = 'UserKnownHostsFile="' + $knownHosts.Replace('\', '/') + '" 
 # Windows PowerShell 5.1/Legacy传参需要转义内部引号，否则带空格的路径会截断整个文件列表。
 $argumentMode = Get-Variable -Name PSNativeCommandArgumentPassing -ValueOnly -ErrorAction SilentlyContinue
 if (-not $argumentMode -or $argumentMode -eq 'Legacy') { $knownHostsOption = $knownHostsOption.Replace('"', '\"') }
-$sshExe = (Get-Command ssh.exe -CommandType Application -ErrorAction Stop).Source
+$sshExe = (Get-Command ssh.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $sshArgs = @(
     '-T', '-p', [string]$serverPort, '-l', $loginUser,
     '-o', 'ExitOnForwardFailure=yes',

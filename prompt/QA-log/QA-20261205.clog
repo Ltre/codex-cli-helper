@@ -1,0 +1,596 @@
+
+
+===== R01-TOTP-TUNNEL-INSTANCES / 已获执行授权 / R01 =====
+用户发送时间未提供；首次记录：2026-12-05T05:57:55+08:00（本机时钟Asia/Singapore）。
+分支：dev/2612-s1-TRY；HEAD：958e0cafc71206205fe57751df3bc729d071e320；起始工作区/暂存为空；原字节基准.local/task-snapshots/totp-tunnel-instances-20261205-055755。
+
+[用户问题原文]
+一般我先发了原需求让你改通顺且不要改代码，是为了拿到【新】标记的已改通顺的提问，接着，我会把【旧】的和【新】的一起发给你，让你执行。
+【新】表述可能会更确切或恰当，而【旧】的则作为辅助理解原意。
+
+当【旧】和【新】一起发给你，并且没有其它注明的时候，你就应该自然而然进入解决问题模式，而不是在这里逼逼赖赖不理解我的意思！
+
+[任务承接]
+上一条【旧】/【新】全文已提供；本次以【新】为执行要求，【旧】辅助理解：隧道成功提示；单人后台仅TOTP、SSH环回首次扫码不需令牌/账号密码；准确说明一次性SSH管理连接结束；核实同UID独立CODEX_HOME多账号及数据串用风险，可行后考虑后台支持。旧“不要改代码”仅约束文案整理，不限制旧/新同时发送后的执行。不得泄露SSH凭据/真实TOTP秘密，不改根AGENTS/README/PROMPT-INIT，不做Git写入或防火墙调整。
+
+[用户补充原文，按先后顺序；原始发送时间未提供]
+你顺便看看有没有提供将代码通过SSH部署到服务器的脚本，如果没有那就把脚本放到 tool/deploy-vai-ssh
+
+要有完整部署过程：构建并将产物代码部署到服务器指定目录，并对相关服务运维操作
+
+[实际进展]
+公开脚本完整构建/SSH发布/生产依赖/prepare/restart/status/HTTP已成功；原生隧道三目录认证后成功提示和双入口200已通过，测试隧道已关闭。模拟浏览器首次QR280加载、无账号/密码/令牌字段；绑定后登录页只含6位动态码字段。Linux前一轮11项均通过、fd3负向400；正在补强首次无令牌绑定的Deploy实际TCP对端身份检查，防止其他本机Linux客户抢先绑定，不增加用户输入或root授权。
+
+
+[补录承接的旧/新同发文本]
+完整用户文字与SSH脱敏输出见doc/acceptance/20261205-R01-manual-四项反馈与执行授权.md；原始发送时间未提供。新文以本条为实施范围，旧文只辅助理解；没有把前次文案禁改代码延续到执行。
+
+[AI思考输出／可见分析摘要]
+可见过程：明白旧新同发即执行；补隧道认证后提示、单人仅TOTP；按openai-docs官方说明与目标环境核实多实例，不把文档当实测。后台本地类型/回归后发布，使用新脚本真实跑完整构建/SSH/生产依赖/服务/HTTP。浏览器只测公开样本，所有测试连接关闭。
+公开决策摘要：
+按用户约定：【旧】【新】同发且无另注即执行，以新版为准，旧版辅助；先前文案阶段的禁改代码不延续到执行。该习惯已写入doc/workflow.md，根AGENTS/README/PROMPT-INIT保持不变。
+后台单人仅TOTP：首次经Deploy SSH环回地址直接显示二维码，不注册管理员登录名/密码、不读初始化令牌；后续仅动态码。内部身份只用于现有会话关联，前台客户密码方式不变；旧绑定与客户数据保留，旧管理员密码不再作为入口。防重放、短时受限绑定会话、CSRF、来源校验和Cookie/路由隔离保留。为防本机其他Linux用户抢先配对，生产绑定额外比对内核TCP对端UID与本地Deploy身份，查不到即拒绝，不增加人工输入或sudo授权。
+localtest保持原生SSH同步占用前台；同进程监测线程确认两个监听端口后显示地址，并单独报告两入口HTTP检查，退出时结束。已有端口不抢占、不停止用户SSH。服务管理仍是一次命令，结束提示明确不会关闭另行建立的HTTP隧道。
+新增tool/deploy-vai-ssh完整发布：本机构建→白名单产物打包→Deploy/目录检查→SCP→SHA→私有运行时/生产依赖→发布→prepare/restart/status→双入口HTTP。复用固定root入口，不扩权、不碰防火墙、不上传.local或客户数据。切换非全局事务，旧版本留在本次stage/previous，失败不伪称回滚；现有私有Node22已用，首次缺失时下载分支仅代码/语法核对，未在清空runtime的新主机执行。
+多实例核实采用openai-docs技能及官方认证/配置文档。独立home+file存储可分离认证；Windows0.171.0-alpha.13.2公开假key并行本地login及单侧logout验证通过。没有真实OAuth、令牌续期、项目并发写或Linux双账号证据，目标Deploy也没有可运行Codex；不安装/替换客户CLI、不读取真实auth.json，不提前上线后台多实例功能。同UID不提供彼此防读写权限，独立home不隔离共享项目、Git和项目配置；原文绝对互不干扰/删除目录完整清理说法已修正。
+
+[操作与测试记录]
+npm run typecheck
+.local/node22/node_modules/node-win-x64/bin/node.exe --import tsx --test test/core.test.ts
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File test/deploy/ssh-client-options.ps1
+python test/deploy/codex-homes.py
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tool/deploy-vai-ssh/deploy.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tool/deploy-vai-ssh/deploy.ps1 -Action status
+python .local/r01/test-totp-tunnel-live.py
+python .local/r01/ssh.py runfile .local/r01/run-linux-smoke.py
+python .local/r01/ssh.py runfile .local/r01/check-totp-release.py
+
+失败与修正按实际顺序保留：
+1. 沙箱内Node夹具虽运行但浏览器/外部回环不能访问；首次CUA导航超时。改为获准的本地夹具进程后HTTP200、浏览器验证成功。错误页data URL被工具策略拦截而不能重新取得句柄，未绕过；错误页未标记保留，成功测试页均显式关闭。
+2. 部署初验发现系统Node为24，脚本先停止，未触及服务器；改为优先使用项目已有私有Node22并恢复调用者PATH。
+3. 同名npm.cmd在PATH可匹配两份，曾把第二个npm路径当参数；选择首个可执行入口，并显式以Node22执行npm CLI后构建通过。
+4. Windows5.1无Profile环境下Get-FileHash不可用，发布前停止；改为.NET SHA256流式计算，不依赖该模块。
+5. 初次捕获部署输出存在编码混用；三类脚本临时采用UTF-8并在退出恢复原编码，最终发布/运维提示正常。
+6. 新增UID判定时TypeScript指出record&&表达式的string|number类型，修正为显式number判断后类型检查通过。
+7. 一次批量apply_patch含同路径删除/新增被校验拒绝，未应用；拆成正常更新后继续。
+8. 文档Python写回默认CRLF造成diff空白检查失败；恢复各文件原换行风格后通过，不改历史快照。
+上述失败在已部署版本切换前或针对新增检查，未清理客户数据、绑定真实TOTP或放宽权限；每次失败范围及最终复验见证据。
+
+自动记录：doc/acceptance/20261205-R01-auto-单人TOTP隧道与完整SSH部署.md；快照：doc/dev-progress/status-snapshot/status-20261205-064634.md、doc/dev-progress/acceptance-snapshot/acceptance-20261205-064634.md，原字节一致。
+
+[AI正式回答原文]
+AI回复记录时间：2026-12-05T06:46:34+08:00（本机时钟Asia/Singapore）。
+已按【新】版执行，并通过新部署脚本更新了 VPS。
+
+- 隧道会在认证、端口转发就绪后显示成功提示和地址，再检查前后台 HTTP；仍保持终端前台运行。
+- 后台首次直接扫码绑定，之后只输入 TOTP；不再要求管理员账号、密码或初始化令牌。已有绑定保留。
+- 服务管理提示已明确：结束的是本次临时 SSH 连接，不影响独立的 HTTP 隧道。
+- 新增完整[部署脚本及说明](E:/Workspaces/github/Ltre/codex-cli-helper/tool/deploy-vai-ssh/README.md)，覆盖构建、上传、发布、依赖安装、服务准备/重启和健康检查。
+
+在项目根目录运行：
+
+```powershell
+.\tool\deploy-vai-ssh\deploy.ps1
+```
+
+Linux **12项回归全部通过**，隧道三个执行目录实测通过，测试连接已关闭。你手动建立隧道后，打开后台即可直接扫码。
+
+多实例已完成官方资料核对和 Windows 文件式凭据分离样本验证；Linux真实双账号并行及续期仍未验证，暂未增加后台多实例入口。[核实结论](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/idea/run-multi-codex-instance-in-current-linux-uid.md)
+
+Title
+
+```text
+feat: 简化单人TOTP后台并补齐SSH部署流程
+```
+
+Description
+
+```text
+后台改为仅TOTP，保留已有绑定；补充隧道就绪反馈及连接说明。
+新增完整构建、SSH发布、依赖安装和服务运维脚本，已在VPS实测。
+Linux12项回归通过；多实例真实双账号验证仍待完成。
+未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+<!-- TOTP_TUNNEL_FINAL_STATS_START -->
+| 动作 | 路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | ---: | ---: | --- |
+| 修改 | apps/server/accounts.ts | +36 | -25 | 本次起始字节；新文件起始不存在 |
+| 修改 | apps/server/common.ts | +1 | -1 | 本次起始字节；新文件起始不存在 |
+| 新增 | apps/server/enrollment.ts | +27 | -0 | 本次起始字节；新文件起始不存在 |
+| 修改 | apps/server/gateway.ts | +11 | -16 | 本次起始字节；新文件起始不存在 |
+| 修改 | apps/web/src/App.vue | +7 | -8 | 本次起始字节；新文件起始不存在 |
+| 新增 | doc/acceptance/20261205-R01-auto-单人TOTP隧道与完整SSH部署.md | +71 | -0 | 本次起始字节；新文件起始不存在 |
+| 新增 | doc/acceptance/20261205-R01-manual-四项反馈与执行授权.md | +101 | -0 | 本次起始字节；新文件起始不存在 |
+| 修改 | doc/deployment-permissions.md | +1 | -1 | 本次起始字节；新文件起始不存在 |
+| 新增 | doc/dev-log/dev-20261205.md | +108 | -0 | 本次起始字节；新文件起始不存在 |
+| 修改 | doc/dev-progress/R01.md | +9 | -0 | 本次起始字节；新文件起始不存在 |
+| 新增 | doc/dev-progress/acceptance-snapshot/acceptance-20261205-064634.md | +202 | -0 | 本次起始字节；新文件起始不存在 |
+| 修改 | doc/dev-progress/acceptance.md | +6 | -1 | 本次起始字节；新文件起始不存在 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261205-062416.md | +47 | -0 | 本次起始字节；新文件起始不存在 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261205-064634.md | +47 | -0 | 本次起始字节；新文件起始不存在 |
+| 修改 | doc/dev-progress/status.md | +12 | -12 | 本次起始字节；新文件起始不存在 |
+| 修改 | doc/linux-development-handoff.md | +1 | -1 | 本次起始字节；新文件起始不存在 |
+| 修改 | doc/r01-build-and-deploy.md | +8 | -6 | 本次起始字节；新文件起始不存在 |
+| 修改 | doc/workflow.md | +2 | -0 | 本次起始字节；新文件起始不存在 |
+| 新增 | prompt/QA-log/QA-20261205.clog | +160 | -0 | 本次起始字节；新文件起始不存在 |
+| 修改 | prompt/idea/master/系统完整需求与技术规范-v1.0.md | +2 | -2 | 本次起始字节；新文件起始不存在 |
+| 修改 | prompt/idea/run-multi-codex-instance-in-current-linux-uid.md | +23 | -43 | 本次起始字节；新文件起始不存在 |
+| 修改 | prompt/routemap/Codex-CLI-Web-Monitor-验收与需求覆盖-v1.0.md | +1 | -1 | 本次起始字节；新文件起始不存在 |
+| 新增 | prompt/routemap/change-requests/20261205-单人TOTP后台与隧道就绪反馈.md | +33 | -0 | 本次起始字节；新文件起始不存在 |
+| 新增 | prompt/routemap/change-requests/20261205-完整构建SSH发布与服务运维.md | +15 | -0 | 本次起始字节；新文件起始不存在 |
+| 修改 | test/core.test.ts | +54 | -20 | 本次起始字节；新文件起始不存在 |
+| 新增 | test/deploy/codex-homes.py | +52 | -0 | 本次起始字节；新文件起始不存在 |
+| 修改 | test/e2e/totp-page-fixture.mjs | +9 | -3 | 本次起始字节；新文件起始不存在 |
+| 新增 | test/evidence/20261205/R01/browser-totp.json | +20 | -0 | 本次起始字节；新文件起始不存在 |
+| 新增 | test/evidence/20261205/R01/codex-home-probe.json | +14 | -0 | 本次起始字节；新文件起始不存在 |
+| 新增 | test/evidence/20261205/R01/deployed-release.json | +29 | -0 | 本次起始字节；新文件起始不存在 |
+| 新增 | test/evidence/20261205/R01/deployment-full.json | +5 | -0 | 本次起始字节；新文件起始不存在 |
+| 新增 | test/evidence/20261205/R01/deployment-status.json | +5 | -0 | 本次起始字节；新文件起始不存在 |
+| 新增 | test/evidence/20261205/R01/final-summary.json | +34 | -0 | 本次起始字节；新文件起始不存在 |
+| 新增 | test/evidence/20261205/R01/linux-regression.json | +16 | -0 | 本次起始字节；新文件起始不存在 |
+| 新增 | test/evidence/20261205/R01/native-tunnels.json | +91 | -0 | 本次起始字节；新文件起始不存在 |
+| 修改 | tool/ReadMe.md | +13 | -3 | 本次起始字节；新文件起始不存在 |
+| 修改 | tool/create-deploy-user/manage-services.sh | +2 | -34 | 本次起始字节；新文件起始不存在 |
+| 新增 | tool/deploy-vai-ssh/README.md | +38 | -0 | 本次起始字节；新文件起始不存在 |
+| 新增 | tool/deploy-vai-ssh/deploy-release.sh | +61 | -0 | 本次起始字节；新文件起始不存在 |
+| 新增 | tool/deploy-vai-ssh/deploy.ps1 | +93 | -0 | 本次起始字节；新文件起始不存在 |
+| 修改 | tool/localtest-via-ssh-tunnel/README.md | +2 | -0 | 本次起始字节；新文件起始不存在 |
+| 修改 | tool/localtest-via-ssh-tunnel/start-tunnel.ps1 | +43 | -4 | 本次起始字节；新文件起始不存在 |
+| 修改 | tool/manage-service-via-ssh-tunnel/manage-server.ps1 | +6 | -2 | 本次起始字节；新文件起始不存在 |
+| 修改 | tool/ssh-connection.ps1 | +1 | -1 | 本次起始字节；新文件起始不存在 |
+<!-- TOTP_TUNNEL_FINAL_STATS_END -->
+
+[可复制Git title]
+```text
+feat: 简化单人TOTP后台并补齐SSH部署流程
+```
+
+[可复制Git description]
+```text
+后台改为仅TOTP，保留已有绑定；补充隧道就绪反馈及连接说明。
+新增完整构建、SSH发布、依赖安装和服务运维脚本，已在VPS实测。
+Linux12项回归通过；多实例真实双账号验证仍待完成。
+未暂存、提交、推送或操作分支。
+```
+
+[前次误判的可访问正式询问补录；原始发送时间未提供]
+你上一条明确说了“不要改代码”，我先确认一下：现在是让我按【新】版开始修改代码、测试隧道提示和后台 TOTP，并核实第 4 项的多实例方案，还是仍只确认文案？
+用户随后已纠正旧/新同发的含义，本轮据此直接执行，不延续前一轮文案禁改限制。
+
+
+===== R01-DEPLOY-FLOW-CORRECTION =====
+类型：R01部署工具修正；用户提问时间未提供；首次记录 2026-12-05T07:18:44+08:00；记录 2026-12-05T07:20:22+08:00。
+项目 E:/Workspaces/github/Ltre/codex-cli-helper；dev/2612-s1-TRY；HEAD 958e0cafc71206205fe57751df3bc729d071e320；暂存为空，原有差异保留。
+[用户问题原文]
+我真他妈怀疑你是智障！
+.\tool\deploy-vai-ssh\deploy.ps1 这个脚本，为什么还要搞什么prepare/start/stop/restart/status/log参数。
+
+他妈的部署就是我刚才说的把构建产物放到服务器指定位置，然后再附加运维操作，你他妈把部署时的运维操作当成什么了？以为部署时还要让人选择停止还是重启还是看状态？我看你妈个臭逼！
+他妈所谓部署时的运维操作，不就是让你看看是否需要重新写systemd还是其它什么的，然后就最后执行以下服务重启！
+
+你个傻逼他妈的还依葫芦画瓢起来了！跟个二货一样
+
+[后续补充，原始发送时间未提供]
+再次提醒你个核桃仁大小的脑袋！说是部署时让你看看systemd是否需要重写，别他妈理解成一定要重写！要看实际代码的情况！看看有没有搞什么特殊的
+
+[AI思考输出／可见分析摘要]
+是我理解错了：部署应该是一条完整流程，自动判断是否需要更新 systemd，最后重启并验证；独立运维命令已经有专门脚本，不该再塞进部署入口。
+我会去掉部署脚本的运维选择参数，检查并修正部署流程里的判断，保留一个默认完整部署入口。
+明白，是否改写 systemd 要看这次代码和服务定义的实际变化。我会让部署流程按需处理，最后重启并验证服务。
+查到了：当前发布脚本确实每次都调用 prepare，会重写服务定义。我会改为对照本次源码中的服务定义与服务器现状；普通代码更新且定义未变时，保留现有 systemd 文件，完成发布后重启并检查两个 Web 入口。目录已改为 deploy-via-ssh，我会沿用。
+
+[操作与测试记录]
+已完成只读 Git 核对，起始字节快照 E:\Workspaces\github\Ltre\codex-cli-helper\.local\task-snapshots\deploy-flow-20261205-071844；当前仅修正部署入口，不重做已完成的TOTP和多实例工作。后续实际验证追加。
+
+[AI可见过程续录，按顺序；平台未提供每段原始发送时间，记录时间 2026-12-05T07:30:50+08:00]
+已去掉部署入口的服务操作选择，也去掉了无条件 prepare。现在会比较本次代码中的服务模板与服务器文件：未变就跳过，确有变化或缺项才准备；还会检查准备后的结果。接下来验证这些判断，并实际跑一遍部署。
+Linux 上的 5 项判断测试已通过，包括定义未变、模板变化、缺少初始化文件和异常文件拒绝。完整部署正在执行；结束后我会核对服务确实重启、两个入口可用，以及 systemd 文件的内容和修改时间是否保持不变。
+判断测试已通过。实机部署还没返回结果，补查服务器状态的 SSH 连接也出现了超时；我正在确认发布进行到哪一步，目前还不能说部署验证成功。
+实机结果已返回：构建、上传和 SHA 校验成功，但在服务器安装生产依赖期间，SSH 报“服务器无响应”，后续连接也失败了。我不会盲目重跑发布；本次重启及 HTTP 验证尚未完成，已保留发布目录供恢复后核对。脚本修改和 Linux 判断测试已完成。
+
+[操作与测试记录续录]
+2026-12-05T07:30:50+08:00：PowerShell解析/旧Action拒绝、Windows4 PASS+1 Linux-only SKIP、Linux5 PASS和sh语法通过。夹具初次权限模式失败、UTF-8统计读取失败均已修正并保留事实。真实构建/上传/SHA成功，npm ci期间SSH255，后续及沙箱外只读重试失败；本次最终重启、HTTP与systemd元数据保持未验，远端任务未知，不盲目重发。本次未读取认证秘密或建立预览隧道。完整命令/证据及边界见doc/acceptance/20261205-R01-auto-部署按需准备与重启.md。
+
+[AI正式回答原文]
+已改好：[部署脚本](E:/Workspaces/github/Ltre/codex-cli-helper/tool/deploy-via-ssh/deploy.ps1)。无参数完成构建、上传发布、按需处理服务配置，最后重启并验证。**systemd 定义未变、准备条件齐全时，不重写。**
+
+Linux 5 项判断测试通过。实机发布在安装依赖时 SSH 超时，最终重启与 HTTP 验证尚未完成。
+
+Title
+
+```text
+fix: 部署按需准备服务并自动重启验证
+```
+
+Description
+
+```text
+移除部署Action选择，保留独立运维入口；按实际模板差异决定prepare。
+Linux五项判断通过；实机发布受SSH超时阻塞，终态待核对。
+未暂存、提交、推送或操作分支。
+```
+
+[本次已修改文件与增删行数]
+<!-- DEPLOY_FLOW_STATS_BEGIN -->
+动作 | 项目相对路径 | +新增 | -删除 | 比较基准
+| --- | --- | --- | --- | --- |
+| 新增 | doc/acceptance/20261205-R01-auto-部署按需准备与重启.md | +50 | -0 | 本次起始字节快照 |
+| 新增 | doc/acceptance/20261205-R01-manual-部署入口与按需服务准备.md | +36 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-log/dev-20261205.md | +66 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-progress/R01.md | +8 | -1 | 本次起始字节快照 |
+| 新增 | doc/dev-progress/acceptance-snapshot/acceptance-20261205-073050.md | +207 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-progress/acceptance.md | +5 | -0 | 本次起始字节快照 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261205-072022.md | +47 | -0 | 本次起始字节快照 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261205-073050.md | +49 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-progress/status.md | +13 | -15 | 本次起始字节快照 |
+| 修改 | doc/r01-build-and-deploy.md | +1 | -1 | 本次起始字节快照 |
+| 修改 | prompt/QA-log/QA-20261205.clog | +96 | -0 | 本次起始字节快照 |
+| 新增 | prompt/routemap/change-requests/20261205-部署流程自动判断服务准备.md | +16 | -0 | 本次起始字节快照 |
+| 新增 | test/deploy/deployment-flow.mjs | +79 | -0 | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/deployment-conditional-attempt.json | +9 | -0 | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/deployment-conditional-linux.json | +38 | -0 | 本次起始字节快照 |
+| 修改 | tool/ReadMe.md | +4 | -4 | 本次起始字节快照 |
+| 修改 | tool/deploy-via-ssh/README.md | +9 | -14 | 本次起始字节快照 |
+| 修改 | tool/deploy-via-ssh/deploy-release.sh | +46 | -1 | 本次起始字节快照 |
+| 修改 | tool/deploy-via-ssh/deploy.ps1 | +2 | -7 | 本次起始字节快照 |
+<!-- DEPLOY_FLOW_STATS_END -->
+
+[可复制Git title/description，分别独立代码块]
+Title
+
+```text
+fix: 部署按需准备服务并自动重启验证
+```
+
+Description
+
+```text
+移除部署Action选择，保留独立运维入口；按实际模板差异决定prepare。
+Linux五项判断通过；实机发布受SSH超时阻塞，终态待核对。
+未暂存、提交、推送或操作分支。
+```
+
+
+收尾核验：19个本次改动文件，新增秘密泄露0、所检现行链接缺失0、NUL异常0；PS入口保留UTF-8 BOM且无Action参数。HEAD/分支不变、暂存为空，git diff --check通过。SSH最终只读重试仍失败，不改本次现场BLOCKED结论。
+
+
+===== R01-DEPLOY-MANUAL-VERIFY =====
+类型：部署验收/记录维护，关联既有R01，不启动开发轮次。
+原始提问时间未提供；现场开始 2026-12-05T09:56:29+08:00；本条原文首次落盘/回复记录 2026-12-05T10:03:10+08:00，Asia/Singapore。
+仓库E:/Workspaces/github/Ltre/codex-cli-helper；dev/2612-s1-TRY；HEAD958e0cafc71206205fe57751df3bc729d071e320；原有差异保留、暂存为空。
+
+[用户问题原文，服务器地址已明确脱敏]
+在个人电脑执行了一次向远程部署，命令行结果如下：
+```
+PS E:\Workspaces\github\Ltre\codex-cli-helper\tool\deploy-via-ssh> .\deploy.ps1
+[1/4] 在项目根目录安装缺少的构建依赖并构建。
+
+> codex-cli-web-monitor@0.1.0 build
+> node scripts/build.mjs
+
+vite v6.4.6 building for production...
+✓ 1758 modules transformed.
+../../dist/web/index.html                     0.36 kB │ gzip:   0.29 kB
+../../dist/web/assets/index-dTezulyI.css    366.29 kB │ gzip:  49.39 kB
+../../dist/web/assets/index-f-A6MYZB.js   1,261.25 kB │ gzip: 428.93 kB
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 4.39s
+[2/4] 检查Deploy与固定发布目录，建立本次临时发布目录。
+codex-web-deploy@[服务器地址已脱敏]'s password:
+[3/4] 上传校验过的发布包；不包含.local、SSH信息或客户数据。
+codex-web-deploy@[服务器地址已脱敏]'s password:
+release-efcac042bcd64596ad3da0e20ae58c73.tar.gz                                       100%  557KB 978.5KB/s   00:00
+[4/4] 核验SHA、准备依赖并发布，按需准备服务定义，最后重启并检查HTTP。
+codex-web-deploy@[服务器地址已脱敏]'s password:
+release.tar.gz: OK
+在暂存目录安装生产依赖；失败时尚未停止已运行服务。
+
+added 196 packages in 8s
+服务定义与本次源码一致，现有运行目录齐全；保留systemd文件，不执行prepare。
+UNIT                          LOAD   ACTIVE   SUB       DESCRIPTION
+codex-web-gateway.service     loaded active   running   Codex CLI Web Monitor Gateway
+codex-web-manager.service     loaded inactive dead      Codex Web restricted management process
+codex-web-worker@1000.service loaded inactive dead      Codex Web Worker UID 1000
+codex-web-worker@1001.service loaded inactive dead      Codex Web Worker UID 1001
+codex-web-manager.socket      loaded active   listening Codex Web restricted management socket
+codex-web-worker@1000.socket  loaded active   listening Codex Web Worker socket UID 1000
+codex-web-worker@1001.socket  loaded active   listening Codex Web Worker socket UID 1001
+
+Legend: LOAD   -> Reflects whether the unit definition was properly loaded.
+        ACTIVE -> The high-level unit activation state, i.e. generalization of SUB.
+        SUB    -> The low-level unit activation state, values depend on unit type.
+
+7 loaded units listed.
+To show all installed unit files use 'systemctl list-unit-files'.
+PASS: client/admin HTTP health
+发布成功；上个版本保留在 /opt/codex-web-monitor/.deploy-efcac042bcd64596ad3da0e20ae58c73/previous，未删除数据库、TOTP、客户HOME或旧版本。
+部署完成。服务管理连接已退出；浏览器预览请单独运行localtest隧道脚本。
+```
+
+你登录到服务器去检查一下部署结果如何
+
+
+[AI思考输出／可见分析摘要，按发送顺序；平台未提供各段原始时间]
+我会登录服务器，核对本次发布目录、运行版本、服务身份、前后台 HTTP，以及 systemd 是否保持原样；不重跑部署，也不改配置。
+已确认 Gateway 以 UID 994 运行，前后台 API 都返回 200；五个 systemd 定义和 tmpfiles 文件的内容、inode、修改时间均与部署前一致，没有重写。接着核对线上产物、备份目录和近期服务错误。
+线上 9 个发布文件与本地构建一致，页面及静态资源均正常，旧版本备份也完整。manager 和两个 Worker 当前未启动，但对应 Socket 均在监听，服务结果为 success，符合按需激活方式。后台仍待首次绑定 TOTP；这次没有操作绑定或客户业务流程。
+决策摘要：核实实际运行与发布证据，按已安装Socket单元解释进程状态；不为检查权限限制扩大Deploy权限，不重跑部署或激活客户会话。上述过程中的“备份完整”精确覆盖范围为四项存在，未做恢复/全量备份内容验收，以详细记录为准。
+
+[操作与测试记录]
+三次SSH诊断命令、服务/HTTP/9项SHA、六文件保持及Socket内核证据详见doc/acceptance/20261205-R01-manual-个人电脑部署与现场复核.md，JSON在test/evidence/20261205/R01/manual-release-inspection.json。首次扩展查询因Socket目录权限限制未完成，修正诊断的异常处理后用systemd/proc替代证据核对；未调整服务器权限。npm清单退出0，三项extraneous提示如实留档。后台尚未绑定，CLI主链/还原测试未执行。SSH均已关闭，无Agent隧道；未变更服务/程序/配置、未获取认证秘密。
+
+[AI正式回答原文]
+已登录服务器复核，**这次部署成功**。
+
+- Gateway 以 UID 994 正常运行，前后台页面、API 和静态资源均返回 200。
+- 9 个发布文件与本地一致；6 份服务定义的内容、inode、修改时间均未改变，没有重写 systemd。
+- 三个 Socket 正常监听。manager、Worker 的 `inactive/dead` 符合当前按需激活方式，未发现服务失败。
+
+旧版本备份目录已保留。后台仍待本人首次绑定 TOTP，客户业务流程尚未验收。本次未重部署或修改服务器配置。
+
+[详细记录](E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261205-R01-manual-个人电脑部署与现场复核.md)
+
+Title
+
+```text
+docs: 记录个人电脑部署成功及服务器复核结果
+```
+
+Description
+
+```text
+记录发布文件一致、双入口正常、服务定义保持及Socket就绪证据。
+更新部署交接状态；TOTP绑定和客户业务仍待验收。
+未修改程序或服务器配置，未暂存、提交或推送。
+```
+
+[本次修改文件与增删行数]
+<!-- RELEASE_INSPECTION_STATS_BEGIN -->
+| 动作 | 项目相对路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 新增 | doc/acceptance/20261205-R01-manual-个人电脑部署与现场复核.md | +109 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-log/dev-20261205.md | +47 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-progress/R01.md | +7 | -0 | 本次起始字节快照 |
+| 新增 | doc/dev-progress/acceptance-snapshot/acceptance-20261205-100310.md | +212 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-progress/acceptance.md | +5 | -0 | 本次起始字节快照 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261205-100310.md | +45 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-progress/status.md | +13 | -12 | 本次起始字节快照 |
+| 修改 | prompt/QA-log/QA-20261205.clog | +127 | -0 | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/manual-release-inspection.json | +399 | -0 | 本次起始字节快照 |
+<!-- RELEASE_INSPECTION_STATS_END -->
+
+[可复制Git title与description]
+Title
+
+```text
+docs: 记录个人电脑部署成功及服务器复核结果
+```
+
+Description
+
+```text
+记录发布文件一致、双入口正常、服务定义保持及Socket就绪证据。
+更新部署交接状态；TOTP绑定和客户业务仍待验收。
+未修改程序或服务器配置，未暂存、提交或推送。
+```
+
+收尾核验：本次9份记录/证据链接、逐请求空白检查及新增秘密扫描通过；仓库全量git diff --check另提示用户原有prompt/prompt-261201.md两处空白，起始快照相同，按约定未改该文件。HEAD/分支不变，暂存为空。
+
+
+===== R01-TOTP-NAME =====
+类型：R01界面补充；用户发送时间未提供；现场起始2026-12-05T10:11:02+08:00，首次原文记录2026-12-05T10:14:36+08:00。
+项目E:/Workspaces/github/Ltre/codex-cli-helper，dev/2612-s1-TRY，HEAD958e0cafc71206205fe57751df3bc729d071e320；原有工作区和用户prompt改动保留，暂存为空。
+[用户问题原文]
+# 扫码绑定后台TOTP 页面，要支持手动填写二维码备注信息前缀。目前看到备注信息中的"Codex Web"无法在google authenticator中无法修改。所以你应该在这个页面中提供这一段的备注名修改，并应用到二维码中
+
+[后续补充，原始发送时间未提供]
+也不知道是不是一定叫前缀，反正在google authenticator中是前缀无法在app中修改，这块在生成时应该提供修改
+
+[AI思考输出／可见分析摘要]
+我会在后台 TOTP 扫码绑定页增加备注前缀输入框，填写后更新二维码中的对应名称，并核对它与现有密钥、绑定流程的兼容性。
+明白，就是现在显示为“Codex Web”、你希望在扫码前修改的那部分名称。页面上会称为“身份验证器备注名称”；改名只更新二维码中的名称，不重新生成密钥。
+备注输入框已加上，改名会同步更新二维码里的名称，密钥和验证码参数保持不变。4 项名称处理测试及类型检查已通过；接下来用 computer-use 技能核对页面，再发布到测试服务器供你刷新验证。
+[操作与测试记录]
+已核对分支与字节起始快照E:\Workspaces\github\Ltre\codex-cli-helper\.local\task-snapshots\totp-prefix-20261205-101102。新名称用于issuer及label，对照Google官方URI说明；不记录真实密钥，只使用公开样本。类型检查与4项名称测试通过，构建及页面/部署检查正在进行。
+
+[用户后续补充原文，按顺序记录；原始发送时间未提供，记录2026-12-05T10:32:17+08:00]
+[用户补充，按顺序；平台未提供每条发送时间]
+是不是冒号右边的备注也可以修改？
+能就提供
+
+干脆做成直观的，[左边INPUT] : [右边INPUT]
+
+其实冒号左边和右边分别代表什么字段
+
+那就在placeholder注明 发行方还是账号标识
+
+[AI可见过程续录]
+页面自动化工具连接超时，未能完成浏览器交互验证；构建和本地回归已完成，14 项通过、2 项为 Linux 专属跳过。正在发布这次修改，发布后会核对线上文件与 HTTP 状态。
+可以，我会把冒号左右两部分都做成可编辑：默认是“Codex Web”和“管理员”，修改后自动更新二维码，只改变显示备注，不改密钥或后台身份。
+按你说的，改成同一行两个输入框，中间固定显示 :，分别填写左右备注。
+关于字段的正式可见说明：
+- 左边：服务名称／发行方（issuer），例如“Codex Web”或“我的 VPS 后台”。
+- 右边：账号标识（account name），例如“管理员”或“我的管理入口”。
+两者组成扫码导入的显示标签 服务名称:账号标识。Google官方格式说明：https://github.com/google/google-authenticator/wiki/Key-Uri-Format
+在本项目中，两边都可以作为显示备注修改，TOTP 密钥、动态码和后台身份保持不变。
+占位提示就写成：左侧“发行方”，右侧“账号标识”。
+最终版本已发布。两个输入框保持同一行，placeholder 分别是“发行方”和“账号标识”。线上已核对到最新文件，前后台 HTTP 正常，systemd 未重写；刷新绑定页即可查看。
+
+[操作与测试记录续录]
+最终类型/构建通过；6名称测试及完整Windows16 PASS/2 Linux-only SKIP；Browser Use重置/471秒超时，未验证浏览器交互；一次SSH DNS255后沙箱外重试通过，最后placeholder版本a616…再次发布并线上核对SHA/HTTP/六定义保持。夹具PID已不在、3525关闭；不请求真实enrollment、不记录密钥或真实QR。详情doc/acceptance/20261205-R01-auto-TOTP备注双字段与发布.md。
+
+[AI正式回答原文]
+已修改并发布，刷新后台绑定页即可看到同行布局：
+
+`[发行方] : [账号标识]`
+
+两侧都能修改，二维码自动更新，密钥和动态码保持不变。构建、测试及线上 HTTP 检查通过；实际扫码显示待你复验。
+
+Title
+
+```text
+feat: 支持编辑TOTP二维码的发行方与账号标识
+```
+
+Description
+
+```text
+绑定页增加同行双输入框，同步更新二维码备注并保留密钥。
+回归16项通过、2项Linux专属跳过，已发布；实际扫码待复验。
+未暂存、提交或推送。
+```
+
+[本次已修改文件与增删行数]
+<!-- TOTP_NAME_STATS_BEGIN -->
+| 动作 | 项目相对路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 修改 | apps/web/src/App.vue | +38 | -5 | 本次起始字节快照 |
+| 新增 | apps/web/src/totp-label.ts | +18 | -0 | 本次起始字节快照 |
+| 新增 | doc/acceptance/20261205-R01-auto-TOTP备注双字段与发布.md | +69 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-log/dev-20261205.md | +61 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-progress/R01.md | +7 | -0 | 本次起始字节快照 |
+| 新增 | doc/dev-progress/acceptance-snapshot/acceptance-20261205-103217.md | +217 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-progress/acceptance.md | +5 | -0 | 本次起始字节快照 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261205-101436.md | +46 | -0 | 本次起始字节快照 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261205-103217.md | +48 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-progress/status.md | +11 | -13 | 本次起始字节快照 |
+| 修改 | prompt/QA-log/QA-20261205.clog | +102 | -0 | 本次起始字节快照 |
+| 修改 | prompt/idea/master/系统完整需求与技术规范-v1.0.md | +2 | -0 | 本次起始字节快照 |
+| 新增 | prompt/routemap/change-requests/20261205-TOTP扫码备注名称可修改.md | +17 | -0 | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/totp-name-update.json | +111 | -0 | 本次起始字节快照 |
+| 新增 | test/totp-label.test.ts | +52 | -0 | 本次起始字节快照 |
+<!-- TOTP_NAME_STATS_END -->
+
+[可复制Git title与description]
+Title
+
+```text
+feat: 支持编辑TOTP二维码的发行方与账号标识
+```
+
+Description
+
+```text
+绑定页增加同行双输入框，同步更新二维码备注并保留密钥。
+回归16项通过、2项Linux专属跳过，已发布；实际扫码待复验。
+未暂存、提交或推送。
+```
+
+收尾统计修正：用户在本任务期间继续更新prompt/prompt-261201.md；Agent未写该文件，保留现场内容并从本次逐文件统计排除。首次收尾断言发现此并行变化后，仅修正统计归属，不还原用户内容、不重跑部署。根AGENTS/README/PROMPT-INIT仍与起始字节一致。
+
+
+===== R01-UI-FIRST-PAINT =====
+类型：R01必要修复与UI调整；原始用户时间未提供；现场起点2026-12-05T10:44:04+08:00，本条原文/正式回答记录2026-12-05T11:12:19+08:00。
+项目E:/Workspaces/github/Ltre/codex-cli-helper，dev/2612-s1-TRY，HEAD958e0cafc71206205fe57751df3bc729d071e320，原差异和用户prompt维护保留，暂存为空。
+[用户问题原文及补充]
+操你妈！怎么我打开[http://127.0.0.1:24688/](http://127.0.0.1:24688/) 看到 有账号名+密码INPUT界面一闪而过？你他妈的是没删干净吗？还是等留着过年？
+
+[后续补充，按发生顺序；各条原始时间未提供]
+不是只保留一个TOTP绑定或校验吗？
+
+后台这破逼界面，做得跟屎一样！歪歪扭扭！让你统一主题，也不是让你做得比学生作业还差！
+[同时提供后台界面截图，已保存为test/evidence/20261205/R01/admin-before-user.png]
+
+他妈的风格要稍微有点艺术追求
+
+小钢炮风格的、轻量
+
+前台我还没验收过，我希望不要UI差到跟狗一样
+
+[AI思考输出／可见分析摘要，按顺序]
+我会检查后台页面在入口识别完成前的渲染状态，找出账号、密码框一闪而过的原因，修正后验证并更新测试服务器。
+后台只应有首次扫码绑定、绑定后TOTP两种状态；闪现来自默认client的前台客户表单，属于初始化逻辑错误。改为未知入口加载状态与明确client门控，不删除客户必要登录功能。
+用户提供后台截图后，一并整理内容宽度/字号/表单/按钮/区块和窄屏适配；后续按“小钢炮”方向采用紧凑、硬朗、轻量、少装饰且清晰的层级。
+真实Chrome检查验证底边对齐和慢响应无凭据；发现最小窗口导致手机测试尺寸不真实后改为CDP严格设备视口，未拿早期结果冒充手机通过。
+用户补充前台质量要求后补看三栏/手机截图，发现原生文件选择控件与文件操作分散，统一上传区/文件行；分别核实手机文件与会话真实可见面板。
+前后台最新界面已同步到服务器。前台桌面三栏、手机文件页和手机会话页也检查过了，上传区和文件操作已统一整理。七个 Chrome 场景均通过；这些是样本布局检查，前台真实业务仍留给你后续验收。
+
+[操作与测试记录]
+完整命令/来源/失败与覆盖见doc/acceptance/20261205-R01-manual-登录闪现与紧凑主题复核.md。类型/构建、21 PASS/2 Linux-only SKIP、七Chrome样本通过；SSR初次loader/provider不足、Chrome沙箱启动与手机尺寸/可见面板检查缺口修正后重跑；一次SSH DNS失败沙箱外重试成功。最终aaf1…发布，Gateway PID23768，线上SHA/HTTP/六定义保持通过。已有TOTP绑定保留，不操作实际密钥或真实客户业务。首次本地证据汇总读取GBK失败后已改UTF-8。测试进程/SSH均结束，无Agent预览隧道。
+
+[AI正式回答原文]
+已发布，刷新前后台即可查看。
+
+- 修复后台账号、密码框首次加载闪现；后台登录只显示 TOTP。
+- 管理页改为紧凑轻量风格，表单、按钮、字号和间距统一。
+- 前台上传区、文件行和手机布局也已整理；真实业务仍待你验收。
+
+21 项回归通过、2 项 Linux 专属跳过，7 个真实 Chrome 场景通过。
+
+[后台预览](E:/Workspaces/github/Ltre/codex-cli-helper/test/evidence/20261205/R01/admin-empty.png) · [前台预览](E:/Workspaces/github/Ltre/codex-cli-helper/test/evidence/20261205/R01/client-desktop.png)
+
+Title
+
+```text
+fix: 消除后台登录闪现并统一前后台紧凑主题
+```
+
+Description
+
+```text
+修复入口初始化误显客户凭据，统一紧凑主题、表单和文件区。
+21项回归与7个Chrome场景通过，已部署；人工业务验收待进行。
+未暂存、提交或推送。
+```
+
+[本次修改文件与增删行数]
+<!-- ADMIN_UI_STATS_BEGIN -->
+| 动作 | 项目相对路径 | +新增 | -删除 | 比较基准 |
+| --- | --- | --- | --- | --- |
+| 修改 | apps/web/src/App.vue | +48 | -17 | 本次起始字节快照 |
+| 修改 | apps/web/src/main.ts | +7 | -1 | 本次起始字节快照 |
+| 新增 | apps/web/src/theme/components.css | +15 | -0 | 本次起始字节快照 |
+| 新增 | apps/web/src/theme/dark.css | +30 | -0 | 本次起始字节快照 |
+| 新增 | apps/web/src/theme/layout.css | +81 | -0 | 本次起始字节快照 |
+| 新增 | apps/web/src/theme/light.css | +32 | -0 | 本次起始字节快照 |
+| 新增 | apps/web/src/theme/variables.css | +13 | -0 | 本次起始字节快照 |
+| 新增 | doc/acceptance/20261205-R01-manual-登录闪现与紧凑主题复核.md | +79 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-log/dev-20261205.md | +73 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-progress/R01.md | +7 | -0 | 本次起始字节快照 |
+| 新增 | doc/dev-progress/acceptance-snapshot/acceptance-20261205-111219.md | +222 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-progress/acceptance.md | +5 | -0 | 本次起始字节快照 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261205-111219.md | +44 | -0 | 本次起始字节快照 |
+| 修改 | doc/dev-progress/status.md | +13 | -11 | 本次起始字节快照 |
+| 修改 | prompt/QA-log/QA-20261205.clog | +111 | -0 | 本次起始字节快照 |
+| 修改 | prompt/idea/master/系统完整需求与技术规范-v1.0.md | +3 | -1 | 本次起始字节快照 |
+| 新增 | prompt/routemap/change-requests/20261205-前后台紧凑轻量主题与登录首帧.md | +10 | -0 | 本次起始字节快照 |
+| 新增 | test/e2e/admin-ui-browser.py | +35 | -0 | 本次起始字节快照 |
+| 新增 | test/e2e/chrome-viewport.mjs | +40 | -0 | 本次起始字节快照 |
+| 修改 | test/e2e/totp-page-fixture.mjs | +17 | -6 | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/admin-accounts.png | N/A（二进制） | N/A（二进制） | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/admin-before-user.png | N/A（二进制） | N/A（二进制） | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/admin-empty.png | N/A（二进制） | N/A（二进制） | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/admin-live-final.json | +87 | -0 | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/admin-live-release.json | +43 | -0 | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/admin-login-slow.png | N/A（二进制） | N/A（二进制） | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/admin-mobile.png | N/A（二进制） | N/A（二进制） | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/admin-ui-browser.json | +214 | -0 | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/client-conversation-mobile.png | N/A（二进制） | N/A（二进制） | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/client-desktop.png | N/A（二进制） | N/A（二进制） | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/client-mobile.png | N/A（二进制） | N/A（二进制） | 本次起始字节快照 |
+| 新增 | test/evidence/20261205/R01/client-ui-browser.json | +77 | -0 | 本次起始字节快照 |
+| 新增 | test/frontend-entry.test.ts | +52 | -0 | 本次起始字节快照 |
+<!-- ADMIN_UI_STATS_END -->
+
+[可复制Git title/description]
+Title
+
+```text
+fix: 消除后台登录闪现并统一前后台紧凑主题
+```
+
+Description
+
+```text
+修复入口初始化误显客户凭据，统一紧凑主题、表单和文件区。
+21项回归与7个Chrome场景通过，已部署；人工业务验收待进行。
+未暂存、提交或推送。
+```
+
+最终差异检查发现App.vue样式抽离后多留了一个EOF空行，已移除；仅空白变化，不影响已验证/发布逻辑，不重复构建。保留用户prompt文件，按起始字节重算统计。
