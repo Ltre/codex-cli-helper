@@ -26,7 +26,9 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   await app.register(cookie);
   const cookieName = audience === 'admin' ? 'admin_session' : 'session';
   const canEnroll = async (request: any) => audience === 'admin' && directLoopback(request) && await enrollmentAccess(request);
-  const publicAccount = (a: any) => ({ id: a.id, username: a.admin ? '管理员' : a.username, admin: !!a.admin, enabled: !!a.enabled, workerUid: a.worker_uid, totpSetupRequired: !!a.admin && !a.totp_secret });
+  const publicAccount = (a: any) => ({ id: a.id, username: a.admin ? '管理员' : a.username, admin: !!a.admin, enabled: !!a.enabled,
+    environments: a.admin ? [] : accounts.environments(a.id).map((item, index) => ({ id: item.id, label: item.label || `运行环境 ${index + 1}` })),
+    totpSetupRequired: !!a.admin && !a.totp_secret });
   const setSession = (request: any, reply: any, result: Awaited<ReturnType<Accounts['login']>>) => {
     reply.setCookie(cookieName, result.token, { path: '/', httpOnly: true, secure: !directLoopback(request) && config.secureCookie !== false, sameSite: 'strict', maxAge: result.account.admin && !result.account.totp_secret ? 600 : 8 * 3600 });
     return { account: publicAccount(result.account), csrf: result.csrf };
@@ -55,6 +57,16 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (admin) requireValue(a.admin, '需要管理员权限', 403);
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) requireValue(typeof request.headers['x-csrf-token'] === 'string' && equal(request.headers['x-csrf-token'], a.csrf), '请求校验失败', 403);
     return a;
+  }
+  function clientEnvironment(accountId: number, selected: unknown) {
+    const bindings = accounts.environments(accountId);
+    if (selected !== undefined) {
+      requireValue(typeof selected === 'string' && /^[a-f0-9]{32}$/.test(selected), '运行环境无效', 403);
+      const match = bindings.find(item => item.id === selected);
+      requireValue(match, '该运行环境未绑定或已解绑', 403);
+      return match;
+    }
+    return bindings[0];
   }
   async function registered(uid: number) {
     requireValue(Number.isInteger(uid) && uid >= 1000 && uid < 65534, 'Worker无效');
@@ -92,6 +104,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.get('/api/me', async request => { const a = auth(request, false, true); return { account: publicAccount(a), csrf: a.csrf }; });
   app.post('/api/logout', async (request, reply) => { auth(request, false, true); accounts.logout(request.cookies[cookieName]!); reply.clearCookie(cookieName, { path: '/' }); return { ok: true }; });
+  app.get('/api/prompts', async request => ({ prompts: accounts.snippets(auth(request).id) }));
+  app.post('/api/prompts', async request => accounts.saveSnippet(auth(request).id, (request.body as any)?.text));
+  app.put('/api/prompts/:id', async request => accounts.saveSnippet(auth(request).id, (request.body as any)?.text, (request.params as any).id));
+  app.delete('/api/prompts/:id', async request => { accounts.deleteSnippet(auth(request).id, (request.params as any).id); return { ok: true }; });
   app.post('/api/admin/totp/start', async (request, reply) => {
     requireValue(await canEnroll(request), 'TOTP绑定只允许Deploy SSH隧道的127.0.0.1后台入口', 403);
     const setup = accounts.startAdminEnrollment();
@@ -107,7 +123,11 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const users = (await identities()).filter(managedCustomer);
     return { accounts: accounts.list().map(a => {
       const user = users.find(u => u.uid === a.worker_uid);
-      return { ...a, worker_uid: user?.uid ?? null, linuxUser: user?.username ?? null, legacyBinding: a.worker_uid !== null && !user };
+      const environments = accounts.environments(a.id).map(binding => {
+        const managed = users.find(u => u.uid === binding.uid);
+        return { id: binding.id, uid: managed?.uid ?? null, username: managed?.username ?? null, label: managed ? binding.label : null };
+      });
+      return { ...a, worker_uid: user?.uid ?? null, linuxUser: user?.username ?? null, legacyBinding: a.worker_uid !== null && !user, environments };
     }) };
   });
   app.get('/api/admin/audit', async request => {
@@ -164,17 +184,81 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     });
     return { ok: true };
   });
+  app.post('/api/admin/accounts/:id/environments', async request => {
+    const actor = auth(request, true), id = Number((request.params as any).id), uid = (request.body as any)?.uid;
+    requireValue(Number.isSafeInteger(uid), '绑定 UID 无效');
+    const user = (await identities()).find(u => u.uid === uid && managedCustomer(u));
+    requireValue(user, '只允许绑定本系统创建的普通 Linux 客户', 403);
+    const group = audit.start(actor.id, 'Linux 环境绑定', { ...accountTarget(id), uid, linuxUser: user.username });
+    await group.run('绑定 Web 客户与 Linux 用户', async () => {
+      await health(uid);
+      requireValue(!deletingCustomers.has(uid), '该 Linux 客户正在清理，暂不能绑定', 409);
+      accounts.addEnvironment(id, uid);
+    });
+    return { ok: true };
+  });
+  app.delete('/api/admin/accounts/:id/environments/:environment', async request => {
+    const actor = auth(request, true), { id, environment } = request.params as { id: string; environment: string };
+    const accountId = Number(id), binding = accounts.environments(accountId).find(item => item.id === environment);
+    requireValue(binding, '运行环境未绑定', 404);
+    const group = audit.start(actor.id, 'Linux 环境绑定', { ...accountTarget(accountId), uid: binding.uid });
+    await group.run('解除 Web 客户与 Linux 用户的绑定', () => accounts.removeEnvironment(accountId, environment));
+    return { ok: true };
+  });
   app.get('/api/admin/workers', async request => {
     auth(request, true); const result = [], users = await identities();
     for (const name of await readdir(config.workerRegistry)) {
       if (!/^[1-9][0-9]{3,4}\.json$/.test(name)) continue;
       const uid = Number(name.slice(0, -5));
       const user = users.find(u => u.uid === uid && managedCustomer(u)); if (!user) continue;
-      try { await health(uid); result.push({ uid, username: user.username, ready: true }); } catch { result.push({ uid, username: user.username, ready: false }); }
+      const entry = { uid, username: user.username, label: accounts.environmentLabel(uid), bound: accounts.bound(uid) };
+      try { await health(uid); result.push({ ...entry, ready: true }); } catch { result.push({ ...entry, ready: false }); }
     }
     return { workers: result };
   });
-  app.get('/api/admin/linux-users', async request => { auth(request, true); return { users: (await identities()).filter(managedCustomer).map(u => ({ ...u, bound: accounts.bound(u.uid) })) }; });
+  app.get('/api/admin/linux-users', async request => { auth(request, true); return { users: (await identities()).filter(managedCustomer).map(u => ({ ...u, bound: accounts.bound(u.uid), label: accounts.environmentLabel(u.uid) })) }; });
+  app.patch('/api/admin/linux-users/:uid/label', async request => {
+    const actor = auth(request, true), uid = Number((request.params as any).uid);
+    const user = (await identities()).find(u => u.uid === uid && managedCustomer(u));
+    requireValue(user, '受管 Linux 客户不存在', 404);
+    const group = audit.start(actor.id, 'Linux 环境管理', { uid, linuxUser: user.username });
+    await group.run('修改运行环境备注', () => accounts.setEnvironmentLabel(uid, (request.body as any)?.label));
+    return { ok: true };
+  });
+  const terminalLeases = new Map<string, { uid: number; owner: string; touched: number }>();
+  const expireTerminals = setInterval(() => {
+    for (const [id, lease] of terminalLeases) if (Date.now() - lease.touched > 35_000) terminalLeases.delete(id);
+  }, 5000).unref();
+  app.post('/api/admin/linux-users/:uid/terminal', async request => {
+    const actor = auth(request, true), uid = Number((request.params as any).uid);
+    const user = (await identities()).find(u => u.uid === uid && managedCustomer(u));
+    requireValue(user && !deletingCustomers.has(uid), '目标受管 Linux 客户不可用', 404);
+    const group = audit.start(actor.id, '管理客户终端', { uid, linuxUser: user.username });
+    return group.run('打开客户终端', async () => {
+      const worker = await health(uid);
+      requireValue(!deletingCustomers.has(uid), '该 Linux 客户正在清理', 409);
+      const response = await jsonUpstream(worker.socket, 'POST', '/terminal');
+      requireValue(typeof response.id === 'string' && /^[a-f0-9]{32}$/.test(response.id), 'Worker 终端标识无效', 502);
+      terminalLeases.set(response.id, { uid, owner: actor.csrf, touched: Date.now() });
+      return { id: response.id };
+    });
+  });
+  for (const method of ['GET', 'POST', 'DELETE'] as const) app.route({ method, url: '/api/admin/terminals/:id', handler: async request => {
+    const actor = auth(request, true), id = (request.params as any).id;
+    const lease = terminalLeases.get(id);
+    requireValue(lease && equal(lease.owner, actor.csrf), '终端已关闭，请重新打开', 404);
+    const w = await registered(lease.uid);
+    requireValue(!deletingCustomers.has(lease.uid), '该 Linux 客户正在清理', 409);
+    lease.touched = Date.now();
+    let route = '/terminal/' + id;
+    if (method === 'GET') {
+      const cursor = (request.query as any).cursor ?? '0';
+      requireValue(typeof cursor === 'string' && /^\d{1,16}$/.test(cursor), '终端读取位置无效');
+      route += '?cursor=' + cursor;
+    }
+    if (method === 'DELETE') terminalLeases.delete(id);
+    return jsonUpstream(w.socket, method, route, method === 'POST' ? request.body : undefined);
+  } });
   app.post('/api/admin/linux-users/:uid/scan', async request => {
     auth(request, true);
     const uid = Number((request.params as any).uid);
@@ -200,6 +284,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         return value;
       }, 'unconfirmed');
       group.record('清理 Linux 用户残留', 'succeeded');
+      accounts.setEnvironmentLabel(uid, '');
       return result;
     } catch (error) {
       group.record('清理 Linux 用户残留', 'unconfirmed');
@@ -210,7 +295,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const actor = auth(request, true), b = request.body as any;
     requireValue(Number.isSafeInteger(b?.accountId) && b.accountId > 0, '账号 ID 无效');
     const target = accounts.get(b.accountId);
-    requireValue(target && !target.admin && target.worker_uid === null, '需要未绑定的普通Web账号');
+    requireValue(target && !target.admin, '请选择普通 Web 客户账号');
     requireValue(typeof b.linuxUser === 'string' && /^codex-user-[a-z][a-z0-9-]{0,20}$/.test(b.linuxUser), '受管Linux用户名无效');
     const group = audit.start(actor.id, '创建客户 Linux 环境', { ...accountTarget(target.id), linuxUser: b.linuxUser });
     const bindAction = '绑定 Web 客户与 Linux 用户';
@@ -228,8 +313,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     }
     try { await group.run(bindAction, async () => {
       await health(created.uid);
-      requireValue(!deletingCustomers.has(created.uid) && accounts.get(target.id)?.worker_uid === null, '目标绑定状态已改变', 409);
-      accounts.bind(target.id, created.uid);
+      requireValue(!deletingCustomers.has(created.uid), '该 Linux 客户正在清理，暂不能绑定', 409);
+      accounts.addEnvironment(target.id, created.uid);
     }); }
     catch { return { ...created, bound: false, error: 'Linux账号已创建，但Worker健康检查/绑定未完成；保留结果，请勿重复创建' }; }
     return { ...created, bound: true };
@@ -245,17 +330,27 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['POST', '/api/sessions', '/sessions'], ['DELETE', '/api/sessions/:id', '/sessions/:id'], ['PUT', '/api/sessions/:id/pin', '/sessions/:id/pin'],
     ['POST', '/api/sessions/:id/messages', '/sessions/:id/messages'], ['GET', '/api/sessions/:id/live', '/sessions/:id/live'], ['POST', '/api/sessions/:id/stop', '/sessions/:id/stop'],
     ['GET', '/api/models', '/models'], ['GET', '/api/quota', '/quota'],
+    ['GET', '/api/codex/account', '/codex/account'], ['POST', '/api/codex/login', '/codex/login'],
+    ['DELETE', '/api/codex/login', '/codex/login'], ['POST', '/api/codex/callback', '/codex/callback'],
+    ['GET', '/api/sessions/:id/preferences', '/sessions/:id/preferences'], ['PUT', '/api/sessions/:id/preferences', '/sessions/:id/preferences'],
+    ['POST', '/api/sessions/:id/approvals', '/sessions/:id/approvals'],
   ];
   for (const [method, url, target] of mappings) app.route({ method: method as any, url, handler: async (request, reply) => {
-    const a = auth(request); requireValue(a.worker_uid !== null && !a.admin, '账号尚未绑定可用Worker', 409);
-    const w = await registered(a.worker_uid);
+    const a = auth(request), environment = clientEnvironment(a.id, (request.query as any).environment);
+    requireValue(environment, '账号尚未绑定可用运行环境', 409);
+    const w = await registered(environment.uid);
     let route = target;
     if (target.includes(':id')) { const id = (request.params as any).id; requireValue(/^[a-f0-9]{64}$/.test(id), '会话ID无效'); route = target.replace(':id', id); }
     const qs = new URLSearchParams(); const query = request.query as any;
     for (const key of ['path', 'cursor']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
     if (qs.size) route += '?' + qs;
     const uploading = target === '/uploads';
-    const response = await upstream(w.socket, method, route, uploading ? undefined : request.body, uploading ? { 'content-type': request.headers['content-type']! } : {}, uploading ? request.body as Readable : undefined);
+    const headers = { 'x-codex-environment': environment.id, ...(uploading ? { 'content-type': request.headers['content-type']! } : {}) };
+    const response = await upstream(w.socket, method, route, uploading ? undefined : request.body, headers, uploading ? request.body as Readable : undefined);
+    if (!accounts.environments(a.id).some(item => item.id === environment.id)) {
+      response.resume();
+      throw new AppError(403, '该运行环境已解绑');
+    }
     reply.code(response.statusCode || 502);
     for (const name of ['content-type', 'content-disposition', 'content-security-policy']) if (response.headers[name]) reply.header(name, response.headers[name]!);
     return reply.send(response);
@@ -267,7 +362,9 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const a = accounts.session(app.parseCookie(socket.handshake.headers.cookie || '').session);
     if (!a || a.admin || a.audience !== 'client') return next(new Error('未登录'));
     socket.data.token = app.parseCookie(socket.handshake.headers.cookie || '').session;
-    socket.data.uid = a.worker_uid; socket.data.id = a.id; next();
+    try { socket.data.environment = clientEnvironment(a.id, socket.handshake.auth.environment)?.id; }
+    catch { return next(new Error('运行环境无效或已解绑')); }
+    socket.data.id = a.id; next();
   });
   io.on('connection', socket => {
     let last = '', busy = false;
@@ -275,9 +372,12 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       if (busy) return; busy = true;
       try {
         const a = accounts.session(socket.data.token);
-        if (!a || a.id !== socket.data.id || a.worker_uid !== socket.data.uid) { socket.disconnect(true); return; }
-        if (a.admin || a.worker_uid === null) return;
-        const w = await registered(a.worker_uid), result = await jsonUpstream(w.socket, 'GET', '/sessions');
+        if (!a || a.id !== socket.data.id) { socket.disconnect(true); return; }
+        const environment = accounts.environments(a.id).find(item => item.id === socket.data.environment);
+        if (!environment) { socket.disconnect(true); return; }
+        const w = await registered(environment.uid), result = await jsonUpstream(w.socket, 'GET', '/sessions');
+        const refreshed = accounts.session(socket.data.token);
+        if (!refreshed || !accounts.environments(refreshed.id).some(item => item.id === environment.id)) { socket.disconnect(true); return; }
         const fingerprint = createHash('sha256').update(JSON.stringify(result)).digest('hex');
         if (fingerprint !== last) { last = fingerprint; socket.emit('sessions.changed', result); }
       } catch { socket.emit('worker.unavailable'); } finally { busy = false; }
@@ -296,6 +396,6 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
     reply.type(types[ext] || 'application/octet-stream'); return reply.send(handle.createReadStream());
   });
-  app.addHook('onClose', async () => { io.disconnectSockets(true); io.removeAllListeners(); accounts.close(); await web?.close(); });
+  app.addHook('onClose', async () => { clearInterval(expireTerminals); io.disconnectSockets(true); io.removeAllListeners(); accounts.close(); await web?.close(); });
   return app;
 }

@@ -65,6 +65,76 @@ try {
     featureChecks = result.result.value;
     if (!featureChecks?.group || !featureChecks?.steps || !featureChecks?.status) throw Error('Business audit UI regression: ' + JSON.stringify(featureChecks || result.exceptionDetails?.text));
   }
+  if (process.argv.includes('--check-client-runtime') || process.argv.includes('--check-codex-signin')) {
+    await send('Page.bringToFront');
+    await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await send('Browser.grantPermissions', { origin: new URL(url).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+    const waitFor = `const until=async(fn)=>{for(let i=0;i<80;i++){const value=fn();if(value)return value;await new Promise(r=>setTimeout(r,70));}throw Error('fixture element did not become ready');};
+      const textButton=(selector,text)=>[...document.querySelectorAll(selector)].find(el=>el.getClientRects().length&&el.textContent.trim()===text);
+      const set=(el,value)=>{el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));};`;
+    const interactive = `
+      const compose=await until(()=>document.querySelector('.composer textarea'));
+      set(compose,'开发环境草稿');
+      const choose=async(label)=>{
+        (await until(()=>document.querySelector('.environment-switch .el-select__wrapper'))).click();
+        const option=await until(()=>textButton('.el-select-dropdown__item',label)); option.click();
+      };
+      await choose('复核环境');
+      const other=await until(()=>document.querySelector('.composer textarea'));
+      let isolatedDraft=other.value==='';
+      const isolatedFiles=!!(await until(()=>textButton('.file-name','复核材料.md')))&&!textButton('.file-name','README.md');
+      set(other,'复核环境草稿');
+      await choose('开发环境');
+      const restoredDraft=await until(()=>document.querySelector('.composer textarea')?.value==='开发环境草稿');
+      (await until(()=>textButton('.file-name','src'))).click();
+      const path=await until(()=>document.querySelector('.breadcrumb button[aria-current]')?.textContent==='src');
+      const [root,slash]=document.querySelector('.breadcrumb').children;
+      const compactPath=path&&slash.getBoundingClientRect().left-root.getBoundingClientRect().right<=6;
+      (await until(()=>textButton('.composer-attachments-tools button','提示词'))).click();
+      (await until(()=>document.querySelector('.snippet-row button[aria-label="复制提示词"]'))).click();
+      const copyWorks=await until(()=>document.querySelector('.el-dialog .row-result')?.textContent==='已复制');
+      const clipboard=(await navigator.clipboard.readText()).includes('codex/upload');
+      (await until(()=>document.querySelector('button[aria-label="新增提示词"]'))).click();
+      const input=await until(()=>document.querySelector('input[aria-label="常用提示词内容"]'));
+      set(input,'浏览器常用提示词');
+      input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+      const row=await until(()=>[...document.querySelectorAll('.snippet-row')].find(el=>el.textContent.includes('浏览器常用提示词')));
+      const editable=!!row.querySelector('button[aria-label="编辑提示词"]');
+      row.querySelector('button[aria-label="删除提示词"]').click();
+      const deleted=await until(()=>![...document.querySelectorAll('.snippet-row')].some(el=>el.textContent.includes('浏览器常用提示词')));
+      return {isolatedDraft,isolatedFiles,restoredDraft,compactPath,copyWorks,clipboard,editable,deleted};
+    `;
+    const auth = `
+      const buttons=await until(()=>document.querySelector('.codex-signin input[type=radio]')&&[...document.querySelectorAll('.codex-signin label')]);
+      const options=buttons.length===3;
+      const notice=document.querySelector('.codex-signin').textContent.includes('安全');
+      const concealed=()=>!document.querySelector('.workspace, .mobile-tabs, .session-list, .conversation-history, .files');
+      const loginOnly=concealed();
+      (await until(()=>textButton('.codex-signin button','获取设备码'))).click();
+      const code=await until(()=>document.querySelector('.device-code')?.textContent==='FIXTURE-ONLY');
+      const pendingLoginOnly=concealed();
+      const verificationLink=document.querySelector('.codex-signin a')?.hostname==='auth.openai.com';
+      (await until(()=>textButton('.codex-signin button','取消登录'))).click();
+      const canceled=await until(()=>!document.querySelector('.device-code')&&document.querySelector('.codex-signin input[type=radio]'));
+      const noWorkbenchRequests=(await fetch('/api/fixture-state').then(res=>res.json())).workbenchRequests===0;
+      return {options,notice,code,verificationLink,canceled:!!canceled,loginOnly,pendingLoginOnly,noWorkbenchRequests};
+    `;
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true,
+      expression: '(async()=>{' + waitFor + (process.argv.includes('--check-client-runtime') ? interactive : auth) + '})()' });
+    featureChecks = result.result.value;
+    if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Client workflow regression: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
+  }
+  if (process.argv.includes('--check-admin-terminal')) {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async()=>{
+      const until=async(fn)=>{for(let i=0;i<80;i++){const value=fn();if(value)return value;await new Promise(r=>setTimeout(r,70));}throw Error('admin terminal fixture did not become ready');};
+      [...document.querySelectorAll('[role=tab]')].find(tab=>tab.textContent.includes('受管 Linux 客户')).click();
+      (await until(()=>document.querySelector('button[aria-label="打开客户终端"]'))).click();
+      await until(()=>document.querySelector('.admin-terminal .xterm-screen'));
+      return {terminalVisible:true, intendedCustomer:document.querySelector('.el-dialog__title')?.textContent.includes('codex-user-fixture')};
+    })()` });
+    featureChecks = result.result.value;
+    if (!featureChecks?.intendedCustomer) throw Error('Admin terminal UI regression: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
+  }
   if (process.argv.includes('--check-operations')) {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async()=>{
       const wait=ms=>new Promise(r=>setTimeout(r,ms));

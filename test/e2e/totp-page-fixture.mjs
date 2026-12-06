@@ -7,19 +7,32 @@ const key = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
 const adminView = process.argv.includes('--admin-view');
 const clientWorkspace = process.argv.includes('--client-view');
 const clientView = process.argv.includes('--client') || clientWorkspace;
+const managedTerminal = process.argv.includes('--managed-terminal');
 const bootstrapDelay = Number(process.argv.find(arg => arg.startsWith('--bootstrap-delay='))?.split('=')[1] || 0);
 let bound = process.argv.includes('--login') || adminView || clientWorkspace, loggedIn = adminView || clientWorkspace;
-const account = () => ({ id: 1, username: clientWorkspace ? 'alice' : '管理员', admin: !clientWorkspace, workerUid: clientWorkspace ? 1000 : null, totpSetupRequired: !bound });
+const environments = [{ id: '00000000000000000000000000000001', label: '开发环境' }, { id: '00000000000000000000000000000002', label: '复核环境' }];
+const account = () => ({ id: 1, username: clientWorkspace ? 'alice' : '管理员', admin: !clientWorkspace, environments: clientWorkspace ? environments : [], totpSetupRequired: !bound });
 const customers = process.argv.includes('--with-accounts') ? [{ id: 2, username: 'alice', enabled: true, admin: false, worker_uid: 1000 }, { id: 3, username: 'bob', enabled: false, admin: false, worker_uid: null }] : [];
 let accountPosts = 0;
+let prompts = [], pendingLogin = false, workbenchRequests = 0;
+const preferences = new Map();
 const app = http.createServer(async (request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1');
+  const alternate = url.searchParams.get('environment') === environments[1].id;
+  const read = async () => { let text = ''; for await (const chunk of request) text += chunk; return JSON.parse(text || '{}'); };
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
   if (url.pathname === '/api/bootstrap') { if (bootstrapDelay) await new Promise(resolve => setTimeout(resolve, bootstrapDelay)); return json({ required: !bound, surface: clientView ? 'client' : 'admin', enrollmentAllowed: true }); }
   if (url.pathname === '/api/me') { if (loggedIn) return json({ account: account(), csrf: 'fixture-only' }); response.writeHead(401, { 'content-type': 'application/json' }); response.end('{"error":"fixture: not logged in"}'); return; }
   if (url.pathname === '/api/admin/totp/start') { loggedIn = true; return json({ account: account(), csrf: 'fixture-only', secret: key, uri: 'otpauth://totp/UI%20fixture?secret=' + key + '&issuer=UI%20fixture&digits=6&period=30' }); }
   if (url.pathname === '/api/admin/totp/confirm') { bound = true; return json({ account: account(), csrf: 'fixture-only' }); }
-  if (url.pathname === '/api/fixture-state') return json({ accountPosts });
+  if (url.pathname === '/api/fixture-state') return json({ accountPosts, workbenchRequests });
+  if (url.pathname === '/api/files' || url.pathname.startsWith('/api/sessions') || ['/api/models', '/api/quota'].includes(url.pathname)) {
+    workbenchRequests++;
+    if (process.argv.includes('--codex-auth')) {
+      response.writeHead(409, { 'content-type': 'application/json' });
+      return response.end('{"error":"fixture: Codex 尚未登录"}');
+    }
+  }
   if (url.pathname === '/api/admin/accounts') {
     if (request.method === 'POST') {
       let data = ''; for await (const chunk of request) data += chunk;
@@ -28,15 +41,43 @@ const app = http.createServer(async (request, response) => {
     }
     return json({ accounts: customers });
   }
-  if (url.pathname === '/api/admin/linux-users') return json({ users: [] });
+  if (url.pathname === '/api/admin/linux-users') return json({ users: managedTerminal ? [{ uid: 1000, username: 'codex-user-fixture', home: '/home/codex-user-fixture', label: '测试环境' }] : [] });
+  if (managedTerminal && url.pathname === '/api/admin/linux-users/1000/terminal') return json({ id: 'fixture-terminal' });
+  if (managedTerminal && url.pathname === '/api/admin/terminals/fixture-terminal') {
+    if (request.method !== 'GET') return json({ ok: true });
+    return json({ cursor: 1, closed: false, output: url.searchParams.get('cursor') === '0' ? [Buffer.from('fixture-shell> ').toString('base64')] : [] });
+  }
   if (url.pathname === '/api/admin/audit') return json({ records: [{ id: 1, actorId: 1, started: '2026-12-05T00:00:00Z', groupName: '创建客户 Linux 环境', target: { username: 'alice', linuxUser: 'codex-user-alice', uid: 1000 }, steps: [{ action: '创建 Linux 用户', outcome: 'succeeded' }, { action: '绑定 Web 客户与 Linux 用户', outcome: 'skipped' }] }], nextBefore: null });
   if (url.pathname === '/api/models') return json({ models: [{model:'fixture-model',label:'Fixture model',efforts:['medium','high'],defaultEffort:'medium'}] });
+  if (url.pathname === '/api/codex/account') {
+    if (!process.argv.includes('--codex-auth')) return json({ status: 'ready' });
+    return json(pendingLogin ? { status: 'pending', mode: 'device', code: 'FIXTURE-ONLY', url: 'https://auth.openai.com/codex/device' } : { status: 'required' });
+  }
+  if (url.pathname === '/api/codex/login') {
+    pendingLogin = request.method === 'POST';
+    return json(pendingLogin ? { status: 'pending', mode: 'device', code: 'FIXTURE-ONLY', url: 'https://auth.openai.com/codex/device' } : { status: 'required' });
+  }
+  if (url.pathname === '/api/prompts') {
+    if (request.method === 'POST') { const value = { id: 'fixture-' + Date.now(), text: (await read()).text }; prompts.push(value); return json(value); }
+    return json({ prompts });
+  }
+  if (url.pathname.startsWith('/api/prompts/')) {
+    const id = url.pathname.split('/').at(-1);
+    if (request.method === 'DELETE') prompts = prompts.filter(item => item.id !== id);
+    if (request.method === 'PUT') { const item = prompts.find(item => item.id === id); item.text = (await read()).text; }
+    return json({ ok: true });
+  }
+  if (url.pathname.endsWith('/preferences')) {
+    const id = url.pathname + ':' + alternate;
+    if (request.method === 'PUT') preferences.set(id, await read());
+    return json(preferences.get(id) || {});
+  }
   if (url.pathname === '/api/quota') return json({ available:true, windows:[{minutes:300,remaining:68,resetsAt:1796500000},{minutes:10080,remaining:81,resetsAt:1796800000}] });
   if (url.pathname.endsWith('/live')) return json({ busy:false,text:'',userText:'',status:'' });
   if (url.pathname === '/api/admin/workers') return json({ workers: [{ uid: 1000, username:"codex-user-alice", ready: true }, { uid: 1001, username:"codex-user-bob", ready: false }] });
   if (url.pathname === '/api/logout') { loggedIn = false; return json({ ok: true }); }
-  if (clientWorkspace && url.pathname === '/api/files') return json({ files: [{ name: 'src', path: 'src', realPath: '/home/demo/project/src', directory: true }, { name: 'README.md', path: 'README.md', realPath: '/home/demo/project/README.md', size: 2840 }, { name: '需求说明.md', path: '需求说明.md', realPath: '/home/demo/project/需求说明.md', size: 8192 }] });
-  if (clientWorkspace && url.pathname === '/api/sessions') return json({ sessions: [{ id: 'demo-session', title: '完善项目登录与页面布局', modified: '今天 10:30' }, { id: 'demo-older', title: '检查文件上传与目录权限', modified: '昨天 18:20' }] });
+  if (clientWorkspace && url.pathname === '/api/files') return json({ files: alternate ? [{ name: '复核材料.md', path: 'review.md', realPath: '/home/fixture/review.md', size: 410 }] : [{ name: 'src', path: 'src', realPath: '/home/demo/project/src', directory: true }, { name: 'README.md', path: 'README.md', realPath: '/home/demo/project/README.md', size: 2840 }, { name: '需求说明.md', path: '需求说明.md', realPath: '/home/demo/project/需求说明.md', size: 8192 }] });
+  if (clientWorkspace && url.pathname === '/api/sessions') return json({ sessions: alternate ? [{ id: 'alternate-thread', title: '复核环境专用会话', modified: '今天 11:00' }] : [{ id: 'demo-session', title: '完善项目登录与页面布局', modified: '今天 10:30' }, { id: 'demo-older', title: '检查文件上传与目录权限', modified: '昨天 18:20' }] });
   if (clientWorkspace && url.pathname.includes('/events')) return json({ events: [{ id: 'message-1', role: 'user', text: '请检查项目结构，并优化页面在手机上的使用体验。', time: '10:30' }, { id: 'message-2', role: 'assistant', text: '已检查项目结构。接下来会统一表单间距，保留清晰的操作入口。\n\n```ts\nconst ready = await initialize();\n```', time: '10:31' }], cursor: 2, generation: 'demo' });
   if (url.pathname.startsWith('/api/')) { response.writeHead(404); response.end(); return; }
   const file = path.resolve(web, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));

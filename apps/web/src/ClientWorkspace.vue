@@ -1,0 +1,268 @@
+<script setup lang="ts">
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue';
+import MarkdownIt from 'markdown-it';
+import DOMPurify from 'dompurify';
+import { io, type Socket } from 'socket.io-client';
+import { ElMessageBox, ElNotification } from 'element-plus';
+import QuotaBadge from './QuotaBadge.vue';
+import CodexSignIn from './CodexSignIn.vue';
+import PromptLibrary from './PromptLibrary.vue';
+import { filePrompt, filePromptOptions, type PromptItem } from './prompts';
+const props = defineProps<{
+  request: (url: string, method?: string, body?: any) => Promise<any>;
+  csrf: string;
+  accountId: number;
+  environment: string;
+}>();
+const error = ref('');
+const isActive = ref(false);
+let alive = true;
+let opened = false;
+function scoped(url: string) {
+  return url + (url.includes('?') ? '&' : '?') + 'environment=' + encodeURIComponent(props.environment);
+}
+const api = (url: string, method?: string, body?: any) => {
+  if (!alive) return Promise.reject(new Error('工作区已关闭'));
+  return props.request(scoped(url), method, body);
+};
+const available = ref(false);
+const fileInput = ref<HTMLInputElement>();
+const files = ref<any[]>([]), directory = ref(''), sessions = ref<any[]>([]), selected = ref(''), events = ref<any[]>([]), cursor = ref(0), generation = ref('');
+const uploads = ref<{ name: string; progress: number; result?: string }[]>([]), trash = ref<any[]>([]), showingTrash = ref(false);
+
+
+const draft = ref(''), sending = ref(false), composerError = ref(''), sessionNotice = ref(''), modelList = ref<any[]>([]), model = ref(''), effort = ref(''), modelError = ref('');
+const quota = ref<any>(), quotaError = ref(''), live = ref<any>(), attachments = ref<{ path: string; name: string }[]>([]);
+const selectedModel = computed(() => modelList.value.find(m => m.model === model.value));
+async function loadModels() { try { modelList.value = (await api('/models')).models; if (!model.value) { model.value = modelList.value[0]?.model || ''; effort.value = selectedModel.value?.defaultEffort || ''; } modelError.value = ''; } catch (e: any) { modelError.value = e.message; } }
+async function loadQuota() { try { quota.value = await api('/quota'); quotaError.value = ''; } catch (e: any) { quotaError.value = e.message; } }
+async function newSession() { await run(async () => { const r = await api('/sessions', 'POST', {}); await refreshSessions(); await choose(r.id); sessionNotice.value = '新会话已创建。'; }); }
+async function pinSession(s: any) { await run(async () => { await api('/sessions/' + s.id + '/pin', 'PUT', { pinned: !s.pinned }); await refreshSessions(); sessionNotice.value = s.pinned ? '已取消置顶。' : '会话已置顶。'; }); }
+async function deleteSession(s: any) {
+  try { await ElMessageBox.confirm('永久删除“' + s.title + '”及其派生子会话？Codex原始会话记录也会删除，无法恢复。', '删除Codex会话', { type: 'warning', confirmButtonText: '永久删除', cancelButtonText: '取消' }); } catch { return; }
+  await run(async () => { await api('/sessions/' + s.id, 'DELETE'); if (selected.value === s.id) { selected.value = ''; events.value = []; live.value = undefined; } await refreshSessions(); sessionNotice.value = '会话已删除。'; });
+}
+async function sendMessage() {
+  if (!available.value || loadingPreferences.value || savingPreferences.value || sending.value || live.value?.busy || (!draft.value.trim() && !attachments.value.length)) return;
+  sending.value = true; composerError.value = '';
+  try {
+    if (!selected.value) {
+      const initial = { model: model.value, effort: effort.value };
+      const r = await api('/sessions', 'POST', {});
+      await refreshSessions(); await choose(r.id);
+      if (initial.model) {
+        model.value = initial.model; effort.value = initial.effort;
+        await api('/sessions/' + r.id + '/preferences', 'PUT', preferenceBody());
+      }
+    }
+    await api('/sessions/' + selected.value + '/messages', 'POST', { text: draft.value, images: attachments.value.map(i => i.path), ...(model.value ? { model: model.value } : {}), ...(effort.value ? { effort: effort.value } : {}) });
+    draft.value = ''; attachments.value = []; live.value = await api('/sessions/' + selected.value + '/live');
+  } catch (e: any) { if (e.status === 409 && /Codex 登录状态/.test(e.message)) { available.value = false; void signIn.value?.retry(); } composerError.value = e.message; if (isActive.value) ElNotification({ title: '消息未发送', message: e.message, type: 'error', position: 'bottom-right', duration: 10000 }); }
+  finally { sending.value = false; }
+}
+async function stopReply() { await run(async () => { await api('/sessions/' + selected.value + '/stop', 'POST', {}); }); }
+
+const mobileTab = ref('sessions'), checked = ref<string[]>([]);
+const crumbs = computed(() => directory.value.split('/').filter(Boolean).map((name, i, all) => ({ name, path: all.slice(0, i + 1).join('/') })));
+let socket: Socket | undefined, timer: ReturnType<typeof setInterval> | undefined, reading = false, lastHistoryRead = 0, lastPoll = 0;
+const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
+const messages = computed(() => events.value.map(e => ({ ...e, html: DOMPurify.sanitize(md.render(e.text)) })));
+const fileNotice = ref('');
+async function run(action: () => Promise<any>) { error.value = ''; try { return await action(); } catch (e: any) { error.value = e.message || '操作失败'; if (isActive.value) ElNotification({ title: '操作未完成', message: error.value, type: 'error', position: 'bottom-right', duration: 10000 }); } }
+async function refreshFiles() { files.value = (await api('/files?path=' + encodeURIComponent(directory.value))).files; checked.value = []; }
+async function refreshSessions() { sessions.value = (await api('/sessions')).sessions; }
+async function readSession() {
+  if (!available.value || !selected.value || reading || !alive) return; reading = true;
+  try {
+    const id = selected.value;
+    const current = await api('/sessions/' + id + '/live'); if (id !== selected.value) return; live.value = current;
+    if (Date.now() - lastHistoryRead < 1800) return; lastHistoryRead = Date.now();
+    const r = await api('/sessions/' + id + '/events?cursor=' + cursor.value); if (id !== selected.value) return;
+    if ((generation.value && generation.value !== r.generation) || r.cursor < cursor.value) { events.value = []; cursor.value = 0; generation.value = r.generation; return; }
+    generation.value = r.generation; const known = new Set(events.value.map(e => e.id)); events.value.push(...r.events.filter((e: any) => !known.has(e.id))); cursor.value = r.cursor;
+
+  } finally { reading = false; }
+}
+
+const storageKey = 'session:' + props.accountId + ':' + props.environment;
+const loadingPreferences = ref(false), savingPreferences = ref(false);
+let preferenceEpoch = 0;
+let savedPreference = { model: '', effort: '' };
+function preferenceBody() { return { model: model.value, ...(effort.value ? { effort: effort.value } : {}) }; }
+async function choose(id: string) {
+  const epoch = ++preferenceEpoch;
+  lastHistoryRead = 0; selected.value = id; cursor.value = 0; generation.value = '';
+  events.value = []; live.value = undefined; mobileTab.value = 'conversation';
+  sessionStorage.setItem(storageKey, id);
+  loadingPreferences.value = true;
+  model.value = '';
+  effort.value = '';
+  modelError.value = '';
+  try {
+    const saved = await api('/sessions/' + id + '/preferences');
+    if (epoch !== preferenceEpoch) return;
+    model.value = saved.model || modelList.value[0]?.model || '';
+    effort.value = saved.effort || selectedModel.value?.defaultEffort || '';
+    savedPreference = { model: model.value, effort: effort.value };
+  } catch (e: any) {
+    if (epoch === preferenceEpoch) modelError.value = e.message;
+  } finally {
+    if (epoch === preferenceEpoch) loadingPreferences.value = false;
+  }
+  if (epoch === preferenceEpoch) await run(readSession);
+}
+async function savePreference(modelChanged = false) {
+  if (modelChanged) effort.value = selectedModel.value?.defaultEffort || '';
+  const id = selected.value;
+  if (!id || !model.value) return;
+  savingPreferences.value = true;
+  try {
+    await api('/sessions/' + id + '/preferences', 'PUT', preferenceBody());
+    if (id === selected.value) { savedPreference = { model: model.value, effort: effort.value }; modelError.value = ''; }
+  } catch (e: any) {
+    if (id === selected.value) {
+      model.value = savedPreference.model; effort.value = savedPreference.effort; modelError.value = e.message;
+    }
+  }
+  finally { savingPreferences.value = false; }
+}
+async function answerApproval(id: string, decision: 'accept' | 'decline') {
+  const session = selected.value;
+  await run(async () => {
+    await api('/sessions/' + session + '/approvals', 'POST', { id, decision });
+    const state = await api('/sessions/' + session + '/live');
+    if (selected.value === session) live.value = state;
+  });
+}
+const signIn = ref<InstanceType<typeof CodexSignIn>>();
+function codexReady(ready: boolean) {
+  if (!isActive.value) return;
+  const changed = available.value !== ready;
+  available.value = ready;
+  if (!ready) {
+    socket?.disconnect();
+    showingTrash.value = false;
+    showingPrompts.value = false;
+  } else if (changed) {
+    void run(start);
+    void loadModels();
+    void loadQuota();
+  }
+}
+async function start() {
+  socket?.disconnect();
+  socket = io({ transports: ['websocket', 'polling'], auth: { environment: props.environment } });
+  socket.on('sessions.changed', data => { if (isActive.value) sessions.value = data.sessions; });
+  await Promise.all([refreshFiles(), refreshSessions()]);
+  if (!opened) {
+    opened = true;
+    const prior = sessionStorage.getItem(storageKey);
+    if (prior && sessions.value.some(s => s.id === prior)) await choose(prior);
+  }
+}
+async function folder() { const name = prompt('新建文件夹名称'); if (!name) return; await run(async () => { await api('/files/folder', 'POST', { path: [directory.value, name].filter(Boolean).join('/') }); await refreshFiles(); }); }
+async function renameFile(file: any) { const name = prompt('新的文件名', file.name); if (!name || name === file.name) return; await run(async () => { await api('/files/rename', 'POST', { source: file.path, destination: [directory.value, name].filter(Boolean).join('/') }); await refreshFiles(); }); }
+async function remove(file: any) { if (!confirm('将“' + file.name + '”移入回收站？')) return; await run(async () => { try { await api('/files/trash', 'POST', { path: file.path }); await refreshFiles(); fileNotice.value = '“' + file.name + '”已移入回收站。'; } catch (e: any) { fileNotice.value = '“' + file.name + '”回收失败：' + e.message; throw e; } }); }
+async function showTrash() { await run(async () => { trash.value = (await api('/trash')).entries; showingTrash.value = true; }); }
+async function restore(id: string) { await run(async () => { await api('/trash/restore', 'POST', { id }); await showTrash(); await refreshFiles(); }); }
+async function copy(value: string) { await run(async () => { await navigator.clipboard.writeText(value); }); }
+const promptItem = ref<PromptItem>();
+const showingPrompts = ref(false);
+const copiedPrompt = ref<number>();
+const promptCopyError = ref('');
+const promptOptions = computed(() => promptItem.value ? filePromptOptions(promptItem.value) : []);
+function showPrompts(item: PromptItem) {
+  promptItem.value = item;
+  copiedPrompt.value = undefined;
+  promptCopyError.value = '';
+  showingPrompts.value = true;
+}
+async function copyPromptOption(text: string, index: number) {
+  promptCopyError.value = '';
+  try {
+    await navigator.clipboard.writeText(text);
+    copiedPrompt.value = index;
+  } catch {
+    promptCopyError.value = '写入剪贴板失败，可选中提示词手动复制。';
+  }
+}
+async function copyPrompt(items: { realPath: string; directory?: boolean }[]) { if (items.length) await copy(filePrompt(items)); }
+async function sendFiles(items: FileList | File[]) {
+  if (!isActive.value || !available.value || !alive) return;
+  for (const file of Array.from(items)) {
+    if (!alive) return;
+    const row = { name: file.name, progress: 0, result: '' }; uploads.value.push(row); const state = uploads.value[uploads.value.length - 1];
+    await run(() => new Promise<void>((resolve, reject) => {
+      const xhr = new XMLHttpRequest(), data = new FormData(); data.append('file', file, file.name || 'pasted.png');
+      xhr.open('POST', '/api' + scoped('/uploads')); xhr.setRequestHeader('x-csrf-token', props.csrf);
+      xhr.upload.onprogress = e => { if (e.lengthComputable) state.progress = Math.round(e.loaded / e.total * 100); };
+      xhr.onerror = () => { state.result = '网络失败'; reject(new Error('上传网络失败')); };
+      xhr.onload = () => { if (!alive) { reject(new Error('登录状态已改变，未附加原账号文件')); return; } let r; try { r = JSON.parse(xhr.responseText); } catch { r = {}; } if (xhr.status >= 400) { state.result = r.error || '上传失败'; reject(new Error(state.result)); } else { state.result = r.realPath; state.progress = 100; if (r.image) attachments.value.push({ path: r.path, name: file.name || 'pasted.png' }); resolve(); } };
+      xhr.send(data);
+    }));
+  }
+  await run(refreshFiles);
+}
+function paste(event: ClipboardEvent) { if (!isActive.value || !available.value) return; const items = event.clipboardData?.files; if (items?.length) { event.preventDefault(); void sendFiles(items); } }
+onMounted(() => { document.addEventListener('paste', paste); });
+onActivated(() => {
+  isActive.value = true;
+  timer = setInterval(() => {
+    if (available.value && selected.value && Date.now() - lastPoll >= (live.value?.busy ? 350 : 1800)) {
+      lastPoll = Date.now();
+      void readSession().catch(e => { composerError.value = e.message; });
+    }
+  }, 400);
+});
+function suspend() {
+  isActive.value = false;
+  available.value = false;
+  socket?.disconnect();
+  if (timer) clearInterval(timer);
+  showingTrash.value = false;
+  showingPrompts.value = false;
+}
+onDeactivated(suspend);
+onUnmounted(() => { alive = false; suspend(); document.removeEventListener('paste', paste); });
+</script>
+
+<template>
+  <main v-show="!available" class="codex-login-shell">
+    <CodexSignIn ref="signIn" :request="api" :active="isActive" @ready="codexReady" />
+  </main>
+  <template v-if="available">
+  <nav class="mobile-tabs"><el-button v-for="(label, key) in { files: '文件', sessions: '会话列表', conversation: '会话内容' }" :key="key" :type="mobileTab === key ? 'primary' : 'default'" @click="mobileTab = key">{{ label }}</el-button></nav>
+    <main class="workspace" :class="'tab-' + mobileTab">
+    <section class="panel session-list"><div class="panel-heading"><h2>Codex 会话</h2><el-button text @click="run(refreshSessions)">刷新</el-button></div><el-button class="new-session" type="primary" plain @click="newSession">＋ 新建会话</el-button><p v-if="sessionNotice" class="row-result success" role="status">{{ sessionNotice }}</p><p v-if="!sessions.length" class="empty-sessions">还没有会话。新建后即可开始，也可在原终端运行 Codex。</p><div v-for="s in sessions" :key="s.id" class="session-wrap"><button class="session" :class="{ active: selected === s.id }" @click="choose(s.id)"><strong>{{ s.pinned ? '⌃ ' : '' }}{{ s.title }}</strong><small>{{ s.modified }}</small></button><div class="session-actions"><el-button text @click="pinSession(s)">{{ s.pinned ? '取消置顶' : '置顶' }}</el-button><el-button text type="danger" @click="deleteSession(s)">删除</el-button></div></div><QuotaBadge :value="quota" :error="quotaError" @refresh="loadQuota" /></section>
+    <section class="panel conversation">
+      <div class="panel-heading"><h2>会话内容</h2><small v-if="live?.busy" role="status">{{ live.status }}</small></div><div class="conversation-history"><p v-if="!selected" class="conversation-empty">选择左侧会话，或直接输入消息开始新会话。</p><article v-for="m in messages" :key="m.id" class="message" :class="m.role"><small>{{ m.role === 'user' ? '你' : 'Codex' }} · {{ m.time }}</small><div v-html="m.html"></div></article><article v-if="live?.userText && !events.some(e => e.role === 'user' && e.text === live.userText)" class="message user"><small>你</small><p>{{ live.userText }}</p></article><article v-if="live?.text && (live.busy || !events.some(e => e.role === 'assistant' && e.text === live.text))" class="message assistant"><small>Codex · {{ live.status }}</small><div v-html="DOMPurify.sanitize(md.render(live.text))"></div></article><el-alert v-if="live?.error" :title="live.error" type="error" :closable="false" show-icon /></div>
+      <div v-for="approval in live?.approvals || []" :key="approval.id" class="approval-card" role="status">
+        <strong>待审批 · {{ approval.title }}</strong>
+        <pre v-if="approval.details">{{ approval.details }}</pre>
+        <el-button size="small" @click="answerApproval(approval.id, 'decline')">拒绝</el-button>
+        <el-button size="small" type="primary" v-if="approval.canAccept" @click="answerApproval(approval.id, 'accept')">同意</el-button>
+      </div>
+      <form v-if="available" class="composer" @submit.prevent="sendMessage"><el-alert v-if="composerError" :title="composerError" type="error" show-icon @close="composerError = ''" /><div v-if="attachments.length" class="composer-attachments"><el-tag v-for="(image, i) in attachments" :key="image.path" closable @close="attachments.splice(i, 1)">{{ image.name }}</el-tag></div><el-input v-model="draft" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" placeholder="向 Codex 发送消息，可粘贴图片；Enter 换行，Ctrl+Enter 发送" aria-label="发送给Codex的消息" @keydown.ctrl.enter.prevent="sendMessage" /><div class="composer-tools"><div class="composer-attachments-tools">
+        <PromptLibrary :request="request" :active="isActive" />
+        <el-button text @click="fileInput?.click()">+ 文件</el-button>
+        <input ref="fileInput" hidden type="file" multiple @change="e => { const target = e.target as HTMLInputElement; if (target.files) sendFiles(target.files); target.value = ''; }" />
+      </div><div class="model-controls"><el-select v-model="model" placeholder="默认模型" aria-label="Codex模型" :disabled="!modelList.length || loadingPreferences || savingPreferences" @change="savePreference(true)"><el-option v-for="m in modelList" :key="m.model" :label="m.label" :value="m.model" /></el-select><el-select v-model="effort" placeholder="默认强度" aria-label="推理强度" :disabled="!selectedModel?.efforts?.length || loadingPreferences || savingPreferences" @change="savePreference()"><el-option v-for="e in selectedModel?.efforts || []" :key="e" :value="e" :label="e" /></el-select></div><el-button v-if="live?.busy" @click="stopReply">停止</el-button><el-button v-else native-type="submit" type="primary" :loading="sending" :disabled="loadingPreferences || savingPreferences || (!draft.trim() && !attachments.length)">发送 ↗</el-button></div><p v-if="modelError" class="model-error">{{ modelError }} <el-button text @click="loadModels">重试</el-button></p></form>
+    </section>
+    <section class="panel files" @dragover.prevent @drop.prevent="sendFiles(Array.from($event.dataTransfer?.files || []))"><h2>我的文件</h2><el-alert v-if="fileNotice" :title="fileNotice" :type="fileNotice.includes('失败') ? 'error' : 'success'" show-icon @close="fileNotice = ''" /><div class="toolbar"><el-button @click="run(async () => { directory = directory.split('/').slice(0,-1).join('/'); await refreshFiles(); })" :disabled="!directory">上级</el-button><el-button @click="folder">新建目录</el-button><el-button @click="showTrash">回收站</el-button></div><nav class="breadcrumb" aria-label="当前文件路径">
+        <button type="button" :aria-current="!crumbs.length ? 'page' : undefined" @click="run(async () => { directory = ''; await refreshFiles(); })">根目录</button>
+        <template v-for="(crumb, index) in crumbs" :key="crumb.path"><span aria-hidden="true">/</span><button type="button" :aria-current="index === crumbs.length - 1 ? 'page' : undefined" @click="run(async () => { directory = crumb.path; await refreshFiles(); })">{{ crumb.name }}</button></template>
+      </nav><el-button v-if="checked.length" @click="copyPrompt(files.filter(f => checked.includes(f.path)))">复制所选提示词（{{ checked.length }}）</el-button><label class="upload"><span class="upload-title">上传文件 <span aria-hidden="true">↥</span></span><small>拖入文件、粘贴截图或点击选择</small><input type="file" aria-label="选择要上传的文件" multiple @change="e => sendFiles((e.target as HTMLInputElement).files!)" /></label><div v-for="u in uploads" :key="u.name + u.result" class="upload-result"><span>{{ u.name }}</span><el-progress :percentage="u.progress" /><template v-if="u.result?.startsWith('/')"><el-button text @click="copy(u.result!)">复制实际路径</el-button><el-button text @click="copyPrompt([{ realPath: u.result! }])">复制提示词</el-button></template><small v-else>{{ u.result }}</small></div><small v-if="files.length >= 2000">当前只显示前2000项，请进入子目录查看。</small><div v-for="f in files" :key="f.path" class="file"><div class="file-head"><input v-if="!f.unsupported" v-model="checked" type="checkbox" :value="f.path" :aria-label="'选择' + f.name" /><button class="file-name" :disabled="f.unsupported" @click="f.directory ? run(async () => { directory = f.path; await refreshFiles(); }) : undefined"><svg viewBox="0 0 20 20" aria-hidden="true"><path v-if="f.directory" d="M2.5 5h5l2 2h8v9h-15z" /><path v-else d="M5 2.5h7l3 3v12H5z M12 2.5v4h3" /></svg><span>{{ f.name }}</span></button><small>{{ f.unsupported ? '不支持链接' : f.directory ? '目录' : Math.ceil(f.size / 1024) + ' KB' }}</small></div><div v-if="!f.unsupported" class="file-actions"><el-button text @click="copy(f.realPath)">路径</el-button><el-button text @click="showPrompts(f)">提示词</el-button><el-button v-if="!f.directory" text @click="renameFile(f)">重命名</el-button><a v-if="!f.directory" :href="'/api' + scoped('/files/download?path=' + encodeURIComponent(f.path))">下载</a><el-button text type="danger" @click="remove(f)">回收</el-button></div></div></section>
+  </main>
+  <el-dialog v-model="showingPrompts" :title="promptItem?.directory ? '目录提示词' : '文件提示词'" width="min(680px, 94vw)">
+    <p class="path">{{ promptItem?.realPath }}</p>
+    <el-alert v-if="promptCopyError" :title="promptCopyError" type="error" show-icon :closable="false" />
+    <div class="file-prompt-options">
+      <div v-for="(option, index) in promptOptions" :key="option.label" class="file-prompt-option">
+        <div><strong>{{ option.label }}</strong><p>{{ option.text }}</p></div>
+        <el-button :aria-label="'复制' + option.label" @click="copyPromptOption(option.text, index)">{{ copiedPrompt === index ? '已复制' : '复制' }}</el-button>
+      </div>
+    </div>
+  </el-dialog>
+  <el-dialog v-model="showingTrash" title="回收站"><p>原路径存在同名文件时不会覆盖。目录恢复尚未开放，内容会保留。</p><div v-for="t in trash" :key="t.id" class="trash-row"><span>{{ t.path }}</span><el-button @click="restore(t.id)">恢复文件</el-button></div></el-dialog>
+  </template>
+</template>

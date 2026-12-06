@@ -829,3 +829,446 @@ docs: 记录后台终端与前台 Codex 登录的合并文案
 ```text
 合并第 1、5 条的已确认内容，记录于问答和每日日志。未暂存、提交、推送或切换分支。
 ```
+
+
+=== DEC06-ENVIRONMENT-EXEC / R01 续作 ===
+原始提问时间未提供。首次现场核对 2026-12-06T15:33:15+08:00。
+基线 dev/2612-s2 / a88cb5e。
+
+[用户问题原文]
+【旧】问：
+
+
+	1、后台web要提供一键登录web客户的linux终端环境，要有终端环境一致、实时的体验，方便管理员帮客户运维。这个功能的入口你加到受管制linux用户列表中的每个用户的`>_`按钮
+
+	2、前台web的路径面包屑不紧凑，居然是分开的，见图`prompt/bug/bug-261205/filepath.jpg`。
+
+	3、会话选择模型后，要保存为当前会话偏好，不受来自终端会话的设置影响
+	
+	4、在输入框底部的“+ 文件”按钮左边增加按钮提示词，点击后弹出浮层对话框，提供常见提示词，例如“请基于 `~/mydir/codex/upload/`，新建目录aaa”、 “请基于`~/mydir/tmp/`，新建多层目录`aaa/bbb`”，你可以帮我想几个实用的提示词，不一定是文件的。
+		用户也可以维护自己常用的提示词，在浮层中点击“+”号新增INPUT框，默认宽度为15字，随着用户输入增加宽度，最长不能超出UI容器范围，当用户按下回车键即可添加输入好的提示词，每个提示词旁边要提供笔按钮直接编辑还有红色垃圾桶按钮可以删除，注意，系统保留的提示词没有笔按钮和垃圾桶按钮即不可编辑和删除。
+	
+	【X】【需求有变动】5、在`codex-user-XXXXX`用户执行codex提示“bash: codex: command not found”。决定还是各linux uid在各自 `~/mydir/codex-cli` 目录安装各自的codex-cli程序，并各自设置自己用户范围内的CODEX环境变量。（本条需求break最初说的管理员手动为各个客户的linux用户配置codex实例，改成在web后台，管理员到受限linux用户列表中为每个用户点击"初始化codex"按钮后自动安装并启动实例，看看能不能直接连设备码登录过程也在web实现，如果实现不了，那就由管理员点击`>_`按钮进行命令行手动登录codex）。暂时否决之前提的“一个linux用户下是否支持运行多个codex实例”需求，因为两个codex实例都可能会最大限度访问到同一个HOME目录范围，即使配置各自的沙盒，也会给管理员造成记忆负担。
+
+	6、审批操作也要在WEB界面中支持，不需要限制什么，只要宿主linux uid权限受限就行了
+	
+	7、简化问题，不搞同一个linux uid启动多个codex实例，也不搞WEB同一个页面支持多个客户账号同时登录且无刷新切换。改成一个web客户可以绑定多个Linux uid，在各个linux uid只各自启动一个codex实例。讨论记录见`prompt/idea/WebCustomerBindMultiLinuxUid/QA-261206.md`，以我最后的决定为准。
+		在一个web客户绑定多个Linux uid，并每个linux uid启动一个codex实例情况下，对客户不要显示linux的东西，只要让客户知道自己有哪几个CODEX实例就行了。
+		后台要为每个linux环境设置易读的备注名，让web客户知道对应的是哪个openai账号登录的codex。
+		
+		前台可以考虑在用户名（`#app > header > div.header-user`）左边放置一个下拉框无缝无刷新`切换Codex实例`组件。
+	
+	8、为了让服务器的codex web ui用起来感觉像本地codex那样可以灵活操作本地文件，考虑实用golang unison技术开发桌面客户端。这个客户端不重复实现codex本身的功能UI，只负责将本地指定目录挂载到云端目录，被挂载的目录要设置为禁止执行文件。客户端有两个视图，第一个是套壳打开web前台，第二个则是列出所有挂载到服务器的目录列表，可以进入某个被挂载的目录内查看，其内的文件要标注当前文件的是属于上传中还是下载中还是已同步，上传中或下载中的要标注百分比进度，红色表示上传，绿色表示下载。客户端源码放在apps/desktop目录，构建产物放在dist/desktop目录。
+
+
+
+【新】问：
+
+
+	### 1. 客户 Linux 终端与 Codex 实例的启动和登录
+
+	后台「受管 Linux 客户」列表的每一行提供一个 `>_` 按钮。管理员点击后，直接在网页打开对应客户的 Linux 终端，以该客户的普通 Linux 用户身份操作。终端环境与该用户正常登录时一致，输入和输出实时回显，方便管理员协助运维。
+
+	**Codex CLI 随服务器部署统一安装。** 后台负责开通受管 Linux 用户并登记专属 Worker，取消「初始化 Codex」按钮。每个 Linux UID 对应一套 Codex 运行环境。Worker 使用服务器的共享 CLI 启动 App Server，`HOME` 指向该客户的 Linux HOME，`CODEX_HOME` 固定为该客户的 `$HOME/.codex`，分别保存各客户的认证、配置和会话。
+
+	**前台按需启动并检查登录。** Web 客户打开已绑定的 Codex 实例后，专属 Worker 检查该 UID 下是否已有可供 Web 使用的 App Server。未运行时，按上述约定启动。如果共享程序缺失或启动失败，前台显示具体原因，并提示联系管理员。
+
+	App Server 启动后，Worker 检查该实例是否有可用的 Codex 登录状态。已有可用登录就直接进入工作台，否则提供三种登录方式供客户选择 **一次性设备码（推荐）**、**在浏览器登录 ChatGPT** 或 **使用 OpenAI API Key**。客户选择设备码时，先提示在网页版 ChatGPT 的「设置 → 安全」中启用设备码登录，再显示官方验证链接和一次性码。由客户本人在 OpenAI 页面完成授权，前台显示登录结果。授权成功后进入工作台，失败或过期时提示重试。
+
+
+
+	### 2. 缩紧前台文件栏的路径面包屑
+
+	前台“我的文件”把每一级目录渲染成独立按钮，截图里“根目录 / 1 / 2”各级之间的间距太大，看起来像分开的控件。把它排成一条紧凑、连续的路径，保留点击各级目录跳转的能力。[问题截图](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/bug/bug-261205/filepath.jpg)
+
+	### 3. 按会话保存 Web 端的模型偏好
+
+	当前 Web 端的模型选择是页面级状态，发送消息时传入当前选中的模型。在 Web 端为某个会话选择模型后，把它保存为该会话的偏好。切换到其他会话再回来，或重新打开该会话时，仍使用为它选定的模型。终端里为同一会话选择的模型不能覆盖 Web 端保存的偏好。
+
+	### 4. 在消息输入区增加常用提示词
+
+	在输入框底部的“+ 文件”左边放一个“提示词”按钮。点击后弹出浮层，显示系统内置提示词和用户自己维护的常用提示词。当前工作区已有右侧文件栏的“提示词”入口，消息输入区底部还没有独立的“+ 文件”按钮和常用提示词入口。
+
+	以下是几条常用提示词，也包括非文件操作。
+
+	- 请在 `~/mydir/codex/upload/` 下新建目录 `aaa`。
+	- 请在 `~/mydir/tmp/` 下新建多层目录 `aaa/bbb`。
+	- 请总结上面的讨论，列出已经确定的事项和待确认的问题。
+	- 请先说明你打算怎么做，等我确认后再执行。
+	- 请检查本次改动，列出已经验证和仍待验证的内容。
+
+	浮层中点击“+”后，新增一个输入框，初始宽度约为 15 个汉字。输入框随内容增宽，最宽不能超出浮层。按回车保存为一条常用提示词。自定义提示词旁边提供铅笔按钮用于就地编辑，红色垃圾桶按钮用于删除。系统内置提示词没有这两个按钮，也不能编辑或删除。
+	每条提示词左侧提供一个复制ICON，或以title悬浮提示"点击复制提示词"。
+
+	### 5. 本条已合并到第1条
+		...
+
+	### 6. 在 Web 前台支持 Codex 审批
+
+	当前 Web 发起的 Codex 交互使用 `approvalPolicy: 'never'`，页面没有审批入口。要在 Web 界面展示 Codex 发出的审批请求，让客户可以直接同意或拒绝。Web 端无需额外限制可处理的审批类型，执行权限仍由受限的宿主 Linux UID 决定。
+
+	### 7. 一个 Web 客户绑定多个 Linux 用户，每个 UID 对应一个 Codex 实例
+
+	当前代码通过 `worker_uid` 为每个 Web 客户保存一个 Linux 环境。按我最后的决定，改为一个 Web 客户可绑定多个 Linux 用户，每个 Linux UID 只配置一个 Codex 实例。此前“同一 UID 运行多个 Codex 实例”和“同一页面同时登录多个 Web 客户账号并无刷新切换”两项取消。同一 UID 下的实例会共用 HOME 的访问权限，分别配置沙盒也会增加管理员的记忆负担。[讨论记录](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/idea/WebCustomerBindMultiLinuxUid/QA-261206.md)
+
+	后台可以为每个 Linux 环境设置易读的备注名，让 Web 客户知道对应的 Codex 登录的是哪个 OpenAI 账号。前台只显示客户可用的 Codex 实例及备注名，隐藏 Linux 用户名、UID 等环境细节。
+
+	可以考虑在前台页头用户名左边放一个“切换运行环境”的下拉框。切换时保持同一个 Web 客户登录，无需刷新页面。会话、文件、额度和正在运行的任务各自归属对应实例。
+	
+	（这里定下使用"切换运行环境"文案，这样可以让普通客户不必深究到底是linux用户环境还是codex实例，而且对于后台管理员来讲也说得通）。
+
+	### 8. 考察 Go 桌面客户端与本地目录同步
+
+	为了让服务器上的 Codex Web 前台用起来更接近本地 Codex，考虑用 Go 开发一个轻量桌面客户端，考察用 Unison 在本地指定目录和服务器对应目录之间做双向同步。Unison 提供的是文件同步。如果需要远程文件系统挂载，那是另一项能力。服务器上的对应目录需要禁止执行其中的文件。[Unison 项目说明](https://github.com/bcpierce00/unison)
+
+	桌面客户端有两个视图：
+
+	1. **Codex 工作台**。嵌入现有 Web 前台，沿用网页的 Codex 功能和界面。
+	2. **目录同步**。列出所有与服务器同步的目录。进入目录后，可看到文件处于上传中、下载中或已同步。上传和下载显示百分比进度，红色表示上传，绿色表示下载。
+
+	桌面客户端源码放在 `apps/desktop/`，构建产物放在 `dist/desktop/`。
+	
+	注意在web客户绑定多个linux uid的情况下，桌面客户端显示的挂载目录区分来自哪个linux uid的，为了减少普通客户的困惑，不会使用linux uid表述，而是采用以备注名代替的"运行环境切换"
+
+[AI思考输出／可见分析摘要]
+我按【新】进入开发。第 1 条使用共享 CLI 和客户专属 UID，第 5 条合并处理，第 7 条采用「切换运行环境」文案。第 8 条按技术考察推进。先核对分支、现有改动和前后端接口。
+
+
+[用户补充原文｜依发生顺序，原始时间未提供]
+傻逼啊你，你这截图也不对，没有登录状态怎么可能有左边会话列表和右边文件列表？连中间的会话正文都不可能有，就应该是光秃秃的界面等待登录！
+（附件对应首次证据 client-auth-before-gate.png。）
+傻逼玩意儿！他妈的根本就不懂工程！不知道在什么状态显示什么格局UI
+还他妈说“登录前就加载了工作台数据”，没登录没数据，加载个你妈出来！
+
+[AI可见分析与操作摘要]
+按新版开发并发布。最初截图的会话及文件为测试夹具的样例，用户反馈发现门控不足。把未登录态改成独立页面，并在桌面和手机测试加入三栏及工作台请求数断言。重建后再次发布，产物 SHA 与双站健康检查通过。真实客户授权未执行。[详见当日日志和验收记录。]
+
+[AI正式回答原文｜记录时间 2026-12-06T16:17:47+08:00]
+已修复并重新发布到测试 VPS。原截图里的会话和文件是测试夹具生成的样例，我之前把它说成加载了工作台数据，描述错了。
+
+**Codex 未登录或正在等待授权时，只显示独立登录页。** 会话列表、会话正文和文件栏都不会出现。Worker 确认当前运行环境已登录后，才显示三栏并加载工作台。桌面和手机的 Chrome 回归都确认，等待登录时工作台请求数为零。[桌面截图](E:/Workspaces/github/Ltre/codex-cli-helper/test/evidence/20261206/R01/s2-environments/client-auth.png) · [手机截图](E:/Workspaces/github/Ltre/codex-cli-helper/test/evidence/20261206/R01/s2-environments/client-auth-mobile.png)
+
+这版也发布了多运行环境切换、后台客户终端、Web 审批、会话模型偏好、常用提示词和紧凑面包屑。Go/Unison 已完成[可行性考察](E:/Workspaces/github/Ltre/codex-cli-helper/doc/desktop-sync-feasibility.md)。
+
+**R01 仍是部分完成。** 本地 33 项测试和 6 个 Chrome 场景通过，VPS 前后台健康检查通过。真实客户完成授权、收到首条模型回复，以及后台以客户身份打开终端仍待实测。[验收记录](E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261206-R01-auto-多运行环境与登录界面复验.md)
+
+**Git title**
+
+```text
+feat: 增加多运行环境、客户终端和 Codex 登录页
+```
+
+**Git description**
+
+```text
+按客户 UID 隔离 Codex 工作区，支持 Web 登录、审批、会话偏好和常用提示词。
+授权前只显示登录页，桌面与手机复验通过，已发布至测试 VPS。
+真实客户登录和首条模型回复仍待验。未暂存、提交、推送或切换分支。
+```
+
+[本次已修改文件与增删行数｜起始 HEAD a88cb5e，排除原有用户提示词差异]
+| 动作 | 文件 | 新增/删除 |
+| --- | --- | --- |
+| 修改 | `apps/server/accounts.ts` | +83/-5 |
+| 新增 | `apps/server/approvals.ts` | +60/-0 |
+| 新增 | `apps/server/codex-account.ts` | +169/-0 |
+| 修改 | `apps/server/codex.ts` | +14/-4 |
+| 修改 | `apps/server/conversations.ts` | +47/-14 |
+| 新增 | `apps/server/customer-terminal.py` | +72/-0 |
+| 新增 | `apps/server/customer-terminal.ts` | +96/-0 |
+| 修改 | `apps/server/gateway.ts` | +115/-15 |
+| 修改 | `apps/server/worker.ts` | +25/-4 |
+| 修改 | `apps/web/src/AdminConsole.vue` | +81/-13 |
+| 新增 | `apps/web/src/AdminTerminal.vue` | +61/-0 |
+| 修改 | `apps/web/src/App.vue` | +35/-139 |
+| 新增 | `apps/web/src/ClientWorkspace.vue` | +268/-0 |
+| 新增 | `apps/web/src/CodexSignIn.vue` | +87/-0 |
+| 新增 | `apps/web/src/PromptLibrary.vue` | +87/-0 |
+| 修改 | `apps/web/src/theme/layout.css` | +18/-1 |
+| 新增 | `doc/acceptance/20261206-R01-auto-多运行环境与登录界面复验.md` | +26/-0 |
+| 新增 | `doc/acceptance/20261206-R01-manual-Codex登录前工作台展示反馈.md` | +26/-0 |
+| 修改 | `doc/codex-interaction.md` | +6/-0 |
+| 新增 | `doc/desktop-sync-feasibility.md` | +29/-0 |
+| 修改 | `doc/dev-log/dev-20261206.md` | +84/-0 |
+| 修改 | `doc/dev-progress/R01.md` | +7/-0 |
+| 新增 | `doc/dev-progress/acceptance-snapshot/acceptance-20261206-161652.md` | +262/-0 |
+| 修改 | `doc/dev-progress/acceptance.md` | +5/-0 |
+| 新增 | `doc/dev-progress/status-snapshot/status-20261206-153704.md` | +72/-0 |
+| 新增 | `doc/dev-progress/status-snapshot/status-20261206-161652.md` | +79/-0 |
+| 新增 | `doc/dev-progress/status-snapshot/status-20261206-161814.md` | +79/-0 |
+| 修改 | `doc/dev-progress/status.md` | +18/-16 |
+| 修改 | `doc/tickets/202612/[处理中]0003-R01主体交互与客户管理复验.md` | +7/-0 |
+| 修改 | `package-lock.json` | +17/-0 |
+| 修改 | `package.json` | +2/-0 |
+| 修改 | `prompt/QA-log/QA-20261206.clog` | +189/-0 |
+| 新增 | `prompt/routemap/change-requests/20261206-管理员终端与多运行环境实现.md` | +15/-0 |
+| 修改 | `scripts/build.mjs` | +2/-1 |
+| 修改 | `test/conversations.test.ts` | +14/-3 |
+| 新增 | `test/deploy/s2-native-auth-terminal.py` | +145/-0 |
+| 修改 | `test/e2e/admin-ui-browser.py` | +15/-2 |
+| 修改 | `test/e2e/chrome-viewport.mjs` | +70/-0 |
+| 修改 | `test/e2e/totp-page-fixture.mjs` | +46/-5 |
+| 新增 | `test/environments-auth.test.ts` | +86/-0 |
+| 新增 | `test/evidence/20261206/R01/s2-environments/admin-accounts.png` | N/A（二进制） |
+| 新增 | `test/evidence/20261206/R01/s2-environments/admin-terminal.png` | N/A（二进制） |
+| 新增 | `test/evidence/20261206/R01/s2-environments/admin-ui-browser.json` | +224/-0 |
+| 新增 | `test/evidence/20261206/R01/s2-environments/client-auth-before-gate.png` | N/A（二进制） |
+| 新增 | `test/evidence/20261206/R01/s2-environments/client-auth-mobile.png` | N/A（二进制） |
+| 新增 | `test/evidence/20261206/R01/s2-environments/client-auth.png` | N/A（二进制） |
+| 新增 | `test/evidence/20261206/R01/s2-environments/client-desktop.png` | N/A（二进制） |
+| 新增 | `test/evidence/20261206/R01/s2-environments/client-mobile.png` | N/A（二进制） |
+| 新增 | `test/evidence/20261206/R01/s2-environments/release-and-native.json` | +35/-0 |
+
+
+=== DEC06-UNISON-CORRECTION / 文档维护（非开发轮次） ===
+原始提问及补充时间未提供。记录和回复时间 2026-12-06T16:30:23+08:00。dev/2612-s2 / a88cb5e。[关联开发日志](../../doc/dev-log/dev-20261206.md)。
+
+[用户问题原文]
+你个傻逼，我说的unison是指golang的可视化桌面程序项目
+
+你他妈的把你错误的关于unison产物修正了！
+
+[AI可见分析摘要]
+我把 Go 的 Unison GUI 项目误认成了同名文件同步工具。我会核对项目来源，并修正仓库里受这次误读影响的考察和需求引用。
+
+[操作与验证]
+核对 richardwilkes/unison 项目与 Go API。重写考察并修正文档入口，验证文档链接与误引用撤回。未运行产品或桌面原型。
+
+[AI正式回答原文]
+已把第 8 条的技术考察重写为 Go 桌面 GUI 项目 **`richardwilkes/unison`**，并修正需求草案和验收记录里的引用。之前把同名文件同步工具当成你的选型，是我查错了项目。[Unison 官方仓库](https://github.com/richardwilkes/unison)
+
+更正后的考察保留两个视图。一个嵌入现有 Codex Web 工作台，另一个按运行环境查看目录和逐文件传输进度。Unison 的目录表格和进度条有公开 API。工作台内嵌需要另接 WebView 并验证，目录挂载或同步机制仍待选型。本次完成文档更正，桌面原型待实测。[修正后的技术考察](E:/Workspaces/github/Ltre/codex-cli-helper/doc/desktop-sync-feasibility.md)
+
+[本次已修改文件与增删行数｜对比本次写入前原始文件]
+| 动作 | 文件 | +新增/-删除 |
+| --- | --- | --- |
+| 修改 | `doc/acceptance/20261206-R01-auto-多运行环境与登录界面复验.md` | +4/-0 |
+| 修改 | `doc/desktop-sync-feasibility.md` | +15/-21 |
+| 修改 | `doc/dev-log/dev-20261206.md` | +35/-0 |
+| 新增 | `doc/dev-progress/status-snapshot/status-20261206-163023.md` | +74/-0 |
+| 修改 | `doc/dev-progress/status.md` | +1/-0 |
+| 修改 | `prompt/QA-log/QA-20261206.clog` | +39/-0 |
+| 修改 | `prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md` | +2/-2 |
+| 新增 | `prompt/routemap/change-requests/20261206-澄清桌面Unison项目.md` | +8/-0 |
+| 修改 | `prompt/routemap/change-requests/20261206-管理员终端与多运行环境实现.md` | +1/-1 |
+
+[可复制 Git title]
+docs: 修正 Unison 桌面客户端技术考察
+
+[可复制 Git description]
+澄清 Go 的 Unison GUI 项目、WebView 集成与传输机制边界。文档维护，未执行 Git 写入或部署。
+
+
+=== DEC06-RESEARCH-PATHS / 文档维护（非开发轮次） ===
+原始提问时间未提供。记录和回复时间 2026-12-06T16:56:33+08:00。dev/2612-s2 / a88cb5e。[当日日志](../../doc/dev-log/dev-20261206.md)。
+
+[用户问题原文]
+像这种desktop-sync-feasibility.md 文档，考察性的、研究性的、技术性的、调研需求性的，   以后都放到 doc/research 目录
+
+
+
+
+
+目前要求这三个要转移到  doc/research  目录：
+
+- desktop-sync-feasibility.md
+- codex-interaction.md
+- deployment-permissions.md
+
+
+
+并检索引用这三个文档的位置，将引用路径修正为文档最新位置
+
+
+
+
+
+以下这几个文档，不属于research范围，先保持原位，不要移动：
+
+- linux-development-handoff.md
+- r01-build-and-deploy.md
+- repository-context.md
+- workflow\.md
+
+[可见分析与验证]
+我会把这三份文档移到 `doc/research/`，逐一修正引用和文档内部的相对链接，再核对你指定保留原位的四份文档。
+已检索仓库中的 Markdown 引用和明文路径，更新现行入口并确认本地相对链接可解析。按字节保留迁移前进度表和原始历史材料。未执行产品构建、测试、部署或 Git 写入。
+
+[AI正式回答原文]
+已将三份文档移到 `doc/research/`，并修正仓库里的现行引用和文档内部链接。
+
+- [desktop-sync-feasibility.md](E:/Workspaces/github/Ltre/codex-cli-helper/doc/research/desktop-sync-feasibility.md)
+- [codex-interaction.md](E:/Workspaces/github/Ltre/codex-cli-helper/doc/research/codex-interaction.md)
+- [deployment-permissions.md](E:/Workspaces/github/Ltre/codex-cli-helper/doc/research/deployment-permissions.md)
+
+你指定的四份文档均保留原位。今后的考察、研究、技术分析和需求调研文档统一放在 `doc/research/`，规则已写入[目录说明](E:/Workspaces/github/Ltre/codex-cli-helper/doc/research/ReadMe.md)。历史快照、原始问答和原始验收证据保留了当时记录的路径。
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | 新增/删除（按本次写入前原始内容） |
+| --- | --- | --- |
+| 修改 | doc/acceptance/20261202-部署账号权限-auto-50a51ba审核与修正.md | +1/-1 |
+| 修改 | doc/acceptance/20261205-R01-auto-十项修复与服务器CLI复核.md | +1/-1 |
+| 修改 | doc/acceptance/20261206-R01-auto-多运行环境与登录界面复验.md | +2/-2 |
+| 修改 | doc/dev-log/dev-20261202.md | +1/-1 |
+| 修改 | doc/dev-log/dev-20261206.md | +49/-1 |
+| 修改 | doc/dev-progress/R01.md | +1/-1 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261206-165633.md | +75/-0 |
+| 修改 | doc/dev-progress/status.md | +2/-2 |
+| 修改 | doc/r01-build-and-deploy.md | +1/-1 |
+| 移动 | doc/codex-interaction.md → doc/research/codex-interaction.md | +2/-2 |
+| 移动 | doc/deployment-permissions.md → doc/research/deployment-permissions.md | +6/-6 |
+| 移动 | doc/desktop-sync-feasibility.md → doc/research/desktop-sync-feasibility.md | +0/-0 |
+| 新增 | doc/research/ReadMe.md | +9/-0 |
+| 修改 | prompt/QA-log/QA-20261206.clog | +80/-0 |
+| 修改 | prompt/routemap/change-requests/20261202-Deploy发布及受限客户创建与Gateway运行分离.md | +1/-1 |
+| 修改 | prompt/routemap/change-requests/20261203-恢复R01并按需检查准备Gateway.md | +1/-1 |
+| 修改 | prompt/routemap/change-requests/20261203-补齐Deploy受限部署权限与安全清理.md | +2/-2 |
+| 修改 | prompt/routemap/change-requests/20261203-账号准备与部署分阶段及测试端口.md | +1/-1 |
+| 修改 | prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md | +2/-2 |
+| 修改 | prompt/routemap/change-requests/20261206-澄清桌面Unison项目.md | +1/-1 |
+| 修改 | prompt/idea/master/系统完整需求与技术规范-v1.0.md | +2/-2 |
+| 修改 | prompt/routemap/Codex-CLI-Web-Monitor-三轮开发计划-v1.0.md | +2/-2 |
+| 修改 | tool/create-deploy-user/README.md | +1/-1 |
+| 修改 | tool/create-gateway-user/README.md | +1/-1 |
+| 修改 | tool/ReadMe.md | +2/-2 |
+
+[可复制 Git title]
+docs: 归档技术考察文档到 research 目录
+
+[可复制 Git description]
+迁移三份研究文档并修复现行引用，保留既有历史内容。未执行 Git 写入。
+
+
+=== DEC06-ELEVEN-EDIT / 文档维护（非开发轮次） ===
+原始提问时间未提供。记录与回复时间 2026-12-06T18:10:00+08:00。dev/2612-s2 / b4f31b3。[当日日志](../../doc/dev-log/dev-20261206.md)。
+
+[用户问题原文]
+【旧】问：
+
+1、前台web残留着之前未接入codex登录前产生的会话列表，这些列表删除不掉，会提示"操作未完成   Codex未能完成请求，输入已保留；请检查客户CLI登录和服务状态"
+
+2、前台web左下角点击查看额度后，要支持点击额度面板之外的空白处以隐藏额度面板，不要只能通过点击"收起"来隐藏。
+
+3、codex会话回显要尽量实时显示，包括思考中的过程也要显示。
+
+4、提了很简单的问题，居然看到输入框上方红字提示“单条会话记录过长，尚不支持读取”，操你妈的！你又在搞什么鸡巴！点击关闭这条提示，还会继续显示，刷新页面也会显示！你他妈的是不是限制什么东西了？是不是后台还在执行要吐东西出来你他妈的还不接着？
+
+5、后台TOTP登录凭据有效期太短！而且好像重启服务器就丢失凭据了！要设置未15天有效期。
+
+6、后台受管Linux客户的">_"按钮附近把"Web 绑定"文案删掉。
+
+7、后台受管Linux客户的运行环境备注名UI交互（见图`prompt/bug/bug-261206/admin-linuxuid-note.jpg`）做得跟你妈的屎一样！他妈的能有点基本的样式追求吗？直接就像这样"这是备注名 🖉"显示很难吗？你妈死了吗？如果还没设备注，那就显示"<空> 🖉"！进入编辑模式就点击"🖉"按钮！
+
+8、后台linux终端界面的滚动条太傻大黑粗了（见图`prompt/bug/bug-261206/admin-linux-terminal-scrollbar.jpg`）！你他妈就不能搞精致点细的滚动条吗？另外，终端界面要支持全屏和最小化。还发现一个BUG，已经打开过终端的情况下，页面被关闭，之后再回到后台点击打开终端，会提示"该环境已有打开的管理终端"，你他妈的光给我提示这个有个鸡巴用！要么你把那个已经打开的终端会话恢复回来显示，要么就他妈的允许我重新打开一个！操你妈的！
+
+9、后台受管Linux客户要支持显示有没有其用户名下正在运行的codex实例，以及有没有登录openai账号。字段名设为"Codex 状态", 显示为以下几种情况：
+- 未运行
+- 运行中，已登录
+- 运行中，未登录
+
+10、后台要显示前台web客户访问记录，重点显示最后一次访问时间，还有记录每次提问时间。
+
+11、为了让服务器的codex web ui用起来感觉像本地codex那样可以灵活操作本地文件，使用golang GUI 框架unison开发桌面客户端。这个客户端不重复实现codex本身的功能UI，只负责将本地指定目录挂载到云端目录，被挂载的目录要设置为禁止执行文件。客户端有两个视图，第一个是套壳打开web前台，第二个则是列出所有挂载到服务器的目录列表，可以进入某个被挂载的目录内查看，其内的文件要标注当前文件的是属于上传中还是下载中还是已同步，上传中或下载中的要标注百分比进度，红色表示上传，绿色表示下载。客户端源码放在apps/desktop目录，构建产物放在dist/desktop目录。
+[Unison 项目说明](https://github.com/bcpierce00/unison)
+
+注意在web客户绑定多个linux uid的情况下，桌面客户端显示的挂载目录区分来自哪个linux uid的，为了减少普通客户的困惑，不会使用linux uid表述，而是采用以备注名代替的"运行环境切换"
+本条注明要进行开发。
+结合当前分支 dev/2612-s2 最新代码，将此需求改通顺，看看有没有错字/错描述，只叙述事实，不过度提建议，除非原有提建议才复述建议
+不要改代码，保留我骂你的脏话
+
+[可见分析与操作摘要]
+逐项对照工作区现有功能与两张截图，区分现场现象、静态可证事实和待实施需求。历史读取限制和重复提示已查到对应分支。TOTP 会话当前为 8 小时，重启的实际情况仍需复验。纠正 Go Unison 项目链接，本次不做产品开发。
+
+[AI 正式回答原文]
+【新】问
+
+以下按 `dev/2612-s2` 当前工作区核对，结合我实际看到的现象整理。
+
+### 1. 修复前台历史会话无法删除的问题
+
+前台会话列表还显示一些接入 Codex 登录前留下的会话。点击删除时，页面提示「操作未完成」和「Codex未能完成请求，输入已保留；请检查客户CLI登录和服务状态」，但会话仍然留在列表里。
+
+当前删除操作会调用 Codex 的 `thread/delete`，成功后才清理 Web 端记录。这条通用提示无法说明这些旧会话具体为何删除失败。请排查并修复，让这类旧会话能在前台清理，失败时给出实际原因。
+
+### 2. 点击额度面板外即可收起
+
+前台左下角的「Codex 额度」目前通过同一个按钮展开和收起。面板展开后，点击面板外的空白处也要能收起。
+
+### 3. 尽量实时回显 Codex 回复和处理进展
+
+当前页面通过轮询显示逐步累积的回复正文，处理中主要显示状态文字。请让回复尽量随生成进度更新。Codex 处理过程中对外提供的思考摘要和执行进展，也要随事件到达显示。
+
+### 4. 修复「单条会话记录过长」及提示反复出现的问题
+
+我提了个很简单的问题，输入框上方却出现红字「单条会话记录过长，尚不支持读取」。点关闭会再出现，刷新后也有。
+
+操你妈的！你又在搞什么鸡巴！你他妈的是不是限制什么东西了？是不是后台还在执行要吐东西出来你他妈的还不接着？
+
+代码中，历史读取器遇到尚未读到换行的 JSONL 记录，累计超过 **1 MiB** 时会报这个错。历史读取失败后，前台轮询再碰到同一条记录就可能重新显示提示。单凭这条提示无法判断当前回复是否仍在生成。请修复长记录读取和同一错误反复出现的问题，并核对它是否影响正在生成的回复回显。
+
+### 5. 后台 TOTP 登录会话有效期改为 15 天
+
+现在后台登录状态保持得太短。我也遇到过服务器重启后似乎要重新登录，具体原因还未确认。
+
+当前代码将已通过 TOTP 的后台会话和浏览器 Cookie 都设为 **8 小时**，服务端会话保存在 SQLite。我要改的是通过 TOTP 验证后的后台登录状态。有效期设为 **15 天**，服务器重启后，未到期的会话仍应能继续使用。
+
+### 6. 去掉受管 Linux 客户列表中 `>_` 附近的「Web 绑定」字样
+
+截图中的「Web 绑定」是「删除前须解除 Web 绑定」这句提示换行后的下半部分。把 `>_` 附近单独占一行的「Web 绑定」去掉，删除账号前仍须先解绑。[列表截图](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/bug/bug-261206/admin-linuxuid-note.jpg)
+
+### 7. 备注名与铅笔按钮紧凑地排在一行
+
+后台受管 Linux 客户的运行环境备注名 UI 交互做得跟你妈的屎一样！他妈的能有点基本的样式追求吗？直接就像这样「这是备注名 🖉」显示很难吗？你妈死了吗？
+
+当前没有备注时显示「未设置」，旁边是文字「编辑」按钮。改成一行显示。已有备注时显示 `这是备注名 🖉`，还没设置时显示 `<空> 🖉`。点击铅笔按钮进入编辑。[备注名截图](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/bug/bug-261206/admin-linuxuid-note.jpg)
+
+### 8. 改进后台 Linux 终端的滚动条、窗口和重连
+
+后台 Linux 终端的滚动条太傻大黑粗了！你他妈就不能搞精致点细的滚动条吗？终端窗口要支持全屏和最小化。[终端截图](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/bug/bug-261206/admin-linux-terminal-scrollbar.jpg)
+
+还有一个问题。终端已经打开时关闭后台页面，之后重新进入后台，再点 `>_` 会提示「该环境已有打开的管理终端」。当前 Worker 在旧终端仍存活时会拒绝再次打开，页面没有恢复入口。你他妈的光给我提示这个有个鸡巴用！要么你把那个已经打开的终端会话恢复回来显示，要么就他妈的允许我重新打开一个！操你妈的！
+
+### 9. 为每个受管 Linux 用户显示「Codex 状态」
+
+当前受管 Linux 客户列表没有这一列，Worker 是否就绪也无法说明 Codex 的运行或登录状态。新增「Codex 状态」列，显示该 Linux 用户名下的实际状态。
+
+- 未运行
+- 运行中，已登录
+- 运行中，未登录
+
+### 10. 后台增加前台 Web 客户访问记录
+
+后台要能查看前台 Web 客户的访问记录，重点显示每个客户的**最后一次访问时间**，并记录、展示**每次提问的时间**。当前后台的操作审计记录的是管理员操作，客户列表尚未提供这两类时间。
+
+### 11. 使用 Go 的 Unison GUI 框架开发桌面客户端
+
+为了让服务器上的 Codex Web UI 用起来更接近本地 Codex，使用 **`github.com/richardwilkes/unison`** 开发桌面客户端，让客户能把本地选定目录挂载到云端对应目录。云端挂载目录要禁止执行其中的文件。[Unison 官方仓库](https://github.com/richardwilkes/unison)
+
+客户端有两个视图。
+
+1. **Codex 工作台**。嵌入现有 Web 前台，直接沿用它的 Codex 功能和界面。
+2. **目录管理**。列出已挂载到服务器的目录，支持进入目录查看文件。逐文件标明「上传中」「下载中」或「已同步」。上传、下载均显示百分比，上传用红色，下载用绿色。
+
+一个 Web 客户绑定多个 Linux UID 时，目录应按所属运行环境显示。客户通过后台设置的备注名「切换运行环境」，页面隐藏 Linux UID。
+
+客户端源码放在 `apps/desktop/`，构建产物放在 `dist/desktop/`。**本条列为实际开发任务**。当前分支还没有桌面客户端实现。[已有技术考察](E:/Workspaces/github/Ltre/codex-cli-helper/doc/research/desktop-sync-feasibility.md)
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | 新增/删除 |
+| --- | --- | --- |
+| 新增 | prompt/routemap/change-requests/20261206-前后台反馈与Unison桌面开发草案.md | +10/-0 |
+| 新增 | doc/acceptance/20261206-R01-manual-前后台现场反馈.md | +33/-0 |
+| 追加 | prompt/QA-log/QA-20261206.clog | +135/-0 |
+| 追加 | doc/dev-log/dev-20261206.md | +29/-0 |
+| 追加 | doc/dev-progress/status.md | +5/-0 |
+| 新增 | doc/dev-progress/status-snapshot/status-20261206-181000.md | +75/-0 |
+
+[可复制 Git title]
+```text
+docs: 整理前后台反馈与 Go Unison 桌面需求
+```
+
+[可复制 Git description]
+```text
+归档用户反馈和十一条需求。本次文案维护，未执行 Git 写入。
+```

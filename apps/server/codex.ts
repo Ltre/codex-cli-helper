@@ -5,6 +5,7 @@ import path from 'node:path';
 import { constants } from 'node:fs';
 import { access, lstat, readFile, readdir } from 'node:fs/promises';
 import { AppError, privateDirectory } from './common.js';
+export interface ServerRequest { id: number | string; method: string; params: any }
 export function checkWorkerMounts(status: string, mountInfo: string, home: string) {
   const mounts = mountInfo.trim().split('\n').map(line => {
     const [left, right] = line.split(' - ');
@@ -42,8 +43,8 @@ export async function verifyOuterIsolation(home: string) {
 export function cliError(error: unknown) {
   if (error instanceof AppError) return error;
   const text = error instanceof Error ? error.message : '';
-  if (/ENOENT/.test(text)) return new AppError(503, '当前客户的Codex CLI不可用，请检查项目依赖或客户CLI安装');
-  if (/auth|not logged|login|401/i.test(text)) return new AppError(409, '该Linux客户尚未登录Codex或登录已过期，请用该客户身份在服务器终端登录');
+  if (/ENOENT/.test(text)) return new AppError(503, '服务器的共享 Codex CLI 不可用，请联系管理员');
+  if (/auth|not logged|login|401/i.test(text)) return new AppError(409, '该运行环境没有可用的 Codex 登录状态，请在工作台登录');
   if (/quota|usage.?limit|rate.?limit/i.test(text)) return new AppError(429, '该Codex账号额度不足，请等待重置后重试');
   if (/method not found|not supported|unknown variant/i.test(text)) return new AppError(501, '目标Codex版本不支持本次操作，请核对服务器版本兼容性');
   if (/sandbox|permission|denied/i.test(text)) return new AppError(403, 'Codex执行受Linux权限或沙箱限制，请检查该客户工作目录与技能读取权限');
@@ -63,7 +64,12 @@ export class Codex extends EventEmitter {
     if (process.platform === 'linux') await privateDirectory(path.join(home, '.codex'));
     const env = { HOME: home, CODEX_HOME: path.join(home, '.codex'), PATH: path.dirname(process.execPath) + ':/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8', TERM: 'dumb' };
     // Execution is confined by the verified systemd namespace/ordinary UID. Never grant this to an unconfined Worker.
-    this.child = launch([path.resolve('node_modules/@openai/codex/bin/codex.js'), '-c', 'sandbox_mode="danger-full-access"', 'app-server', '--listen', 'stdio://'], env);
+    const launcher = path.resolve('node_modules/@openai/codex/bin/codex.js');
+    if (process.platform === 'linux') {
+      await access(launcher, constants.R_OK).catch(() => { throw new AppError(503, '找不到服务器共享 Codex 程序，请联系管理员'); });
+    }
+    if (this.closed) throw new Error('CLI disconnected');
+    this.child = launch([launcher, '-c', 'sandbox_mode="danger-full-access"', 'app-server', '--listen', 'stdio://'], env);
     this.child.stderr.on('data', () => { /* never return raw CLI diagnostics or authentication output */ });
     this.child.on('error', error => this.close(error)); this.child.on('close', () => this.close(new Error('CLI disconnected')));
     this.child.stdin.on('error', error => this.close(error));
@@ -72,7 +78,9 @@ export class Codex extends EventEmitter {
       if (line.length > 2 * 1024 ** 2) { this.close(new Error('CLI output limit')); return; }
       let message: any; try { message = JSON.parse(line); } catch { return; }
       if (message.method) {
-        if (message.id !== undefined) this.write({ id: message.id, error: { code: -32601, message: 'Web adapter does not grant interactive permissions' } });
+        if (typeof message.id === 'number' || typeof message.id === 'string') {
+          if (!this.emit('serverRequest', message as ServerRequest)) this.rejectServerRequest(message.id);
+        }
         else this.emit('notification', message);
       } else {
         const p = this.pending.get(message.id); if (!p) return;
@@ -83,6 +91,8 @@ export class Codex extends EventEmitter {
     await this.request('initialize', { clientInfo: { name: 'codex_web_monitor', version: '0.1.0' }, capabilities: {} }); this.write({ method: 'initialized' });
   }
   private write(message: unknown) { if (!this.closed) this.child?.stdin.write(JSON.stringify(message) + '\n'); }
+  resolveServerRequest(id: ServerRequest['id'], result: unknown) { this.write({ id, result }); }
+  rejectServerRequest(id: ServerRequest['id']) { this.write({ id, error: { code: -32601, message: 'Unsupported Web request' } }); }
   request(method: string, params?: unknown): Promise<any> {
     if (this.closed) return Promise.reject(new Error('CLI disconnected'));
     const id = ++this.id;

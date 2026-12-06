@@ -1,0 +1,224 @@
+{
+  "source": "Actual preinstalled headless Chrome with local public fixture",
+  "browser": "chrome.exe",
+  "results": [
+    {
+      "case": "admin-accounts",
+      "width": 1440,
+      "height": 960,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": true,
+        "requestedViewportApplied": true,
+        "s2Environments": {
+          "group": true,
+          "steps": true,
+          "status": true
+        }
+      },
+      "metrics": {
+        "width": 1440,
+        "scrollWidth": 1440,
+        "forms": [
+          {
+            "controls": 2,
+            "bottomSpread": 0
+          },
+          {
+            "controls": 3,
+            "bottomSpread": 0
+          }
+        ],
+        "visiblePanels": [],
+        "passwordInputs": 2
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261206/R01/s2-environments/admin-accounts.png"
+    },
+    {
+      "case": "client-desktop",
+      "width": 1440,
+      "height": 960,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": true,
+        "requestedViewportApplied": true,
+        "s2Environments": {
+          "isolatedDraft": true,
+          "isolatedFiles": true,
+          "restoredDraft": true,
+          "compactPath": true,
+          "copyWorks": true,
+          "clipboard": true,
+          "editable": true,
+          "deleted": true
+        },
+        "expectedPanelsVisible": true
+      },
+      "metrics": {
+        "width": 1440,
+        "scrollWidth": 1440,
+        "forms": [],
+        "visiblePanels": [
+          "panel session-list",
+          "panel conversation",
+          "panel files"
+        ],
+        "passwordInputs": 0
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261206/R01/s2-environments/client-desktop.png"
+    },
+    {
+      "case": "client-mobile",
+      "width": 390,
+      "height": 844,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": null,
+        "requestedViewportApplied": true,
+        "s2Environments": {
+          "fileOptions": true,
+          "copied": true,
+          "directoryOptions": true
+        },
+        "expectedPanelsVisible": true
+      },
+      "metrics": {
+        "width": 390,
+        "scrollWidth": 390,
+        "forms": [],
+        "visiblePanels": [
+          "panel files"
+        ],
+        "passwordInputs": 0
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261206/R01/s2-environments/client-mobile.png"
+    },
+    {
+      "case": "client-auth",
+      "width": 1100,
+      "height": 800,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": true,
+        "requestedViewportApplied": true,
+        "s2Environments": {
+          "options": true,
+          "notice": true,
+          "code": true,
+          "verificationLink": true,
+          "canceled": true,
+          "loginOnly": true,
+          "pendingLoginOnly": true,
+          "noWorkbenchRequests": true
+        },
+        "expectedPanelsVisible": true
+      },
+      "metrics": {
+        "width": 1100,
+        "scrollWidth": 1100,
+        "forms": [],
+        "visiblePanels": [],
+        "passwordInputs": 0
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261206/R01/s2-environments/client-auth.png"
+    },
+    {
+      "case": "client-auth-mobile",
+      "width": 390,
+      "height": 844,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": null,
+        "requestedViewportApplied": true,
+        "s2Environments": {
+          "options": true,
+          "notice": true,
+          "code": true,
+          "verificationLink": true,
+          "canceled": true,
+          "loginOnly": true,
+          "pendingLoginOnly": true,
+          "noWorkbenchRequests": true
+        },
+        "expectedPanelsVisible": true
+      },
+      "metrics": {
+        "width": 390,
+        "scrollWidth": 390,
+        "forms": [],
+        "visiblePanels": [],
+        "passwordInputs": 0
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261206/R01/s2-environments/client-auth-mobile.png"
+    },
+    {
+      "case": "admin-terminal",
+      "width": 1440,
+      "height": 900,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": true,
+        "requestedViewportApplied": true,
+        "s2Environments": {
+          "terminalVisible": true,
+          "intendedCustomer": true
+        }
+      },
+      "metrics": {
+        "width": 1440,
+        "scrollWidth": 1440,
+        "forms": [
+          {
+            "controls": 2,
+            "bottomSpread": 0
+          },
+          {
+            "controls": 3,
+            "bottomSpread": 0
+          }
+        ],
+        "visiblePanels": [],
+        "passwordInputs": 2
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261206/R01/s2-environments/admin-terminal.png"
+    }
+  ],
+  "realCredentialsUsed": false,
+  "sshTunnelCreated": false
+}

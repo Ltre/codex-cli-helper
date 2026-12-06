@@ -1,6 +1,6 @@
 # Codex CLI Web Monitor 开发进度总表
 
-> 2026-12-05T21:57:35+08:00：R01 四项修正与 Worker 模板已发布，原报错的 UID1004 隔离检查通过。处于真实客户主链复验，PARTIAL、0/3、主项0/80。
+> 2026-12-06T16:17:47+08:00：多运行环境、后台终端及 Codex 登录页已发布。Chrome 确认登录前工作台请求为零。R01 PARTIAL，0/3、主项 0/80。
 
 ## 当前产品状态
 
@@ -8,11 +8,11 @@
 | --- | --- |
 | 有效定义 | [三轮计划](../../prompt/routemap/Codex-CLI-Web-Monitor-三轮开发计划-v1.0.md)、[覆盖80主项](../../prompt/routemap/Codex-CLI-Web-Monitor-验收与需求覆盖-v1.0.md)、[十项变更](../../prompt/routemap/change-requests/20261205-十项反馈修复与主体交互补齐.md) |
 | 轮次/预算 | 最多3轮、原每轮120分钟预算不重置；本次跨度包含等待/root操作/网络恢复，不宣称是净开发时或所有历史仍在预算内 |
-| 实现 | R01 PARTIAL；后台账号/受管Linux/审计、三栏、会话交互/模型/图片/额度基础、CLI/Worker外层隔离、目录回收挂载修正已实现并发布 |
-| 验收 | 0/80：原70保留+TEN十项；局部Linux21/21、前端11/11、Chrome7/7、真实元数据/扫描/部署PASS；完整主项与人工仍待验 |
-| 分支/HEAD | dev/2612-s2 / b771c2f369f58fdda5c417a093c0394497791b98；起始干净，本次未提交产品与记录，保留用户提示词差异 |
-| 线上版本 | eb95e47e39694053ac369569940c1cc8，Gateway PID73208 active，双 HTTP200，五产物哈希同本地，UID1004 Worker 隔离检查通过 |
-| 关键入口 | [自动验收](../acceptance/20261205-R01-auto-十项修复与服务器CLI复核.md)、[工单0003](../tickets/202612/[处理中]0003-R01主体交互与客户管理复验.md)、[交互说明](../codex-interaction.md)、[客户清理](../../tool/manage-customer-user/README.md) |
+| 实现 | R01 PARTIAL。已发布多运行环境、后台终端、Web 授权和审批、会话模型偏好及提示词。Codex 登录前只显示独立登录页。 |
+| 验收 | 0/80。33 项 Node 测试、6 个 Chrome 场景、VPS 双站健康及临时同 UID 终端和设备码测试通过。真实客户完整回合及后台客户终端待验。 |
+| 分支/HEAD | dev/2612-s2 / a88cb5edaad6f46c4c9359c8835952e64f0c01ba。已存在的用户提示词差异保留。本轮未暂存或提交。 |
+| 线上版本 | a826f05f6b4747c983d6f651455d5115。Gateway PID124957 active，四个 Worker Socket active，双 HTTP 环境健康，三份产物指纹与本地一致。 |
+| 关键入口 | [自动验收](../acceptance/20261206-R01-auto-多运行环境与登录界面复验.md)、[人工反馈](../acceptance/20261206-R01-manual-Codex登录前工作台展示反馈.md)、[工单0003](../tickets/202612/%5B处理中%5D0003-R01主体交互与客户管理复验.md)、[交互说明](../research/codex-interaction.md) |
 
 ## 轮次状态
 
@@ -26,16 +26,12 @@
 
 ## 当前活动任务与交接检查点
 
-- 任务TEN-OPERATIONS，R01续作，十项执行/验收与交接。用户旧/新同发即执行，1～7新版优先，8～10本次原文；第10条正式属于本项目，不再仅作demo背景。
-- 仓库E:/Workspaces/github/Ltre/codex-cli-helper；分支/HEAD见上。可靠起始字节快照在忽略目录.local/task-snapshots/ten-20261205-135622/before，初始干净；跨机器以HEAD+未提交交付差异恢复，不能假定这些改动已提交。逐文件增删见当日QA/日志。
-- 有效限制：不改根AGENTS/README/PROMPT-INIT；不Git暂存/提交/推送/切分支；SSH资料仅引用.local/remote-test/ssh-connection.json，不入日志；只用自己的Linux UID/CODEX_HOME，不能复制别人认证；不直接删除现有客户。本人TOTP/密码/密钥不发聊天。
-- 已完成：上述源码/页面/脚本，用户root两次校验更新，find参数故障修复；最终五SHA和双入口健康；UID1003真实扫描18项、绑定阻断，无删除。PID与文件哈希是本次快照，接手先现场复核，不假定长期不变。
-- root已安装manage-services（57aee6…）及修正manage-customers（e893bda…），0700/root所有，Deploy不能读改属设计；create-deploy-user已同步当前配套源码，无待安装root补丁。未来服务器先同步整组，再按准备阶段执行。
-- 现场：测试进程已清理、Deploy无Codex测试进程；没有Agent预览隧道/后台测试监听待清理。用户自己的前台SSH隧道不由Agent关闭。两个previous备份保留；UID1004在登记中出现，来源未独立确认，未删除或重建。
-- 未完成：真实已登录客户模型回合/图片/停止/技能/额度，生产Worker namespace目录操作、跨UID全链及真实Linux删除/恢复；图像矩阵R02，完整网盘R03。不能以临时HOME元数据测试替代真实回合，也不能把配置审查当隔离通过。
-- 下一条具体动作：先核对当前Git/发布JSON；用户运行本机tool/localtest-via-ssh-tunnel/start-tunnel.ps1后，用现有TOTP进入后台/客户自己的Web账号进入前台，先新建目录并回收，再执行一条真实Codex回合。客户尚未登录时在其Linux终端用项目提供的CLI正常登录，不能用Deploy或UID1000认证代替。随后验证模型/强度、图片/增量/停止、技能和额度，逐项回填工单/验收。
-- 停止/完成条件：需要本人登录或真实删除确认时保留等待，不绕过；R01主要链路及所需安全证据完整才可改DONE。用户告知额度低于9%时按既定要求收尾，当前不编造可用额度。
-- 记录：[当日日志](../dev-log/dev-20261205.md)、[QA](../../prompt/QA-log/QA-20261205.clog)、[本次人工反馈](../acceptance/20261205-R01-manual-十项操作反馈与新增需求.md)、[自动验收](../acceptance/20261205-R01-auto-十项修复与服务器CLI复核.md)。
+- 当前任务 DEC06-ENVIRONMENT-EXEC，R01 续作。执行用户发回的【新】八项，合并第 5 条。Go/Unison 仅考察。用户补充要求未确认 Codex 登录前只显示登录页。
+- 第 8 条桌面考察已按用户澄清更正。Unison 指 Go 桌面 GUI 工具包。本次为文档维护，桌面原型未开始。[更正记录](../../prompt/routemap/change-requests/20261206-澄清桌面Unison项目.md) · [桌面技术考察](../research/desktop-sync-feasibility.md)。
+- 仓库 E:/Workspaces/github/Ltre/codex-cli-helper，dev/2612-s2，起始 HEAD a88cb5e。用户已有未提交的 prompt/prompt-261201.md 保留，起始暂存为空。本次改动尚未提交，以 HEAD 为起点并排除原有提示词差异。维护规则仍要求先确认后修改根说明或 AGENTS，远程认证资料只引用受保护路径。
+- 已完成：每 UID 使用同一共享 Codex CLI，客户 HOME/.codex 独立；前台按登录状态进入工作台，后台具备客户 UID 终端；加入授权、审批、环境切换、会话偏好和提示词。回归发布 a826f05f6b4747c983d6f651455d5115，[产物摘要](../../test/evidence/20261206/R01/s2-environments/release-and-native.json)记录末次现场核对。没有 Agent 预览隧道和后续发布进程需要清理。
+- 下一条具体动作：核对 VPS 实际版本，用户通过自己启动的本地预览隧道进入前台，以一个未授权的受管环境完成设备码登录，核对三栏出现、发送一条消息并收到真实回复。再以另一环境验证无刷新切换和数据归属。后台终端须由管理员使用自己的 TOTP 复验，审批须实际由模型请求触发。用户凭据由本人输入。反向及完整主项待回填。
+- 完成条件：获得真实客户授权、模型回合及受管终端、审批和各剩余主验收的证据，人工确认单列；保留 R01 PARTIAL。当前无新增 root 操作要求。关联[有效变更](../../prompt/routemap/change-requests/20261206-管理员终端与多运行环境实现.md)、[当日日志](../dev-log/dev-20261206.md)和[QA](../../prompt/QA-log/QA-20261206.clog)。
 
 
 ### 2026-12-05T20:57:49+08:00 本次反馈与交接
@@ -70,3 +66,15 @@ dev/2612-s2，起始 HEAD b771c2f369f58fdda5c417a093c0394497791b98，起始干�
 [需求草案](../../prompt/routemap/change-requests/20261206-Codex终端与多环境八项需求整理草案.md)记录八项改稿，包含用户明确提出的一 Web 客户绑定多 UID 决定，以及待考察的设备码登录和 Go/Unison 方案。旧多 Web 登录与同 UID 多 Codex 实例设想保留为历史。此次没有启动改动或调整已生效的验收定义。[用户界面与 CLI 反馈](../acceptance/20261206-R01-manual-面包屑与客户CLI反馈.md)仅依据所提供的截图和错误原文整理。
 
 下一次接续 R01 开发时，仍从上一条现场客户会话复验入口开始；新需求等待用户发回确认后的执行范围。本次无远程连接、隧道、运行中命令或待清理资源。记录见[当日 QA](../../prompt/QA-log/QA-20261206.clog)及[开发日志](../dev-log/dev-20261206.md)。
+
+
+### 2026-12-06T15:37:04+08:00 本次 R01 续作检查点
+
+**已开始** [管理员终端、Web 授权、多环境与桌面考察](../../prompt/routemap/change-requests/20261206-管理员终端与多运行环境实现.md)。使用现有 dev/2612-s2，起始 HEAD a88cb5e，保留用户已改的 prompt/prompt-261201.md。当前仍是 R01 PARTIAL，未修改验收数据。任务按【新】执行，桌面范围为可行性考察。
+
+第一步完成每 UID 环境绑定和请求校验，再接入各工作区前台、设备码和审批。后台终端保持普通客户 UID 和独立授权。实施期间没有已启动的用户 SSH 隧道。
+
+
+### 2026-12-06T18:10:00+08:00 十一条现场反馈与桌面需求整理
+
+文档维护／非开发轮次，dev/2612-s2 / b4f31b3。已保存[现场反馈](../acceptance/20261206-R01-manual-前后台现场反馈.md)和[需求草案](../../prompt/routemap/change-requests/20261206-前后台反馈与Unison桌面开发草案.md)。确认第 11 条应在新稿标为 Go Unison 桌面开发任务。当前未实施或运行，R01 进度与验收沿用。下一步等待用户发回【旧】【新】进入执行，先核对报错时实际部署和记录；无运行任务或隧道需要接手。

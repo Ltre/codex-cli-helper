@@ -1,0 +1,35 @@
+{
+  "baseline": "a88cb5edaad6f46c4c9359c8835952e64f0c01ba plus local changes",
+  "release": "a826f05f6b4747c983d6f651455d5115",
+  "observedAt": "2026-12-06T16:13:39+08:00",
+  "matchingHashes": {
+    "dist/server/entry.js": "f0ed00e342185eb40fc8c91e02c77618889e9b6a7488f04de11c3e86618b9231",
+    "dist/server/customer-terminal.py": "a67a9ccaaac67622aaa4a5762efb02ff3e8bffa31acec7435ec69212a0b79d6f",
+    "dist/web/index.html": "8fbf95350f23ecee99c607d74599b469a8fc168ca31757b999ea47f314692ccb"
+  },
+  "gateway": {
+    "mainPID": 124957,
+    "user": "codex-web-gateway",
+    "active": true,
+    "needDaemonReload": false
+  },
+  "workerSocketsActive": 4,
+  "health": {
+    "client": "PASS",
+    "admin": "PASS"
+  },
+  "unauthenticated": {
+    "adminTerminal": 401,
+    "clientCodex": 401
+  },
+  "systemdRewritten": false,
+  "nativeTemporary": {
+    "uid": 1002,
+    "codexCLI": "0.174.0",
+    "pty": "input/output and resize 23x76",
+    "accountRead": "unauthenticated",
+    "deviceCode": "returned and canceled",
+    "realCustomerCredentialsUsed": false
+  },
+  "previewTunnelCreated": false
+}

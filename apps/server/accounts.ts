@@ -6,6 +6,7 @@ import { matchTotp, newTotpSecret } from './totp.js';
 const derive = promisify(scrypt);
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export interface Account { id: number; username: string; admin: number; enabled: number; worker_uid: number | null; hash: string; totp_secret: string | null; totp_last_step: number }
+export interface Environment { id: string; uid: number; label: string | null }
 export class Accounts {
   db: DatabaseSync;
   constructor(file: string) {
@@ -17,9 +18,27 @@ export class Accounts {
       const existing = new Set((this.db.prepare('PRAGMA table_info(' + table + ')').all() as any[]).map(c => c.name));
       for (const [column, definition] of Object.entries(columns)) if (!existing.has(column)) this.db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + definition);
     }
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS environment_labels(uid INTEGER PRIMARY KEY, label TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS environment_bindings(
+        id TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        uid INTEGER NOT NULL UNIQUE
+      );
+      CREATE INDEX IF NOT EXISTS environment_bindings_account ON environment_bindings(account_id);
+      INSERT OR IGNORE INTO environment_bindings(id,account_id,uid)
+        SELECT lower(hex(randomblob(16))),id,worker_uid FROM accounts WHERE admin=0 AND worker_uid IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS prompt_snippets(
+        id TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        text TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS prompt_snippets_account ON prompt_snippets(account_id);
+    `);
   }
   count() { return Number((this.db.prepare('SELECT count(*) AS n FROM accounts').get() as any).n); }
-  list() { return this.db.prepare('SELECT id,username,admin,enabled,worker_uid FROM accounts WHERE admin=0 ORDER BY id').all(); }
+  list() {
+    const rows = this.db.prepare('SELECT id,username,admin,enabled,worker_uid FROM accounts WHERE admin=0 ORDER BY id').all();
+    return rows as unknown as Pick<Account, 'id' | 'username' | 'admin' | 'enabled' | 'worker_uid'>[];
+  }
   get(id: number) { return this.db.prepare('SELECT * FROM accounts WHERE id=?').get(id) as unknown as Account | undefined; }
   async create(username: string, password: string) {
     requireValue(/^[a-zA-Z0-9_.-]{3,48}$/.test(username), '账号名为3～48个字母、数字或_.-');
@@ -103,10 +122,51 @@ export class Accounts {
     if (enabled !== undefined) this.db.prepare('UPDATE accounts SET enabled=? WHERE id=?').run(enabled ? 1 : 0, id);
     this.revoke(id);
   }
+  environments(id: number) {
+    return this.db.prepare(`SELECT b.id,b.uid,l.label FROM environment_bindings b
+      LEFT JOIN environment_labels l USING(uid) WHERE b.account_id=? ORDER BY b.rowid`).all(id) as unknown as Environment[];
+  }
+  environmentLabel(uid: number) { return (this.db.prepare('SELECT label FROM environment_labels WHERE uid=?').get(uid) as { label: string } | undefined)?.label; }
+  setEnvironmentLabel(uid: number, label: unknown) {
+    requireValue(typeof label === 'string' && label.trim().length <= 64 && !/[\u0000-\u001f\u007f]/u.test(label), '备注名最多64个字符');
+    if (!label.trim()) this.db.prepare('DELETE FROM environment_labels WHERE uid=?').run(uid);
+    else this.db.prepare('INSERT INTO environment_labels(uid,label) VALUES(?,?) ON CONFLICT(uid) DO UPDATE SET label=excluded.label').run(uid, label.trim());
+  }
+  private changeEnvironment(id: number, change: () => void) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const a = this.get(id);
+      requireValue(a && !a.admin, '只给普通 Web 账号设置运行环境');
+      change();
+      // Retain the original primary binding for existing API consumers and upgrades from older databases.
+      const primary = this.db.prepare('SELECT uid FROM environment_bindings WHERE account_id=? ORDER BY rowid LIMIT 1').get(id);
+      this.db.prepare('UPDATE accounts SET worker_uid=? WHERE id=?').run(primary?.uid ?? null, id);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  private insertEnvironment(id: number, uid: number) {
+    const prior = this.db.prepare('SELECT account_id FROM environment_bindings WHERE uid=?').get(uid);
+    requireValue(!prior || prior.account_id === id, '该 Linux 环境已经绑定其他 Web 账号，请先解除原绑定', 409);
+    if (!prior) this.db.prepare('INSERT INTO environment_bindings(id,account_id,uid) VALUES(?,?,?)').run(secret().slice(0, 32), id, uid);
+  }
+  addEnvironment(id: number, uid: number) { this.changeEnvironment(id, () => this.insertEnvironment(id, uid)); }
+  removeEnvironment(id: number, environmentId: string) {
+    this.changeEnvironment(id, () => {
+      requireValue(this.db.prepare('DELETE FROM environment_bindings WHERE account_id=? AND id=?').run(id, environmentId).changes === 1, '运行环境未绑定', 404);
+    });
+  }
   bind(id: number, uid: number | null) {
-    const a = this.get(id); requireValue(a && !a.admin, '只给普通Web账号设置Worker');
-    try { this.db.prepare('UPDATE accounts SET worker_uid=? WHERE id=?').run(uid, id); }
-    catch { throw new AppError(409, '该Linux环境已经绑定其他Web账号，请先解除原绑定'); }
+    this.changeEnvironment(id, () => {
+      const bindings = this.environments(id);
+      requireValue(bindings.length <= 1, '请选择要更改的运行环境', 409);
+      if (!bindings.length || bindings[0].uid !== uid) {
+        this.db.prepare('DELETE FROM environment_bindings WHERE account_id=?').run(id);
+        if (uid !== null) this.insertEnvironment(id, uid);
+      }
+    });
     this.revoke(id);
   }
   remove(id: number) {
@@ -114,6 +174,24 @@ export class Accounts {
     requireValue(a.worker_uid === null, '请先解除Linux环境绑定，再删除Web账号', 409);
     this.db.prepare('DELETE FROM accounts WHERE id=? AND admin=0 AND worker_uid IS NULL').run(id);
   }
-  bound(uid: number) { return !!this.db.prepare('SELECT id FROM accounts WHERE worker_uid=?').get(uid); }
+  bound(uid: number) { return !!this.db.prepare('SELECT account_id FROM environment_bindings WHERE uid=?').get(uid); }
+  snippets(id: number) {
+    return this.db.prepare('SELECT id,text FROM prompt_snippets WHERE account_id=? ORDER BY rowid').all(id);
+  }
+  saveSnippet(accountId: number, text: unknown, id?: string) {
+    requireValue(typeof text === 'string' && text.trim().length >= 1 && text.length <= 8000, '提示词须为1～8000个字符');
+    if (id) {
+      requireValue(this.db.prepare('UPDATE prompt_snippets SET text=? WHERE id=? AND account_id=?').run(text.trim(), id, accountId).changes === 1, '提示词不存在', 404);
+    } else {
+      id = secret().slice(0, 32);
+      this.db.prepare(`INSERT INTO prompt_snippets(id,account_id,text) SELECT ?,?,?
+        WHERE (SELECT COUNT(*) FROM prompt_snippets WHERE account_id=?) < 100`).run(id, accountId, text.trim(), accountId);
+      requireValue(this.db.prepare('SELECT 1 FROM prompt_snippets WHERE id=?').get(id), '最多保存100条常用提示词', 409);
+    }
+    return { id, text: text.trim() };
+  }
+  deleteSnippet(accountId: number, id: string) {
+    requireValue(this.db.prepare('DELETE FROM prompt_snippets WHERE id=? AND account_id=?').run(id, accountId).changes === 1, '提示词不存在', 404);
+  }
   close() { this.db.close(); }
 }

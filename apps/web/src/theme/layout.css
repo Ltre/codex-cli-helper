@@ -46,6 +46,13 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .toolbar { display: flex; gap: 5px; flex-wrap: wrap; }
 .toolbar .el-button + .el-button { margin: 0; }
 .path { overflow-wrap: anywhere; color: var(--app-muted); }
+.breadcrumb { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 8px 0; color: var(--app-muted); min-width: 0; }
+.breadcrumb button { max-width: 100%; padding: 2px 0; background: transparent; border: 0; color: var(--app-ink); cursor: pointer; overflow-wrap: anywhere; }
+.breadcrumb button:hover { color: var(--app-accent); text-decoration: underline; }
+.breadcrumb button[aria-current] { font-weight: 600; }
+.environment-switch { width: clamp(100px, 18vw, 196px); }
+.binding-row { display: flex; align-items: center; gap: 4px; }
+.binding-row .el-select { flex: 1; min-width: 0; }
 .upload { position: relative; display: block; border: 1px dashed var(--el-border-color); border-radius: var(--app-radius-small); padding: 14px 8px; text-align: center; font-size: 12px; color: var(--app-muted); background: var(--app-subtle); cursor: pointer; }
 .upload:hover, .upload:focus-within { border-color: var(--app-accent); }
 .upload-title { display: block; color: var(--app-ink); font-weight: 600; margin-bottom: 3px; }
@@ -101,7 +108,17 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .conversation-empty { margin:12vh auto; max-width:260px; text-align:center; color:var(--app-muted); }
 .composer { margin-top:18px; padding:12px; border:1px solid var(--app-line); border-radius:10px; background:var(--app-surface); box-shadow:0 4px 24px #20232606; }
 .composer .el-textarea__inner { box-shadow:none; padding:4px; background:transparent; }
-.composer-tools { display:flex; gap:10px; justify-content:space-between; align-items:center; margin-top:12px; }
+.composer-tools { display:flex; flex-wrap:wrap; gap:6px; justify-content:space-between; align-items:center; margin-top:12px; }
+.composer-attachments-tools { display:flex; align-items:center; }
+.composer-attachments-tools .el-button { margin: 0; padding: 4px 5px; }
+.codex-signin, .approval-card { padding: 14px; margin-bottom: 10px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-subtle); }
+.codex-login-shell { display: grid; justify-items: center; align-content: start; min-height: calc(100dvh - var(--app-header-height)); padding: clamp(24px, 9vh, 88px) 16px 24px; }
+.codex-login-shell .codex-signin { width: min(100%, 480px); padding: 22px; background: var(--app-surface); }
+.codex-signin h2 { margin-bottom: 7px; }
+.codex-signin p { margin: 8px 0; }
+.codex-signin .device-code { font: 600 23px var(--app-mono); letter-spacing: 1px; }
+.codex-signin .el-radio { height: auto; margin: 6px 14px 6px 0; }
+.approval-card pre { margin: 6px 0; max-height: 15vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px var(--app-mono); }
 .model-controls { display:flex; gap:6px; min-width:0; }
 .model-controls .el-select:first-child { width:175px; }
 .model-controls .el-select:last-child { width:100px; }

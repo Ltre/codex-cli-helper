@@ -54,6 +54,8 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
       if (method === 'turn/start') return { turn: { id: 'turn-test' } };
       return {};
     }
+    resolveServerRequest(id: number, result: unknown) { calls.push({ method: 'server-response', id, result }); }
+    rejectServerRequest(id: number) { calls.push({ method: 'server-rejected', id }); }
     close() { this.closed = true; }
   }
   const config = { uid: 1000, socket: '', homeDir: home, sessionsDir: path.join(home, '.codex/sessions'), uploadDir: home, trashDir: home, stateDir: path.join(home, 'state') };
@@ -61,14 +63,23 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
   try {
     const { id } = await c.create(); await c.pin(id, true); assert.equal((await c.list())[0].pinned, true);
     await assert.rejects(c.send(id, { text: 'hi', model: 'test-model', effort: 'bogus' }, []), /推理强度/);
-    await c.send(id, { text: 'hi', model: 'test-model', effort: 'high' }, []);
+    await c.savePreferences(id, { model: 'test-model', effort: 'high' });
+    assert.equal((await c.getPreferences(id) as any).model, 'test-model');
+    await c.send(id, { text: 'hi', model: 'changed-in-terminal' }, [], 'environment-a');
     const cli = connections[connections.length - 1]; cli.emit('notification', { method: 'item/agentMessage/delta', params: { threadId: 'different-thread', delta: 'CROSS ACCOUNT' } }); assert.equal(c.live(id).text, '');
     assert.deepEqual(calls.filter(c => c.connection === cli).map(c => c.method), ['account/read', 'thread/resume', 'thread/start', 'turn/start']);
     assert.equal(calls.find(c => c.method === 'turn/start').params.threadId, 'test-native-thread');
-    cli.emit('notification', { method: 'item/agentMessage/delta', params: { threadId: 'test-native-thread', delta: 'increment' } }); assert.equal(c.live(id).text, 'increment');
+    cli.emit('notification', { method: 'item/agentMessage/delta', params: { threadId: 'test-native-thread', delta: 'increment' } }); assert.equal(c.live(id, 'environment-a').text, 'increment');
+    cli.emit('serverRequest', { id: 20, method: 'item/commandExecution/requestApproval', params: { threadId: 'test-native-thread', turnId: 'turn-test', command: 'pwd' } });
+    const approval = c.live(id, 'environment-a').approvals[0];
+    assert.ok(approval);
+    assert.deepEqual(c.live(id, 'environment-b').approvals, []);
+    assert.throws(() => c.answerApproval(id, { id: approval.id, decision: 'accept' }, 'environment-b'), /已过期/);
+    c.answerApproval(id, { id: approval.id, decision: 'decline' }, 'environment-a');
+    assert.deepEqual(calls.find(x => x.method === 'server-response').result, { decision: 'decline' });
     await assert.rejects(c.remove(id), /处理中/);
     cli.emit('notification', { method: 'turn/completed', params: { threadId: 'test-native-thread', turn: { status: 'completed' } } });
     await c.remove(id); assert.equal((await c.list()).length, 0); assert.equal(c.live(id).text, ''); assert.ok(calls.some(x => x.method === 'thread/delete'));
-    const turn = calls.find(x => x.method === 'turn/start').params; assert.equal(turn.approvalPolicy, 'never'); assert.equal(turn.sandboxPolicy.type, 'externalSandbox');
+    const turn = calls.find(x => x.method === 'turn/start').params; assert.equal(turn.approvalPolicy, 'on-request'); assert.equal(turn.sandboxPolicy.type, 'externalSandbox'); assert.equal(turn.model, 'test-model'); assert.equal(turn.effort, 'high');
   } finally { c.close(); await rollouts.close(); await rm(home, { recursive: true, force: true }); }
 });
