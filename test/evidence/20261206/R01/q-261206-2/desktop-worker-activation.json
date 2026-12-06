@@ -1,0 +1,142 @@
+{
+  "helper": {
+    "owner": "0:0",
+    "mode": "0700",
+    "bytes": 26712,
+    "candidateSha256": "425b1cbd01de8d724a7addec3d8352de9d63fd98d0be453918c582a349fda72e"
+  },
+  "workers": [
+    {
+      "uid": 1000,
+      "managed": false,
+      "before": {
+        "MainPID": "0",
+        "ActiveState": "inactive"
+      }
+    },
+    {
+      "uid": 1001,
+      "managed": false,
+      "before": {
+        "MainPID": "0",
+        "ActiveState": "inactive"
+      }
+    },
+    {
+      "uid": 1003,
+      "managed": true,
+      "before": {
+        "MainPID": "0",
+        "ActiveState": "inactive"
+      },
+      "desktopConfig": true,
+      "effectiveNoExec": true,
+      "after": {
+        "MainPID": "0",
+        "User": "1003",
+        "ActiveState": "inactive",
+        "NeedDaemonReload": "no"
+      },
+      "socket": {
+        "ActiveState": "active",
+        "SubState": "listening"
+      },
+      "kernelNoExec": "socket-activated, no running worker",
+      "socketMode": "EACCES",
+      "socketAccessibleAsDeploy": false
+    },
+    {
+      "uid": 1004,
+      "managed": true,
+      "before": {
+        "MainPID": "0",
+        "ActiveState": "inactive"
+      },
+      "refreshExit": 0,
+      "desktopConfig": true,
+      "effectiveNoExec": true,
+      "after": {
+        "MainPID": "0",
+        "User": "1004",
+        "ActiveState": "inactive",
+        "NeedDaemonReload": "no"
+      },
+      "socket": {
+        "ActiveState": "active",
+        "SubState": "listening"
+      },
+      "kernelNoExec": "socket-activated, no running worker",
+      "socketMode": "EACCES",
+      "socketAccessibleAsDeploy": false
+    },
+    {
+      "uid": 1005,
+      "managed": true,
+      "before": {
+        "MainPID": "0",
+        "ActiveState": "inactive"
+      },
+      "refreshExit": 0,
+      "desktopConfig": true,
+      "effectiveNoExec": true,
+      "after": {
+        "MainPID": "0",
+        "User": "1005",
+        "ActiveState": "inactive",
+        "NeedDaemonReload": "no"
+      },
+      "socket": {
+        "ActiveState": "active",
+        "SubState": "listening"
+      },
+      "kernelNoExec": "socket-activated, no running worker",
+      "socketMode": "EACCES",
+      "socketAccessibleAsDeploy": false
+    },
+    {
+      "uid": 1006,
+      "managed": true,
+      "before": {
+        "MainPID": "0",
+        "ActiveState": "inactive"
+      },
+      "refreshExit": 0,
+      "desktopConfig": true,
+      "effectiveNoExec": true,
+      "after": {
+        "MainPID": "0",
+        "User": "1006",
+        "ActiveState": "inactive",
+        "NeedDaemonReload": "no"
+      },
+      "socket": {
+        "ActiveState": "active",
+        "SubState": "listening"
+      },
+      "kernelNoExec": "socket-activated, no running worker",
+      "socketMode": "EACCES",
+      "socketAccessibleAsDeploy": false
+    }
+  ],
+  "gateway": {
+    "MainPID": "145251",
+    "ActiveState": "active"
+  },
+  "http": {
+    "3210": {
+      "status": 200,
+      "surface": "client"
+    },
+    "3211": {
+      "status": 200,
+      "surface": "admin"
+    },
+    "desktopWithoutLogin": 401
+  },
+  "notes": [
+    "Administrator supplied successful SHA-256 check and completion of the atomic replacement. Deploy verified installed metadata and SHA-256 of the candidate separately.",
+    "UID 1003 already had the expected desktop configuration on the final pass after the initial refresh pass hit an unreadable Worker socket. Final verification deliberately uses systemd socket state.",
+    "All four managed Worker services were inactive on the final pass and listening via their systemd sockets. Actual Worker mount namespace and authenticated desktop transfer were not exercised.",
+    "UIDs 1000 and 1001 were manually provisioned accounts; their Worker configuration was not refreshed. Gateway PID remained unchanged."
+  ]
+}

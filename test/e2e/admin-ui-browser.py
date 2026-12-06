@@ -14,6 +14,8 @@ if '--r01-four-fixes' in sys.argv:
  evidence=evidence/'four-fixes';evidence.mkdir(parents=True,exist_ok=True)
 if '--s2-environments' in sys.argv:
  evidence=evidence/'s2-environments';evidence.mkdir(parents=True,exist_ok=True)
+if '--q2-feedback' in sys.argv:
+ evidence=evidence/'q-261206-2';evidence.mkdir(parents=True,exist_ok=True)
 session=str(time.time_ns());results=[]
 cases=[('admin-empty',1440,960,['--admin-view']),('admin-accounts',1440,960,['--admin-view','--with-accounts']),('admin-mobile',390,844,['--admin-view','--with-accounts']),('admin-login-slow',1100,800,['--login','--bootstrap-delay=1200']),('client-desktop',1440,960,['--client-view']),('client-mobile',390,844,['--client-view','--files-tab']),('client-conversation-mobile',390,844,['--client-view','--conversation-tab'])]
 if '--client-only' in sys.argv:cases=[c for c in cases if c[0].startswith('client-')]
@@ -23,6 +25,8 @@ if '--s2-environments' in sys.argv:
  cases.append(('client-auth',1100,800,['--client-view','--codex-auth']))
  cases.append(('client-auth-mobile',390,844,['--client-view','--codex-auth']))
  cases.append(('admin-terminal',1440,900,['--admin-view','--managed-terminal']))
+if '--q2-feedback' in sys.argv:
+ cases=[('client-desktop',1440,960,['--client-view','--q2-feedback']),('admin-terminal',1440,960,['--admin-view','--with-accounts','--managed-terminal','--q2-feedback'])]
 selected=next((arg.split('=',1)[1] for arg in sys.argv if arg.startswith('--case=')),None)
 if selected:
  cases=[c for c in cases if c[0]==selected]
@@ -39,6 +43,7 @@ for name,width,height,flags in cases:
    command.append({'admin-accounts':'--check-business-audit','client-desktop':'--check-client-runtime',
                    'client-mobile':'--check-file-prompts','client-auth':'--check-codex-signin','client-auth-mobile':'--check-codex-signin',
                    'admin-terminal':'--check-admin-terminal'}[name])
+  if '--q2-feedback' in sys.argv:command.append('--check-q2-' + ('client' if name.startswith('client-') else 'admin'))
   process=subprocess.run(command,cwd=root,stdin=subprocess.DEVNULL,capture_output=True,timeout=35,creationflags=subprocess.CREATE_NO_WINDOW)
   dom=process.stdout.decode('utf-8',errors='replace');match=re.search(r'data-ui-metrics="([^"]*)"',dom);metrics=json.loads(html.unescape(match.group(1))) if match else None
   flash='data-password-flash="true"' in dom
@@ -48,6 +53,7 @@ for name,width,height,flags in cases:
   r01_checks=re.search(r'^R01_FEATURE_CHECKS=(.+)$',dom,re.M)
   if '--r01-four-fixes' in sys.argv:checks['r01FourFixes']=json.loads(r01_checks.group(1)) if r01_checks else None
   if '--s2-environments' in sys.argv:checks['s2Environments']=json.loads(r01_checks.group(1)) if r01_checks else None
+  if '--q2-feedback' in sys.argv:checks['q2Feedback']=json.loads(r01_checks.group(1)) if r01_checks else None
   operations=re.search(r'data-operation-checks="([^"]*)"',dom)
   if '--ten-operations' in sys.argv and name=='admin-accounts':checks['operationFeedback']=bool(operations and all(json.loads(html.unescape(operations.group(1))).values()))
   if name.startswith('client-'):
@@ -57,6 +63,7 @@ for name,width,height,flags in cases:
   passed=process.returncode==0 and checks['screenshotCreated'] and checks['metricsAvailable'] and checks['requestedViewportApplied'] and checks['noHorizontalOverflow'] and checks['expectedContent'] and checks['noLoginPasswordFlash'] is not False and checks['desktopControlsAligned'] is not False and checks.get('expectedPanelsVisible',True) and checks.get('operationFeedback',True)
   if '--r01-four-fixes' in sys.argv:passed=passed and bool(checks['r01FourFixes'] and all(checks['r01FourFixes'].values()))
   if '--s2-environments' in sys.argv:passed=passed and bool(checks['s2Environments'] and all(checks['s2Environments'].values()))
+  if '--q2-feedback' in sys.argv:passed=passed and bool(checks['q2Feedback'] and all(checks['q2Feedback'].values()))
   result={'case':name,'width':width,'height':height,'checks':checks,'metrics':metrics,'pass':passed,'screenshot':screenshot.relative_to(root).as_posix()};results.append(result);print(json.dumps(result),flush=True)
   if process.returncode:print(process.stderr.decode('utf-8',errors='replace')[-1800:],flush=True)
  finally:

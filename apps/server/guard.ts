@@ -40,7 +40,7 @@ export class FileGuard {
   }
   async read(relative: string) {
     return this.parent(relative, async file => {
-      const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+      const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
       try { const s = await handle.stat(); requireValue(s.isFile(), '只允许普通文件'); return handle; }
       catch (error) { await handle.close(); throw error; }
     });

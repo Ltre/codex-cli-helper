@@ -1,0 +1,85 @@
+{
+  "source": "Actual preinstalled headless Chrome with local public fixture",
+  "browser": "chrome.exe",
+  "results": [
+    {
+      "case": "client-desktop",
+      "width": 1440,
+      "height": 960,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": true,
+        "requestedViewportApplied": true,
+        "q2Feedback": {
+          "outsideCloses": true,
+          "liveWithHistoryError": true,
+          "doesNotRepeat": true,
+          "hideAcknowledged": true
+        },
+        "expectedPanelsVisible": true
+      },
+      "metrics": {
+        "width": 1440,
+        "scrollWidth": 1440,
+        "forms": [],
+        "visiblePanels": [
+          "panel session-list",
+          "panel conversation",
+          "panel files"
+        ],
+        "passwordInputs": 0
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261206/R01/q-261206-2/client-desktop.png"
+    },
+    {
+      "case": "admin-terminal",
+      "width": 1440,
+      "height": 960,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": true,
+        "requestedViewportApplied": true,
+        "q2Feedback": {
+          "activity": true,
+          "note": true,
+          "concise": true,
+          "status": true,
+          "thin": true,
+          "minimized": true,
+          "restored": true
+        }
+      },
+      "metrics": {
+        "width": 1440,
+        "scrollWidth": 1440,
+        "forms": [
+          {
+            "controls": 2,
+            "bottomSpread": 0
+          },
+          {
+            "controls": 3,
+            "bottomSpread": 0
+          }
+        ],
+        "visiblePanels": [],
+        "passwordInputs": 2
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261206/R01/q-261206-2/admin-terminal.png"
+    }
+  ],
+  "realCredentialsUsed": false,
+  "sshTunnelCreated": false
+}

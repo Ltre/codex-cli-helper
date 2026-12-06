@@ -70,6 +70,13 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     assert.deepEqual(calls.filter(c => c.connection === cli).map(c => c.method), ['account/read', 'thread/resume', 'thread/start', 'turn/start']);
     assert.equal(calls.find(c => c.method === 'turn/start').params.threadId, 'test-native-thread');
     cli.emit('notification', { method: 'item/agentMessage/delta', params: { threadId: 'test-native-thread', delta: 'increment' } }); assert.equal(c.live(id, 'environment-a').text, 'increment');
+    const revision = c.live(id, 'environment-a').revision;
+    const updates = c.waitLive(id, 'environment-a', revision, new AbortController().signal);
+    cli.emit('notification', { method: 'item/reasoning/textDelta', params: { threadId: 'test-native-thread', itemId: 'reason', delta: 'raw text' } });
+    assert.equal(c.live(id, 'environment-a').revision, revision);
+    cli.emit('notification', { method: 'item/reasoning/summaryTextDelta', params: { threadId: 'test-native-thread', turnId: 'turn-test', itemId: 'reason', summaryIndex: 0, delta: '可见摘要' } });
+    assert.deepEqual((await updates).progress.map(step => step.text), ['可见摘要']);
+    assert.deepEqual(c.live(id, 'environment-b').progress, []);
     cli.emit('serverRequest', { id: 20, method: 'item/commandExecution/requestApproval', params: { threadId: 'test-native-thread', turnId: 'turn-test', command: 'pwd' } });
     const approval = c.live(id, 'environment-a').approvals[0];
     assert.ok(approval);

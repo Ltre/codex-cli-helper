@@ -1,0 +1,21 @@
+param([switch]$Native)
+$ErrorActionPreference = 'Stop'
+$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+$module = Join-Path $root 'apps/desktop'
+$workspace = Join-Path $root '.local/desktop-tests'
+[void][IO.Directory]::CreateDirectory($workspace)
+$overlay = Join-Path $workspace ('overlay-' + [Guid]::NewGuid().ToString('N') + '.json')
+$replacement = @{}
+$replacement[(Join-Path $module 'sync_behavior_test.go')] = (Join-Path $PSScriptRoot 'sync_test.go')
+if ($Native) {
+    $replacement[(Join-Path $module 'workbench_windows_test.go')] = (Join-Path $PSScriptRoot 'workbench_windows_test.go')
+}
+$settings = @{ Replace = $replacement } | ConvertTo-Json -Compress
+[IO.File]::WriteAllText($overlay, $settings, [Text.UTF8Encoding]::new($false))
+try {
+    Push-Location -LiteralPath $module
+    try {
+        & go test -overlay $overlay -v .
+        if ($LASTEXITCODE -ne 0) { throw "Go 桌面测试失败，退出码 $LASTEXITCODE" }
+    } finally { Pop-Location }
+} finally { Remove-Item -LiteralPath $overlay }

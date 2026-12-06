@@ -1,6 +1,6 @@
 # Codex CLI Web Monitor 开发进度总表
 
-> 2026-12-06T16:17:47+08:00：多运行环境、后台终端及 Codex 登录页已发布。Chrome 确认登录前工作台请求为零。R01 PARTIAL，0/3、主项 0/80。
+> 2026-12-06T22:53:44+08:00 Q-261206-2 测试 VPS 已刷新四个受管 Worker 的桌面配置。R01 PARTIAL，保留一次 R01 收尾，当前 0/3、主项 0/80。
 
 ## 当前产品状态
 
@@ -8,11 +8,11 @@
 | --- | --- |
 | 有效定义 | [三轮计划](../../prompt/routemap/Codex-CLI-Web-Monitor-三轮开发计划-v1.0.md)、[覆盖80主项](../../prompt/routemap/Codex-CLI-Web-Monitor-验收与需求覆盖-v1.0.md)、[十项变更](../../prompt/routemap/change-requests/20261205-十项反馈修复与主体交互补齐.md) |
 | 轮次/预算 | 最多3轮、原每轮120分钟预算不重置；本次跨度包含等待/root操作/网络恢复，不宣称是净开发时或所有历史仍在预算内 |
-| 实现 | R01 PARTIAL。已发布多运行环境、后台终端、Web 授权和审批、会话模型偏好及提示词。Codex 登录前只显示独立登录页。 |
-| 验收 | 0/80。33 项 Node 测试、6 个 Chrome 场景、VPS 双站健康及临时同 UID 终端和设备码测试通过。真实客户完整回合及后台客户终端待验。 |
-| 分支/HEAD | dev/2612-s2 / a88cb5edaad6f46c4c9359c8835952e64f0c01ba。已存在的用户提示词差异保留。本轮未暂存或提交。 |
-| 线上版本 | a826f05f6b4747c983d6f651455d5115。Gateway PID124957 active，四个 Worker Socket active，双 HTTP 环境健康，三份产物指纹与本地一致。 |
-| 关键入口 | [自动验收](../acceptance/20261206-R01-auto-多运行环境与登录界面复验.md)、[人工反馈](../acceptance/20261206-R01-manual-Codex登录前工作台展示反馈.md)、[工单0003](../tickets/202612/%5B处理中%5D0003-R01主体交互与客户管理复验.md)、[交互说明](../research/codex-interaction.md) |
+| 实现 | R01 PARTIAL。Q-261206-2 Web 修复已发布，桌面 Windows 首版已构建。真实云端 noexec 挂载联测待完成。 |
+| 验收 | 0/80。Windows Node 37、VPS Node 26、Chrome 2 通过。R01 M1 和桌面云端验收待完成。 |
+| 分支/HEAD | dev/2612-s2 / a8493f1ef00eabd9d0d8f2de8727b97221da52d8，起始干净。本次未执行 Git 写入。 |
+| 线上版本 | 771fdc54f68e4ae890d9f49058004e3e，Gateway PID145251 active，双入口 HTTP200，三个产物 SHA 对齐。 |
+| 关键入口 | [本次自动验收](../acceptance/20261206-R01-auto-Q-261206-2前后台与桌面复验.md)、[桌面使用](../desktop-client.md)、[工单0003](../tickets/202612/%5B处理中%5D0003-R01主体交互与客户管理复验.md) |
 
 ## 轮次状态
 
@@ -26,12 +26,18 @@
 
 ## 当前活动任务与交接检查点
 
-- 当前任务 DEC06-ENVIRONMENT-EXEC，R01 续作。执行用户发回的【新】八项，合并第 5 条。Go/Unison 仅考察。用户补充要求未确认 Codex 登录前只显示登录页。
-- 第 8 条桌面考察已按用户澄清更正。Unison 指 Go 桌面 GUI 工具包。本次为文档维护，桌面原型未开始。[更正记录](../../prompt/routemap/change-requests/20261206-澄清桌面Unison项目.md) · [桌面技术考察](../research/desktop-sync-feasibility.md)。
-- 仓库 E:/Workspaces/github/Ltre/codex-cli-helper，dev/2612-s2，起始 HEAD a88cb5e。用户已有未提交的 prompt/prompt-261201.md 保留，起始暂存为空。本次改动尚未提交，以 HEAD 为起点并排除原有提示词差异。维护规则仍要求先确认后修改根说明或 AGENTS，远程认证资料只引用受保护路径。
-- 已完成：每 UID 使用同一共享 Codex CLI，客户 HOME/.codex 独立；前台按登录状态进入工作台，后台具备客户 UID 终端；加入授权、审批、环境切换、会话偏好和提示词。回归发布 a826f05f6b4747c983d6f651455d5115，[产物摘要](../../test/evidence/20261206/R01/s2-environments/release-and-native.json)记录末次现场核对。没有 Agent 预览隧道和后续发布进程需要清理。
-- 下一条具体动作：核对 VPS 实际版本，用户通过自己启动的本地预览隧道进入前台，以一个未授权的受管环境完成设备码登录，核对三栏出现、发送一条消息并收到真实回复。再以另一环境验证无刷新切换和数据归属。后台终端须由管理员使用自己的 TOTP 复验，审批须实际由模型请求触发。用户凭据由本人输入。反向及完整主项待回填。
-- 完成条件：获得真实客户授权、模型回合及受管终端、审批和各剩余主验收的证据，人工确认单列；保留 R01 PARTIAL。当前无新增 root 操作要求。关联[有效变更](../../prompt/routemap/change-requests/20261206-管理员终端与多运行环境实现.md)、[当日日志](../dev-log/dev-20261206.md)和[QA](../../prompt/QA-log/QA-20261206.clog)。
+### 2026-12-07T04:10:05+08:00｜Q-261207-1 现场反馈与文案整理
+
+- 当前授权是整理文字，非开发轮次。`dev/2612-s2 / a8493f1`，现场已有未提交代码和设计资源，暂存区为空。新反馈覆盖旧会话正文空白、第二轮之前的问答消失、生成图片链接失败、桌面切页和登录。见[人工反馈](../acceptance/20261207-R01-manual-Q-261207-1会话与桌面反馈.md)和[桌面传输草案](../../prompt/routemap/change-requests/20261207-Q-261207-1-桌面双栏文件传输.md)。
+- 收到实施指令后，先确认 VPS 实际部署版本，在授权客户账号内复现打开一个旧会话、连续两轮和图片落盘/下载。桌面新版单独评估。R01 PARTIAL，R02 进场待 M1 结果。没有运行中的本次部署或测试进程。
+
+- 当前任务 Q-261206-2，R01 继续实施。按照用户发回的【新】完成第 1–10 条 Web 改动，Windows 桌面第 11 条已构建。实际基线 dev/2612-s2 / a8493f1ef00eabd9d0d8f2de8727b97221da52d8，起始工作区和索引干净。本次未暂存或提交。见[有效变更](../../prompt/routemap/change-requests/20261206-Q-261206-2-前后台修复与桌面开发.md)。
+- 最后在线成功发布版本为 771fdc54f68e4ae890d9f49058004e3e。Gateway PID145251，普通 Gateway 身份，六个已登记 Worker Socket，双入口 HTTP 200。三个产物 SHA 对齐，本次 Agent 未创建预览隧道。Windows 程序在 dist/desktop/CodexDesktop.exe。
+- 已验证桌面真实 WebView2、本地双向传输样本、旧会话原生删除样本、真实普通 UID 终端续接、15 天会话重开、两个浏览器场景和 VPS 26 项回归。原始客户会话未被测试删除。具体范围见[复验](../acceptance/20261206-R01-auto-Q-261206-2前后台与桌面复验.md)及[证据](../../test/evidence/20261206/R01/q-261206-2/release.json)。
+- 最后成功操作：用户原子换入新版 root 辅助程序，Deploy 使用现有受限入口刷新 1003、1004、1005、1006 四个受管 Worker。四个 Socket 均在监听，systemd 已载入 `NoExecPaths`，配置已含 `desktopDir`。前后台 HTTP 200、未登录桌面清单 401，Gateway PID 145251。首次探测的 Socket 元数据 `EACCES` 已改用 systemd 查询；无待运行 SSH 或预览隧道。见[换入回执](../acceptance/20261206-R01-manual-桌面Worker辅助程序更新回执.md)及[现场证据](../../test/evidence/20261206/R01/q-261206-2/desktop-worker-activation.json)。
+- 接手第一步：用已授权的普通 Web 客户选一个受管运行环境，启动桌面客户端并查询该环境的测试目录 manifest。成功后以无敏感内容的临时文件验证双向传输和返回文件校验，并用实际 Worker 挂载检查证据确认 `noexec`。目前四个 Worker 未按需启动。此步骤通过后再执行其余 R01 综合项。
+- R01 给一次专门收尾，仍 PARTIAL，0/3，原主项统计 0/80。真实客户合法授权、首条模型回复及审批、双 UID 文件和会话隔离、断线与重启恢复、实际桌面挂载传输待验证。R02 先保留原计划。SSH 凭据只引用受保护路径。关联[当日日志](../dev-log/dev-20261206.md)、[原始问答](../../prompt/QA-log/QA-20261206.clog)。
+
 
 
 ### 2026-12-05T20:57:49+08:00 本次反馈与交接

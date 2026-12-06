@@ -26,7 +26,7 @@ export async function privateDirectory(directory: string) {
 }
 export interface WorkerConfig {
   uid: number; socket: string; homeDir: string; sessionsDir: string;
-  uploadDir: string; trashDir: string; stateDir: string;
+  uploadDir: string; trashDir: string; stateDir: string; desktopDir?: string;
 }
 export interface GatewayConfig {
   host: string; port: number; adminPort?: number; stateDir: string; workerRegistry: string;

@@ -5,6 +5,9 @@ import { AppError, requireValue, secret } from './common.js';
 import { matchTotp, newTotpSecret } from './totp.js';
 const derive = promisify(scrypt);
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+export const ADMIN_SESSION_SECONDS = 15 * 24 * 60 * 60;
+const CLIENT_SESSION_SECONDS = 8 * 60 * 60;
+const ENROLLMENT_SECONDS = 10 * 60;
 export interface Account { id: number; username: string; admin: number; enabled: number; worker_uid: number | null; hash: string; totp_secret: string | null; totp_last_step: number }
 export interface Environment { id: string; uid: number; label: string | null }
 export class Accounts {
@@ -92,8 +95,9 @@ export class Accounts {
   }
   private issue(a: Account, audience: 'client' | 'admin', mfa: boolean) {
     const token = secret(), csrf = secret();
-    this.db.prepare('INSERT INTO sessions(token,account_id,csrf,expires,audience,mfa) VALUES(?,?,?,?,?,?)').run(digest(token), a.id, csrf, Date.now() + (mfa ? 8 * 3600_000 : 10 * 60_000), audience, mfa ? 1 : 0);
-    return { token, csrf, account: a };
+    const maxAge = !mfa ? ENROLLMENT_SECONDS : (audience === 'admin' ? ADMIN_SESSION_SECONDS : CLIENT_SESSION_SECONDS);
+    this.db.prepare('INSERT INTO sessions(token,account_id,csrf,expires,audience,mfa) VALUES(?,?,?,?,?,?)').run(digest(token), a.id, csrf, Date.now() + maxAge * 1000, audience, mfa ? 1 : 0);
+    return { token, csrf, account: a, maxAge };
   }
   beginTotp(id: number, token: string) {
     const a = this.get(id); requireValue(a?.admin && !a.totp_secret, 'TOTP已绑定或账号无效', 409);

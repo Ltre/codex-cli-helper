@@ -19,9 +19,9 @@ watch([totpUri, totpName, totpAccountName], async ([uri, name, accountName]) => 
     if (version === qrVersion) totpQr.value = image;
   } catch (e: any) { if (version === qrVersion) totpNameError.value = e.message || '二维码生成失败'; }
 });
-async function api(url: string, method = 'GET', body?: any) {
+async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal) {
   const requestingIdentity = account.value ? csrf.value : undefined;
-  const response = await fetch('/api' + url, { method, credentials: 'same-origin', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), 'x-csrf-token': csrf.value }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const response = await fetch('/api' + url, { method, signal, credentials: 'same-origin', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), 'x-csrf-token': csrf.value }, body: body === undefined ? undefined : JSON.stringify(body) });
   const value = await response.json();
   if (requestingIdentity && requestingIdentity !== csrf.value) throw new Error('登录状态已改变，请重新操作');
   if (!response.ok) { if (response.status === 401 && account.value && url !== '/login') { account.value = undefined; csrf.value = ''; totpSecret.value = ''; totpUri.value = ''; totpQr.value = ''; } throw Object.assign(new Error(value.error || '请求失败'), { status: response.status }); } return value;

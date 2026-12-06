@@ -8,6 +8,7 @@ export class CustomerTerminal {
   private opening = false;
   private current?: {
     id: string;
+    owner: string;
     child: ChildProcessWithoutNullStreams;
     output: { cursor: number; data: string }[];
     cursor: number;
@@ -18,13 +19,21 @@ export class CustomerTerminal {
     if (this.current && Date.now() - this.current.lastAccess > 30_000) this.release();
   }, 5000).unref();
 
-  constructor(private config: WorkerConfig) {}
+  constructor(private config: WorkerConfig, private checkIsolation = verifyOuterIsolation) {}
 
-  async open() {
-    requireValue(!this.opening && (!this.current || this.current.ended), '该环境已有打开的管理终端', 409);
+  async open(owner: string, replace = false) {
+    requireValue(!this.opening, '管理终端正在打开，请稍后重试', 409);
+    if (this.current && !this.current.ended) {
+      if (this.current.owner === owner) {
+        this.current.id = secret().slice(0, 32);
+        this.current.lastAccess = Date.now();
+        return { id: this.current.id, resumed: true };
+      }
+      requireValue(replace, '该环境已有打开的管理终端，请确认是否重新打开', 409);
+    }
     this.opening = true;
     try {
-      await verifyOuterIsolation(this.config.homeDir);
+      await this.checkIsolation(this.config.homeDir);
       this.release();
       const home = this.config.homeDir;
       const child = spawn('/usr/bin/python3', ['-I', path.resolve('dist/server/customer-terminal.py')], {
@@ -32,7 +41,7 @@ export class CustomerTerminal {
         env: { HOME: home, CODEX_HOME: path.join(home, '.codex'), PATH: path.dirname(process.execPath) + ':/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8', TERM: 'xterm-256color' },
         stdio: ['pipe', 'pipe', 'pipe'],
       });
-      const terminal: NonNullable<CustomerTerminal['current']> = { id: secret().slice(0, 32), child, output: [], cursor: 0, ended: false, lastAccess: Date.now() };
+      const terminal: NonNullable<CustomerTerminal['current']> = { id: secret().slice(0, 32), owner, child, output: [], cursor: 0, ended: false, lastAccess: Date.now() };
       this.current = terminal;
       const lines = createInterface({ input: child.stdout });
       lines.on('line', data => {

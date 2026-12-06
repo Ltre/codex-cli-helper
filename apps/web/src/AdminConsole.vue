@@ -7,6 +7,12 @@ const name = ref(''), password = ref(''), linuxName = ref(''), linuxPassword = r
 const pending = reactive<Record<string, boolean>>({}), notices = reactive<Record<string, { text: string; type: 'success' | 'error' }>>({});
 const AdminTerminal = defineAsyncComponent(() => import('./AdminTerminal.vue'));
 const terminalUser = ref<{uid: number; username: string}>(), terminalOpen = ref(false);
+const terminalMinimized = ref(false), terminalFullscreen = ref(false);
+const codexStates = reactive<Record<number, string>>({});
+const activityOpen = ref(false), activityUser = ref<{id: number; username: string}>(), activityRecords = ref<any[]>([]);
+const activityBefore = ref<{ occurred: number; id: string } | null>(null), activityLast = ref<number | null>(null), activityPartial = ref(false);
+const activityKinds: Record<string, string> = { question: '提问', upload: '上传文件', download: '下载文件', codex_login: '登录 OpenAI 账号' };
+const formatTime = (value: number | null) => value ? new Date(value).toLocaleString('zh-CN') : '暂无记录';
 const accountSelections = reactive<Record<number, number | undefined>>({});
 const auditCursor = ref<number | null>(null);
 const outcomes: Record<string, { label: string; type: 'success' | 'danger' | 'warning' | 'info' }> = {
@@ -35,6 +41,40 @@ async function action(key: string, work: () => Promise<void>) {
 async function refresh() {
   const [a, w, u] = await Promise.all([props.request('/admin/accounts'), props.request('/admin/workers'), props.request('/admin/linux-users')]);
   accounts.value = a.accounts; workers.value = w.workers; users.value = u.users;
+  if (tab.value === 'users') void refreshCodexStates();
+}
+async function refreshCodexStates() {
+  await action('codex-states', async () => {
+    const targets = users.value.slice();
+    for (let offset = 0; offset < targets.length; offset += 4) {
+      await Promise.all(targets.slice(offset, offset + 4).map(async ({ uid }) => {
+        try {
+          const result = await props.request('/admin/linux-users/' + uid + '/codex-status');
+          codexStates[uid] = ({ stopped: '未运行', signed_in: '运行中，已登录', signed_out: '运行中，未登录' } as Record<string, string>)[result.status] || '查询失败';
+        } catch { codexStates[uid] = '查询失败'; }
+      }));
+    }
+  });
+}
+async function openActivity(account: any) {
+  activityUser.value = account;
+  activityOpen.value = true;
+  activityBefore.value = null;
+  activityRecords.value = [];
+  activityLast.value = account.lastAccess;
+  activityPartial.value = false;
+  await loadActivity();
+}
+async function loadActivity(older = false) {
+  const account = activityUser.value, cursor = older ? activityBefore.value : null;
+  if (!account || (older && !cursor)) return;
+  await action('activity-' + account.id, async () => {
+    const suffix = cursor ? '?' + new URLSearchParams({ occurred: String(cursor.occurred), id: cursor.id }) : '';
+    const result = await props.request('/admin/accounts/' + account.id + '/activity' + suffix);
+    if (activityUser.value?.id !== account.id) return;
+    activityRecords.value = older ? [...activityRecords.value, ...result.records] : result.records;
+    activityLast.value = result.lastAccess; activityBefore.value = result.next; activityPartial.value = result.loginHistoryPartial;
+  });
 }
 async function create() {
   fieldErrors.name = /^[a-zA-Z0-9_.-]{3,48}$/.test(name.value) ? '' : '账号名须为3～48个字母、数字或 _.−';
@@ -81,6 +121,8 @@ async function renameEnvironment(user: any) {
   });
 }
 function openTerminal(user: {uid: number; username: string}) {
+  if (terminalUser.value?.uid !== user.uid) terminalFullscreen.value = false;
+  terminalMinimized.value = false;
   terminalUser.value = user; terminalOpen.value = true;
 }
 async function update(a: any, body: any, message: string) { await action('row-' + a.id, async () => { await props.request('/admin/accounts/' + a.id, 'PATCH', body); await refresh(); notice('row-' + a.id, message, 'success'); }); }
@@ -129,7 +171,7 @@ onMounted(() => action('accounts', refresh));
 <template>
   <main class="admin">
     <div class="page-heading"><div><span class="eyebrow">管理控制台</span><h1>账号与环境<span class="heading-dot">.</span></h1><p>客户、独立环境与操作轨迹。</p></div><div class="page-meta"><span><b>{{ accounts.length }}</b> 客户账号</span><span><b>{{ accounts.filter(hasBinding).length }}</b> 已绑定</span></div></div>
-    <el-tabs v-model="tab" @tab-change="(value: string | number) => value === 'audit' && readAudit()">
+    <el-tabs v-model="tab" @tab-change="(value: string | number) => value === 'audit' ? readAudit() : value === 'users' ? refreshCodexStates() : undefined">
       <el-tab-pane label="客户账号" name="accounts">
         <section class="admin-panel">
           <div class="section-heading"><span class="section-index">01</span><div><h2>Web 账号</h2><p>创建客户的前台登录账号。</p></div></div>
@@ -143,6 +185,7 @@ onMounted(() => action('accounts', refresh));
           <el-alert v-if="notices.accounts" :type="notices.accounts.type" :title="notices.accounts.text" show-icon :closable="false" />
           <el-table :data="accounts" class="accounts-table" empty-text="暂无客户账号，请先创建一个 Web 账号。">
             <el-table-column prop="username" label="Web 账号" min-width="150" />
+            <el-table-column label="最后访问" min-width="160"><template #default="s">{{ formatTime(s.row.lastAccess) }}</template></el-table-column>
             <el-table-column label="状态" width="90"><template #default="s"><el-tag size="small" :type="s.row.enabled ? 'success' : 'info'" effect="plain">{{ s.row.enabled ? '已启用' : '已停用' }}</el-tag></template></el-table-column>
             <el-table-column label="Linux 环境" min-width="300">
               <template #default="s">
@@ -160,7 +203,7 @@ onMounted(() => action('accounts', refresh));
                 <p v-if="notices['row-' + s.row.id]" class="row-result" :class="notices['row-' + s.row.id].type" role="status">{{ notices['row-' + s.row.id].text }}</p>
               </template>
             </el-table-column>
-            <el-table-column label="操作" min-width="210"><template #default="s"><el-button text @click="reset(s.row)">改密</el-button><el-button text @click="update(s.row, { enabled: !s.row.enabled }, s.row.username + (s.row.enabled ? ' 已停用。' : ' 已启用。'))">{{ s.row.enabled ? '停用' : '启用' }}</el-button><el-tooltip :content="hasBinding(s.row) ? '先在 Linux 环境中清除绑定，再删除' : '删除 Web 账号'"><span><el-button text type="danger" :disabled="hasBinding(s.row) || pending.accounts" @click="remove(s.row)">删除</el-button></span></el-tooltip></template></el-table-column>
+            <el-table-column label="操作" min-width="250"><template #default="s"><el-button text @click="openActivity(s.row)">访问记录</el-button><el-button text @click="reset(s.row)">改密</el-button><el-button text @click="update(s.row, { enabled: !s.row.enabled }, s.row.username + (s.row.enabled ? ' 已停用。' : ' 已启用。'))">{{ s.row.enabled ? '停用' : '启用' }}</el-button><el-tooltip :content="hasBinding(s.row) ? '先在 Linux 环境中清除绑定，再删除' : '删除 Web 账号'"><span><el-button text type="danger" :disabled="hasBinding(s.row) || pending.accounts" @click="remove(s.row)">删除</el-button></span></el-tooltip></template></el-table-column>
           </el-table>
         </section>
         <section class="admin-panel">
@@ -177,18 +220,20 @@ onMounted(() => action('accounts', refresh));
       <el-tab-pane label="受管 Linux 客户" name="users">
         <section class="admin-panel"><div class="section-heading"><span class="section-index">03</span><div><h2>受管 Linux 客户</h2><p>仅列出本系统标记的普通客户。先解绑，再扫描残留；核对确认后才能删除。</p></div></div>
           <el-alert v-if="notices.users" :title="notices.users.text" :type="notices.users.type" show-icon :closable="false" />
+          <div class="table-heading"><el-button text :loading="pending['codex-states']" @click="refreshCodexStates">刷新 Codex 状态</el-button></div>
           <el-table :data="users" empty-text="暂无本系统创建的普通 Linux 客户。">
             <el-table-column prop="username" label="Linux 用户名" min-width="190" />
             <el-table-column prop="uid" label="UID" width="90" />
             <el-table-column prop="home" label="HOME" min-width="200" />
             <el-table-column label="运行环境备注名" min-width="160">
-              <template #default="s"><span>{{ s.row.label || '未设置' }}</span><el-button text @click="renameEnvironment(s.row)">编辑</el-button></template>
+              <template #default="s"><span class="environment-label"><span :title="s.row.label">{{ s.row.label || '<空>' }}</span><button class="environment-edit" type="button" title="编辑备注名" aria-label="编辑备注名" @click="renameEnvironment(s.row)">🖉</button></span></template>
             </el-table-column>
+            <el-table-column label="Codex 状态" min-width="130"><template #default="s">{{ codexStates[s.row.uid] || '待查询' }}</template></el-table-column>
             <el-table-column label="管理" min-width="220">
               <template #default="s">
                 <el-button text title="打开客户终端" aria-label="打开客户终端" @click="openTerminal(s.row)">&gt;_</el-button>
                 <el-button text :loading="pending['user-' + s.row.uid]" @click="inspect(s.row)">扫描残留 / 删除</el-button>
-                <small v-if="s.row.bound">删除前须解除 Web 绑定</small>
+                <small v-if="s.row.bound" class="binding-warning">删除前须解绑</small>
                 <p v-if="notices['user-' + s.row.uid]" class="row-result" :class="notices['user-' + s.row.uid].type" role="status">{{ notices['user-' + s.row.uid].text }}</p>
               </template>
             </el-table-column>
@@ -218,8 +263,21 @@ onMounted(() => action('accounts', refresh));
         </section>
       </el-tab-pane>
     </el-tabs>
-    <el-dialog v-model="terminalOpen" :title="terminalUser ? terminalUser.username + ' · Linux 终端' : 'Linux 终端'" width="min(960px, 96vw)" destroy-on-close :close-on-click-modal="false">
+    <button v-if="terminalOpen && terminalMinimized" class="terminal-restore" type="button" @click="terminalMinimized = false">{{ terminalUser?.username }} · 恢复终端</button>
+    <el-dialog v-model="terminalOpen" :title="terminalUser ? terminalUser.username + ' · Linux 终端' : 'Linux 终端'" width="min(960px, 96vw)" :fullscreen="terminalFullscreen" :modal-class="terminalMinimized ? 'terminal-minimized' : ''" destroy-on-close :close-on-click-modal="false" :close-on-press-escape="!terminalMinimized" @closed="terminalFullscreen = terminalMinimized = false">
+      <template #header="{ titleId }"><div class="terminal-header"><strong :id="titleId" class="el-dialog__title">{{ terminalUser?.username }} · Linux 终端</strong><div><el-button text @click="terminalMinimized = true">最小化</el-button><el-button text @click="terminalFullscreen = !terminalFullscreen">{{ terminalFullscreen ? '退出全屏' : '全屏' }}</el-button></div></div></template>
       <AdminTerminal v-if="terminalOpen && terminalUser" :key="terminalUser.uid" :uid="terminalUser.uid" :request="request" />
+    </el-dialog>
+    <el-dialog v-model="activityOpen" :title="(activityUser?.username || '') + ' · 访问记录'" width="min(660px, 94vw)">
+      <div class="table-heading"><strong>最后访问 {{ formatTime(activityLast) }}</strong><el-button text @click="loadActivity()">刷新</el-button></div>
+      <el-alert v-if="activityPartial" title="部分运行环境的 OpenAI 登录记录暂不可查询" type="warning" show-icon :closable="false" />
+      <el-alert v-if="activityUser && notices['activity-' + activityUser.id]" :title="notices['activity-' + activityUser.id].text" type="error" show-icon />
+      <el-table :data="activityRecords" row-key="id" empty-text="暂无客户活动记录">
+        <el-table-column label="时间" min-width="170"><template #default="s">{{ formatTime(s.row.occurred) }}</template></el-table-column>
+        <el-table-column label="活动" min-width="140"><template #default="s">{{ activityKinds[s.row.kind] }}</template></el-table-column>
+        <el-table-column label="运行环境" min-width="120"><template #default="s">{{ s.row.label || '—' }}</template></el-table-column>
+      </el-table>
+      <el-button v-if="activityBefore" text @click="loadActivity(true)">加载更早记录</el-button>
     </el-dialog>
     <el-dialog v-model="scanOpen" title="核对 Linux 用户与残留" width="min(820px, 94vw)" :close-on-click-modal="false">
       <template v-if="scan"><p><strong>{{ scan.username }} · UID {{ scan.uid }}</strong>。扫描完成后请逐项核对；删除不可恢复。</p><el-alert v-for="reason in scan.blockers" :key="reason" :title="reason" type="error" :closable="false" show-icon /><pre class="residual-preview">{{ JSON.stringify(scan.residuals, null, 2) }}</pre><el-input v-model="confirmation" :placeholder="'输入 ' + scan.username + ' 确认删除'" /><el-alert v-if="notices['delete-linux']" :title="notices['delete-linux'].text" type="error" :closable="false" show-icon /></template>
@@ -227,3 +285,14 @@ onMounted(() => action('accounts', refresh));
     </el-dialog>
   </main>
 </template>
+
+<style scoped>
+.environment-label { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; }
+.environment-label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.environment-edit { flex: none; border: 0; border-radius: 4px; padding: 2px 5px; color: inherit; background: transparent; cursor: pointer; }
+.environment-edit:hover, .environment-edit:focus-visible { background: var(--el-fill-color); }
+.binding-warning { display: block; white-space: nowrap; color: var(--el-text-color-secondary); }
+.terminal-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding-right: 28px; }
+.terminal-restore { position: fixed; bottom: 18px; right: 20px; z-index: 4000; border: 1px solid var(--el-border-color); border-radius: 6px; padding: 8px 14px; background: var(--el-bg-color); color: var(--el-text-color-primary); cursor: pointer; }
+:global(.terminal-minimized) { display: none; }
+</style>

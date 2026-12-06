@@ -1342,3 +1342,336 @@ docs: 强化 Git 标题的遗留问题提示与说明的验收追溯
 - 文档差异检查通过。本次未暂存、提交、推送或操作分支。
 ```
 ==================== END DOC-20261206-GIT-LOG ====================
+
+
+=== Q-261206-2 / R01 续作 ===
+原始提问时间未提供。首次检查工作区 2026-12-06T21:55:05+08:00，答复记录 2026-12-06T22:37:10+08:00。dev/2612-s2 / a8493f1e。[当日日志](../../doc/dev-log/dev-20261206.md)。
+
+[用户问题原文]
+【旧】[Q-261206-2]问：
+
+	1、前台web残留着之前未接入codex登录前产生的会话列表，这些列表删除不掉，会提示"操作未完成   Codex未能完成请求，输入已保留；请检查客户CLI登录和服务状态"
+	
+	2、前台web左下角点击查看额度后，要支持点击额度面板之外的空白处以隐藏额度面板，不要只能通过点击"收起"来隐藏。
+	
+	3、codex会话回显要尽量实时显示，包括思考中的过程也要显示。
+	
+	4、提了很简单的问题，居然看到输入框上方红字提示“单条会话记录过长，尚不支持读取”，操你妈的！你又在搞什么鸡巴！点击关闭这条提示，还会继续显示，刷新页面也会显示！你他妈的是不是限制什么东西了？是不是后台还在执行要吐东西出来你他妈的还不接着？
+	
+	5、后台TOTP登录凭据有效期太短！而且好像重启服务器就丢失凭据了！要设置未15天有效期。
+	
+	6、后台受管Linux客户的">_"按钮附近把"Web 绑定"文案删掉。
+	
+	7、后台受管Linux客户的运行环境备注名UI交互（见图`prompt/bug/bug-261206/admin-linuxuid-note.jpg`）做得跟你妈的屎一样！他妈的能有点基本的样式追求吗？直接就像这样"这是备注名 🖉"显示很难吗？你妈死了吗？如果还没设备注，那就显示"<空> 🖉"！进入编辑模式就点击"🖉"按钮！
+	
+	8、后台linux终端界面的滚动条太傻大黑粗了（见图`prompt/bug/bug-261206/admin-linux-terminal-scrollbar.jpg`）！你他妈就不能搞精致点细的滚动条吗？另外，终端界面要支持全屏和最小化。还发现一个BUG，已经打开过终端的情况下，页面被关闭，之后再回到后台点击打开终端，会提示"该环境已有打开的管理终端"，你他妈的光给我提示这个有个鸡巴用！要么你把那个已经打开的终端会话恢复回来显示，要么就他妈的允许我重新打开一个！操你妈的！
+	
+	9、后台受管Linux客户要支持显示有没有其用户名下正在运行的codex实例，以及有没有登录openai账号。字段名设为"Codex 状态", 显示为以下几种情况：
+		- 未运行
+		- 运行中，已登录
+		- 运行中，未登录
+
+	10、后台要显示前台web客户访问记录，重点显示最后一次访问时间，还有记录每次提问、文件上传、文件下载openai账号登录的时间。
+	
+	11、为了让服务器的codex web ui用起来感觉像本地codex那样可以灵活操作本地文件，使用golang GUI 框架unison开发桌面客户端。这个客户端不重复实现codex本身的功能UI，只负责将本地指定目录挂载到云端目录，被挂载的目录要设置为禁止执行文件。客户端有两个视图，第一个是套壳打开web前台，第二个则是列出所有挂载到服务器的目录列表，可以进入某个被挂载的目录内查看，其内的文件要标注当前文件的是属于上传中还是下载中还是已同步，上传中或下载中的要标注百分比进度，红色表示上传，绿色表示下载。客户端源码放在apps/desktop目录，构建产物放在dist/desktop目录。
+	[Unison 项目说明](https://github.com/bcpierce00/unison)
+	
+	注意在web客户绑定多个linux uid的情况下，桌面客户端显示的挂载目录区分来自哪个linux uid的，为了减少普通客户的困惑，不会使用linux uid表述，而是采用以备注名代替的"运行环境切换"
+	
+	本条注明要进行开发。
+
+
+
+【新】[Q-261206-2]问
+
+	### 1. 修复前台历史会话无法删除的问题
+
+	前台会话列表还显示一些接入 Codex 登录前留下的会话。点击删除时，页面提示「操作未完成」和「Codex未能完成请求，输入已保留；请检查客户CLI登录和服务状态」，但会话仍然留在列表里。
+
+	当前删除操作会调用 Codex 的 `thread/delete`，成功后才清理 Web 端记录。这条通用提示无法说明这些旧会话具体为何删除失败。请排查并修复，让这类旧会话能在前台清理，失败时给出实际原因。
+
+	### 2. 点击额度面板外即可收起
+
+	前台左下角的「Codex 额度」目前通过同一个按钮展开和收起。面板展开后，点击面板外的空白处也要能收起。
+
+	### 3. 尽量实时回显 Codex 回复和处理进展
+
+	当前页面通过轮询显示逐步累积的回复正文，处理中主要显示状态文字。请让回复尽量随生成进度更新。Codex 处理过程中对外提供的思考摘要和执行进展，也要随事件到达显示。
+
+	### 4. 修复「单条会话记录过长」及提示反复出现的问题
+
+	我提了个很简单的问题，输入框上方却出现红字「单条会话记录过长，尚不支持读取」。点关闭会再出现，刷新后也有。
+
+	操你妈的！你又在搞什么鸡巴！你他妈的是不是限制什么东西了？是不是后台还在执行要吐东西出来你他妈的还不接着？
+
+	代码中，历史读取器遇到尚未读到换行的 JSONL 记录，累计超过 **1 MiB** 时会报这个错。历史读取失败后，前台轮询再碰到同一条记录就可能重新显示提示。单凭这条提示无法判断当前回复是否仍在生成。请修复长记录读取和同一错误反复出现的问题，并核对它是否影响正在生成的回复回显。
+
+	### 5. 后台 TOTP 登录会话有效期改为 15 天
+
+	现在后台登录状态保持得太短。我也遇到过服务器重启后似乎要重新登录，具体原因还未确认。
+
+	当前代码将已通过 TOTP 的后台会话和浏览器 Cookie 都设为 **8 小时**，服务端会话保存在 SQLite。我要改的是通过 TOTP 验证后的后台登录状态。有效期设为 **15 天**，服务器重启后，未到期的会话仍应能继续使用。
+
+	### 6. 去掉受管 Linux 客户列表中 `>_` 附近的「Web 绑定」字样
+
+	截图中的「Web 绑定」是「删除前须解除 Web 绑定」这句提示换行后的下半部分。把 `>_` 附近单独占一行的「Web 绑定」去掉，删除账号前仍须先解绑。[列表截图](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/bug/bug-261206/admin-linuxuid-note.jpg)
+
+	### 7. 备注名与铅笔按钮紧凑地排在一行
+
+	后台受管 Linux 客户的运行环境备注名 UI 交互做得跟你妈的屎一样！他妈的能有点基本的样式追求吗？直接就像这样「这是备注名 🖉」显示很难吗？你妈死了吗？
+
+	当前没有备注时显示「未设置」，旁边是文字「编辑」按钮。改成一行显示。已有备注时显示 `这是备注名 🖉`，还没设置时显示 `<空> 🖉`。点击铅笔按钮进入编辑。[备注名截图](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/bug/bug-261206/admin-linuxuid-note.jpg)
+
+	### 8. 改进后台 Linux 终端的滚动条、窗口和重连
+
+	后台 Linux 终端的滚动条太傻大黑粗了！你他妈就不能搞精致点细的滚动条吗？终端窗口要支持全屏和最小化。[终端截图](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/bug/bug-261206/admin-linux-terminal-scrollbar.jpg)
+
+	还有一个问题。终端已经打开时关闭后台页面，之后重新进入后台，再点 `>_` 会提示「该环境已有打开的管理终端」。当前 Worker 在旧终端仍存活时会拒绝再次打开，页面没有恢复入口。你他妈的光给我提示这个有个鸡巴用！要么你把那个已经打开的终端会话恢复回来显示，要么就他妈的允许我重新打开一个！操你妈的！
+
+	### 9. 为每个受管 Linux 用户显示「Codex 状态」
+
+	当前受管 Linux 客户列表没有这一列，Worker 是否就绪也无法说明 Codex 的运行或登录状态。新增「Codex 状态」列，显示该 Linux 用户名下的实际状态。
+
+	- 未运行
+	- 运行中，已登录
+	- 运行中，未登录
+
+	### 10. 后台增加前台 Web 客户访问记录
+
+	后台要能查看前台 Web 客户的访问记录，重点显示每个客户的**最后一次访问时间**，并记录、展示**每次提问的时间**。当前后台的操作审计记录的是管理员操作，客户列表尚未提供这两类时间。还要记录文件上传、文件下载、openai账号登录的时间。
+
+	### 11. 使用 Go 的 Unison GUI 框架开发桌面客户端
+
+	为了让服务器上的 Codex Web UI 用起来更接近本地 Codex，使用 **`github.com/richardwilkes/unison`** 开发桌面客户端，让客户能把本地选定目录挂载到云端对应目录。云端挂载目录要禁止执行其中的文件。[Unison 官方仓库](https://github.com/richardwilkes/unison)
+
+	客户端有两个视图。
+
+	1. **Codex 工作台**。嵌入现有 Web 前台，直接沿用它的 Codex 功能和界面。
+	2. **目录管理**。列出已挂载到服务器的目录，支持进入目录查看文件。逐文件标明「上传中」「下载中」或「已同步」。上传、下载均显示百分比，上传用红色，下载用绿色。
+
+	一个 Web 客户绑定多个 Linux UID 时，目录应按所属运行环境显示。客户通过后台设置的备注名「切换运行环境」，页面隐藏 Linux UID。
+
+	客户端源码放在 `apps/desktop/`，构建产物放在 `dist/desktop/`。**本条列为实际开发任务**。当前分支还没有桌面客户端实现。[已有技术考察](E:/Workspaces/github/Ltre/codex-cli-helper/doc/research/desktop-sync-feasibility.md)
+
+
+
+最后看看R01还剩什么，这次开发完，就准备R02开发，R01如果剩余不多，就并入R02一起开发，否则就给多一次机会收尾R01开发。
+
+[AI 可见过程与操作摘要]
+以【新】开发，含第 10 条四类客户活动，第 11 条 Windows 桌面。Web 发布前完成浏览器和 Linux 测试。Go 模块官方网络恢复、GPU CPU 渲染修复、首次 SSH DNS 失败及重跑已记录。测试 VPS 已发布，生产桌面挂载需要一次受保护 helper 更新。根目录 AGENTS 与 README 未改。
+
+[AI 正式回答原文]
+**第 1–10 条已发布到测试 VPS。** 旧会话可以重试永久删除，原生记录不可删时也可以确认只移除列表条目。额度面板支持点外收起，历史长记录出错时，实时回复和公开进展会继续更新。后台已加入 15 天的新 TOTP 登录会话、终端恢复、Codex 状态和客户活动时间。
+
+**Windows 桌面端已构建。** 已验证 Unison 窗口能加载实际 WebView2 并执行测试页，双向文件传输和冲突处理通过本地测试。现版通过同步更新云端挂载目录。测试 VPS 的挂载还等一次 root 辅助程序更新，随后才能实测禁执行和双向传输。[桌面程序](E:/Workspaces/github/Ltre/codex-cli-helper/dist/desktop/CodexDesktop.exe) · [使用说明](E:/Workspaces/github/Ltre/codex-cli-helper/doc/desktop-client.md)
+
+**R01 留一次专门收尾，再进 R02。** 还需用真实客户跑通首条模型回复和审批、两组 UID 的文件与会话隔离、断线恢复，以及桌面云端挂载。Web 构建、两个浏览器场景和 VPS 26 项回归已通过。[本轮验收](E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261206-R01-auto-Q-261206-2前后台与桌面复验.md) · [接续检查点](E:/Workspaces/github/Ltre/codex-cli-helper/doc/dev-progress/status.md)
+
+通过现有 SSH 隧道可打开[前台 (13577)](http://127.0.0.1:13577/)和[后台 (24688)](http://127.0.0.1:24688/)。
+
+**Git title**
+
+```text
+feat: 修复会话回显、后台登录与终端并交付 Windows 桌面端，云端挂载与真实客户主链待验
+```
+
+**Git description**
+
+```text
+按 Q-261206-2 修复旧会话删除、长记录、实时回显和额度收起。
+后台支持 15 天登录会话、终端恢复、Codex 状态和客户访问、提问、传输及 OpenAI 登录时间。
+发布 Web 修复，交付 Go Unison / WebView2 客户端。切换 CPU 渲染后原生测试通过。
+VPS 桌面挂载等待 root 辅助程序更新，真实授权回合、审批和跨 UID 链路留给 R01 收尾。
+未暂存、提交、推送或切换分支。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 文件 | +新增/-删除 |
+| --- | --- | --- |
+| 新增 | `apps/desktop/go.mod` | +24/-0 |
+| 新增 | `apps/desktop/go.sum` | +36/-0 |
+| 新增 | `apps/desktop/main.go` | +460/-0 |
+| 新增 | `apps/desktop/sync.go` | +274/-0 |
+| 新增 | `apps/desktop/transport.go` | +178/-0 |
+| 新增 | `apps/desktop/webview_other.go` | +17/-0 |
+| 新增 | `apps/desktop/webview_windows.go` | +117/-0 |
+| 修改 | `apps/server/accounts.ts` | +6/-2 |
+| 新增 | `apps/server/client-activity.ts` | +38/-0 |
+| 修改 | `apps/server/codex-account.ts` | +16/-1 |
+| 修改 | `apps/server/codex.ts` | +4/-1 |
+| 修改 | `apps/server/common.ts` | +1/-1 |
+| 修改 | `apps/server/conversations.ts` | +103/-21 |
+| 修改 | `apps/server/customer-terminal.ts` | +14/-5 |
+| 新增 | `apps/server/desktop-files.ts` | +160/-0 |
+| 修改 | `apps/server/gateway.ts` | +87/-11 |
+| 修改 | `apps/server/guard.ts` | +1/-1 |
+| 修改 | `apps/server/rollouts.ts` | +41/-17 |
+| 修改 | `apps/server/worker.ts` | +61/-4 |
+| 修改 | `apps/web/src/AdminConsole.vue` | +74/-5 |
+| 修改 | `apps/web/src/AdminTerminal.vue` | +15/-1 |
+| 修改 | `apps/web/src/App.vue` | +2/-2 |
+| 修改 | `apps/web/src/ClientWorkspace.vue` | +63/-17 |
+| 修改 | `apps/web/src/QuotaBadge.vue` | +8/-2 |
+| 新增 | `doc/acceptance/20261206-R01-auto-Q-261206-2前后台与桌面复验.md` | +23/-0 |
+| 新增 | `doc/desktop-client.md` | +24/-0 |
+| 修改 | `doc/dev-log/dev-20261206.md` | +85/-0 |
+| 修改 | `doc/dev-progress/R01.md` | +7/-0 |
+| 新增 | `doc/dev-progress/acceptance-snapshot/acceptance-20261206-223710.md` | +267/-0 |
+| 修改 | `doc/dev-progress/acceptance.md` | +5/-0 |
+| 新增 | `doc/dev-progress/status-snapshot/status-20261206-223710.md` | +87/-0 |
+| 修改 | `doc/dev-progress/status.md` | +12/-12 |
+| 修改 | `doc/research/codex-interaction.md` | +4/-0 |
+| 修改 | `doc/research/desktop-sync-feasibility.md` | +4/-0 |
+| 修改 | `doc/tickets/202612/[处理中]0003-R01主体交互与客户管理复验.md` | +7/-0 |
+| 修改 | `prompt/QA-log/QA-20261206.clog` | +198/-0 |
+| 新增 | `prompt/routemap/change-requests/20261206-Q-261206-2-前后台修复与桌面开发.md` | +12/-0 |
+| 修改 | `test/conversations.test.ts` | +7/-0 |
+| 新增 | `test/deploy/q-261206-2-linux.ts` | +71/-0 |
+| 新增 | `test/desktop/run.ps1` | +21/-0 |
+| 新增 | `test/desktop/sync_test.go` | +97/-0 |
+| 新增 | `test/desktop/workbench_windows_test.go` | +72/-0 |
+| 修改 | `test/e2e/admin-ui-browser.py` | +7/-0 |
+| 修改 | `test/e2e/chrome-viewport.mjs` | +48/-0 |
+| 修改 | `test/e2e/totp-page-fixture.mjs` | +18/-3 |
+| 新增 | `test/evidence/20261206/R01/q-261206-2/admin-terminal.png` | N/A（二进制） |
+| 新增 | `test/evidence/20261206/R01/q-261206-2/admin-ui-browser.json` | +85/-0 |
+| 新增 | `test/evidence/20261206/R01/q-261206-2/client-desktop.png` | N/A（二进制） |
+| 新增 | `test/evidence/20261206/R01/q-261206-2/linux-suite.json` | +6/-0 |
+| 新增 | `test/evidence/20261206/R01/q-261206-2/release.json` | +45/-0 |
+| 新增 | `test/q-261206-2.test.ts` | +97/-0 |
+| 修改 | `tool/create-deploy-user/manage-services.sh` | +3/-1 |
+
+
+=== Q2-HELPER-RECHECK / R01 只读核对 ===
+原始消息时间未提供。记录和回复时间 2026-12-06T22:40:24+08:00，dev/2612-s2 / a8493f1。[当日日志](../../doc/dev-log/dev-20261206.md)
+
+[用户问题原文]
+你刚才中间让我执行这个脚本：
+```bash
+(
+set -eu
+stage=$(mktemp /opt/codex-web-provision/.manage-services.XXXXXX)
+trap 'rm -f -- "$stage"' 0
+install -o root -g root -m 0700 -- /opt/codex-web-monitor/.review/q-261206-2/manage-services.sh "$stage"
+printf '%s  %s\n' 425b1cbd01de8d724a7addec3d8352de9d63fd98d0be453918c582a349fda72e "$stage" | sha256sum -c -
+/bin/bash -n "$stage"
+mv -f -T -- "$stage" /opt/codex-web-provision/manage-services
+)
+```
+
+现在执行还来得及吗？还是不需要了？
+
+[可见分析与操作摘要]
+使用 Deploy 只读核对 VPS。候选文件 26,712 字节，SHA-256 与本地和用户脚本均一致。已安装文件为 root:root/0700、26,574 字节，最后改动时间 2026-12-05T21:50:02+08:00，Deploy 可读元数据但无权直接哈希。六个登记 Worker 均无 desktopDir。只读 SSH 命令已退出，安装、服务状态和 R01 统计沿用。
+
+[AI 正式回答原文]
+现在可以执行。如果要继续验收桌面端的云端目录，**这段脚本仍需要执行一次**。我刚核对过 VPS，待安装文件的 SHA-256 与脚本一致，已安装的辅助程序仍是旧版，6 个 Worker 都还没有桌面目录配置。
+
+请在 VPS 的 **root 终端**原样执行。看到 `sha256sum` 输出 `OK` 且整段执行结束无报错后，回复「已更新」。我接着刷新 Worker 并验证云端目录的 `noexec` 挂载。若目前只用 Web 前后台，可以等到测试桌面端时再执行。
+
+[本次文件增删行数]
+| 动作 | 路径 | 新增/删除 |
+| --- | --- | --- |
+| 追加 | doc/dev-log/dev-20261206.md | +20/-0 |
+| 追加 | prompt/QA-log/QA-20261206.clog | +44/-0 |
+
+[可复制 Git title]
+```text
+docs: 确认桌面 Worker 辅助程序仍待安装
+```
+
+[可复制 Git description]
+```text
+只读核对 VPS 候选指纹、受保护的已安装元数据与 Worker 配置。等待管理员执行既有更新命令。未执行 Git 写入。
+```
+
+
+=== Q2-FRESH-DEPLOY / 安装入口配套 ===
+原始消息时间未提供，记录和回答时间 2026-12-06T22:44:08+08:00。dev/2612-s2 / a8493f1。[当日日志](../../doc/dev-log/dev-20261206.md)
+
+[用户问题原文]
+你看，现在又要我在root登录后执行这种补丁脚本，那你要确保以后我在别的机器全新部署时，就别这样打补丁了，这个脚本的改动是不是已经合并到项目中？
+
+[可见分析与验证]
+核对 Deploy 首次 root 安装从同目录复制、校验并原子安装 manage-services，登记 Worker 时按固定模板生成 desktopDir 与 NoExecPaths。首次安装链路已包含改动，但混用旧辅助源码仍可能通过原配套检查，因此在创建账号和发布授权前补查两个桌面配置，并更新新机与旧机说明。在 VPS Deploy 身份下执行 sh -n /bin/bash -n 的对应语法检查，按安装器实际配套检查片段执行新版、旧版、缺 desktopDir、缺 NoExecPaths 四组样本，全部通过。候选辅助程序 SHA-256 保持 425b1cbd01de8d724a7addec3d8352de9d63fd98d0be453918c582a349fda72e。临时 VPS 安装器副本已删除，已安装文件、服务状态和 R01 验收统计保持现场状态。未执行新机完整安装。
+
+[AI 正式回答原文]
+**已经纳入当前 `dev/2612-s2` 的工作区源码，尚未提交到 Git。**
+
+全新服务器使用同一版本的完整 [Deploy 安装目录](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/README.md)，由 root 按正常流程执行一次 `sh create-deploy-user.sh`。它会直接安装新版辅助程序。后续用 Deploy 发布并登记 Worker 时，会自动创建桌面目录并生成 `noexec` 配置，**新机无需再打这次的补丁**。
+
+我补上了配套检查。如果安装包里混用了旧版辅助程序，脚本会在创建账号或发布授权前报错。已在 Linux 上验证新版能通过、缺少桌面路径或 `noexec` 的旧版会被拒绝。新机的完整部署还没有实测。
+
+当前测试 VPS 已装着旧版辅助程序，所以之前发给你的更新命令仍适用，SHA-256 没变。
+
+[本次文件增删行数]
+| 动作 | 路径 | 新增/删除 |
+| --- | --- | --- |
+| 修改 | tool/create-deploy-user/create-deploy-user.sh | +4/-1 |
+| 修改 | tool/create-deploy-user/README.md | +3/-3 |
+| 修改 | doc/desktop-client.md | +1/-1 |
+| 追加 | doc/dev-log/dev-20261206.md | +25/-0 |
+| 追加 | prompt/QA-log/QA-20261206.clog | +38/-0 |
+
+[可复制 Git title]
+```text
+fix: 新部署拒绝缺少桌面禁执行配置的旧辅助程序
+```
+
+[可复制 Git description]
+```text
+首次 Deploy 初始化安装同一发布包的服务辅助程序。加入 Worker 桌面路径与 noexec 的配套检查，并更新安装说明。用 VPS 普通身份通过脚本语法和新版/旧版对照检查，未在新机执行完整 root 安装。未执行 Git 写入。
+```
+
+
+=== Q2-DESKTOP-WORKER / R01 现场更新 ===
+原始消息时间未提供。首次核对发生于 2026-12-06T22:50:13+08:00，记录与答复整理时间 2026-12-06T22:53:44+08:00。dev/2612-s2 / a8493f1ef00eabd9d0d8f2de8727b97221da52d8。关联 [进度](../../doc/dev-progress/status.md) 与 [当日日志](../../doc/dev-log/dev-20261206.md)。
+
+[用户问题原文]
+已经在服务器上执行成功：
+root@localhost:~# (
+set -eu
+stage=$(mktemp /opt/codex-web-provision/.manage-services.XXXXXX)
+trap 'rm -f -- "$stage"' 0
+install -o root -g root -m 0700 -- /opt/codex-web-monitor/.review/q-261206-2/manage-services.sh "$stage"
+printf '%s  %s\n' 425b1cbd01de8d724a7addec3d8352de9d63fd98d0be453918c582a349fda72e "$stage" | sha256sum -c -
+/bin/bash -n "$stage"
+mv -f -T -- "$stage" /opt/codex-web-provision/manage-services
+)
+/opt/codex-web-provision/.manage-services.v8NBq4: OK
+
+[AI思考输出／可见分析摘要]
+已核对服务器上的安装元数据，并确认新版候选 SHA 与本地及 root 回执一致。服务器上 4 个受管 Worker 已刷新，systemd 已加载桌面目录的 `NoExecPaths`，前后台 HTTP 检查均通过。
+
+[操作与测试记录]
+通过 Deploy SSH 执行现有 `sudo -n /opt/codex-web-provision/manage-services`（标准输入 `worker <UID>`），首次 DNS 解析未成功，随后连通。首次刷新在更新 UID 1003 后遇到 Deploy 无权读取 Socket 元数据，改用 `systemctl show` 核对后重跑，结果完整。现场 Worker 无运行 PID，实际挂载和已认证双向传输未执行。 [复验记录](../../doc/acceptance/20261206-R01-auto-Q-261206-2前后台与桌面复验.md)
+
+[AI正式回答原文]
+已确认这台测试 VPS 换上了新版辅助程序。我随后刷新了 4 个受管 Worker，四个 Socket 均在监听，systemd 已加载桌面目录的 `NoExecPaths`，前后台 HTTP 检查均返回 200。
+
+实际 `noexec` 挂载和桌面双向传输仍待用已登录的客户账号验证。当前 Worker 按连接启动，检查时没有运行中的 Worker 可供核对。这台 VPS 无需再执行这次补丁。全新服务器使用当前工作区的完整安装包，正常初始化就会装上新版。[复验记录](E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261206-R01-auto-Q-261206-2前后台与桌面复验.md)
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增/-删除 | 比较基准 |
+| --- | --- | --- | --- |
+| 更新 | `doc/acceptance/20261206-R01-auto-Q-261206-2前后台与桌面复验.md` | +14/-0 | 本次写入前的内容 |
+| 新建 | `doc/acceptance/20261206-R01-manual-桌面Worker辅助程序更新回执.md` | +22/-0 | 本次开始时不存在 |
+| 更新 | `doc/dev-log/dev-20261206.md` | +34/-0 | 本次写入前的内容 |
+| 新建 | `doc/dev-progress/acceptance-snapshot/acceptance-20261206-225344.md` | +272/-0 | 本次开始时不存在 |
+| 更新 | `doc/dev-progress/acceptance.md` | +5/-0 | 本次写入前的内容 |
+| 更新 | `doc/dev-progress/R01.md` | +5/-0 | 本次写入前的内容 |
+| 新建 | `doc/dev-progress/status-snapshot/status-20261206-225344.md` | +87/-0 | 本次开始时不存在 |
+| 更新 | `doc/dev-progress/status.md` | +3/-2 | 本次写入前的内容 |
+| 更新 | `doc/tickets/202612/[处理中]0003-R01主体交互与客户管理复验.md` | +5/-0 | 本次写入前的内容 |
+| 更新 | `prompt/QA-log/QA-20261206.clog` | +53/-0 | 本次写入前的内容 |
+| 新建 | `test/evidence/20261206/R01/q-261206-2/desktop-worker-activation.json` | +142/-0 | 本次开始时不存在 |
+
+[可复制 Git title]
+```text
+docs: 记录桌面 Worker 辅助更新与生效配置
+```
+
+[可复制 Git description]
+```text
+核对 VPS 服务辅助程序换入结果并刷新四个受管 Worker。验收记录区分 systemd 生效配置和未执行的实际挂载与桌面传输。未暂存、提交、推送或切换分支。
+```

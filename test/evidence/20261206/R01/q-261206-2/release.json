@@ -1,0 +1,45 @@
+{
+  "recordedAt": "2026-12-06T22:30:34+08:00",
+  "baseline": "a8493f1ef00eabd9d0d8f2de8727b97221da52d8",
+  "release": "771fdc54f68e4ae890d9f49058004e3e",
+  "live": {
+    "hashes": {
+      "dist/server/entry.js": "ccab42493c1c71722f838f6f9c3cb6b8adb11a527653b4c356a45aae658c9f8d",
+      "dist/server/customer-terminal.py": "a67a9ccaaac67622aaa4a5762efb02ff3e8bffa31acec7435ec69212a0b79d6f",
+      "dist/web/index.html": "9c3273d7e54997613c2e9f03b072ed894e7a1b015929c09ecc5956c27e95df06"
+    },
+    "gateway": [
+      "MainPID=145251",
+      "User=codex-web-gateway",
+      "ActiveState=active"
+    ],
+    "http": {
+      "3210": {
+        "code": 200,
+        "surface": "client"
+      },
+      "3211": {
+        "code": 200,
+        "surface": "admin"
+      },
+      "/api/desktop/manifest?folder=fixture": 401,
+      "/api/admin/accounts/1/activity": 401
+    },
+    "workersRegistered": 6,
+    "workersWithDesktopPath": 0,
+    "helperCandidateSha256": "425b1cbd01de8d724a7addec3d8352de9d63fd98d0be453918c582a349fda72e"
+  },
+  "desktopWindows": {
+    "output": "dist/desktop/CodexDesktop.exe",
+    "bytes": 30313984,
+    "sha256": "84803cf5cbe77afe8f72441f1e760a961c3a85cd317288e278411d99d28d28f0",
+    "nativeWebView2": "PASS: local HTML JavaScript callback",
+    "syncFixture": "PASS"
+  },
+  "linuxFixture": {
+    "ptyReconnect": "PASS",
+    "noexecDirectExecutionRefused": "PASS at /dev/shm, production Worker mount not run",
+    "nativeDelete": "known fixture deleted, absent UUID returns no rollout found"
+  },
+  "sshPreviewTunnelCreated": false
+}

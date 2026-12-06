@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { ElMessageBox } from 'element-plus';
 import '@xterm/xterm/css/xterm.css';
 
 const props = defineProps<{ uid: number; request: (url: string, method?: string, body?: any) => Promise<any> }>();
@@ -32,7 +33,16 @@ onMounted(async () => {
   const fit = new FitAddon();
   tty.loadAddon(fit); tty.open(container.value);
   try {
-    const result = await props.request('/admin/linux-users/' + props.uid + '/terminal', 'POST', {});
+    const endpoint = '/admin/linux-users/' + props.uid + '/terminal';
+    let result;
+    try { result = await props.request(endpoint, 'POST', {}); }
+    catch (e: any) {
+      if (e.status !== 409 || !e.message?.includes('已有打开的管理终端')) throw e;
+      try { await ElMessageBox.confirm('关闭旧终端并重新打开？旧终端里运行的任务可能会中止。', '重新打开 Linux 终端', { confirmButtonText: '关闭旧终端并重开', cancelButtonText: '取消' }); }
+      catch { notice.value = '保留了原终端。关闭此窗口后可以再次尝试。'; return; }
+      if (!alive) return;
+      result = await props.request(endpoint, 'POST', { replace: true });
+    }
     if (!alive) { await props.request('/admin/terminals/' + result.id, 'DELETE'); return; }
     id = result.id; notice.value = '';
     observer = new ResizeObserver(() => fit.fit()); observer.observe(container.value);
@@ -58,4 +68,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .admin-terminal { height: min(60vh, 540px); min-height: 230px; padding: 8px; background: #171b22; border-radius: 6px; }
+.admin-terminal :deep(.xterm-viewport) { scrollbar-width: thin; scrollbar-color: #657184 #171b22; }
+.admin-terminal :deep(.xterm-viewport::-webkit-scrollbar) { width: 6px; }
+.admin-terminal :deep(.xterm-viewport::-webkit-scrollbar-thumb) { background: #657184; border-radius: 8px; }
+:global(.el-dialog.is-fullscreen .admin-terminal) { height: calc(100dvh - 106px); }
 </style>

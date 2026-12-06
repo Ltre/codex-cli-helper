@@ -21,3 +21,7 @@
 技术出处：[Unison API](https://pkg.go.dev/github.com/richardwilkes/unison) · [WebView2 托管方式](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/windowed-vs-visual-hosting) · [Linux mount 选项](https://man7.org/linux/man-pages/man8/mount.8.html)
 
 本次依据上游公开说明完成静态考察。Unison 与 WebView 同窗口共存、实际目录挂载或同步、传输进度及禁执行均待原型验证。
+
+## 2026-12-06 实施更新
+
+Q-261206-2 已实现 Windows 首版，真实 Unison 窗口中的 WebView2 执行了本机夹具的 JavaScript。同步客户端通过前台已认证的接口维护云端副本，服务器按环境启用独立的 noexec 数据挂载。云端实际 Worker 仍待启用并联测。[桌面使用说明](../desktop-client.md) · [实施验收](../acceptance/20261206-R01-auto-Q-261206-2前后台与桌面复验.md)

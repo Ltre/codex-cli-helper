@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue';
 import MarkdownIt from 'markdown-it';
 import DOMPurify from 'dompurify';
 import { io, type Socket } from 'socket.io-client';
@@ -9,7 +9,7 @@ import CodexSignIn from './CodexSignIn.vue';
 import PromptLibrary from './PromptLibrary.vue';
 import { filePrompt, filePromptOptions, type PromptItem } from './prompts';
 const props = defineProps<{
-  request: (url: string, method?: string, body?: any) => Promise<any>;
+  request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any>;
   csrf: string;
   accountId: number;
   environment: string;
@@ -21,9 +21,9 @@ let opened = false;
 function scoped(url: string) {
   return url + (url.includes('?') ? '&' : '?') + 'environment=' + encodeURIComponent(props.environment);
 }
-const api = (url: string, method?: string, body?: any) => {
+const api = (url: string, method?: string, body?: any, signal?: AbortSignal) => {
   if (!alive) return Promise.reject(new Error('工作区已关闭'));
-  return props.request(scoped(url), method, body);
+  return props.request(scoped(url), method, body, signal);
 };
 const available = ref(false);
 const fileInput = ref<HTMLInputElement>();
@@ -40,7 +40,19 @@ async function newSession() { await run(async () => { const r = await api('/sess
 async function pinSession(s: any) { await run(async () => { await api('/sessions/' + s.id + '/pin', 'PUT', { pinned: !s.pinned }); await refreshSessions(); sessionNotice.value = s.pinned ? '已取消置顶。' : '会话已置顶。'; }); }
 async function deleteSession(s: any) {
   try { await ElMessageBox.confirm('永久删除“' + s.title + '”及其派生子会话？Codex原始会话记录也会删除，无法恢复。', '删除Codex会话', { type: 'warning', confirmButtonText: '永久删除', cancelButtonText: '取消' }); } catch { return; }
-  await run(async () => { await api('/sessions/' + s.id, 'DELETE'); if (selected.value === s.id) { selected.value = ''; events.value = []; live.value = undefined; } await refreshSessions(); sessionNotice.value = '会话已删除。'; });
+  await run(async () => {
+    let removed = '会话已删除。';
+    try { await api('/sessions/' + s.id, 'DELETE'); }
+    catch (e: any) {
+      if (!e.message?.includes('从 Web 列表移除')) throw e;
+      try { await ElMessageBox.confirm(e.message, '移除 Web 列表条目', { confirmButtonText: '仅从列表移除', cancelButtonText: '取消' }); }
+      catch { return; }
+      await api('/sessions/' + s.id + '/hide', 'POST');
+      removed = '已从 Web 列表移除。原始记录保留。';
+    }
+    if (selected.value === s.id) { selected.value = ''; events.value = []; live.value = undefined; }
+    await refreshSessions(); sessionNotice.value = removed;
+  });
 }
 async function sendMessage() {
   if (!available.value || loadingPreferences.value || savingPreferences.value || sending.value || live.value?.busy || (!draft.value.trim() && !attachments.value.length)) return;
@@ -56,7 +68,7 @@ async function sendMessage() {
       }
     }
     await api('/sessions/' + selected.value + '/messages', 'POST', { text: draft.value, images: attachments.value.map(i => i.path), ...(model.value ? { model: model.value } : {}), ...(effort.value ? { effort: effort.value } : {}) });
-    draft.value = ''; attachments.value = []; live.value = await api('/sessions/' + selected.value + '/live');
+    draft.value = ''; attachments.value = []; watchLive();
   } catch (e: any) { if (e.status === 409 && /Codex 登录状态/.test(e.message)) { available.value = false; void signIn.value?.retry(); } composerError.value = e.message; if (isActive.value) ElNotification({ title: '消息未发送', message: e.message, type: 'error', position: 'bottom-right', duration: 10000 }); }
   finally { sending.value = false; }
 }
@@ -64,26 +76,56 @@ async function stopReply() { await run(async () => { await api('/sessions/' + se
 
 const mobileTab = ref('sessions'), checked = ref<string[]>([]);
 const crumbs = computed(() => directory.value.split('/').filter(Boolean).map((name, i, all) => ({ name, path: all.slice(0, i + 1).join('/') })));
-let socket: Socket | undefined, timer: ReturnType<typeof setInterval> | undefined, reading = false, lastHistoryRead = 0, lastPoll = 0;
+let socket: Socket | undefined, timer: ReturnType<typeof setInterval> | undefined, reading = false, lastHistoryRead = 0;
+let liveController: AbortController | undefined, liveTimer: ReturnType<typeof setTimeout> | undefined;
+const historyWarning = ref('');
+const dismissedHistory = new Set<string>();
+function dismissHistory() {
+  dismissedHistory.add(selected.value + ':' + historyWarning.value);
+  historyWarning.value = '';
+}
 const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
 const messages = computed(() => events.value.map(e => ({ ...e, html: DOMPurify.sanitize(md.render(e.text)) })));
 const fileNotice = ref('');
 async function run(action: () => Promise<any>) { error.value = ''; try { return await action(); } catch (e: any) { error.value = e.message || '操作失败'; if (isActive.value) ElNotification({ title: '操作未完成', message: error.value, type: 'error', position: 'bottom-right', duration: 10000 }); } }
 async function refreshFiles() { files.value = (await api('/files?path=' + encodeURIComponent(directory.value))).files; checked.value = []; }
 async function refreshSessions() { sessions.value = (await api('/sessions')).sessions; }
-async function readSession() {
+async function readHistory() {
   if (!available.value || !selected.value || reading || !alive) return; reading = true;
+  const id = selected.value;
   try {
-    const id = selected.value;
-    const current = await api('/sessions/' + id + '/live'); if (id !== selected.value) return; live.value = current;
     if (Date.now() - lastHistoryRead < 1800) return; lastHistoryRead = Date.now();
     const r = await api('/sessions/' + id + '/events?cursor=' + cursor.value); if (id !== selected.value) return;
     if ((generation.value && generation.value !== r.generation) || r.cursor < cursor.value) { events.value = []; cursor.value = 0; generation.value = r.generation; return; }
     generation.value = r.generation; const known = new Set(events.value.map(e => e.id)); events.value.push(...r.events.filter((e: any) => !known.has(e.id))); cursor.value = r.cursor;
-
+    if (r.more) lastHistoryRead = 0;
+  } catch (e: any) {
+    if (id === selected.value && !dismissedHistory.has(id + ':' + e.message)) historyWarning.value = e.message;
   } finally { reading = false; }
 }
 
+function watchLive() {
+  liveController?.abort();
+  clearTimeout(liveTimer);
+  if (!isActive.value || !available.value || !selected.value) return;
+  const id = selected.value, controller = new AbortController();
+  liveController = controller;
+  async function update() {
+    let next = 1400;
+    try {
+      const since = live.value?.busy ? live.value.revision ?? -1 : -1;
+      const result = await api('/sessions/' + id + '/live?since=' + since, 'GET', undefined, controller.signal);
+      if (controller.signal.aborted || selected.value !== id) return;
+      live.value = result;
+      if (result.busy) next = 60;
+    } catch {
+      if (controller.signal.aborted) return;
+    }
+    if (!controller.signal.aborted && selected.value === id) liveTimer = setTimeout(update, next);
+  }
+  void update();
+}
+watch([selected, isActive, available], watchLive);
 const storageKey = 'session:' + props.accountId + ':' + props.environment;
 const loadingPreferences = ref(false), savingPreferences = ref(false);
 let preferenceEpoch = 0;
@@ -92,7 +134,7 @@ function preferenceBody() { return { model: model.value, ...(effort.value ? { ef
 async function choose(id: string) {
   const epoch = ++preferenceEpoch;
   lastHistoryRead = 0; selected.value = id; cursor.value = 0; generation.value = '';
-  events.value = []; live.value = undefined; mobileTab.value = 'conversation';
+  events.value = []; live.value = undefined; historyWarning.value = ''; mobileTab.value = 'conversation';
   sessionStorage.setItem(storageKey, id);
   loadingPreferences.value = true;
   model.value = '';
@@ -109,7 +151,7 @@ async function choose(id: string) {
   } finally {
     if (epoch === preferenceEpoch) loadingPreferences.value = false;
   }
-  if (epoch === preferenceEpoch) await run(readSession);
+  if (epoch === preferenceEpoch) await readHistory();
 }
 async function savePreference(modelChanged = false) {
   if (modelChanged) effort.value = selectedModel.value?.defaultEffort || '';
@@ -208,15 +250,14 @@ onMounted(() => { document.addEventListener('paste', paste); });
 onActivated(() => {
   isActive.value = true;
   timer = setInterval(() => {
-    if (available.value && selected.value && Date.now() - lastPoll >= (live.value?.busy ? 350 : 1800)) {
-      lastPoll = Date.now();
-      void readSession().catch(e => { composerError.value = e.message; });
-    }
+    if (available.value && selected.value) void readHistory();
   }, 400);
 });
 function suspend() {
   isActive.value = false;
   available.value = false;
+  liveController?.abort();
+  clearTimeout(liveTimer);
   socket?.disconnect();
   if (timer) clearInterval(timer);
   showingTrash.value = false;
@@ -235,6 +276,11 @@ onUnmounted(() => { alive = false; suspend(); document.removeEventListener('past
     <main class="workspace" :class="'tab-' + mobileTab">
     <section class="panel session-list"><div class="panel-heading"><h2>Codex 会话</h2><el-button text @click="run(refreshSessions)">刷新</el-button></div><el-button class="new-session" type="primary" plain @click="newSession">＋ 新建会话</el-button><p v-if="sessionNotice" class="row-result success" role="status">{{ sessionNotice }}</p><p v-if="!sessions.length" class="empty-sessions">还没有会话。新建后即可开始，也可在原终端运行 Codex。</p><div v-for="s in sessions" :key="s.id" class="session-wrap"><button class="session" :class="{ active: selected === s.id }" @click="choose(s.id)"><strong>{{ s.pinned ? '⌃ ' : '' }}{{ s.title }}</strong><small>{{ s.modified }}</small></button><div class="session-actions"><el-button text @click="pinSession(s)">{{ s.pinned ? '取消置顶' : '置顶' }}</el-button><el-button text type="danger" @click="deleteSession(s)">删除</el-button></div></div><QuotaBadge :value="quota" :error="quotaError" @refresh="loadQuota" /></section>
     <section class="panel conversation">
+      <el-alert v-if="historyWarning" title="历史暂时无法读取" :description="historyWarning" type="warning" show-icon @close="dismissHistory" />
+      <details v-if="live?.progress?.length" class="codex-progress" open>
+        <summary>处理过程</summary>
+        <div v-for="step in live.progress" :key="step.id"><small>{{ step.label }}{{ step.done ? ' · 已结束' : '' }}</small><p v-if="step.text">{{ step.text }}</p></div>
+      </details>
       <div class="panel-heading"><h2>会话内容</h2><small v-if="live?.busy" role="status">{{ live.status }}</small></div><div class="conversation-history"><p v-if="!selected" class="conversation-empty">选择左侧会话，或直接输入消息开始新会话。</p><article v-for="m in messages" :key="m.id" class="message" :class="m.role"><small>{{ m.role === 'user' ? '你' : 'Codex' }} · {{ m.time }}</small><div v-html="m.html"></div></article><article v-if="live?.userText && !events.some(e => e.role === 'user' && e.text === live.userText)" class="message user"><small>你</small><p>{{ live.userText }}</p></article><article v-if="live?.text && (live.busy || !events.some(e => e.role === 'assistant' && e.text === live.text))" class="message assistant"><small>Codex · {{ live.status }}</small><div v-html="DOMPurify.sanitize(md.render(live.text))"></div></article><el-alert v-if="live?.error" :title="live.error" type="error" :closable="false" show-icon /></div>
       <div v-for="approval in live?.approvals || []" :key="approval.id" class="approval-card" role="status">
         <strong>待审批 · {{ approval.title }}</strong>

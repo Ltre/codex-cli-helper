@@ -50,6 +50,9 @@ export function cliError(error: unknown) {
   if (/sandbox|permission|denied/i.test(text)) return new AppError(403, 'Codex执行受Linux权限或沙箱限制，请检查该客户工作目录与技能读取权限');
   return new AppError(502, 'Codex未能完成请求，输入已保留；请检查客户CLI登录和服务状态');
 }
+export class CodexRpcError extends Error {
+  constructor(message: string, readonly code?: number) { super(message); }
+}
 export class Codex extends EventEmitter {
   private child?: ChildProcessWithoutNullStreams;
   private pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
@@ -85,7 +88,7 @@ export class Codex extends EventEmitter {
       } else {
         const p = this.pending.get(message.id); if (!p) return;
         this.pending.delete(message.id); clearTimeout(p.timer);
-        if (message.error) p.reject(new Error(String(message.error.message || 'CLI RPC failed'))); else p.resolve(message.result);
+        if (message.error) p.reject(new CodexRpcError(String(message.error.message || 'CLI RPC failed'), message.error.code)); else p.resolve(message.result);
       }
     });
     await this.request('initialize', { clientInfo: { name: 'codex_web_monitor', version: '0.1.0' }, capabilities: {} }); this.write({ method: 'initialized' });

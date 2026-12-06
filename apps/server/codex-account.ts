@@ -31,7 +31,21 @@ export class CodexAccount {
   private client?: Codex;
   private attempt?: Attempt;
   private failure?: LoginView;
-  constructor(private open: () => Codex) {}
+  constructor(private open: () => Codex, private onLogin: (owner: string) => void = () => {}) {}
+
+  async inspect(externalRunning: () => Promise<boolean>) {
+    const current = this.client && !this.client.closed ? this.client : undefined;
+    if (!current && !await externalRunning()) return 'stopped';
+    if (this.attempt) return 'signed_out';
+    const cli = current ?? this.open();
+    try {
+      await this.ready(cli);
+      const result = await cli.request('account/read', { refreshToken: false });
+      return result.account || result.requiresOpenaiAuth === false ? 'signed_in' : 'signed_out';
+    } finally {
+      if (!current) cli.close();
+    }
+  }
 
   private getClient() {
     if (!this.client || this.client.closed) this.client = this.open();
@@ -131,6 +145,7 @@ export class CodexAccount {
     this.cleanup?.();
     this.cleanup = undefined;
     this.failure = success ? undefined : { status: 'failed', message };
+    if (success) this.onLogin(attempt.owner);
   }
 
   async submitCallback(value: unknown, owner = '') {

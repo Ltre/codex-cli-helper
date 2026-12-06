@@ -328,7 +328,7 @@ worker)
         done
     done
     # 只以客户自己的UID创建/改业务目录；root不得对不可信HOME递归改权。
-    for directory in "$customer_home/.codex" "$customer_home/.codex/sessions" "$customer_home/mydir" "$customer_home/mydir/codex" "$customer_home/mydir/codex/upload" "$customer_home/mydir/codex/trash" "$customer_home/.local" "$customer_home/.local/state" "$customer_home/.local/state/codex-web-monitor"; do
+    for directory in "$customer_home/.codex" "$customer_home/.codex/sessions" "$customer_home/mydir" "$customer_home/mydir/codex" "$customer_home/mydir/codex/upload" "$customer_home/mydir/codex/trash" "$customer_home/mydir/codex/desktop" "$customer_home/.local" "$customer_home/.local/state" "$customer_home/.local/state/codex-web-monitor"; do
         [[ ! -L $directory ]] || fail '客户目录存在符号链接。'
         if [[ -e $directory ]]; then
             [[ -d $directory && $(stat -c %u "$directory") == "$worker_uid" ]] || fail '客户目录冲突。'
@@ -349,6 +349,7 @@ worker)
   "sessionsDir": "$customer_home/.codex/sessions",
   "uploadDir": "$customer_home/mydir/codex/upload",
   "trashDir": "$customer_home/mydir/codex/trash",
+  "desktopDir": "$customer_home/mydir/codex/desktop",
   "stateDir": "$customer_home/.local/state/codex-web-monitor"
 }
 JSON
@@ -359,6 +360,7 @@ JSON
 # Ordinary customer UID owns its HOME; the service's empty /home tmpfs masks other HOMEs.
 # One HOME bind keeps upload/trash on the same mount and permits native CLI auth/skills.
 BindPaths=$customer_home
+NoExecPaths=$customer_home/mydir/codex/desktop
 ReadWritePaths=$customer_home
 Environment=HOME=$customer_home CODEX_HOME=$customer_home/.codex
 UNIT

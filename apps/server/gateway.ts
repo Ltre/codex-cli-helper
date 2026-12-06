@@ -12,6 +12,7 @@ import { FileGuard } from './guard.js';
 import { deployEnrollment } from './enrollment.js';
 import { linuxUsers, managedCustomer, type LinuxUser } from './linux-users.js';
 import { BusinessAudit } from './business-audit.js';
+import { ClientActivity, type ActivityCursor, type ActivityKind } from './client-activity.js';
 
 // A tunnel preserves a literal loopback Host. Reverse proxies must not qualify for enrollment.
 export function directLoopback(request: any) {
@@ -23,6 +24,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   await privateDirectory(config.stateDir);
   const app = server(true), accounts = new Accounts(path.join(config.stateDir, 'accounts.sqlite'));
   const audit = new BusinessAudit(accounts.db);
+  const activity = new ClientActivity(accounts.db);
   await app.register(cookie);
   const cookieName = audience === 'admin' ? 'admin_session' : 'session';
   const canEnroll = async (request: any) => audience === 'admin' && directLoopback(request) && await enrollmentAccess(request);
@@ -30,7 +32,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     environments: a.admin ? [] : accounts.environments(a.id).map((item, index) => ({ id: item.id, label: item.label || `运行环境 ${index + 1}` })),
     totpSetupRequired: !!a.admin && !a.totp_secret });
   const setSession = (request: any, reply: any, result: Awaited<ReturnType<Accounts['login']>>) => {
-    reply.setCookie(cookieName, result.token, { path: '/', httpOnly: true, secure: !directLoopback(request) && config.secureCookie !== false, sameSite: 'strict', maxAge: result.account.admin && !result.account.totp_secret ? 600 : 8 * 3600 });
+    reply.setCookie(cookieName, result.token, { path: '/', httpOnly: true, secure: !directLoopback(request) && config.secureCookie !== false, sameSite: 'strict', maxAge: result.maxAge });
     return { account: publicAccount(result.account), csrf: result.csrf };
   };
   const buckets = new Map<string, { n: number; until: number }>();
@@ -86,8 +88,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       else req.end();
     });
   }
-  async function jsonUpstream(socket: string, method: string, url: string, body?: unknown) {
-    const response = await upstream(socket, method, url, body); let data = '';
+  async function jsonUpstream(socket: string, method: string, url: string, body?: unknown, headers?: Record<string, string>) {
+    const response = await upstream(socket, method, url, body, headers); let data = '';
     for await (const chunk of response) { data += chunk.toString(); requireValue(data.length <= 2 * 1024 ** 2, '上游响应过大', 502); }
     let parsed; try { parsed = JSON.parse(data); } catch { throw new AppError(502, '服务响应无效'); }
     requireValue(response.statusCode! < 400, parsed.error || '服务操作失败', response.statusCode || 502); return parsed;
@@ -96,13 +98,35 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const w = await registered(uid), result = await jsonUpstream(w.socket, 'GET', '/health');
     requireValue(result.ok && result.uid === uid, 'Worker实际UID不匹配', 503); return w;
   };
+  function readActivityCursor(query: any): ActivityCursor | undefined {
+    if (query.occurred === undefined && query.id === undefined) return;
+    const occurred = Number(query.occurred);
+    requireValue(Number.isSafeInteger(occurred) && occurred > 0 && typeof query.id === 'string' && /^[a-f0-9]{32}$/.test(query.id), '活动查询游标无效');
+    return { occurred, id: query.id };
+  }
+  async function collectLogins(accountId: number, env: { id: string; uid: number }, before?: ActivityCursor) {
+    const w = await registered(env.uid);
+    const suffix = before ? '?' + new URLSearchParams({ occurred: String(before.occurred), id: before.id }) : '';
+    const result = await jsonUpstream(w.socket, 'GET', '/activity/logins' + suffix, undefined, { 'x-codex-environment': env.id });
+    requireValue(Array.isArray(result.records), '登录记录不可用', 502);
+    for (const row of result.records) {
+      if (row.kind === 'codex_login' && row.environment === env.id && /^[a-f0-9]{32}$/.test(row.id) && Number.isSafeInteger(row.occurred) && row.occurred > 0) {
+        activity.record(String(accountId), 'codex_login', env.id, row.occurred, row.id);
+      }
+    }
+  }
   app.get('/api/bootstrap', async request => ({ required: audience === 'admin' && !accounts.adminConfigured(), surface: audience, enrollmentAllowed: await canEnroll(request) }));
   app.post('/api/login', async (request, reply) => {
     const body = request.body as any; requireValue(body, '请求无效');
     const result = audience === 'admin' ? accounts.loginAdmin(body.totp) : await accounts.login(body.username, body.password);
+    if (audience === 'client') activity.touch(String(result.account.id));
     return setSession(request, reply, result);
   });
-  app.get('/api/me', async request => { const a = auth(request, false, true); return { account: publicAccount(a), csrf: a.csrf }; });
+  app.get('/api/me', async request => {
+    const a = auth(request, false, true);
+    if (!a.admin) activity.touch(String(a.id));
+    return { account: publicAccount(a), csrf: a.csrf };
+  });
   app.post('/api/logout', async (request, reply) => { auth(request, false, true); accounts.logout(request.cookies[cookieName]!); reply.clearCookie(cookieName, { path: '/' }); return { ok: true }; });
   app.get('/api/prompts', async request => ({ prompts: accounts.snippets(auth(request).id) }));
   app.post('/api/prompts', async request => accounts.saveSnippet(auth(request).id, (request.body as any)?.text));
@@ -127,7 +151,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         const managed = users.find(u => u.uid === binding.uid);
         return { id: binding.id, uid: managed?.uid ?? null, username: managed?.username ?? null, label: managed ? binding.label : null };
       });
-      return { ...a, worker_uid: user?.uid ?? null, linuxUser: user?.username ?? null, legacyBinding: a.worker_uid !== null && !user, environments };
+      return { ...a, worker_uid: user?.uid ?? null, linuxUser: user?.username ?? null, legacyBinding: a.worker_uid !== null && !user, environments, lastAccess: activity.last(String(a.id)) };
     }) };
   });
   app.get('/api/admin/audit', async request => {
@@ -135,6 +159,24 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const before = Number((request.query as any).before ?? Number.MAX_SAFE_INTEGER);
     requireValue(Number.isSafeInteger(before) && before > 0, '审计游标无效');
     return audit.list(before);
+  });
+  app.get('/api/admin/accounts/:id/activity', async request => {
+    auth(request, true);
+    const id = Number((request.params as any).id);
+    requireValue(Number.isSafeInteger(id) && id > 0, '客户账号不存在', 404);
+    const account = accounts.get(id);
+    requireValue(account && !account.admin, '客户账号不存在', 404);
+    const before = readActivityCursor(request.query);
+    const environments = accounts.environments(id);
+    const checks = await Promise.allSettled(environments.map(env => collectLogins(id, env, before)));
+    const rows = activity.list(String(id), before), shown = rows.slice(0, 100);
+    const last = shown.at(-1);
+    return {
+      lastAccess: activity.last(String(id)),
+      records: shown.map(row => ({ ...row, label: environments.find(env => env.id === row.environment)?.label ?? null })),
+      next: rows.length > 100 && last ? { occurred: last.occurred, id: last.id } : null,
+      loginHistoryPartial: checks.some(check => check.status === 'rejected'),
+    };
   });
   const accountTarget = (accountId: number) => {
     requireValue(Number.isSafeInteger(accountId) && accountId > 0, '账号 ID 无效');
@@ -145,7 +187,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const actor = auth(request, true);
     const id = Number((request.params as any).id);
     const group = audit.start(actor.id, 'Web 客户账号管理', accountTarget(id));
-    await group.run('删除 Web 客户账号', () => accounts.remove(id));
+    await group.run('删除 Web 客户账号', () => {
+      accounts.remove(id);
+      activity.forget(String(id));
+    });
     return { ok: true };
   });
   app.post('/api/admin/accounts', async request => {
@@ -202,7 +247,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const accountId = Number(id), binding = accounts.environments(accountId).find(item => item.id === environment);
     requireValue(binding, '运行环境未绑定', 404);
     const group = audit.start(actor.id, 'Linux 环境绑定', { ...accountTarget(accountId), uid: binding.uid });
-    await group.run('解除 Web 客户与 Linux 用户的绑定', () => accounts.removeEnvironment(accountId, environment));
+    await group.run('解除 Web 客户与 Linux 用户的绑定', async () => {
+      await collectLogins(accountId, binding).catch(() => {});
+      accounts.removeEnvironment(accountId, environment);
+    });
     return { ok: true };
   });
   app.get('/api/admin/workers', async request => {
@@ -217,6 +265,15 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     return { workers: result };
   });
   app.get('/api/admin/linux-users', async request => { auth(request, true); return { users: (await identities()).filter(managedCustomer).map(u => ({ ...u, bound: accounts.bound(u.uid), label: accounts.environmentLabel(u.uid) })) }; });
+  app.get('/api/admin/linux-users/:uid/codex-status', async request => {
+    auth(request, true);
+    const uid = Number((request.params as any).uid);
+    requireValue((await identities()).some(u => u.uid === uid && managedCustomer(u)), '受管 Linux 客户不存在', 404);
+    const w = await health(uid);
+    const { status } = await jsonUpstream(w.socket, 'GET', '/codex/inspect');
+    requireValue(['stopped', 'signed_in', 'signed_out'].includes(status), 'Codex 状态不可用', 502);
+    return { status };
+  });
   app.patch('/api/admin/linux-users/:uid/label', async request => {
     const actor = auth(request, true), uid = Number((request.params as any).uid);
     const user = (await identities()).find(u => u.uid === uid && managedCustomer(u));
@@ -237,7 +294,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     return group.run('打开客户终端', async () => {
       const worker = await health(uid);
       requireValue(!deletingCustomers.has(uid), '该 Linux 客户正在清理', 409);
-      const response = await jsonUpstream(worker.socket, 'POST', '/terminal');
+      const response = await jsonUpstream(worker.socket, 'POST', '/terminal', {
+        owner: createHash('sha256').update(actor.csrf).digest('hex'),
+        replace: (request.body as any)?.replace === true,
+      });
       requireValue(typeof response.id === 'string' && /^[a-f0-9]{32}$/.test(response.id), 'Worker 终端标识无效', 502);
       terminalLeases.set(response.id, { uid, owner: actor.csrf, touched: Date.now() });
       return { id: response.id };
@@ -322,14 +382,20 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.addContentTypeParser(/^multipart\/form-data/, (request, payload, done) => {
     try { auth(request); done(null, payload); } catch (error) { done(error as Error); }
   });
+  app.addContentTypeParser('application/octet-stream', (request, payload, done) => {
+    try { auth(request); done(null, payload); } catch (error) { done(error as Error); }
+  });
   const mappings: [string, string, string][] = [
     ['GET', '/api/files', '/files'], ['POST', '/api/files/folder', '/files/folder'], ['POST', '/api/files/rename', '/files/rename'],
     ['POST', '/api/files/trash', '/files/trash'], ['GET', '/api/files/download', '/files/download'], ['POST', '/api/uploads', '/uploads'],
     ['GET', '/api/trash', '/trash'], ['POST', '/api/trash/restore', '/trash/restore'], ['GET', '/api/sessions', '/sessions'],
     ['GET', '/api/sessions/:id/events', '/sessions/:id/events'],
+    ['POST', '/api/sessions/:id/hide', '/sessions/:id/hide'],
     ['POST', '/api/sessions', '/sessions'], ['DELETE', '/api/sessions/:id', '/sessions/:id'], ['PUT', '/api/sessions/:id/pin', '/sessions/:id/pin'],
     ['POST', '/api/sessions/:id/messages', '/sessions/:id/messages'], ['GET', '/api/sessions/:id/live', '/sessions/:id/live'], ['POST', '/api/sessions/:id/stop', '/sessions/:id/stop'],
     ['GET', '/api/models', '/models'], ['GET', '/api/quota', '/quota'],
+    ['GET', '/api/desktop/manifest', '/desktop/manifest'], ['PUT', '/api/desktop/directory', '/desktop/directory'],
+    ['GET', '/api/desktop/file', '/desktop/file'], ['PUT', '/api/desktop/file', '/desktop/file'],
     ['GET', '/api/codex/account', '/codex/account'], ['POST', '/api/codex/login', '/codex/login'],
     ['DELETE', '/api/codex/login', '/codex/login'], ['POST', '/api/codex/callback', '/codex/callback'],
     ['GET', '/api/sessions/:id/preferences', '/sessions/:id/preferences'], ['PUT', '/api/sessions/:id/preferences', '/sessions/:id/preferences'],
@@ -342,9 +408,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     let route = target;
     if (target.includes(':id')) { const id = (request.params as any).id; requireValue(/^[a-f0-9]{64}$/.test(id), '会话ID无效'); route = target.replace(':id', id); }
     const qs = new URLSearchParams(); const query = request.query as any;
-    for (const key of ['path', 'cursor']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
+    for (const key of ['path', 'cursor', 'since', 'folder', 'expected', 'sha256']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
     if (qs.size) route += '?' + qs;
-    const uploading = target === '/uploads';
+    const uploading = target === '/uploads' || target === '/desktop/file' && method === 'PUT';
+    if (target === '/desktop/file' && method === 'PUT') requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
     const headers = { 'x-codex-environment': environment.id, ...(uploading ? { 'content-type': request.headers['content-type']! } : {}) };
     const response = await upstream(w.socket, method, route, uploading ? undefined : request.body, headers, uploading ? request.body as Readable : undefined);
     if (!accounts.environments(a.id).some(item => item.id === environment.id)) {
@@ -352,7 +419,16 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       throw new AppError(403, '该运行环境已解绑');
     }
     reply.code(response.statusCode || 502);
-    for (const name of ['content-type', 'content-disposition', 'content-security-policy']) if (response.headers[name]) reply.header(name, response.headers[name]!);
+    const kind: ActivityKind | undefined = uploading ? 'upload' : target === '/files/download' || target === '/desktop/file' ? 'download' : target === '/sessions/:id/messages' ? 'question' : undefined;
+    if (kind && response.statusCode && response.statusCode >= 200 && response.statusCode < 300) {
+      reply.raw.once('finish', () => {
+        try {
+          if (accounts.session(request.cookies[cookieName])?.id === a.id) activity.record(String(a.id), kind, environment.id);
+        }
+        catch { request.log.error('Customer activity record failed'); }
+      });
+    }
+    for (const name of ['content-type', 'content-disposition', 'content-security-policy', 'content-length']) if (response.headers[name]) reply.header(name, response.headers[name]!);
     return reply.send(response);
   } });
   const io = new SocketServer(app.server, { serveClient: false, maxHttpBufferSize: 16 * 1024,

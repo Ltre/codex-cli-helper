@@ -3,6 +3,8 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { FileGuard } from './guard.js';
 import { requireValue } from './common.js';
+const maxRecord = 16 * 1024 ** 2;
+const pageBytes = 4 * 1024 ** 2;
 // 适配器尚须目标CLI真实样本G0确认；只导出公开user/agent文本，绝不返回分析/认证事件。
 export class Rollouts {
   private guard?: FileGuard;
@@ -56,26 +58,48 @@ export class Rollouts {
       const generation = stat.dev + ':' + stat.ino;
       if (cursor > stat.size) cursor = 0;
       const events: { id: string; role: string; text: string; time?: string }[] = [];
-      let offset = cursor, pending = Buffer.alloc(0), consumed = cursor;
-      const chunk = Buffer.alloc(64 * 1024);
-      // 每次最多读取4MiB；未完整行不推进cursor，下一次从最后完整行重读。
-      while (offset < stat.size && offset - cursor < 4 * 1024 ** 2) {
-        const { bytesRead } = await handle.read(chunk, 0, chunk.length, offset); if (!bytesRead) break;
-        offset += bytesRead; pending = Buffer.concat([pending, chunk.subarray(0, bytesRead)]);
-        let newline;
-        while ((newline = pending.indexOf(10)) >= 0) {
-          const line = pending.subarray(0, newline); const at = consumed; consumed += newline + 1;
-          pending = pending.subarray(newline + 1);
-          if (line.length > 1024 * 1024) continue;
-          try {
-            const row = JSON.parse(line.toString('utf8')), p = row.payload;
-            if (row.type !== 'event_msg' || !p || !['user_message', 'agent_message'].includes(p.type) || typeof p.message !== 'string') continue;
-            events.push({ id: id + ':' + generation + ':' + at, role: p.type === 'user_message' ? 'user' : 'assistant', text: p.message, time: typeof row.timestamp === 'string' ? row.timestamp : undefined });
-          } catch { /* 半行以外的坏行忽略，不记录可能敏感的原文 */ }
-        }
-        requireValue(pending.length <= 1024 * 1024, '单条会话记录过长，尚不支持读取', 413);
+      let offset = cursor, consumed = cursor, skipped = 0;
+      let fragments: Buffer[] = [], length = 0, discarding = false;
+      if (cursor > 0) {
+        const previous = Buffer.alloc(1);
+        await handle.read(previous, 0, 1, cursor - 1);
+        discarding = previous[0] !== 10;
       }
-      return { events, cursor: consumed, generation, more: consumed < stat.size - pending.length };
+      const chunk = Buffer.alloc(64 * 1024);
+      while (offset < stat.size && (offset - cursor < pageBytes || (length && !discarding))) {
+        const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, stat.size - offset), offset);
+        if (!bytesRead) break;
+        for (let start = 0; start < bytesRead;) {
+          const newline = chunk.subarray(start, bytesRead).indexOf(10);
+          const end = newline === -1 ? bytesRead : start + newline;
+          if (!discarding) {
+            length += end - start;
+            if (length > maxRecord) { fragments = []; length = 0; discarding = true; skipped++; }
+            else fragments.push(Buffer.from(chunk.subarray(start, end)));
+          }
+          start = end + 1;
+          if (newline === -1) {
+            if (discarding) consumed = offset + end;
+            break;
+          }
+          const at = consumed;
+          consumed = offset + end + 1;
+          if (!discarding) {
+            const line = Buffer.concat(fragments, length);
+            fragments = []; length = 0;
+            try {
+              const row = JSON.parse(line.toString('utf8')), p = row.payload;
+              if (row.type === 'event_msg' && p && ['user_message', 'agent_message'].includes(p.type) && typeof p.message === 'string') {
+                events.push({ id: id + ':' + generation + ':' + at, role: p.type === 'user_message' ? 'user' : 'assistant', text: p.message, time: typeof row.timestamp === 'string' ? row.timestamp : undefined });
+              }
+            } catch { /* 忽略无效记录，不返回原始 JSON。 */ }
+          }
+          discarding = false;
+          if (consumed - cursor >= pageBytes) return { events, cursor: consumed, generation, more: consumed < stat.size, skipped };
+        }
+        offset += bytesRead;
+      }
+      return { events, cursor: consumed, generation, more: offset < stat.size, skipped };
     } finally { await handle.close(); }
   }
   async close() { await this.guard?.close(); }

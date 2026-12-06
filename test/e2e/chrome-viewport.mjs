@@ -135,6 +135,54 @@ try {
     featureChecks = result.result.value;
     if (!featureChecks?.intendedCustomer) throw Error('Admin terminal UI regression: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
   }
+  if (process.argv.includes('--check-q2-client') || process.argv.includes('--check-q2-admin')) {
+    const shared = `
+      const until = async (find) => { for (let i=0;i<80;i++) { const value=find(); if (value) return value; await new Promise(r=>setTimeout(r,60)); } throw Error('Q2 UI did not settle'); };
+      const clickText = (selector, text) => [...document.querySelectorAll(selector)].find(node => node.textContent.trim() === text);
+    `;
+    const client = `
+      (await until(()=>document.querySelector('.quota-badge'))).click();
+      const opened=!!await until(()=>document.querySelector('.quota-detail'));
+      document.querySelector('h2').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+      await until(()=>!document.querySelector('.quota-detail'));
+      const outsideCloses=opened;
+      const alert=await until(()=>document.querySelector('.conversation .el-alert'));
+      const liveWithHistoryError=!!await until(()=>document.querySelector('.codex-progress')?.textContent.includes('公开进展') && document.querySelector('.conversation-history')?.textContent.includes('实时正文'));
+      alert.querySelector('.el-alert__close-btn').click();
+      await new Promise(r=>setTimeout(r,2300));
+      const doesNotRepeat=!document.querySelector('.conversation .el-alert') && !document.querySelector('.composer .el-alert');
+      const older = [...document.querySelectorAll('.session-wrap')].find(el=>el.textContent.includes('检查文件上传'));
+      [...older.querySelectorAll('button')].find(el=>el.textContent.trim()==='删除').click();
+      (await until(()=>clickText('.el-message-box button','永久删除'))).click();
+      (await until(()=>clickText('.el-message-box button','仅从列表移除'))).click();
+      await until(()=>!document.querySelector('.session-list').textContent.includes('检查文件上传'));
+      return {outsideCloses,liveWithHistoryError,doesNotRepeat,hideAcknowledged:document.querySelector('.session-list').textContent.includes('原始记录保留')};
+    `;
+    const admin = `
+      (await until(()=>clickText('button','访问记录'))).click();
+      const activity=!!await until(()=>[...document.querySelectorAll('.el-dialog')].find(d=>d.textContent.includes('最后访问')&&d.textContent.includes('提问')));
+      (await until(()=>document.querySelector('.el-dialog__headerbtn'))).click();
+      (await until(()=>clickText('[role=tab]','受管 Linux 客户'))).click();
+      const note=!!await until(()=>document.querySelector('.environment-label button[aria-label="编辑备注名"]'));
+      const concise=document.querySelector('.binding-warning')?.textContent === '删除前须解绑';
+      const status=!!await until(()=>document.body.textContent.includes('运行中，已登录'));
+      (await until(()=>document.querySelector('button[aria-label="打开客户终端"]'))).click();
+      const terminal=await until(()=>document.querySelector('.admin-terminal .xterm-viewport'));
+      const thin=getComputedStyle(terminal).scrollbarWidth==='thin';
+      (await until(()=>clickText('.terminal-header button','全屏'))).click();
+      await until(()=>document.querySelector('.el-dialog.is-fullscreen'));
+      (await until(()=>clickText('.terminal-header button','最小化'))).click();
+      const restore=await until(()=>document.querySelector('.terminal-restore'));
+      const minimized=!!document.querySelector('.terminal-minimized');
+      restore.click();
+      await until(()=>!document.querySelector('.terminal-minimized')&&document.querySelector('.admin-terminal'));
+      return {activity,note,concise,status,thin,minimized,restored:true};
+    `;
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true,
+      expression: '(async()=>{' + shared + (process.argv.includes('--check-q2-client') ? client : admin) + '})()' });
+    featureChecks = result.result.value;
+    if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Q2 browser regression: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
+  }
   if (process.argv.includes('--check-operations')) {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async()=>{
       const wait=ms=>new Promise(r=>setTimeout(r,ms));
