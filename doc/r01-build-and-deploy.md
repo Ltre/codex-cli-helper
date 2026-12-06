@@ -12,7 +12,7 @@ qrcode是前端构建依赖，浏览器本地生成二维码，不调用外部�
 
 ## 一次准备与受限部署
 
-新主机由root从可信目录运行tool/create-deploy-user/create-deploy-user.sh；同步整个目录，不能只复制主脚本留下旧manage-services.sh。创建器会在改账号前拒绝旧配套文件，仍不要求Gateway、Worker、Node或业务服务存在。完整权限分工见[部署权限说明](deployment-permissions.md)。
+新主机由root从可信目录运行tool/create-deploy-user/create-deploy-user.sh；同步整个目录，不能只复制主脚本留下旧manage-services.sh。创建器会在改账号前拒绝旧配套文件，仍不要求Gateway、Worker、Node或业务服务存在。完整权限分工见[部署权限说明](research/deployment-permissions.md)。
 
 Root完整sudo政策查询须读取明确“该账号无授权”的结论，不能按返回0一律判断目标账号有权限。check的指定命令查询则在完整清单成功后，把退出1且无输出识别为政策拒绝；无需扩权或重建账号。
 

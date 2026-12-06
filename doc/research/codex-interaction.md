@@ -1,6 +1,6 @@
 # 客户 Codex 交互与验证边界
 
-本次已确认需求扩展原来的纯监控范围，决定见[十项变更](../prompt/routemap/change-requests/20261205-十项反馈修复与主体交互补齐.md)。Rollout 历史与文件服务继续独立；交互按需启动原生 App Server，不向浏览器暴露原生 RPC。
+本次已确认需求扩展原来的纯监控范围，决定见[十项变更](../../prompt/routemap/change-requests/20261205-十项反馈修复与主体交互补齐.md)。Rollout 历史与文件服务继续独立；交互按需启动原生 App Server，不向浏览器暴露原生 RPC。
 
 服务器现有 Codex 进程属于 UID1000，其安装位于该用户 `~/.node/`；运行中 daemon 的路径标明 0.174.0。Deploy 的默认 PATH 没有 CLI 不能证明服务器未安装。项目另固定 `@openai/codex@0.174.0` 作为发布依赖，不改写现有客户安装；版本、参数、握手及元数据操作在目标服务器实测，不用 Windows 版本代替服务器结论。
 
@@ -30,3 +30,9 @@ R01补齐主要交互和基本文件操作；额度上下半圆弧与详情先�
 目标 VPS 实测原 ProtectHome=tmpfs 生成的 /home 为 root:root/1777 且挂载可写，属于真实配置缺陷。项目改用显式 TemporaryFileSystem，为 /home、/root、/run/user 指定模式和只读选项，再用已有每客户 drop-in 只把自己的 HOME 设为可写。启动时仍核对有效 UID、进程能力、系统根目录、掩蔽目录属主和写权限、客户唯一挂载与自身 HOME 属主。系统配置及诊断以实际 Worker 命名空间为准。
 
 现有服务器由 root 一次升级受保护的生成器，后续 deploy.ps1 在模板有变化时按统一流程准备；定义一致时继续跳过重写。新服务器的 create-deploy-user.sh 会校验配套生成器包含本次修正。
+
+## 多运行环境与 Web 授权
+
+每个 Web 客户可绑定多个受管 UID，前台用备注名切换。Worker 以对应普通 UID、客户 HOME 和 HOME/.codex 使用共享 CLI。Web 启动 App Server 后先检查可用登录状态。只有授权就绪才挂载工作台、请求会话、文件与额度。设备码优先，另有 ChatGPT 浏览器登录及 API Key；浏览器若回到本机回调页，页面支持手动回传该回调 URL。常用提示词随 Web 客户账号保存，模型和强度各自随会话保存。
+
+后台受管 UID 的终端由对应 Worker 启动普通用户 Bash 登录 shell，经管理员 TOTP 会话打开，过期关闭。Web 审批只处理当前会话的原生审批请求，决定传回 App Server，仍适用 Worker 的宿主隔离。现场证据和待实测项目见[本次自动验收](../acceptance/20261206-R01-auto-多运行环境与登录界面复验.md)。

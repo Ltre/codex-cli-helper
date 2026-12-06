@@ -34,6 +34,6 @@ Deploy拥有项目目录0755，运行进程只读代码；root拥有独立辅助
 
 ## 文件及后续验证
 
-同步[主规范](../../idea/master/系统完整需求与技术规范-v1.0.md)、[三轮计划](../Codex-CLI-Web-Monitor-三轮开发计划-v1.0.md)、[覆盖定义](../Codex-CLI-Web-Monitor-验收与需求覆盖-v1.0.md)、[部署说明](../../../doc/deployment-permissions.md)、Deploy工具/校验提示和必要记录；原Gateway创建脚本保持起始字节，根AGENTS/README及用户prompt记录不改。
+同步[主规范](../../idea/master/系统完整需求与技术规范-v1.0.md)、[三轮计划](../Codex-CLI-Web-Monitor-三轮开发计划-v1.0.md)、[覆盖定义](../Codex-CLI-Web-Monitor-验收与需求覆盖-v1.0.md)、[部署说明](../../../doc/research/deployment-permissions.md)、Deploy工具/校验提示和必要记录；原Gateway创建脚本保持起始字节，根AGENTS/README及用户prompt记录不改。
 
 本次未运行Bash/WSL测试、产品构建或SSH/VPS操作；Linux语法/visudo/真实创建/登录/服务/边界均待验证。实际进度只在[status](../../../doc/dev-progress/status.md)、[acceptance](../../../doc/dev-progress/acceptance.md)及[R01](../../../doc/dev-progress/R01.md)，详细过程见[日志](../../../doc/dev-log/dev-20261202.md)。

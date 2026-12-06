@@ -14,7 +14,7 @@
 | [deploy-via-ssh/](deploy-via-ssh/README.md) | 完整构建、打包、SSH/SCP发布及生产依赖安装，按实际需要准备服务定义，最后重启并检查HTTP。 | Windows电脑；远端`codex-web-deploy`，发布到约定的`/opt/codex-web-monitor/`。 |
 | [deprecated/](deprecated/) | 保留旧的手工普通用户脚本，不作为当前Web开通、部署或清理入口。 | 历史Linux root脚本，执行前另行核对用途。 |
 
-账号准备与业务部署分阶段进行：创建 Deploy 时准备发布目录和授权入口，不要求应用已经部署。实际发布、运行身份、目录权限与写入边界见[部署身份与权限说明](../doc/deployment-permissions.md)，构建发布步骤见[部署与预览说明](../doc/r01-build-and-deploy.md)。
+账号准备与业务部署分阶段进行：创建 Deploy 时准备发布目录和授权入口，不要求应用已经部署。实际发布、运行身份、目录权限与写入边界见[部署身份与权限说明](../doc/research/deployment-permissions.md)，构建发布步骤见[部署与预览说明](../doc/r01-build-and-deploy.md)。
 
 ## Deploy 账号准备工具
 
@@ -85,4 +85,4 @@
 | [manage-customer-user/manage-customer-user.sh](manage-customer-user/manage-customer-user.sh) | Deploy包装入口，UID白名单、默认仅预览；删除还要求交互输入DELETE。 |
 | [create-deploy-user/manage-customers.py](create-deploy-user/manage-customers.py) | 当前受限root客户扫描/删除实现，由创建器安装root:root/0700，不授予Deploy直接任意执行或编辑权。 |
 
-交互、版本及普通UID/外层隔离边界见[Codex交互说明](../doc/codex-interaction.md)。所有当前结果仍只在doc/dev-progress维护。
+交互、版本及普通UID/外层隔离边界见[Codex交互说明](../doc/research/codex-interaction.md)。所有当前结果仍只在doc/dev-progress维护。

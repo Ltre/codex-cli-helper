@@ -47,7 +47,7 @@ sh delete-deploy-user.sh --apply  # root执行，先退出全部Deploy会话
 
 如果账号已经创建，但首次密码设置尚未完成，无论在哪个阶段失败，都应由root执行passwd codex-web-deploy完成密码设置。重跑创建脚本不会自动重设已有账号密码。
 
-简短测试步骤见[TEST-STEPS.md](TEST-STEPS.md)，只读审核提示见[REVIEW-PROMPT.md](REVIEW-PROMPT.md)。后续部署与权限分工见[部署文档](../../doc/deployment-permissions.md)。
+简短测试步骤见[TEST-STEPS.md](TEST-STEPS.md)，只读审核提示见[REVIEW-PROMPT.md](REVIEW-PROMPT.md)。后续部署与权限分工见[部署文档](../../doc/research/deployment-permissions.md)。
 
 
 ## 当前配套客户清理源码

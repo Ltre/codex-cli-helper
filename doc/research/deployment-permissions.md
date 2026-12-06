@@ -1,10 +1,10 @@
-> 2026-12-05有效扩展：客户可在Web交互自己的CLI，Worker单独挂载该客户整个HOME并验证外层隔离。本文早期“Worker只读/CLI只在终端操作”和三业务子目录写范围已由[十项变更](../prompt/routemap/change-requests/20261205-十项反馈修复与主体交互补齐.md)扩展；Gateway/Deploy身份、root辅助入口边界不变，详见[交互说明](codex-interaction.md)。
+> 2026-12-05有效扩展：客户可在Web交互自己的CLI，Worker单独挂载该客户整个HOME并验证外层隔离。本文早期“Worker只读/CLI只在终端操作”和三业务子目录写范围已由[十项变更](../../prompt/routemap/change-requests/20261205-十项反馈修复与主体交互补齐.md)扩展；Gateway/Deploy身份、root辅助入口边界不变，详见[交互说明](codex-interaction.md)。
 
 # 部署账号、进程与文件权限
 
 > 当前有效约定：Deploy 负责发布，并可运行受限管理后端；Gateway 保持 nologin，运行客户业务入口；每位客户有自己的普通 Linux 用户和 Worker；不新增 codex-web-admin 账号。本文是部署/实现约束，实际准备与验收状态只看 doc/dev-progress/，不据本文宣称程序已部署。
 
-当前只准备Deploy账号及其受限权限；Gateway/Worker/Node/服务/站点不作为账号准备的存在性前置。最新阶段和端口决定见[用户修正](../prompt/routemap/change-requests/20261203-账号准备与部署分阶段及测试端口.md)。
+当前只准备Deploy账号及其受限权限；Gateway/Worker/Node/服务/站点不作为账号准备的存在性前置。最新阶段和端口决定见[用户修正](../../prompt/routemap/change-requests/20261203-账号准备与部署分阶段及测试端口.md)。
 
 | 测试Web入口 | 页面及其API共用端口 | 边界 |
 | --- | --- | --- |
@@ -86,13 +86,13 @@ Deploy新增的受限入口是：sudo -n /opt/codex-web-provision/create-user（
 5. 发布/更新构建产物，确保运行身份可读取；成功后用限定start/stop/restart命令操作codex-web-gateway.service，核对服务身份/状态/应用响应。
 6. 管理后端沿用Deploy身份，由固定管理Socket激活；客户创建成功后通过固定入口登记Worker，Worker健康检查真正就绪后才绑定。Deploy通过受限入口管理本项目Gateway、管理进程及已登记Worker，读项目状态/日志；不授予任意systemctl或全系统日志读取。
 
-Gateway的系统级创建/修正使用root维护的准备步骤；Deploy既有限定sudo及codex-user-客户辅助入口不提供任意系统账号修改权限。最新用户决定见[恢复与按需检查准备要求](../prompt/routemap/change-requests/20261203-恢复R01并按需检查准备Gateway.md)。
+Gateway的系统级创建/修正使用root维护的准备步骤；Deploy既有限定sudo及codex-user-客户辅助入口不提供任意系统账号修改权限。最新用户决定见[恢复与按需检查准备要求](../../prompt/routemap/change-requests/20261203-恢复R01并按需检查准备Gateway.md)。
 
 站点、HTTPS、实际服务/UID隔离检查均属部署阶段，账号准备期不执行。固定入口只处理限定域名/Nginx片段/证书，校验后重载，失败恢复；不改其他站点，不自动注册ACME或接受条款。请求为prepare、worker UID、start/stop/restart、status/logs、site/certificate/proxy/renew-cert 域名，均从标准输入送入，不接受任意命令/路径；双入口模板适配后才实测。
 
 Deploy就地补权无需删除。delete是唯一删除实现，无参数预览、--apply执行；cleanup只是旧命令兼容，没有内部绕过参数。先检查passwd真实HOME、固定路径/归属/链接/完整sudo政策和活动Deploy进程，再将HOME/发布目录同文件系统原子归档到root私有备份后删身份/授权。只用于账号准备期；发现业务单元文件（含未加载实例）或部署配置时停止，不查询/启停服务，不声称检测任意手工业务进程或承担完整应用卸载。Gateway/客户身份及数据保留，不强杀、不递归删除。
 
-本次补齐依据见[完整部署权限与清理决定](../prompt/routemap/change-requests/20261203-补齐Deploy受限部署权限与安全清理.md)。原基础账号检查不能替代新增特权入口的实际安装/开通/服务/清理验证。
+本次补齐依据见[完整部署权限与清理决定](../../prompt/routemap/change-requests/20261203-补齐Deploy受限部署权限与安全清理.md)。原基础账号检查不能替代新增特权入口的实际安装/开通/服务/清理验证。
 
 ## 6. 进程隔离与验证门槛
 
@@ -104,10 +104,10 @@ Gateway/Worker需用文件接口授权、Linux UID/目录权限、systemd允许�
 
 临时文件应在明确受控的状态/业务目录中；PrivateTmp意味着独立可写临时区，不等于不写临时文件。只读挂载也不能替代Unix Socket ACL/服务端绑定鉴权。越权路径、链接/竞态、跨UID、输入注入、已有账号修改、额外sudo参数及密码泄漏都需要Linux/接口实测，失败即阻断对应功能，不以静态检查冒充通过。
 
-参考：[主规范](../prompt/idea/master/系统完整需求与技术规范-v1.0.md)、[sudoers](https://manpages.debian.org/trixie/sudo/sudoers.5.en.html)、[systemd执行环境](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)。当前实际状态仍以[进度](dev-progress/status.md)与[验收](dev-progress/acceptance.md)为准。
+参考：[主规范](../../prompt/idea/master/系统完整需求与技术规范-v1.0.md)、[sudoers](https://manpages.debian.org/trixie/sudo/sudoers.5.en.html)、[systemd执行环境](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)。当前实际状态仍以[进度](../dev-progress/status.md)与[验收](../dev-progress/acceptance.md)为准。
 
 
-管理员后台单人仅TOTP、SSH环回扫码绑定和双入口Cookie/路由隔离按[构建部署与预览说明](r01-build-and-deploy.md#ssh隧道与totp扫码)执行；转Linux源码工作区按[现场接续提示词](linux-development-handoff.md)执行。当前进度仍只看doc/dev-progress。
+管理员后台单人仅TOTP、SSH环回扫码绑定和双入口Cookie/路由隔离按[构建部署与预览说明](../r01-build-and-deploy.md#ssh隧道与totp扫码)执行；转Linux源码工作区按[现场接续提示词](../linux-development-handoff.md)执行。当前进度仍只看doc/dev-progress。
 
 
 ## 当前客户交互与清理范围

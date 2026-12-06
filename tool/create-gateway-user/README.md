@@ -20,4 +20,4 @@ sh create-gateway-user.sh        # 已在 root 终端
 
 部署身份使用 [codex-web-deploy](../create-deploy-user/README.md)；项目目录 /opt/codex-web-monitor/ 的检查、创建与发布权限由 Deploy 创建脚本准备。Gateway 保持本目录原创建脚本的 nologin 运行身份，由 systemd 使用 User=codex-web-gateway 启动程序；本目录不准备项目目录或 SSH 部署权限。现有正确的 Gateway 账号不需要重建。
 
-Web运行时的客户文件、全局数据库、配置与日志写入范围见[部署身份与运行文件边界](../../doc/deployment-permissions.md)；它是待实现/实测的边界约束，不代表账号脚本已配置完整运行隔离。
+Web运行时的客户文件、全局数据库、配置与日志写入范围见[部署身份与运行文件边界](../../doc/research/deployment-permissions.md)；它是待实现/实测的边界约束，不代表账号脚本已配置完整运行隔离。
