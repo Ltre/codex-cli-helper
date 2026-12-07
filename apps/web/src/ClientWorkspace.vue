@@ -8,6 +8,7 @@ import QuotaBadge from './QuotaBadge.vue';
 import CodexSignIn from './CodexSignIn.vue';
 import PromptLibrary from './PromptLibrary.vue';
 import { filePrompt, filePromptOptions, type PromptItem } from './prompts';
+import { mergeTranscript, uploadDownloadLink, type ConversationMessage, type LiveTurn } from './conversation-content';
 const props = defineProps<{
   request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any>;
   csrf: string;
@@ -27,12 +28,14 @@ const api = (url: string, method?: string, body?: any, signal?: AbortSignal) => 
 };
 const available = ref(false);
 const fileInput = ref<HTMLInputElement>();
-const files = ref<any[]>([]), directory = ref(''), sessions = ref<any[]>([]), selected = ref(''), events = ref<any[]>([]), cursor = ref(0), generation = ref('');
+const files = ref<any[]>([]), directory = ref(''), sessions = ref<any[]>([]), selected = ref('');
+const events = ref<ConversationMessage[]>([]), cursor = ref(0), generation = ref(''), uploadRoot = ref('');
 const uploads = ref<{ name: string; progress: number; result?: string }[]>([]), trash = ref<any[]>([]), showingTrash = ref(false);
 
 
 const draft = ref(''), sending = ref(false), composerError = ref(''), sessionNotice = ref(''), modelList = ref<any[]>([]), model = ref(''), effort = ref(''), modelError = ref('');
-const quota = ref<any>(), quotaError = ref(''), live = ref<any>(), attachments = ref<{ path: string; name: string }[]>([]);
+const quota = ref<any>(), quotaError = ref(''), live = ref<LiveTurn>(), attachments = ref<{ path: string; name: string }[]>([]);
+const finishedTurns = ref<LiveTurn[]>([]);
 const selectedModel = computed(() => modelList.value.find(m => m.model === model.value));
 async function loadModels() { try { modelList.value = (await api('/models')).models; if (!model.value) { model.value = modelList.value[0]?.model || ''; effort.value = selectedModel.value?.defaultEffort || ''; } modelError.value = ''; } catch (e: any) { modelError.value = e.message; } }
 async function loadQuota() { try { quota.value = await api('/quota'); quotaError.value = ''; } catch (e: any) { quotaError.value = e.message; } }
@@ -76,32 +79,94 @@ async function stopReply() { await run(async () => { await api('/sessions/' + se
 
 const mobileTab = ref('sessions'), checked = ref<string[]>([]);
 const crumbs = computed(() => directory.value.split('/').filter(Boolean).map((name, i, all) => ({ name, path: all.slice(0, i + 1).join('/') })));
-let socket: Socket | undefined, timer: ReturnType<typeof setInterval> | undefined, reading = false, lastHistoryRead = 0;
+let socket: Socket | undefined, timer: ReturnType<typeof setInterval> | undefined, lastHistoryRead = 0;
+let historyController: AbortController | undefined, logController: AbortController | undefined;
 let liveController: AbortController | undefined, liveTimer: ReturnType<typeof setTimeout> | undefined;
 const historyWarning = ref('');
+const historyLoaded = ref(false);
+const logOpen = ref(false), logLoading = ref(false), logText = ref(''), logError = ref(''), logTruncated = ref(false);
 const dismissedHistory = new Set<string>();
 function dismissHistory() {
   dismissedHistory.add(selected.value + ':' + historyWarning.value);
   historyWarning.value = '';
 }
 const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
-const messages = computed(() => events.value.map(e => ({ ...e, html: DOMPurify.sanitize(md.render(e.text)) })));
+const download = (href: string) => uploadDownloadLink(href, uploadRoot.value, props.environment);
+const validateLink = md.validateLink.bind(md);
+md.validateLink = href => !!download(href) || validateLink(href);
+md.renderer.rules.link_open = (tokens, index, options, _env, self) => {
+  const url = download(tokens[index].attrGet('href') || '');
+  if (url) tokens[index].attrSet('href', url);
+  return self.renderToken(tokens, index, options);
+};
+const image = md.renderer.rules.image!;
+md.renderer.rules.image = (tokens, index, options, env, self) => {
+  const url = download(tokens[index].attrGet('src') || '');
+  return url ? '<a href="' + md.utils.escapeHtml(url) + '">' + md.utils.escapeHtml(tokens[index].content || '下载图片') + '</a>'
+    : image(tokens, index, options, env, self);
+};
+const messages = computed(() => mergeTranscript(events.value,
+  live.value?.busy ? [...finishedTurns.value, live.value] : finishedTurns.value)
+  .map(message => ({ ...message, html: DOMPurify.sanitize(md.render(message.text)) })));
 const fileNotice = ref('');
 async function run(action: () => Promise<any>) { error.value = ''; try { return await action(); } catch (e: any) { error.value = e.message || '操作失败'; if (isActive.value) ElNotification({ title: '操作未完成', message: error.value, type: 'error', position: 'bottom-right', duration: 10000 }); } }
-async function refreshFiles() { files.value = (await api('/files?path=' + encodeURIComponent(directory.value))).files; checked.value = []; }
+async function refreshFiles() {
+  const result = await api('/files?path=' + encodeURIComponent(directory.value));
+  files.value = result.files; uploadRoot.value = result.uploadRoot || ''; checked.value = [];
+}
 async function refreshSessions() { sessions.value = (await api('/sessions')).sessions; }
-async function readHistory() {
-  if (!available.value || !selected.value || reading || !alive) return; reading = true;
-  const id = selected.value;
+async function readHistory(immediate = false) {
+  if (!available.value || !selected.value || historyController || !alive || (!immediate && Date.now() - lastHistoryRead < 1800)) return;
+  const id = selected.value, controller = new AbortController();
+  historyController = controller;
+  lastHistoryRead = Date.now();
   try {
-    if (Date.now() - lastHistoryRead < 1800) return; lastHistoryRead = Date.now();
-    const r = await api('/sessions/' + id + '/events?cursor=' + cursor.value); if (id !== selected.value) return;
-    if ((generation.value && generation.value !== r.generation) || r.cursor < cursor.value) { events.value = []; cursor.value = 0; generation.value = r.generation; return; }
-    generation.value = r.generation; const known = new Set(events.value.map(e => e.id)); events.value.push(...r.events.filter((e: any) => !known.has(e.id))); cursor.value = r.cursor;
-    if (r.more) lastHistoryRead = 0;
+    let offset = cursor.value, version = generation.value, batch: ConversationMessage[] = [], more = false, replace = false;
+    do {
+      const query = new URLSearchParams({ cursor: String(offset) });
+      if (version && version !== 'pending') query.set('generation', version);
+      const page = await api('/sessions/' + id + '/events?' + query, 'GET', undefined, controller.signal);
+      if (controller.signal.aborted || id !== selected.value) return;
+      if (page.generation === 'pending' && version && version !== 'pending') return;
+      if (page.reset || version !== page.generation || page.cursor < offset) { batch = []; replace = true; }
+      more = page.more && (page.cursor > offset || version !== page.generation || page.reset);
+      offset = page.cursor; version = page.generation;
+      batch.push(...page.events);
+    } while (more);
+    if (replace) events.value = batch;
+    else if (batch.length) events.value.push(...batch);
+    cursor.value = offset; generation.value = version;
+    historyLoaded.value = true;
+    historyWarning.value = '';
   } catch (e: any) {
-    if (id === selected.value && !dismissedHistory.has(id + ':' + e.message)) historyWarning.value = e.message;
-  } finally { reading = false; }
+    if (!controller.signal.aborted && id === selected.value && !dismissedHistory.has(id + ':' + e.message)) historyWarning.value = e.message;
+  } finally { if (historyController === controller) historyController = undefined; }
+}
+
+function setLive(result: LiveTurn) {
+  if (live.value?.revision && result.revision < live.value.revision && result.revision !== 0) return;
+  live.value = result;
+  if (result.busy || !result.turnId) return;
+  if (!finishedTurns.value.some(turn => turn.turnId === result.turnId)) {
+    finishedTurns.value = [...finishedTurns.value.slice(-7), result];
+    void readHistory(true);
+  }
+}
+
+async function openLog() {
+  if (!selected.value) return;
+  logController?.abort();
+  const controller = new AbortController(), id = selected.value;
+  logController = controller;
+  logOpen.value = true; logLoading.value = true; logText.value = ''; logError.value = ''; logTruncated.value = false;
+  try {
+    const result = await api('/sessions/' + id + '/log', 'GET', undefined, controller.signal);
+    if (!controller.signal.aborted) { logText.value = result.text; logTruncated.value = result.truncated; }
+  } catch (e: any) {
+    if (!controller.signal.aborted) logError.value = e.message;
+  } finally {
+    if (!controller.signal.aborted) logLoading.value = false;
+  }
 }
 
 function watchLive() {
@@ -116,7 +181,7 @@ function watchLive() {
       const since = live.value?.busy ? live.value.revision ?? -1 : -1;
       const result = await api('/sessions/' + id + '/live?since=' + since, 'GET', undefined, controller.signal);
       if (controller.signal.aborted || selected.value !== id) return;
-      live.value = result;
+      setLive(result);
       if (result.busy) next = 60;
     } catch {
       if (controller.signal.aborted) return;
@@ -132,9 +197,14 @@ let preferenceEpoch = 0;
 let savedPreference = { model: '', effort: '' };
 function preferenceBody() { return { model: model.value, ...(effort.value ? { effort: effort.value } : {}) }; }
 async function choose(id: string) {
+  mobileTab.value = 'conversation';
+  if (id === selected.value) return readHistory(true);
+  historyController?.abort(); historyController = undefined;
+  logController?.abort(); logOpen.value = false;
   const epoch = ++preferenceEpoch;
   lastHistoryRead = 0; selected.value = id; cursor.value = 0; generation.value = '';
-  events.value = []; live.value = undefined; historyWarning.value = ''; mobileTab.value = 'conversation';
+  events.value = []; finishedTurns.value = []; live.value = undefined; historyWarning.value = ''; historyLoaded.value = false;
+  void readHistory(true);
   sessionStorage.setItem(storageKey, id);
   loadingPreferences.value = true;
   model.value = '';
@@ -151,7 +221,6 @@ async function choose(id: string) {
   } finally {
     if (epoch === preferenceEpoch) loadingPreferences.value = false;
   }
-  if (epoch === preferenceEpoch) await readHistory();
 }
 async function savePreference(modelChanged = false) {
   if (modelChanged) effort.value = selectedModel.value?.defaultEffort || '';
@@ -173,7 +242,7 @@ async function answerApproval(id: string, decision: 'accept' | 'decline') {
   await run(async () => {
     await api('/sessions/' + session + '/approvals', 'POST', { id, decision });
     const state = await api('/sessions/' + session + '/live');
-    if (selected.value === session) live.value = state;
+    if (selected.value === session) setLive(state);
   });
 }
 const signIn = ref<InstanceType<typeof CodexSignIn>>();
@@ -257,6 +326,8 @@ function suspend() {
   isActive.value = false;
   available.value = false;
   liveController?.abort();
+  historyController?.abort(); historyController = undefined;
+  logController?.abort(); logOpen.value = false;
   clearTimeout(liveTimer);
   socket?.disconnect();
   if (timer) clearInterval(timer);
@@ -276,12 +347,39 @@ onUnmounted(() => { alive = false; suspend(); document.removeEventListener('past
     <main class="workspace" :class="'tab-' + mobileTab">
     <section class="panel session-list"><div class="panel-heading"><h2>Codex 会话</h2><el-button text @click="run(refreshSessions)">刷新</el-button></div><el-button class="new-session" type="primary" plain @click="newSession">＋ 新建会话</el-button><p v-if="sessionNotice" class="row-result success" role="status">{{ sessionNotice }}</p><p v-if="!sessions.length" class="empty-sessions">还没有会话。新建后即可开始，也可在原终端运行 Codex。</p><div v-for="s in sessions" :key="s.id" class="session-wrap"><button class="session" :class="{ active: selected === s.id }" @click="choose(s.id)"><strong>{{ s.pinned ? '⌃ ' : '' }}{{ s.title }}</strong><small>{{ s.modified }}</small></button><div class="session-actions"><el-button text @click="pinSession(s)">{{ s.pinned ? '取消置顶' : '置顶' }}</el-button><el-button text type="danger" @click="deleteSession(s)">删除</el-button></div></div><QuotaBadge :value="quota" :error="quotaError" @refresh="loadQuota" /></section>
     <section class="panel conversation">
+      <div class="panel-heading">
+        <h2>会话内容</h2>
+        <small v-if="live?.busy" role="status">{{ live.status }}</small>
+        <el-button v-if="selected" class="conversation-log-button" text size="small" @click="openLog">log</el-button>
+      </div>
       <el-alert v-if="historyWarning" title="历史暂时无法读取" :description="historyWarning" type="warning" show-icon @close="dismissHistory" />
       <details v-if="live?.progress?.length" class="codex-progress" open>
         <summary>处理过程</summary>
-        <div v-for="step in live.progress" :key="step.id"><small>{{ step.label }}{{ step.done ? ' · 已结束' : '' }}</small><p v-if="step.text">{{ step.text }}</p></div>
+        <div v-for="step in live.progress" :key="step.id">
+          <small>{{ step.label }}{{ step.status ? ' · ' + step.status : step.done ? ' · 已结束' : '' }}</small>
+          <pre v-if="step.text">{{ step.text }}</pre>
+          <pre v-if="step.output">{{ step.output }}</pre>
+        </div>
       </details>
-      <div class="panel-heading"><h2>会话内容</h2><small v-if="live?.busy" role="status">{{ live.status }}</small></div><div class="conversation-history"><p v-if="!selected" class="conversation-empty">选择左侧会话，或直接输入消息开始新会话。</p><article v-for="m in messages" :key="m.id" class="message" :class="m.role"><small>{{ m.role === 'user' ? '你' : 'Codex' }} · {{ m.time }}</small><div v-html="m.html"></div></article><article v-if="live?.userText && !events.some(e => e.role === 'user' && e.text === live.userText)" class="message user"><small>你</small><p>{{ live.userText }}</p></article><article v-if="live?.text && (live.busy || !events.some(e => e.role === 'assistant' && e.text === live.text))" class="message assistant"><small>Codex · {{ live.status }}</small><div v-html="DOMPurify.sanitize(md.render(live.text))"></div></article><el-alert v-if="live?.error" :title="live.error" type="error" :closable="false" show-icon /></div>
+      <div class="conversation-history">
+        <p v-if="!selected" class="conversation-empty">选择左侧会话，或直接输入消息开始新会话。</p>
+        <p v-else-if="!messages.length && !historyWarning" class="conversation-empty">{{ historyLoaded ? '还没有可显示的消息。' : '正在读取会话…' }}</p>
+        <article v-for="m in messages" :key="m.id" class="message" :class="m.role">
+          <small>{{ m.role === 'user' ? '你' : 'Codex' }}{{ m.time ? ' · ' + m.time : '' }}</small>
+          <div v-html="m.html"></div>
+        </article>
+        <el-alert v-if="live?.error" :title="live.error" type="error" :closable="false" show-icon />
+      </div>
+      <el-dialog v-model="logOpen" title="log.md" width="80vw" align-center append-to-body destroy-on-close
+        class="conversation-log-dialog" @close="logController?.abort()">
+        <p v-if="logLoading" role="status">正在读取日志…</p>
+        <el-alert v-else-if="logError" :title="logError" type="warning" :closable="false" />
+        <template v-else>
+          <p v-if="logTruncated">仅显示最近可读取的部分日志。</p>
+          <pre v-if="logText">{{ logText }}</pre>
+          <p v-else>这段会话没有可补查的操作日志。</p>
+        </template>
+      </el-dialog>
       <div v-for="approval in live?.approvals || []" :key="approval.id" class="approval-card" role="status">
         <strong>待审批 · {{ approval.title }}</strong>
         <pre v-if="approval.details">{{ approval.details }}</pre>

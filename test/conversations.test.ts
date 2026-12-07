@@ -76,6 +76,23 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     assert.equal(c.live(id, 'environment-a').revision, revision);
     cli.emit('notification', { method: 'item/reasoning/summaryTextDelta', params: { threadId: 'test-native-thread', turnId: 'turn-test', itemId: 'reason', summaryIndex: 0, delta: '可见摘要' } });
     assert.deepEqual((await updates).progress.map(step => step.text), ['可见摘要']);
+    const notify = (method: string, params: object) => cli.emit('notification', {
+      method, params: { threadId: 'test-native-thread', turnId: 'turn-test', ...params },
+    });
+    notify('item/started', { item: { id: 'cmd', type: 'commandExecution', command: 'pwd', cwd: '/fixture', status: 'inProgress' } });
+    const waitingForOutput = c.waitLive(id, 'environment-a', c.live(id, 'environment-a').revision, new AbortController().signal);
+    notify('item/commandExecution/outputDelta', { itemId: 'cmd', delta: '/fixture\n' });
+    assert.deepEqual((await waitingForOutput).progress.at(-1), {
+      id: 'cmd', label: '终端命令', text: 'pwd\n/fixture', output: '/fixture\n', done: false, status: 'inProgress',
+    });
+    notify('item/completed', { item: { id: 'cmd', type: 'commandExecution', command: 'pwd', aggregatedOutput: '/fixture\n', exitCode: 0 } });
+    assert.equal(c.live(id, 'environment-a').progress.at(-1)?.output, '/fixture\n');
+    notify('item/fileChange/patchUpdated', { itemId: 'patch', changes: [{ path: 'notes.txt', kind: { type: 'add' }, diff: '+hello' }] });
+    assert.match(c.live(id, 'environment-a').progress.at(-1)?.text ?? '', /notes\.txt\n\+hello/);
+    notify('item/agentMessage/delta', { itemId: 'answer', delta: '初稿' });
+    notify('item/completed', { item: { id: 'answer', type: 'agentMessage', text: '最终回复' } });
+    notify('item/completed', { turnId: 'other-turn', item: { id: 'unexpected', type: 'agentMessage', text: '不应显示' } });
+    assert.deepEqual(c.live(id, 'environment-a').messages.map(item => item.text), ['increment', '最终回复']);
     assert.deepEqual(c.live(id, 'environment-b').progress, []);
     cli.emit('serverRequest', { id: 20, method: 'item/commandExecution/requestApproval', params: { threadId: 'test-native-thread', turnId: 'turn-test', command: 'pwd' } });
     const approval = c.live(id, 'environment-a').approvals[0];

@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { once } from 'node:events';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { Rollouts } from '../../apps/server/rollouts.js';
+
+// Real Codex with a loopback-only model response fixture. No customer authentication or workspace.
+const fixture = await mkdtemp(path.join(os.tmpdir(), 'codex-history-probe-'));
+let calls = 0;
+const http = createServer(async (request, reply) => {
+  if (request.url !== '/v1/responses' || request.method !== 'POST') { reply.writeHead(404).end(); return; }
+  for await (const _ of request) { /* discard synthetic prompts */ }
+  const n = ++calls;
+  const answer = '本机协议答复 ' + n, message = { type: 'message', id: 'msg_' + n, role: 'assistant', phase: 'final_answer', status: 'completed',
+    content: [{ type: 'output_text', text: answer, annotations: [] }] };
+  const response = { id: 'resp_' + n, model: 'gpt-5.2', output: [message], status: 'completed',
+    usage: { input_tokens: 1, output_tokens: 3, total_tokens: 4, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } };
+  const send = (type: string, body: object) => reply.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...body }) + '\n\n');
+  reply.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  send('response.created', { response: { ...response, output: [], status: 'in_progress' } });
+  send('response.output_item.added', { item: { ...message, status: 'in_progress', content: [] }, output_index: 0 });
+  send('response.output_text.delta', { delta: answer, item_id: message.id, output_index: 0, content_index: 0 });
+  send('response.output_item.done', { item: message, output_index: 0 });
+  send('response.completed', { response });
+  reply.end();
+});
+http.listen(0, '127.0.0.1'); await once(http, 'listening');
+const address = http.address() as { port: number };
+await writeFile(path.join(fixture, 'config.toml'), `
+model_provider = "fixture"
+model = "gpt-5.2"
+sandbox_mode = "read-only"
+approval_policy = "never"
+[model_providers.fixture]
+name = "Loopback test"
+base_url = "http://127.0.0.1:${address.port}/v1"
+wire_api = "responses"
+`);
+const completedItems: any[] = [];
+function connect() {
+  const codex = spawn(process.execPath, [path.resolve('node_modules/@openai/codex/bin/codex.js'), 'app-server', '--listen', 'stdio://'], {
+    cwd: fixture, env: { HOME: fixture, CODEX_HOME: fixture, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  const exited = once(codex, 'close');
+  const received: any[] = [];
+  const rows = createInterface({ input: codex.stdout });
+  rows.on('line', line => {
+    const row = JSON.parse(line);
+    received.push(row);
+    if (row.method === 'item/completed') completedItems.push(row);
+  });
+  let counter = 0;
+  const wait = async (test: (event: any) => boolean) => {
+    for (let i = 0; i < 200; i++) {
+      const match = received.find(test);
+      if (match) return match;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw Error('Timed out with ' + calls + ' requests to the loopback provider');
+  };
+  const rpc = async (method: string, params: object) => {
+    const id = ++counter;
+    codex.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+    const response = await wait(row => row.id === id);
+    if (response.error) throw Error(response.error.message);
+    return response.result;
+  };
+  return {
+    rpc, wait,
+    async initialize() {
+      await rpc('initialize', { clientInfo: { name: 'codex_fixture', version: '1' }, capabilities: {} });
+      codex.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n');
+    },
+    async close() {
+      codex.stdin.end();
+      const kill = setTimeout(() => codex.kill('SIGKILL'), 2000);
+      kill.unref();
+      try { await exited; } finally { clearTimeout(kill); }
+    },
+  };
+}
+const rollouts = new Rollouts(path.join(fixture, 'sessions'));
+let cli = connect();
+try {
+  await cli.initialize();
+  const { thread } = await cli.rpc('thread/start', { cwd: fixture, modelProvider: 'fixture', model: 'gpt-5.2', sandbox: 'read-only', approvalPolicy: 'never' });
+  for (const n of [1, 2]) {
+    if (n === 2) {
+      await cli.close();
+      cli = connect();
+      await cli.initialize();
+      await cli.rpc('thread/resume', { threadId: thread.id, cwd: fixture, excludeTurns: true, sandbox: 'read-only', approvalPolicy: 'never' });
+    }
+    const { turn } = await cli.rpc('turn/start', { threadId: thread.id, input: [{ type: 'text', text: '协议样本问题 ' + n }] });
+    const event = await cli.wait(row => row.method === 'turn/completed' && row.params.turn.id === turn.id);
+    assert.equal(event.params.turn.status, 'completed', JSON.stringify(event.params.turn.error));
+  }
+  const [{ id }] = await rollouts.list();
+  const { events } = await rollouts.events(id);
+  assert.deepEqual(events.map(message => [message.role, message.text]), [
+    ['user', '协议样本问题 1'], ['assistant', '本机协议答复 1'],
+    ['user', '协议样本问题 2'], ['assistant', '本机协议答复 2'],
+  ]);
+  assert.ok(events.every(item => completedItems.some(row => row.params.item.id === item.itemId && row.params.turnId === item.turnId)));
+  console.log('PASS: actual Codex App Server v0.174.0, two local stub-backed turns, rollout/API item IDs and text agree');
+} finally {
+  await cli.close();
+  http.close();
+  await rollouts.close();
+  await rm(fixture, { recursive: true, force: true, maxRetries: 5 });
+}

@@ -1,0 +1,24 @@
+{
+  "checkedAt": "2026-12-07T06:07:58+08:00",
+  "release": "a4eef446042e40729e765b991395ecc3",
+  "gateway": {
+    "MainPID": "174607",
+    "User": "codex-web-gateway",
+    "ActiveState": "active"
+  },
+  "workerActiveSockets": 6,
+  "health": {
+    "client": 200,
+    "admin": 200
+  },
+  "unauthenticated": {
+    "/api/sessions/0000000000000000000000000000000000000000000000000000000000000000/events": 401,
+    "/api/sessions/0000000000000000000000000000000000000000000000000000000000000000/log": 401,
+    "/api/files/download?path=111%2Fexample.png": 401
+  },
+  "sha256": {
+    "dist/server/entry.js": "96be7388ae8f838459da419ded4efe76f90976a0e9a2e754aec268a0ba4221a9",
+    "dist/web/index.html": "0afdccaaca0d5497ab73911d0d75f6045c91b52e7461c65203d479f1ea8e57d4",
+    "dist/web/assets/index-BhUv8hFN.js": "a91f866e86980c668ac6651056a231204ab74602d5d9029247b48f940db7084b"
+  }
+}

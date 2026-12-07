@@ -183,6 +183,38 @@ try {
     featureChecks = result.result.value;
     if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Q2 browser regression: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
   }
+  if (process.argv.includes('--check-chat-regression')) {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async()=>{
+      const until=async(fn,label)=>{for(let i=0;i<100;i++){const value=fn();if(value)return value;await new Promise(r=>setTimeout(r,70));}throw Error(label);};
+      const history=()=>document.querySelector('.conversation-history')?.textContent;
+      const submit=async()=>{
+        const input=document.querySelector('.composer textarea');
+        input.value='重复提问';input.dispatchEvent(new Event('input',{bubbles:true}));
+        (await until(()=>{const button=document.querySelector('.composer button[type=submit]');return button&&!button.disabled&&button;},'send button')).click();
+      };
+      await until(()=>history()?.includes('历史答复'),'old history');
+      const file=new URL(document.querySelector('.conversation-history a').href);
+      const scopedLink=file.pathname==='/api/files/download'&&file.searchParams.get('path')==='111/example.png'&&file.searchParams.get('environment')==='00000000000000000000000000000001';
+      await submit();
+      await until(()=>history()?.includes('回覆 1'),'first live reply');
+      const output=!!await until(()=>document.querySelector('.codex-progress')?.textContent.includes('fixture stdout'),'live output');
+      await fetch('/api/fixture-finish-turn',{method:'POST'});
+      await until(()=>document.querySelector('.composer button[type=submit]'),'first finish');
+      await submit();
+      await until(()=>history()?.includes('回覆 2'),'second live reply');
+      const retained=/历史答复[\\s\\S]*重复提问[\\s\\S]*回覆 1[\\s\\S]*重复提问[\\s\\S]*回覆 2/.test(history());
+      const separateLog=!history().includes('回放 fixture log');
+      document.querySelector('.conversation-log-button').click();
+      const dialog=await until(()=>{const el=document.querySelector('.conversation-log-dialog');return el?.textContent.includes('回放 fixture log')&&el;},'log dialog');
+      const bounds=dialog.getBoundingClientRect();
+      const logSize=Math.abs(bounds.width-innerWidth*0.8)<2&&Math.abs(bounds.height-innerHeight*0.65)<2;
+      await fetch('/api/fixture-finish-turn',{method:'POST'});
+      await until(()=>document.querySelectorAll('.conversation-history article small').length===6,'stored messages');
+      return {scopedLink,output,retained,separateLog,logSize};
+    })()` });
+    featureChecks = result.result.value;
+    if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Chat regression: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
+  }
   if (process.argv.includes('--check-operations')) {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async()=>{
       const wait=ms=>new Promise(r=>setTimeout(r,ms));

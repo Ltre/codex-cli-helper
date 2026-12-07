@@ -5,7 +5,39 @@ import { FileGuard } from './guard.js';
 import { requireValue } from './common.js';
 const maxRecord = 16 * 1024 ** 2;
 const pageBytes = 4 * 1024 ** 2;
-// 适配器尚须目标CLI真实样本G0确认；只导出公开user/agent文本，绝不返回分析/认证事件。
+type Message = { id: string; role: 'user' | 'assistant'; text: string; time?: string; turnId?: string; itemId?: string };
+
+function publicMessage(payload: any): Omit<Message, 'id' | 'time'> | undefined {
+  const turnId = typeof payload?.turn_id === 'string' ? payload.turn_id : undefined;
+  if (['user_message', 'agent_message'].includes(payload?.type) && typeof payload.message === 'string') {
+    const role = payload.type === 'user_message' ? 'user' : 'assistant';
+    const text = payload.message || (role === 'user' && (payload.images?.length || payload.local_images?.length) ? '［图片］' : '');
+    return { role, text, turnId, itemId: typeof payload.item_id === 'string' ? payload.item_id : undefined };
+  }
+  if (payload?.type !== 'item_completed') return;
+  const item = payload.item;
+  if (!['UserMessage', 'AgentMessage'].includes(item?.type) || !Array.isArray(item.content)) return;
+  const role = item.type === 'UserMessage' ? 'user' : 'assistant';
+  const textType = role === 'user' ? 'text' : 'Text';
+  const text = item.content.filter((part: any) => part?.type === textType && typeof part.text === 'string')
+    .map((part: any) => part.text).join('');
+  const hasImage = role === 'user' && item.content.some((part: any) => ['image', 'local_image'].includes(part?.type));
+  if (text || hasImage) return { role, text: text || '［图片］', turnId, itemId: typeof item.id === 'string' ? item.id : undefined };
+}
+
+function operationLog(payload: any) {
+  const item = payload?.type === 'item_completed' ? payload.item : undefined;
+  if (item?.type === 'FileChange' && item.changes && typeof item.changes === 'object' && !Array.isArray(item.changes)) {
+    return '文件变更\n' + Object.keys(item.changes).slice(0, 40).join('\n').slice(0, 4096);
+  }
+  if (item?.type !== 'CommandExecution' && payload?.type !== 'exec_command_end') return;
+  const command = item ?? payload;
+  if (!Array.isArray(command.command)) return;
+  const args = command.command.filter((arg: unknown) => typeof arg === 'string').map((arg: string) => JSON.stringify(arg)).join(' ');
+  const output = typeof command.aggregated_output === 'string' ? command.aggregated_output.slice(0, 16_384) : '';
+  return [args.slice(0, 4096), Number.isInteger(command.exit_code) ? '退出码 ' + command.exit_code : '', output].filter(Boolean).join('\n');
+}
+
 export class Rollouts {
   private guard?: FileGuard;
   private files = new Map<string, string>();
@@ -48,7 +80,15 @@ export class Rollouts {
       return { id, modified, size, title: path.basename(file), nativeId };
     }));
   }
-  async events(id: string, cursor = 0) {
+  async events(id: string, cursor = 0, expectedGeneration?: string) {
+    const { log: _log, ...page } = await this.read(id, cursor, expectedGeneration);
+    return page;
+  }
+  async log(id: string) {
+    const page = await this.read(id, 0, undefined, true);
+    return { text: page.log.join('\n\n'), truncated: page.truncated || !!page.skipped };
+  }
+  private async read(id: string, cursor: number, expectedGeneration?: string, forLog = false) {
     requireValue(/^[a-f0-9]{64}$/.test(id) && Number.isSafeInteger(cursor) && cursor >= 0, '会话或游标无效');
     if (!this.files.has(id)) await this.list();
     const relative = this.files.get(id); requireValue(relative, '会话不存在', 404);
@@ -56,8 +96,11 @@ export class Rollouts {
     try {
       const stat = await handle.stat();
       const generation = stat.dev + ':' + stat.ino;
-      if (cursor > stat.size) cursor = 0;
-      const events: { id: string; role: string; text: string; time?: string }[] = [];
+      const reset = cursor > stat.size || !!expectedGeneration && expectedGeneration !== generation;
+      if (reset) cursor = 0;
+      if (forLog) cursor = Math.max(0, stat.size - pageBytes);
+      const truncated = forLog && cursor > 0;
+      const events: Message[] = [], log: string[] = [];
       let offset = cursor, consumed = cursor, skipped = 0;
       let fragments: Buffer[] = [], length = 0, discarding = false;
       if (cursor > 0) {
@@ -89,17 +132,25 @@ export class Rollouts {
             fragments = []; length = 0;
             try {
               const row = JSON.parse(line.toString('utf8')), p = row.payload;
-              if (row.type === 'event_msg' && p && ['user_message', 'agent_message'].includes(p.type) && typeof p.message === 'string') {
-                events.push({ id: id + ':' + generation + ':' + at, role: p.type === 'user_message' ? 'user' : 'assistant', text: p.message, time: typeof row.timestamp === 'string' ? row.timestamp : undefined });
+              if (row.type === 'event_msg') {
+                const time = typeof row.timestamp === 'string' ? row.timestamp : undefined;
+                if (forLog) {
+                  const operation = operationLog(p);
+                  if (operation) log.push([time, operation].filter(Boolean).join('\n'));
+                  if (log.length > 64) log.shift();
+                } else {
+                  const message = publicMessage(p);
+                  if (message) events.push({ id: id + ':' + generation + ':' + at, ...message, time });
+                }
               }
             } catch { /* 忽略无效记录，不返回原始 JSON。 */ }
           }
           discarding = false;
-          if (consumed - cursor >= pageBytes) return { events, cursor: consumed, generation, more: consumed < stat.size, skipped };
+          if (consumed - cursor >= pageBytes) return { events, log, cursor: consumed, generation, reset, more: consumed < stat.size, skipped, truncated };
         }
         offset += bytesRead;
       }
-      return { events, cursor: consumed, generation, more: offset < stat.size, skipped };
+      return { events, log, cursor: consumed, generation, reset, more: offset < stat.size, skipped, truncated };
     } finally { await handle.close(); }
   }
   async close() { await this.guard?.close(); }

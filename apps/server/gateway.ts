@@ -390,6 +390,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['POST', '/api/files/trash', '/files/trash'], ['GET', '/api/files/download', '/files/download'], ['POST', '/api/uploads', '/uploads'],
     ['GET', '/api/trash', '/trash'], ['POST', '/api/trash/restore', '/trash/restore'], ['GET', '/api/sessions', '/sessions'],
     ['GET', '/api/sessions/:id/events', '/sessions/:id/events'],
+    ['GET', '/api/sessions/:id/log', '/sessions/:id/log'],
     ['POST', '/api/sessions/:id/hide', '/sessions/:id/hide'],
     ['POST', '/api/sessions', '/sessions'], ['DELETE', '/api/sessions/:id', '/sessions/:id'], ['PUT', '/api/sessions/:id/pin', '/sessions/:id/pin'],
     ['POST', '/api/sessions/:id/messages', '/sessions/:id/messages'], ['GET', '/api/sessions/:id/live', '/sessions/:id/live'], ['POST', '/api/sessions/:id/stop', '/sessions/:id/stop'],
@@ -408,7 +409,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     let route = target;
     if (target.includes(':id')) { const id = (request.params as any).id; requireValue(/^[a-f0-9]{64}$/.test(id), '会话ID无效'); route = target.replace(':id', id); }
     const qs = new URLSearchParams(); const query = request.query as any;
-    for (const key of ['path', 'cursor', 'since', 'folder', 'expected', 'sha256']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
+    for (const key of ['path', 'cursor', 'generation', 'since', 'folder', 'expected', 'sha256']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
     if (qs.size) route += '?' + qs;
     const uploading = target === '/uploads' || target === '/desktop/file' && method === 'PUT';
     if (target === '/desktop/file' && method === 'PUT') requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
@@ -428,7 +429,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         catch { request.log.error('Customer activity record failed'); }
       });
     }
-    for (const name of ['content-type', 'content-disposition', 'content-security-policy', 'content-length']) if (response.headers[name]) reply.header(name, response.headers[name]!);
+    for (const name of ['content-type', 'content-disposition', 'content-security-policy', 'content-length', 'cache-control']) if (response.headers[name]) reply.header(name, response.headers[name]!);
     return reply.send(response);
   } });
   const io = new SocketServer(app.server, { serveClient: false, maxHttpBufferSize: 16 * 1024,

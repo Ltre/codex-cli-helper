@@ -105,6 +105,12 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .empty-sessions { padding:16px 0; color:var(--app-muted); font-size:12px; }
 .conversation { display:flex; flex-direction:column; min-width:0; overflow:hidden; }
 .conversation-history { flex:1; min-height:100px; overflow:auto; padding-right:5px; }
+.conversation-log-button { margin-left:auto; }
+.codex-progress { max-height:28vh; overflow:auto; margin-bottom:8px; }
+.codex-progress pre, .conversation-log-dialog pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.codex-progress pre { max-height:14vh; overflow:auto; margin:4px 0 8px; }
+.el-dialog.conversation-log-dialog { height:65vh; display:flex; flex-direction:column; }
+.conversation-log-dialog .el-dialog__body { flex:1; min-height:0; overflow:auto; }
 .conversation-empty { margin:12vh auto; max-width:260px; text-align:center; color:var(--app-muted); }
 .composer { margin-top:18px; padding:12px; border:1px solid var(--app-line); border-radius:10px; background:var(--app-surface); box-shadow:0 4px 24px #20232606; }
 .composer .el-textarea__inner { box-shadow:none; padding:4px; background:transparent; }

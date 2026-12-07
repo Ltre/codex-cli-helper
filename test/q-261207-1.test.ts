@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { worker } from '../apps/server/worker.js';
+import { mergeTranscript, uploadDownloadLink, type LiveTurn } from '../apps/web/src/conversation-content.js';
+
+test('Worker reopens legacy and Codex 0.174 paginated history and reads the log separately', { skip: (process.getuid?.() ?? 1000) < 1000 }, async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'chat-history-'));
+  const sessionsDir = path.join(home, 'sessions'), uploadDir = path.join(home, 'mydir/codex/upload');
+  const config = { uid: process.getuid?.() ?? 1000, socket: '', homeDir: home, sessionsDir, uploadDir,
+    trashDir: path.join(home, 'trash'), stateDir: path.join(home, 'data') };
+  const record = (payload: object) => JSON.stringify({ type: 'event_msg', timestamp: '2026-12-06T00:00:00Z', payload }) + '\n';
+  const item = (turn_id: string, id: string, type: string, text: string) =>
+    record({ type: 'item_completed', turn_id, item: { id, type, content: [{ type: type === 'UserMessage' ? 'text' : 'Text', text }] } });
+  const filename = path.join(sessionsDir, 'rollout.jsonl');
+  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+kvygAAAAASUVORK5CYII=', 'base64');
+  await mkdir(sessionsDir);
+  await mkdir(path.join(uploadDir, '111'), { recursive: true });
+  await writeFile(path.join(uploadDir, '111', '测试 #.png'), image);
+  await writeFile(filename, record({ type: 'user_message', message: '旧问题' }) + record({ type: 'agent_message', message: '旧回答' }) +
+    item('t1', 'u1', 'UserMessage', '重复问题') + item('t1', 'a1', 'AgentMessage', '回答一') +
+    record({ type: 'item_completed', item: { id: 'private', type: 'Reasoning', raw_content: ['PRIVATE'] } }) +
+    record({ type: 'item_completed', item: { id: 'command', type: 'CommandExecution', command: ['pwd'], aggregated_output: '/fixture', exit_code: 0 } }) +
+    item('t2', 'u2', 'UserMessage', '重复问题') + item('t2', 'a2', 'AgentMessage', '回答二'));
+  const app = await worker(config);
+  try {
+    const list = (await app.inject('/sessions')).json();
+    const base = '/sessions/' + list.sessions[0].id;
+    const history = (await app.inject(base + '/events')).json();
+    assert.deepEqual(history.events.map((message: any) => message.text), ['旧问题', '旧回答', '重复问题', '回答一', '重复问题', '回答二']);
+    assert.deepEqual(history.events.slice(-2).map((message: any) => [message.turnId, message.itemId]), [['t2', 'u2'], ['t2', 'a2']]);
+    const log = await app.inject(base + '/log');
+    assert.match(log.json().text, /"pwd"\n退出码 0\n\/fixture/);
+    assert.doesNotMatch(log.body + JSON.stringify(history), /PRIVATE/);
+    await rename(filename, filename + '.old');
+    await writeFile(filename, item('t1', 'u1', 'UserMessage', '历史替换后从头开始'.repeat(256)));
+    const replacement = (await app.inject(base + '/events?' + new URLSearchParams({
+      cursor: String(history.cursor), generation: history.generation,
+    }))).json();
+    assert.equal(replacement.reset, true);
+    assert.equal(replacement.events[0].turnId, 't1');
+    const link = uploadDownloadLink('sandbox:' + uploadDir + '/111/' + encodeURIComponent('测试 #.png'), uploadDir, 'fixture')!;
+    const download = await app.inject(link.replace('/api', ''));
+    assert.equal(download.statusCode, 200);
+    assert.match(download.headers['content-disposition'] as string, /^attachment/);
+    assert.deepEqual(download.rawPayload, image);
+    assert.equal((await app.inject('/files/download?path=111%2Fmissing.png')).statusCode, 404);
+  } finally { await app.close(); await rm(home, { recursive: true, force: true }); }
+});
+
+test('transcript retains earlier live messages and reconciles repeated text by item ID', () => {
+  const turn1: LiveTurn = { userText: '问题', userItemId: 'u1', turnId: 't1', status: '已完成', busy: false, revision: 1, progress: [], approvals: [],
+    messages: [{ id: 'a1', text: '回答一', done: true }] };
+  const turn2 = { ...turn1, userItemId: 'u2', turnId: 't2', busy: true, revision: 2, messages: [{ id: 'a2', text: '回答二', done: false }] };
+  const firstQuestion = { id: 'stored-u1', role: 'user' as const, turnId: 't1', itemId: 'u1', text: '问题' };
+  const secondQuestion = { ...firstQuestion, id: 'stored-u2', turnId: 't2', itemId: 'u2' };
+  const messages = mergeTranscript([firstQuestion, secondQuestion], [turn1, turn2]);
+  assert.deepEqual(messages.map(message => message.text), ['问题', '回答一', '问题', '回答二']);
+  assert.deepEqual(messages.filter(message => message.role === 'user').map(message => message.id), ['stored-u1', 'stored-u2']);
+});
+
+test('chat file links resolve within the bound upload root and keep external URLs untouched', () => {
+  const root = '/home/alice/mydir/codex/upload';
+  const result = '/api/files/download?path=111%2Fexample.png&environment=active';
+  for (const href of [root + '/111/example.png', 'file://' + root + '/111/example.png', '~/mydir/codex/upload/111/example.png',
+    '/api/files/download?path=111%2Fexample.png&environment=other',
+    '/api/files/download?path=' + encodeURIComponent(root + '/111/example.png')]) {
+    assert.equal(uploadDownloadLink(href, root, 'active'), result);
+  }
+  for (const href of [root + '/../outside.png', root + '/%2e%2e/outside.png', root + '-other/a.png', '/home/other/mydir/codex/upload/a.png',
+    'https://example.com/api/files/download?path=111/example.png', '/api/files/download?path=/etc/passwd', 'javascript:alert(1)']) {
+    assert.equal(uploadDownloadLink(href, root, 'active'), undefined);
+  }
+});

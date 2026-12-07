@@ -6,12 +6,11 @@ import { Codex, CodexRpcError, cliError, quotaView, type ServerRequest } from '.
 import { AppError, requireValue, type WorkerConfig } from './common.js';
 import { Rollouts } from './rollouts.js';
 import { Approvals } from './approvals.js';
+import { applyProgress, type Progress } from './turn-progress.js';
 type Thread = { id: string; nativeId: string; title: string; modified: string; pinned: boolean; pendingFirstTurn?: number | null };
-type Progress = { id: string; label: string; text?: string; done?: boolean };
-type Live = { busy: boolean; text: string; userText: string; status: string; revision: number; progress: Progress[]; error?: string; turnId?: string };
-const itemLabels: Record<string, string> = {
-  commandExecution: '终端命令', fileChange: '文件变更', mcpToolCall: '工具调用',
-  webSearch: '网页搜索', imageGeneration: '生成图片', contextCompaction: '整理会话上下文',
+type Live = {
+  busy: boolean; userText: string; userItemId?: string; status: string; revision: number; progress: Progress[];
+  messages: { id: string; text: string; done: boolean }[]; error?: string; turnId?: string; startedAt?: string;
 };
 export class Conversations {
   private db: DatabaseSync;
@@ -47,7 +46,14 @@ export class Conversations {
     const s = await lstat(dir), real = await realpath(dir);
     requireValue(s.isDirectory() && !s.isSymbolicLink() && real.startsWith(await realpath(this.config.homeDir) + path.sep), '客户工作目录越界', 403); return real;
   }
-  async events(id: string, cursor: number) { const t = await this.thread(id); return t.webOnly ? { events: [], cursor: 0, generation: 'pending' } : this.rollouts.events(t.rolloutId || id, cursor); }
+  async events(id: string, cursor: number, generation?: string) {
+    const t = await this.thread(id);
+    return t.webOnly ? { events: [], cursor: 0, generation: 'pending' } : this.rollouts.events(t.rolloutId || id, cursor, generation);
+  }
+  async log(id: string) {
+    const t = await this.thread(id);
+    return t.webOnly ? { text: '', truncated: false } : this.rollouts.log(t.rolloutId || id);
+  }
   async pin(id: string, pinned: boolean) { await this.thread(id); this.db.prepare('INSERT INTO pins VALUES(?,?) ON CONFLICT(id) DO UPDATE SET pinned=excluded.pinned').run(id, pinned ? 1 : 0); return { ok: true }; }
   private modelPreference(id: string) {
     return this.db.prepare('SELECT model,effort FROM web_model_preferences WHERE id=?').get(id) as { model: string; effort: string | null } | undefined;
@@ -133,8 +139,9 @@ export class Conversations {
   async quota() { const cli = this.open(await this.cwd()); try { await cli.ready; return quotaView(await cli.request('account/rateLimits/read')); } catch (error) { throw cliError(error); } finally { cli.close(); } }
   live(id: string, owner = '') {
     const job = this.jobs.get(id);
-    return job?.owner === owner ? { ...job.live, approvals: job.live.busy ? job.approvals.views() : [] }
-      : { busy: false, text: '', userText: '', status: '', approvals: [], progress: [], revision: 0 };
+    return job?.owner === owner
+      ? { ...job.live, text: job.live.messages.at(-1)?.text ?? '', approvals: job.live.busy ? job.approvals.views() : [] }
+      : { busy: false, text: '', userText: '', status: '', approvals: [], progress: [], messages: [], revision: 0 };
   }
   async waitLive(id: string, owner: string, revision: number, signal: AbortSignal) {
     const job = this.jobs.get(id);
@@ -175,32 +182,44 @@ export class Conversations {
     requireValue(!this.jobs.get(id)?.live.busy, '该会话正在回复，请稍后或停止后再发送', 409);
     const cli = this.open(cwd);
     let nativeId = t.nativeId;
-    const live: Live = { busy: true, text: '', userText: body.text, status: '正在连接Codex', revision: ++this.revision, progress: [] };
+    const live: Live = {
+      busy: true, userText: body.text || '［图片］', status: '正在连接Codex', revision: ++this.revision, progress: [], messages: [],
+      startedAt: new Date().toISOString(),
+    };
+    const updateMessage = (itemId: string, text: string, done: boolean) => {
+      let message = live.messages.find(message => message.id === itemId);
+      if (!message) {
+        message = { id: itemId, text: '', done: false };
+        live.messages.push(message);
+        if (live.messages.length > 32) live.messages.shift();
+      }
+      if (!message.done) {
+        message.text = (done ? text || message.text : message.text + text).slice(0, 512 * 1024);
+        message.done = done;
+      }
+    };
     const previous = this.jobs.get(id); if (previous) clearTimeout(previous.timer);
     const finish = (error?: string) => { if (!live.busy) return; live.busy = false; live.status = error ? '未完成' : '已完成'; live.error = error; clearTimeout(job.timer); this.update(job); cli.close(); };
     const job = { owner, live, cli, approvals: new Approvals(), listeners: new Set<() => void>(), timer: setTimeout(() => finish('本次处理超过30分钟，已关闭交互进程，请核对会话后继续'), 30 * 60_000) };
     this.jobs.set(id, job);
     cli.on('notification', ({ method, params: p }) => {
-      if (!live.busy || p?.threadId !== nativeId || (live.turnId && p.turnId && p.turnId !== live.turnId)) return;
+      const turnId = p?.turnId ?? p?.turn?.id;
+      if (!live.busy || p?.threadId !== nativeId || (live.turnId && turnId && turnId !== live.turnId)) return;
       if (method === 'serverRequest/resolved') job.approvals.resolved(p.requestId);
       else if (method === 'turn/started') { live.status = '正在处理'; live.turnId = p.turn?.id; }
       else if (method === 'item/agentMessage/delta' && typeof p.delta === 'string') {
         live.status = '正在回复';
-        live.text = (live.text + p.delta).slice(0, 512 * 1024);
-      } else if (method === 'item/reasoning/summaryTextDelta' && typeof p.delta === 'string' && typeof p.itemId === 'string') {
-        const id = p.itemId + ':' + (p.summaryIndex ?? 0);
-        let step = live.progress.find(s => s.id === id);
-        if (!step) { step = { id, label: '思考摘要', text: '' }; live.progress.push(step); }
-        step.text = ((step.text || '') + p.delta).slice(0, 16 * 1024);
-      } else if ((method === 'item/started' || method === 'item/completed') && typeof p.item?.id === 'string' && Object.hasOwn(itemLabels, p.item?.type)) {
-        const done = method === 'item/completed';
-        const step = live.progress.find(s => s.id === p.item.id);
-        if (step) step.done = done;
-        else live.progress.push({ id: p.item.id, label: itemLabels[p.item.type], done });
-        live.status = done ? '正在处理' : '正在' + itemLabels[p.item.type];
+        updateMessage(typeof p.itemId === 'string' ? p.itemId : 'reply', p.delta, false);
+      } else if (method === 'item/completed' && p.item?.type === 'agentMessage' && typeof p.item.id === 'string' && typeof p.item.text === 'string') {
+        updateMessage(p.item.id, p.item.text, true);
+      } else if ((method === 'item/started' || method === 'item/completed') && p.item?.type === 'userMessage' && typeof p.item.id === 'string') {
+        live.userItemId = p.item.id;
       } else if (method === 'turn/completed') { finish(p.turn?.status === 'completed' ? undefined : 'Codex处理未完成，请检查客户会话或稍后重试'); return; }
-      else return;
-      if (live.progress.length > 64) live.progress.shift();
+      else {
+        const progress = applyProgress(live.progress, method, p);
+        if (!progress) return;
+        if (progress.label) live.status = progress.running ? '正在' + progress.label : '正在处理';
+      }
       this.update(job);
     });
     cli.on('serverRequest', (request: ServerRequest) => {

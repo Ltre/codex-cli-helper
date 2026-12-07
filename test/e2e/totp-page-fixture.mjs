@@ -9,6 +9,10 @@ const clientWorkspace = process.argv.includes('--client-view');
 const clientView = process.argv.includes('--client') || clientWorkspace;
 const managedTerminal = process.argv.includes('--managed-terminal');
 const q2 = process.argv.includes('--q2-feedback');
+const chatRegression = process.argv.includes('--chat-regression');
+const uploadRoot = '/home/demo/mydir/codex/upload';
+const turns = [];
+let persist = false;
 let hiddenOlder = false;
 const bootstrapDelay = Number(process.argv.find(arg => arg.startsWith('--bootstrap-delay='))?.split('=')[1] || 0);
 let bound = process.argv.includes('--login') || adminView || clientWorkspace, loggedIn = adminView || clientWorkspace;
@@ -77,12 +81,39 @@ const app = http.createServer(async (request, response) => {
     return json(preferences.get(id) || {});
   }
   if (url.pathname === '/api/quota') return json({ available:true, windows:[{minutes:300,remaining:68,resetsAt:1796500000},{minutes:10080,remaining:81,resetsAt:1796800000}] });
+  if (chatRegression && url.pathname.endsWith('/messages') && request.method === 'POST') {
+    const { text } = await read(), number = turns.length + 1;
+    turns.push({ busy: true, revision: number * 2, turnId: 't' + number, userItemId: 'u' + number, userText: text, status: '正在处理',
+      messages: [{ id: 'a' + number, text: '回覆 ' + number, done: false }], approvals: [],
+      progress: [{ id: 'command', label: '终端命令', text: 'printf fixture', output: 'fixture stdout' }] });
+    return json({ accepted: true });
+  }
+  if (chatRegression && url.pathname === '/api/fixture-finish-turn') {
+    const turn = turns.at(-1);
+    turn.busy = false; turn.revision++; turn.messages[0].done = true;
+    persist = turns.length === 2;
+    return json({ ok: true });
+  }
+  if (chatRegression && url.pathname.endsWith('/live') && turns.length) return json(turns.at(-1));
+  if (chatRegression && url.pathname.endsWith('/log')) return json({ text: '回放 fixture log', truncated: false });
+  if (chatRegression && url.pathname.endsWith('/events')) {
+    const history = [
+      { id: 'old-u', role: 'user', text: '历史问题' },
+      { id: 'old-a', role: 'assistant', text: '历史答复 [生成图](sandbox:' + uploadRoot + '/111/example.png)' },
+      ...(persist ? turns.flatMap(turn => [
+        { id: turn.userItemId, itemId: turn.userItemId, turnId: turn.turnId, role: 'user', text: turn.userText },
+        ...turn.messages.map(message => ({ id: message.id, itemId: message.id, turnId: turn.turnId, role: 'assistant', text: message.text })),
+      ]) : []),
+    ];
+    const cursor = Number(url.searchParams.get('cursor') ?? 0);
+    return json({ events: history.slice(cursor), cursor: history.length, generation: '1:1' });
+  }
   if (url.pathname.endsWith('/live')) return json(q2
-    ? { busy: true, text: '实时正文', userText: '', status: '正在回复', progress: [{ id: 'reasoning', label: '思考摘要', text: '公开进展' }], revision: 2 }
-    : { busy:false,text:'',userText:'',status:'' });
+    ? { busy: true, messages: [{ id: 'reply', text: '实时正文' }], userText: '', status: '正在回复', progress: [{ id: 'reasoning', label: '思考摘要', text: '公开进展' }], revision: 2 }
+    : { busy:false,messages:[],userText:'',status:'' });
   if (url.pathname === '/api/admin/workers') return json({ workers: [{ uid: 1000, username:"codex-user-alice", ready: true }, { uid: 1001, username:"codex-user-bob", ready: false }] });
   if (url.pathname === '/api/logout') { loggedIn = false; return json({ ok: true }); }
-  if (clientWorkspace && url.pathname === '/api/files') return json({ files: alternate ? [{ name: '复核材料.md', path: 'review.md', realPath: '/home/fixture/review.md', size: 410 }] : [{ name: 'src', path: 'src', realPath: '/home/demo/project/src', directory: true }, { name: 'README.md', path: 'README.md', realPath: '/home/demo/project/README.md', size: 2840 }, { name: '需求说明.md', path: '需求说明.md', realPath: '/home/demo/project/需求说明.md', size: 8192 }] });
+  if (clientWorkspace && url.pathname === '/api/files') return json({ uploadRoot, files: alternate ? [{ name: '复核材料.md', path: 'review.md', realPath: '/home/fixture/review.md', size: 410 }] : [{ name: 'src', path: 'src', realPath: '/home/demo/project/src', directory: true }, { name: 'README.md', path: 'README.md', realPath: '/home/demo/project/README.md', size: 2840 }, { name: '需求说明.md', path: '需求说明.md', realPath: '/home/demo/project/需求说明.md', size: 8192 }] });
   if (q2 && url.pathname === '/api/sessions/demo-older' && request.method === 'DELETE') {
     response.writeHead(409, { 'content-type': 'application/json' });
     return response.end(JSON.stringify({ error: '旧会话缺少原生 ID。可以从 Web 列表移除，原始记录会保留。' }));
@@ -93,7 +124,7 @@ const app = http.createServer(async (request, response) => {
     response.writeHead(413, { 'content-type': 'application/json' });
     return response.end(JSON.stringify({ error: '测试历史读取错误' }));
   }
-  if (clientWorkspace && url.pathname.includes('/events')) return json({ events: [{ id: 'message-1', role: 'user', text: '请检查项目结构，并优化页面在手机上的使用体验。', time: '10:30' }, { id: 'message-2', role: 'assistant', text: '已检查项目结构。接下来会统一表单间距，保留清晰的操作入口。\n\n```ts\nconst ready = await initialize();\n```', time: '10:31' }], cursor: 2, generation: 'demo' });
+  if (clientWorkspace && url.pathname.includes('/events')) return json({ events: Number(url.searchParams.get('cursor')) ? [] : [{ id: 'message-1', role: 'user', text: '请检查项目结构，并优化页面在手机上的使用体验。', time: '10:30' }, { id: 'message-2', role: 'assistant', text: '已检查项目结构。接下来会统一表单间距，保留清晰的操作入口。\n\n```ts\nconst ready = await initialize();\n```', time: '10:31' }], cursor: 2, generation: '1:1' });
   if (url.pathname.startsWith('/api/')) { response.writeHead(404); response.end(); return; }
   const file = path.resolve(web, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
   if (!file.startsWith(web + path.sep)) { response.writeHead(403); response.end(); return; }

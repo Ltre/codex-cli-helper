@@ -77,7 +77,7 @@ export async function worker(config: WorkerConfig) {
     requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
     return desktop.upload(path, expected, sha256, request.body as Readable);
   });
-  app.get('/files', async request => ({ files: await files.list((request.query as any).path || ''), limit: 2000 }));
+  app.get('/files', async request => ({ files: await files.list((request.query as any).path || ''), limit: 2000, uploadRoot: config.uploadDir }));
   app.post('/files/folder', async request => files.mkdir((request.body as any)?.path));
   app.post('/files/rename', async request => files.rename((request.body as any)?.source, (request.body as any)?.destination));
   app.post('/files/trash', async request => files.remove((request.body as any)?.path));
@@ -100,7 +100,15 @@ export async function worker(config: WorkerConfig) {
   app.delete('/sessions/:id', async request => conversations.remove((request.params as any).id));
   app.post('/sessions/:id/hide', async request => conversations.hide((request.params as any).id));
   app.put('/sessions/:id/pin', async request => { requireValue(typeof (request.body as any)?.pinned === 'boolean', '置顶状态无效'); return conversations.pin((request.params as any).id, (request.body as any).pinned); });
-  app.get('/sessions/:id/events', async request => conversations.events((request.params as any).id, Number((request.query as any).cursor || 0)));
+  app.get('/sessions/:id/events', async request => {
+    const { cursor, generation } = request.query as { cursor?: string; generation?: string };
+    requireValue(generation === undefined || /^\d+:\d+$/.test(generation), '历史版本无效');
+    return conversations.events((request.params as any).id, Number(cursor || 0), generation);
+  });
+  app.get('/sessions/:id/log', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return conversations.log((request.params as any).id);
+  });
   app.get('/sessions/:id/live', async (request, reply) => {
     const revision = Number((request.query as any).since ?? -1);
     requireValue(Number.isSafeInteger(revision) && revision >= -1, '实时更新位置无效');
