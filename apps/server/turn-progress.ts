@@ -1,4 +1,5 @@
-export type Progress = { id: string; label: string; text?: string; output?: string; done?: boolean; status?: string };
+export type Progress = { id: string; label: string; text?: string; output?: string; done?: boolean; status?: string;
+  order?: number; image?: string; imageSource?: 'upload' | 'generated'; imageState?: 'running' | 'completed' | 'failed' };
 
 const labels: Record<string, string> = {
   commandExecution: '终端命令', fileChange: '文件变更', mcpToolCall: '工具调用', dynamicToolCall: '工具调用',
@@ -23,11 +24,11 @@ function outputText(items: unknown, type: string) {
   return Array.isArray(items) ? strings(...items.slice(0, 16).map(item => item?.type === type ? item.text : undefined)) : '';
 }
 
-export function applyProgress(progress: Progress[], method: string, params: any) {
+export function applyProgress(progress: Progress[], method: string, params: any, order?: number) {
   function step(id: string, label: string) {
     let row = progress.find(row => row.id === id);
     if (!row) {
-      row = { id, label };
+      row = { id, label, order };
       progress.push(row);
       if (progress.length > 64) progress.shift();
     }
@@ -38,8 +39,14 @@ export function applyProgress(progress: Progress[], method: string, params: any)
     typeof item?.id === 'string' && Object.hasOwn(labels, item.type)) {
     const row = step(item.id, labels[item.type]);
     row.done = method === 'item/completed';
+    if (item.type === 'imageGeneration') {
+      row.imageState = !row.done ? 'running' : item.failure || item.status === 'failed' ? 'failed' : 'completed';
+      if (row.imageState === 'completed' && typeof item.savedPath === 'string') row.image = item.savedPath;
+      if (row.imageState === 'failed') row.text = strings(item.failure?.message, item.error?.message);
+      return { label: row.label, running: !row.done };
+    }
     row.status = strings(item.status, Number.isInteger(item.exitCode) ? '退出码 ' + item.exitCode : '');
-    const text = strings(item.command, item.cwd, item.query, item.savedPath, item.path, item.text, item.review,
+    const text = strings(item.command, item.cwd, item.query, item.text, item.review,
       [item.server, item.tool].filter(part => typeof part === 'string').join('/'), fileChanges(item.changes));
     if (text) row.text = text;
     const output = strings(item.aggregatedOutput, outputText(item.result?.content, 'text'),
@@ -70,4 +77,21 @@ export function applyProgress(progress: Progress[], method: string, params: any)
       [entry?.step, entry?.status].filter(part => typeof part === 'string').join(' · ')));
     return {};
   }
+}
+
+export function completedProgress(payload: any): Progress | undefined {
+  if (payload?.type === 'exec_command_end' && Array.isArray(payload.command)) {
+    return { id: payload.call_id || '', label: '终端命令', done: true,
+      text: strings(payload.command.map((arg: unknown) => JSON.stringify(arg)).join(' ')),
+      output: strings(payload.aggregated_output), status: Number.isInteger(payload.exit_code) ? '退出码 ' + payload.exit_code : '' };
+  }
+  const raw = payload?.type === 'item_completed' ? payload.item : undefined;
+  if (typeof raw?.type !== 'string' || !raw.type || typeof raw.id !== 'string') return;
+  const type = raw.type[0].toLowerCase() + raw.type.slice(1);
+  const item = { ...raw, type, savedPath: raw.savedPath ?? raw.saved_path, aggregatedOutput: raw.aggregatedOutput ?? raw.aggregated_output,
+    exitCode: raw.exitCode ?? raw.exit_code, command: Array.isArray(raw.command) ? raw.command.map((arg: unknown) => JSON.stringify(arg)).join(' ') : raw.command,
+    changes: raw.changes && !Array.isArray(raw.changes) ? Object.entries(raw.changes).map(([file, value]) => ({ ...(value as object), path: file })) : raw.changes };
+  const progress: Progress[] = [];
+  applyProgress(progress, 'item/completed', { item });
+  return progress[0];
 }

@@ -1,0 +1,260 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+const maxFileSize = 100 << 20
+const maxFiles = 3000
+
+func portable(relative string) bool {
+	if !fs.ValidPath(relative) || relative == "." || len(relative) > 2048 || strings.Count(relative, "/") >= 24 {
+		return false
+	}
+	for component := range strings.SplitSeq(relative, "/") {
+		if !filepath.IsLocal(component) || len(component) > 255 || strings.ContainsAny(component, "\\:*?\"<>|") ||
+			strings.HasPrefix(component, ".codex-transfer-") || strings.HasPrefix(component, ".upload-") || strings.HasSuffix(component, ".") || strings.HasSuffix(component, " ") {
+			return false
+		}
+		for _, char := range component {
+			if char < 32 || char == 127 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+type transferTask struct {
+	client                     *webClient
+	environment, local, remote string
+	entry                      fileInfo
+	upload                     bool
+	gate                       *transferGate
+}
+
+type transferGate struct {
+	mu     sync.Mutex
+	paused chan struct{}
+}
+
+func (gate *transferGate) set(paused bool) {
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	if paused && gate.paused == nil {
+		gate.paused = make(chan struct{})
+	}
+	if !paused && gate.paused != nil {
+		close(gate.paused)
+		gate.paused = nil
+	}
+}
+
+func (gate *transferGate) wait(ctx context.Context) error {
+	if gate == nil {
+		return ctx.Err()
+	}
+	gate.mu.Lock()
+	paused := gate.paused
+	gate.mu.Unlock()
+	if paused == nil {
+		return ctx.Err()
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-paused:
+		return nil
+	}
+}
+
+type transferProgress struct {
+	files, directories, totalFiles, totalDirectories int
+	bytes, totalBytes                                int64
+}
+
+func (task transferTask) plan(ctx context.Context, root *os.Root) ([]fileInfo, error) {
+	var plan []fileInfo
+	var visit func(fileInfo) error
+	visit = func(item fileInfo) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !portable(item.Path) || item.Unsupported || len(plan) >= maxFiles || !item.Directory && (item.Size < 0 || item.Size > maxFileSize) {
+			return fmt.Errorf("不支持传输 %s（路径、链接、单文件或队列大小限制）", item.Path)
+		}
+		plan = append(plan, item)
+		if !item.Directory {
+			return nil
+		}
+		if task.upload {
+			dir, err := root.Open(filepath.FromSlash(item.Path))
+			if err != nil {
+				return err
+			}
+			entries, err := dir.ReadDir(maxFiles + 1)
+			dir.Close()
+			if err != nil && !errors.Is(err, io.EOF) {
+				return err
+			}
+			for _, entry := range entries {
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				child := fileInfo{Name: entry.Name(), Path: path.Join(item.Path, entry.Name()), Size: info.Size(), Directory: info.IsDir(), Unsupported: !info.IsDir() && !info.Mode().IsRegular()}
+				if err := visit(child); err != nil {
+					return err
+				}
+			}
+		} else {
+			children, err := task.client.files(ctx, task.environment, path.Join(task.remote, item.Path))
+			if err != nil {
+				return err
+			}
+			for _, child := range children {
+				if child.Path != path.Join(task.remote, item.Path, child.Name) || !portable(child.Name) || strings.Contains(child.Name, "/") {
+					return errors.New("服务器目录返回无效路径")
+				}
+				child.Path = path.Join(item.Path, child.Name)
+				if err := visit(child); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	err := visit(task.entry)
+	return plan, err
+}
+
+type transferReader struct {
+	reader io.Reader
+	count  func(int)
+}
+
+func (r transferReader) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	if n != 0 {
+		r.count(n)
+	}
+	return n, err
+}
+
+func receiveFile(root *os.Root, name string, size int64, reader io.Reader) error {
+	temporary := filepath.Join(filepath.Dir(name), ".codex-transfer-"+rand.Text())
+	file, err := root.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(temporary)
+	written, err := io.Copy(file, io.LimitReader(reader, size+1))
+	if err == nil && written != size {
+		err = errors.New("下载大小与目录清单不一致")
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return root.Link(temporary, name)
+}
+
+func (task transferTask) run(ctx context.Context, update func(transferProgress)) error {
+	root, err := os.OpenRoot(task.local)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	plan, err := task.plan(ctx, root)
+	if err != nil {
+		return err
+	}
+	progress := transferProgress{}
+	for _, item := range plan {
+		if item.Directory {
+			progress.totalDirectories++
+		} else {
+			progress.totalFiles++
+			progress.totalBytes += item.Size
+		}
+	}
+	update(progress)
+	var last time.Time
+	for _, item := range plan {
+		if err := task.gate.wait(ctx); err != nil {
+			return err
+		}
+		local, remote := filepath.FromSlash(item.Path), path.Join(task.remote, item.Path)
+		if item.Directory {
+			if task.upload {
+				err = task.client.fileAction(ctx, task.environment, "/api/files/folder", map[string]string{"path": remote})
+			} else {
+				err = root.Mkdir(local, 0700)
+			}
+			if err != nil {
+				return fmt.Errorf("创建 %s：%w", item.Path, err)
+			}
+			progress.directories++
+			update(progress)
+			continue
+		}
+		loaded := int64(0)
+		reader := func(input io.Reader) io.Reader {
+			return transferReader{reader: input, count: func(n int) {
+				loaded += int64(n)
+				if time.Since(last) < 100*time.Millisecond {
+					return
+				}
+				last = time.Now()
+				current := progress
+				current.bytes += min(loaded, item.Size)
+				update(current)
+			}}
+		}
+		if task.upload {
+			var info fs.FileInfo
+			info, err = root.Lstat(local)
+			if err == nil && (!info.Mode().IsRegular() || info.Size() != item.Size) {
+				err = errors.New("本地文件已变化")
+			}
+			if err == nil {
+				var file *os.File
+				file, err = root.Open(local)
+				if err == nil {
+					err = task.client.uploadFile(ctx, task.environment, remote, item.Size, reader(file))
+					file.Close()
+				}
+			}
+		} else {
+			var body io.ReadCloser
+			body, err = task.client.downloadFile(ctx, task.environment, remote)
+			if err == nil {
+				err = receiveFile(root, local, item.Size, reader(body))
+				body.Close()
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("传输 %s：%w", item.Path, err)
+		}
+		progress.files++
+		progress.bytes += item.Size
+		update(progress)
+	}
+	return nil
+}

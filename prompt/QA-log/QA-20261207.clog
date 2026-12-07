@@ -299,3 +299,242 @@ fix: 恢复会话历史与多轮实时回显，修正文件链接，待验客户
 | 修改 | `test/e2e/totp-page-fixture.mjs` | +35/-4 | 5f1b56a |
 | 新增 | `test/evidence/20261207/R01/q-261207-1-release.json` | +24/-0 | 本次起始不存在 |
 | 新增 | `test/q-261207-1.test.ts` | +76/-0 | 本次起始不存在 |
+
+
+=== Q-261207-1-SERVERTRY / 代码复核与验收反馈 ===
+用户原始发送时间未提供。首次现场核对 2026-12-07T15:06:16+08:00，记录和答复整理 2026-12-07T15:13:45+08:00。dev/2612-s2-SERVERTRY / 0f5ba10，父提交 5f1b56a。附件为 Q-261207-1 用户原稿、新稿、服务器完成说明及验收链接，正文对应仓库 prompt/prompt-261201.md 和报告。
+
+[用户问题原文]
+粘贴板内容是Q261207-1的需求，以及在服务器上开发后声称的开发结果，实际我测试发现很多没有完成，甚至连桌面客户端的需求都没有做！
+
+检查反馈：
+```bash
+	1、会话功能做得跟你妈的屎一样！叫生成一张图，他妈的处理过程居然显示顶部，而且最后处理完没有显示图片在最后一条消息（图：`prompt/bug/bug-261207/session-fuck.jpg`）。我操你妈的！你他妈的就不能昨晚完全复刻codex原生界面会话的实时回显体验吗（图：`prompt/bug/bug-261207/session-fuck-2.jpg`）？
+	2、桌面客户端的需求没做。
+```
+
+# Q-261207-1 待核对事项
+
+- 用获准的客户测试会话确认原先空白的旧会话标题/ID，再连续发两条短消息并刷新。用同一环境查看 `~/mydir/codex/upload/111` 实际文件和原 ENOENT 链接形态。避免在共享记录填入登录资料或实际会话正文。
+- 在能启动浏览器沙箱的测试环境复验 log 浮层 80vw × 65vh、历史翻页、重复提问的顺序和实时输出。VPS 的 Chromium 启动被系统沙箱策略拦截。
+- R01 M1 全链通过后，确定可用的 Windows 构建与双账号验收时段，再安排桌面原型；完整估算在本次变更记录。
+
+已经把服务器端开发的代码提交到dev/2612-s2-SERVERTRY分支，你检查各个需求的完成情况，也要看看有没有错误实现的
+
+[用户后续补充原文，按收到顺序]
+生成图片也要有生成过程中的动态效果，要做到会话跟codex原生会话完全一致的UI交互体验。具体是什么样我就不重复了，你自己就是codex，你他妈比我还清楚！别偷工减料！
+
+我说的是，不仅是生成图片过程中的动态效果，会话的方方面面的UI交互体验，要做到跟codex几乎完全一致的UI交互体验，不要偷工减料
+
+[AI思考输出／可见分析摘要]
+截图和源码共同确认处理过程位于正文上方，图片变成保存路径文字。桌面源码相对父提交没有变化。原生会话体验要求覆盖整套交互，不能以图片、命令文本或浮层某一项代替。
+
+[操作与测试记录]
+Windows Node 24.17.0：npm run typecheck 通过，npm test 为 39 PASS、1 FAIL、2 SKIP。失败项在 test/q-261207-1.test.ts:45，把 Windows 路径拼入 Linux sandbox: 链接后对 undefined 调用 replace。目标 Linux 报告为 42/42，未在本次重跑。Windows Chrome 夹具使用与服务器摘要相符的 dist/web/index.html 及 index-BhUv8hFN.js。初次 Chrome DevTools 启动超时，第二次 Chrome 与夹具跨隔离环境导致页指标未加载，两者在同一进程组运行后通过五项断言。无真实账号、SSH 或重新发布。
+
+[AI正式回答原文]
+::code-comment{title="[P1] 处理进展脱离所属回合" body="处理过程放在会话滚动区外，只消费当前 live.progress。命令、文件与图片事件无法与当前回合的回复按时间交错显示，切换或刷新后也没有可恢复的会话条目。把工具事件归入同一回合并在正文时间线上渲染。" file="E:/Workspaces/github/Ltre/codex-cli-helper/apps/web/src/ClientWorkspace.vue" start=356 end=364 priority=1}
+
+::code-comment{title="[P1] 生成图片事件只保存为进度文字" body="imageGeneration 的 savedPath 被拼进普通文本，结果和关联回合没有作为可预览的图片产物保留。此路径只能回显状态和路径，无法在生成中显示回合内状态，也无法把完成图附到最后回复或在刷新时恢复。" file="E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/turn-progress.ts" start=33 end=40 priority=1}
+
+::code-comment{title="[P2] 已返回的首批历史要等全部页面才显示" body="请求会循环读到所有页面结束后才更新 events。长会话等待期间始终没有正文，后续页失败还会使已取到的批次无法显示。首批应该及时呈现，后续页继续补齐。" file="E:/Workspaces/github/Ltre/codex-cli-helper/apps/web/src/ClientWorkspace.vue" start=124 end=137 priority=2}
+
+::code-comment{title="[P2] 下载测试把 Windows 文件路径当成 Linux 链接" body="Windows 上 uploadDir 带盘符及反斜杠，而 mapper 只识别 sandbox: 后接正斜杠的绝对路径。复核时 link 为 undefined，下一行 replace 抛错。测试应独立构造服务端使用的 POSIX 链接，并映射到 Windows 临时夹具。" file="E:/Workspaces/github/Ltre/codex-cli-helper/test/q-261207-1.test.ts" start=44 end=45 priority=2}
+
+**审查结论：`dev/2612-s2-SERVERTRY` 的 `0f5ba10` 只完成了部分 Web 修复。会话实时体验和生成图片展示未通过，桌面新版未实现。R01 保持 `PARTIAL`，现在不进入 R02。**
+
+### 确认的实现问题
+
+1. **处理过程的位置和归属都错了。** 页面把当前回合的进展渲染在会话滚动区上方。命令、文件变更和图片状态没有按产生顺序插入对应回合。再提问或刷新后，先前的操作也无法作为该回合的一部分恢复。这与现场截图一致。[前端实现](E:/Workspaces/github/Ltre/codex-cli-helper/apps/web/src/ClientWorkspace.vue:356) · [现场截图](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/bug/bug-261207/session-fuck.jpg)
+2. **生成图片没有接入会话。** App Server 的图片事件被转换为状态和路径文字。历史读取只保留问答，回复渲染也不会把事件中的图片附到最终消息。即便 Markdown 图片在上传目录里，现有代码也会把它转成下载链接。同时，截图里的图片在 `.codex/generated_images/`，本次链接修复只处理上传目录内的文件。你补充的**生成时动态反馈、完成后最终回复内显示图片、刷新后仍可查看**，都没有实现。[图片事件](E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/turn-progress.ts:33) · [回复渲染](E:/Workspaces/github/Ltre/codex-cli-helper/apps/web/src/ClientWorkspace.vue:102) · [交互参考](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/bug/bug-261207/session-fuck-2.jpg)
+3. **历史接口有分页，前端仍等全部页面读完才显示。** 旧会话很长时，首批内容已经返回也不会先呈现。这是另一个需要修正的加载行为。原先报空白的客户会话还没复验，不能确认现场空白由此引起。[加载代码](E:/Workspaces/github/Ltre/codex-cli-helper/apps/web/src/ClientWorkspace.vue:124)
+4. **桌面 UI-1～UI-4 都未交付。** 这次提交对 `apps/desktop/` 没有代码改动。现有程序仍然是 WebView2 工作台和单账号目录同步。多账号常驻切换、双栏文件管理、手动上传下载和传输队列都没做。服务器交付说明里对这一项写的是估算和排期。[桌面入口](E:/Workspaces/github/Ltre/codex-cli-helper/apps/desktop/main.go:123) · [排期记录](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/routemap/change-requests/20261207-Q-261207-1-桌面双栏文件传输.md)
+
+### 已通过和待复验
+
+- **旧历史、两轮问答和 log 浮层。** 用与服务器报告 SHA-256 一致的前端产物，在 Windows Chrome 的模拟账号上通过了旧历史显示、两轮内容保留、命令输出、独立 log 浮层及 **80vw × 65vh** 尺寸检查。测试也通过了样本下载链接的运行环境和相对路径检查。
+- **真实客户链路。** 原先空白的具体会话、刷新后的完整会话、原 `ENOENT` 链接及真实 `upload/111` 图片仍待用客户入口复验。服务器报告的两轮 App Server 测试使用的是回环模型样本。当前截图已经能确认生成图的动态和最终展示失败。
+- **本地回归。** 类型检查通过。Windows Node 24 运行测试得到 **39 通过、1 失败、2 跳过**。失败项的夹具把 Windows 路径拼进了面向 Linux 的 `sandbox:` URL，无法用于推翻服务器所报的 Linux 42 项通过。[本次复核记录](E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261207-R01-auto-0f5ba10会话与桌面交付复核.md)
+
+**会话验收范围按你最后的补充执行。** 整个会话要对齐原生 Codex 的交互体验。逐项检查发送与流式回复、公开进展和工具操作在回合内的顺序及展开收起、审批和停止、自动滚动、图片生成动态与结果预览，以及切换会话或刷新后的恢复。现有五个浏览器夹具断言只覆盖其中一部分。
+
+本次只审查和记录，产品代码未改。
+
+**Git title**
+
+```text
+docs: 复核 Q-261207-1 会话、图片和桌面交付
+```
+
+**Git description**
+
+```text
+核对 0f5ba10 的分支差异、两张现场截图和服务器验收报告。Windows Chrome 夹具通过短会话及 log 浮层检查，记录会话回显布局、生成图片和桌面未完成项及本地测试限制。未修改产品代码，未部署或执行 Git 写入。
+```
+
+[本次已修改文件与增删行数]
+| 动作 | 路径 | +新增/-删除 | 比较基准 |
+| --- | --- | --- | --- |
+| 新建 | `doc/acceptance/20261207-R01-auto-0f5ba10会话与桌面交付复核.md` | +21/-0 | 本次开始时不存在 |
+| 新建 | `doc/acceptance/20261207-R01-manual-Q-261207-1会话体验补充反馈.md` | +33/-0 | 本次开始时不存在 |
+| 更新 | `doc/dev-log/dev-20261207.md` | +34/-0 | 本次写入前的内容 |
+| 新建 | `doc/dev-progress/acceptance-snapshot/acceptance-20261207-151345.md` | +286/-0 | 本次开始时不存在 |
+| 更新 | `doc/dev-progress/acceptance.md` | +5/-0 | 本次写入前的内容 |
+| 更新 | `doc/dev-progress/R01.md` | +5/-0 | 本次写入前的内容 |
+| 新建 | `doc/dev-progress/status-snapshot/status-20261207-151345.md` | +103/-0 | 本次开始时不存在 |
+| 更新 | `doc/dev-progress/status.md` | +8/-3 | 本次写入前的内容 |
+| 更新 | `doc/tickets/202612/[处理中]0003-R01主体交互与客户管理复验.md` | +5/-0 | 本次写入前的内容 |
+| 更新 | `prompt/QA-log/QA-20261207.clog` | +97/-0 | 本次写入前的内容 |
+| 新建 | `prompt/routemap/change-requests/20261207-Q-261207-1-整套会话交互验收.md` | +7/-0 | 本次开始时不存在 |
+
+[可复制 Git title]
+```text
+docs: 复核 Q-261207-1 会话、图片和桌面交付
+```
+
+[可复制 Git description]
+```text
+核对 0f5ba10 的分支差异、两张现场截图和服务器验收报告。Windows Chrome 夹具通过短会话及 log 浮层检查，记录会话回显布局、生成图片和桌面未完成项及本地测试限制。未修改产品代码，未部署或执行 Git 写入。
+```
+
+
+=== Q-261207-1 R01 Windows 实施及 UI 复验 ===
+条目类型：开发与验收。用户原始提问时间未提供。收尾记录于 2026-12-07T16:21:38+08:00。项目分支 dev/2612-s2-SERVERTRY，HEAD 0f5ba10。关联 R01、当日开发日志与桌面配色及窗口按钮反馈。
+
+[用户问题原文及后续补充]
+原始粘贴需求、执行结果和逐项反馈见本日原 QA 及 doc/acceptance/20261207-R01-manual-Q-261207-1会话体验补充反馈.md。当前开发授权及之后的原话如下。
+我不是让你只检查，我是让你开发！
+现在你已经回到个人windows上开发，所以继续延续之前的远程部署VPS测试的方式
+桌面端的需求在服务器上也没有开发完成，这次你要完成
+为了精确进行桌面端的UI定位，你要同时参考jpg和svg格式的UI图
+一定要确保深度开发，模型推理额度管够
+你顺便在tool/build-desktop 目录放置桌面端go程序的编译脚本，编译可执行文件的保存目录为 dist/desktop
+卧槽，怎么看到你做的桌面客户端这么简陋，而且主题不跟我出的UI-1 ~ UI-4一致？
+他妈的我都说算力管够，你给我尽力百分之百执行所有需求
+操你妈！怎么桌面端的UI灰暗灰暗的，而且这到底是什么古代UI？我说了，你100%照着我给你的UI去做不行吗
+这些啊！UI！
+UI内各个组件位置、大小、比例、颜色等等要保持跟UI图一致
+要渲染UI啊！大佬！你严格参考SVG，OK?
+我日你妈？怎么桌面端的UI还是复古风格！
+你要严格按照这个SVG复刻各个组件
+你有视觉能力的话就好好看看UI长什么样，风格主题要一致！
+UI还是一个鸟样！
+颜色啊！颜色！
+先从两种登录界面来看，要像这样!
+做好这两个登录界面就给我截图看
+我草泥马！怎么还是老样子！
+那这三个UI呢？
+desktopUI-2.jpg
+desktopUI-4-A.jpg
+desktopUI-4-B.jpg
+你给的首次登录界面的右上角还缺少  最小化、最大化、关闭  按钮
+你给的“登录其它账号”截图的界面右上角也缺少  最小化、最大化、关闭  按钮
+我操你妈个逼，怎么又是这种复古的截图？
+
+[AI 可见过程及决策摘要]
+这三张分别是账号菜单展开、文件栏下方的传输队列，以及独立任务页。我会用实际桌面程序分别渲染这三个状态，把截图和两个登录页一起给你。
+两张登录页都已补齐右上角的三个按钮，最小化、最大化和关闭的测试已通过。刚渲染的文件页还有两处需要修正：账号菜单没对齐右上角，文件表和队列也有文字被裁切。
+
+[实际操作和测试记录]
+Windows 真正构建 EXE，应用组件无头渲染并逐图核对样式。开发日志记录完整测试与范围，VPS 证据在 test/evidence/20261207/R01。未使用真实客户凭据。Git 未执行写操作。
+
+[AI正式回答原文]
+五张截图来自新版桌面程序的实际渲染。两种登录页右上角都已补齐 **最小化、最大化／还原、关闭**，三个操作已通过自动测试。
+
+**UI-1 · 首次登录**
+
+![首次登录](E:/Workspaces/github/Ltre/codex-cli-helper/test/evidence/20261207/R01/desktop-ui/UI-1-login.png)
+
+**UI-3 · 登录其它账号**
+
+![登录其它账号](E:/Workspaces/github/Ltre/codex-cli-helper/test/evidence/20261207/R01/desktop-ui/UI-3-add-account.png)
+
+**UI-2 · 双栏文件传输与账号菜单**
+
+![双栏文件传输与账号菜单](E:/Workspaces/github/Ltre/codex-cli-helper/test/evidence/20261207/R01/desktop-ui/UI-2-file-panes.png)
+
+**UI-4-A · 文件栏下方的传输队列**
+
+![文件栏下方的传输队列](E:/Workspaces/github/Ltre/codex-cli-helper/test/evidence/20261207/R01/desktop-ui/UI-4-A-below-panes.png)
+
+**UI-4-B · 独立传输任务页**
+
+![独立传输任务页](E:/Workspaces/github/Ltre/codex-cli-helper/test/evidence/20261207/R01/desktop-ui/UI-4-B-task-list.png)
+
+[新版 CodexDesktop.exe](E:/Workspaces/github/Ltre/codex-cli-helper/dist/desktop/CodexDesktop.exe) 已于 16:20 重新构建。截图使用测试账号和目录，字体与细节仍有可见差异。Web 会话修复已发布到 VPS。现场旧会话、真实生成图和线上双账号传输仍待复验。[验收记录](E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261207-R01-auto-会话回显与桌面五个界面.md)
+
+```text
+feat: 修复会话回显并实现 Windows 双栏传输，真实客户链路待复验
+```
+
+```text
+按 Q-261207-1 修复会话时间线、历史保留和图片预览。实现双账号文件传输、五个桌面界面和窗口按钮。Windows 自动回归和 VPS 健康检查通过。原客户会话、真实生成图及线上双账号传输待复验。
+```
+
+[可复制Git title]
+```text
+feat: 修复会话回显并实现 Windows 双栏传输，真实客户链路待复验
+```
+
+[可复制Git description]
+```text
+按 Q-261207-1 修复会话时间线、历史保留和图片预览。实现双账号文件传输、五个桌面界面和窗口按钮。Windows 自动回归和 VPS 健康检查通过。原客户会话、真实生成图及线上双账号传输待复验。 本地无暂存、提交、推送或分支操作。
+```
+
+
+[本次已修改文件与增删行数]
+
+| 路径 | 增删行数 | 比较基准 |
+| --- | --- | --- |
+| `apps/desktop/go.mod` | +0/-2 | 0f5ba10，比较行内容 |
+| `apps/desktop/go.sum` | +0/-4 | 0f5ba10，比较行内容 |
+| `apps/desktop/layout.go` | +251/-0 | 开始时不存在 |
+| `apps/desktop/login_layout.go` | +141/-0 | 开始时不存在 |
+| `apps/desktop/main.go` | +1211/-303 | 0f5ba10，比较行内容 |
+| `apps/desktop/sessions.go` | +88/-0 | 开始时不存在 |
+| `apps/desktop/sessions_other.go` | +9/-0 | 开始时不存在 |
+| `apps/desktop/sessions_windows.go` | +26/-0 | 开始时不存在 |
+| `apps/desktop/sync.go` | +0/-274 | 0f5ba10，比较行内容 |
+| `apps/desktop/transfer.go` | +260/-0 | 开始时不存在 |
+| `apps/desktop/transport.go` | +70/-32 | 0f5ba10，比较行内容 |
+| `apps/desktop/webview_other.go` | +0/-17 | 0f5ba10，比较行内容 |
+| `apps/desktop/webview_windows.go` | +0/-117 | 0f5ba10，比较行内容 |
+| `apps/desktop/window_controls.go` | +56/-0 | 开始时不存在 |
+| `apps/desktop/workspace_layout.go` | +142/-0 | 开始时不存在 |
+| `apps/server/conversations.ts` | +46/-6 | 0f5ba10，比较行内容 |
+| `apps/server/files.ts` | +37/-13 | 0f5ba10，比较行内容 |
+| `apps/server/gateway.ts` | +7/-4 | 0f5ba10，比较行内容 |
+| `apps/server/rollouts.ts` | +15/-9 | 0f5ba10，比较行内容 |
+| `apps/server/turn-progress.ts` | +28/-4 | 0f5ba10，比较行内容 |
+| `apps/server/worker.ts` | +35/-4 | 0f5ba10，比较行内容 |
+| `apps/web/src/ClientWorkspace.vue` | +108/-41 | 0f5ba10，比较行内容 |
+| `apps/web/src/conversation-content.ts` | +47/-10 | 0f5ba10，比较行内容 |
+| `apps/web/src/theme/layout.css` | +16/-1 | 0f5ba10，比较行内容 |
+| `doc/acceptance/20261207-R01-auto-会话回显与桌面五个界面.md` | +18/-0 | 开始时不存在 |
+| `doc/acceptance/20261207-R01-manual-桌面配色及窗口按钮反馈.md` | +28/-0 | 开始时不存在 |
+| `doc/desktop-client.md` | +13/-13 | 0f5ba10，比较行内容 |
+| `doc/dev-log/dev-20261207.md` | +79/-0 | 本次记录写入前 |
+| `doc/dev-progress/R01.md` | +4/-0 | 本次记录写入前 |
+| `doc/dev-progress/acceptance-snapshot/acceptance-20261207-161129.md` | +291/-0 | 开始时不存在 |
+| `doc/dev-progress/acceptance.md` | +4/-0 | 本次记录写入前 |
+| `doc/dev-progress/status-snapshot/status-20261207-161129.md` | +108/-0 | 开始时不存在 |
+| `doc/dev-progress/status.md` | +11/-6 | 本次记录写入前 |
+| `doc/tickets/202612/[处理中]0003-R01主体交互与客户管理复验.md` | +5/-0 | 本次记录写入前 |
+| `prompt/QA-log/QA-20261207.clog` | +142/-0 | 本次记录写入前 |
+| `test/conversations.test.ts` | +5/-1 | 0f5ba10，比较行内容 |
+| `test/desktop/run.ps1` | +2/-2 | 0f5ba10，比较行内容 |
+| `test/desktop/sync_test.go` | +0/-97 | 0f5ba10，比较行内容 |
+| `test/desktop/transfer_test.go` | +137/-0 | 开始时不存在 |
+| `test/desktop/transfer_windows_test.go` | +153/-0 | 开始时不存在 |
+| `test/desktop/workbench_windows_test.go` | +0/-72 | 0f5ba10，比较行内容 |
+| `test/e2e/chrome-viewport.mjs` | +15/-2 | 0f5ba10，比较行内容 |
+| `test/e2e/totp-page-fixture.mjs` | +15/-3 | 0f5ba10，比较行内容 |
+| `test/evidence/20261207/R01/desktop-ui/UI-1-login.png` | N/A（二进制） | 开始时不存在 |
+| `test/evidence/20261207/R01/desktop-ui/UI-2-file-panes.png` | N/A（二进制） | 开始时不存在 |
+| `test/evidence/20261207/R01/desktop-ui/UI-3-add-account.png` | N/A（二进制） | 开始时不存在 |
+| `test/evidence/20261207/R01/desktop-ui/UI-4-A-below-panes.png` | N/A（二进制） | 开始时不存在 |
+| `test/evidence/20261207/R01/desktop-ui/UI-4-B-task-list.png` | N/A（二进制） | 开始时不存在 |
+| `test/evidence/20261207/R01/q-261207-1-windows-vps-review.json` | +36/-0 | 开始时不存在 |
+| `test/q-261207-1.test.ts` | +32/-2 | 0f5ba10，比较行内容 |
+| `tool/ReadMe.md` | +1/-0 | 0f5ba10，比较行内容 |
+| `tool/build-desktop/build.ps1` | +28/-0 | 开始时不存在 |

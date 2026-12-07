@@ -1,0 +1,153 @@
+//go:build windows
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/richardwilkes/unison"
+)
+
+func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
+	configureRendering()
+	t.Setenv("APPDATA", t.TempDir())
+	server := fakeDesktopAPI(t)
+	defer server.Close()
+	alice, err := loginWeb(context.Background(), server.URL, "alice", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := loginWeb(context.Background(), server.URL, "bob", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	filename := filepath.Join(t.TempDir(), "sessions.dat")
+	if err := saveSessions(filename, []*webClient{alice, bob}); err != nil {
+		t.Fatal(err)
+	}
+	restored, checked := readSessions(filename, server.URL)
+	if !checked || len(restored) != 2 || restored[0].account.Username == restored[1].account.Username {
+		t.Fatal("independent encrypted sessions did not restore")
+	}
+	var ui *desktopUI
+	var startup error
+	screen, err := unison.StartHeadless(unison.HeadlessConfig{Width: 1440, Height: 900}, unison.StartupFinishedCallback(func() {
+		ui, startup = startUI(server.URL)
+		if startup == nil {
+			ui.window.Show()
+		}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Stop()
+	if startup != nil {
+		t.Fatal(startup)
+	}
+	if len(ui.header.Children()) != 0 || len(ui.body.Children()) != 1 {
+		t.Fatal("initial screen is not the centered login")
+	}
+	controls := ui.loginHeader.Children()[5].Children()
+	if len(controls) != 4 {
+		t.Fatal("login title bar is missing window controls")
+	}
+	save := func(name string) {
+		dir := os.Getenv("CODEX_DESKTOP_EVIDENCE")
+		if dir == "" {
+			return
+		}
+		bitmap := screen.CaptureWindow(ui.window)
+		if bitmap == nil {
+			t.Fatal("native window did not render")
+		}
+		file, err := os.Create(filepath.Join(dir, name+".png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = png.Encode(file, bitmap)
+		file.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("UI-1-login")
+	var failure error
+	screen.Do(func() {
+		ui.addAccount(restored[0])
+		a := ui.current
+		first := ui.remotePane(a)
+		first.loaded = true
+		ui.addAccount(restored[1])
+		second := ui.remotePane(ui.current)
+		second.loaded = true
+		ui.local.loaded = true
+		ui.local.directory = `C:\Projects\my-app`
+		entries := func(dirs, files []string, prefix string) (result []fileInfo) {
+			for _, name := range dirs {
+				result = append(result, fileInfo{Name: name, Path: prefix + name, Directory: true, Modified: "2026-12-07 14:02"})
+			}
+			for index, name := range files {
+				result = append(result, fileInfo{Name: name, Path: prefix + name, Size: int64(831 * (index + 1)), Modified: "2026-12-07 13:58"})
+			}
+			return result
+		}
+		ui.local.entries = entries([]string{".git", "src", "public", "docs", "scripts"}, []string{"README.md", "package.json", "pnpm-lock.yaml", "tsconfig.json"}, "")
+		second.entries = entries([]string{"dist", "logs", "config", "uploads", "backup"}, []string{"docker-compose.yml", ".env", "nginx.conf", "app.log"}, "aaa/bbb/ccc/")
+		second.directory = "aaa/bbb/ccc"
+		ui.local.marked["src"] = true
+		ui.tasks = []*queuedTask{
+			{transferTask: transferTask{client: alice, upload: true, entry: fileInfo{Name: "dist.zip"}, local: `C:\Projects\my-app`, remote: "aaa/bbb/ccc"}, progress: transferProgress{files: 1, totalFiles: 1, bytes: 168300000, totalBytes: 397600000}, state: "传输中", started: time.Now().Add(-13 * time.Second)},
+		}
+		ui.drawPane(ui.local, nil, environment{})
+		ui.drawPane(second, ui.current, ui.current.selected)
+		ui.display()
+		ui.openAccountPopup()
+		if first == second || ui.remotePane(a) != first || len(ui.header.Children()) < 4 {
+			failure = fmt.Errorf("account-specific directory panels were not retained")
+		}
+	})
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	save("UI-2-file-panes")
+	screen.Do(func() { ui.signingIn = true; ui.display() })
+	save("UI-3-add-account")
+	screen.Do(func() {
+		ui.signingIn = false
+		ui.tasks = []*queuedTask{
+			{transferTask: transferTask{client: alice, upload: true, entry: fileInfo{Name: "src", Directory: true}, local: `C:\Projects\my-app`, remote: "aaa/bbb/ccc"}, progress: transferProgress{files: 428, totalFiles: 632, directories: 12, totalDirectories: 18, bytes: 168300000, totalBytes: 245700000}, state: "传输中"},
+			{transferTask: transferTask{client: bob, entry: fileInfo{Name: "dist", Directory: true}, local: `C:\Projects\my-app`, remote: "aaa/bbb/ccc"}, progress: transferProgress{files: 256, totalFiles: 610, directories: 8, totalDirectories: 20, bytes: 397600000, totalBytes: 952400000}, state: "传输中"},
+			{transferTask: transferTask{client: alice, upload: true, entry: fileInfo{Name: "backup.zip"}, local: `C:\Projects\my-app`, remote: "aaa/bbb/ccc"}, progress: transferProgress{files: 1, totalFiles: 1, bytes: 12400000, totalBytes: 98300000}, state: "传输中"},
+		}
+		ui.display()
+	})
+	save("UI-4-A-below-panes")
+	screen.Do(func() {
+		ui.tasks[2].state = "已完成"
+		ui.tasks[2].progress.bytes = ui.tasks[2].progress.totalBytes
+		ui.showingQueue = true
+		ui.display()
+	})
+	save("UI-4-B-task-list")
+	screen.Do(func() {
+		controls[1].Self.(*unison.Button).ClickCallback()
+		minimized := ui.window.IsMinimized()
+		controls[1].Self.(*unison.Button).ClickCallback()
+		controls[2].Self.(*unison.Button).ClickCallback()
+		maximized := ui.window.IsMaximized()
+		controls[2].Self.(*unison.Button).ClickCallback()
+		controls[3].Self.(*unison.Button).ClickCallback()
+		if !minimized || !maximized || ui.window.IsValid() {
+			failure = fmt.Errorf("window controls did not minimize, maximize and close")
+		}
+	})
+	if failure != nil {
+		t.Fatal(failure)
+	}
+}

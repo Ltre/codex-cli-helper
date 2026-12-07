@@ -6,9 +6,9 @@ $workspace = Join-Path $root '.local/desktop-tests'
 [void][IO.Directory]::CreateDirectory($workspace)
 $overlay = Join-Path $workspace ('overlay-' + [Guid]::NewGuid().ToString('N') + '.json')
 $replacement = @{}
-$replacement[(Join-Path $module 'sync_behavior_test.go')] = (Join-Path $PSScriptRoot 'sync_test.go')
+$replacement[(Join-Path $module 'transfer_behavior_test.go')] = (Join-Path $PSScriptRoot 'transfer_test.go')
 if ($Native) {
-    $replacement[(Join-Path $module 'workbench_windows_test.go')] = (Join-Path $PSScriptRoot 'workbench_windows_test.go')
+    $replacement[(Join-Path $module 'transfer_windows_test.go')] = (Join-Path $PSScriptRoot 'transfer_windows_test.go')
 }
 $settings = @{ Replace = $replacement } | ConvertTo-Json -Compress
 [IO.File]::WriteAllText($overlay, $settings, [Text.UTF8Encoding]::new($false))

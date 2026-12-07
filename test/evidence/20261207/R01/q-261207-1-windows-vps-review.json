@@ -1,0 +1,36 @@
+{
+  "health": {
+    "client": 200,
+    "admin": 200
+  },
+  "sha256": {
+    "dist/server/entry.js": "386f8d65e23179e86930d69e41654a386ceefe403293cb29ca2b4a23b5ef4097",
+    "dist/web/index.html": "e48e9317ee48ec8af4ed12e6165812e4db5498ea360319965a5e1860380e69b7",
+    "dist/web/assets/index-DDcCrSiw.js": "688ddeb320b19aa112f80ca2f8ae438a5bc64a36c9da759e23d4a91581ee2c41"
+  },
+  "unauthenticated": {
+    "GET /api/files/preview?source=generated&path=thread%2Fexample.png": 401,
+    "GET /api/sessions/0000000000000000000000000000000000000000000000000000000000000000/events?timeline=1": 401,
+    "PUT /api/files/content?path=fixture%2Ftest.txt": 401
+  },
+  "gateway": [
+    "MainPID=190643",
+    "User=codex-web-gateway",
+    "ActiveState=active"
+  ],
+  "activeWorkerSockets": 6,
+  "test": {
+    "q207-impl-worker-1547.mjs": {
+      "exit": 0,
+      "stdout": "(node:191023) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n✔ Worker reopens legacy and Codex 0.174 paginated history and reads the log separately (189.350844ms)\n✔ the same turn orders operations between messages and attaches media to its last reply (2.702309ms)\n✔ transcript retains earlier live messages and reconciles repeated text by item ID (0.448683ms)\n✔ chat file links resolve within the bound upload root and keep external URLs untouched (0.530113ms)\nℹ tests 4\nℹ suites 0\nℹ pass 4\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 565.625465\n",
+      "stderr": ""
+    },
+    "q207-impl-native-1547.mjs": {
+      "exit": 0,
+      "stdout": "PASS: actual Codex App Server v0.174.0, two local stub-backed turns, rollout/API item IDs and text agree\n",
+      "stderr": ""
+    }
+  },
+  "release": "bb0dc60a720b43c092bdc95985563cb7",
+  "fixtureScope": "Deploy UID with isolated fixture files, no customer credentials or production customer data."
+}

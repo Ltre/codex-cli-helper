@@ -106,7 +106,22 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .conversation { display:flex; flex-direction:column; min-width:0; overflow:hidden; }
 .conversation-history { flex:1; min-height:100px; overflow:auto; padding-right:5px; }
 .conversation-log-button { margin-left:auto; }
-.codex-progress { max-height:28vh; overflow:auto; margin-bottom:8px; }
+.codex-progress { margin: 6px 0 10px; padding: 7px 11px; border-left: 2px solid var(--app-line); color: var(--app-muted); font-size: 13px; }
+.codex-progress summary { cursor: pointer; }
+.codex-progress summary small { margin-left: 8px; }
+.operation-dot { display: inline-block; width: .5em; height: .5em; margin: 0 7px; border-radius: 50%; background: currentColor; vertical-align: middle; }
+.operation-dot.working { animation: conversation-pulse 1.2s ease-in-out infinite alternate; }
+.image-operation, .conversation-working { margin: 10px 0; color: var(--app-muted); font-size: 13px; }
+.image-progress { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; max-width: 145px; margin-bottom: 8px; }
+.image-progress i { aspect-ratio: 1; border-radius: 5px; background: var(--app-line); animation: conversation-pulse 1.25s ease-in-out infinite alternate; animation-delay: calc(var(--tile) * 85ms - 1s); }
+@keyframes conversation-pulse { from { opacity: .35; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .image-progress i, .operation-dot.working { animation: none; } }
+.image-preview { display: block; width: min(100%, 260px); padding: 0; background: none; border: 0; border-radius: 10px; overflow: hidden; cursor: zoom-in; }
+.image-preview img, .conversation-image-full { display: block; width: 100%; max-height: 65vh; object-fit: contain; }
+.message-images { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+.image-download { display: inline-block; margin-top: 12px; }
+.image-retry { background: none; border: 0; color: var(--app-muted); text-decoration: underline; cursor: pointer; }
+.conversation-follow { align-self: center; cursor: pointer; margin: 4px 0; padding: 6px 12px; border-radius: 16px; border: 1px solid var(--app-line); background: var(--app-surface); color: inherit; }
 .codex-progress pre, .conversation-log-dialog pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 .codex-progress pre { max-height:14vh; overflow:auto; margin:4px 0 8px; }
 .el-dialog.conversation-log-dialog { height:65vh; display:flex; flex-direction:column; }

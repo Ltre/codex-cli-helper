@@ -1,9 +1,12 @@
-export type ConversationMessage = { id: string; role: 'user' | 'assistant'; text: string; time?: string; turnId?: string; itemId?: string };
+export type ConversationStep = { id: string; label: string; text?: string; output?: string; status?: string; done?: boolean;
+  order?: number; image?: string; imageSource?: 'upload' | 'generated'; imageState?: 'running' | 'completed' | 'failed' };
+export type ConversationMessage = { id: string; role: 'user' | 'assistant' | 'operation'; text: string;
+  time?: string; turnId?: string; itemId?: string; step?: ConversationStep };
 
 export type LiveTurn = {
   busy: boolean; userText: string; userItemId?: string; turnId?: string; status: string; revision: number; startedAt?: string;
-  messages: { id: string; text: string; done: boolean }[];
-  progress: { id: string; label: string; text?: string; output?: string; status?: string; done?: boolean }[];
+  messages: { id: string; text: string; done: boolean; order?: number }[];
+  progress: ConversationStep[];
   approvals: { id: string; title: string; details?: string; canAccept: boolean }[];
   error?: string;
 };
@@ -13,19 +16,32 @@ export function mergeTranscript(history: ConversationMessage[], turns: LiveTurn[
   let position = 0;
   for (const [turnIndex, turn] of turns.entries()) {
     const followingTurns = new Set(turns.slice(turnIndex + 1).map(next => next.turnId).filter(Boolean));
-    const items: ConversationMessage[] = [
-      { id: 'live:' + turn.turnId + ':user', role: 'user', itemId: turn.userItemId, text: turn.userText },
-      ...turn.messages.map(item => ({ id: 'live:' + turn.turnId + ':' + item.id, role: 'assistant' as const, itemId: item.id, text: item.text })),
+    const turnKey = turn.turnId ?? turn.startedAt ?? 'pending';
+    const body: (ConversationMessage & { order?: number })[] = [
+      ...turn.messages.map(item => ({ id: 'live:' + turnKey + ':' + item.id, role: 'assistant' as const, itemId: item.id, text: item.text, order: item.order })),
+      ...turn.progress.map(step => ({ id: 'live:' + turnKey + ':op:' + step.id, role: 'operation' as const, itemId: step.id, text: '', step, order: step.order })),
     ];
-    for (const item of items.filter(item => item.text)) {
+    const items: ConversationMessage[] = [
+      { id: 'live:' + turnKey + ':user', role: 'user' as const, itemId: turn.userItemId, text: turn.userText },
+      ...body.sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity)),
+    ].map(item => ({ ...item, turnId: turn.turnId }));
+    for (const item of items.filter(item => item.text || item.step)) {
       const index = messages.findIndex((message, index) => {
-        if (index < position || message.role !== item.role) return false;
+        if (message.role !== item.role) return false;
         if (message.turnId && turn.turnId && message.turnId !== turn.turnId) return false;
         if (message.itemId && item.itemId) return message.itemId === item.itemId;
-        return message.text === item.text && (message.turnId ? message.turnId === turn.turnId :
+        return index >= position && item.role !== 'operation' && message.text === item.text && (message.turnId ? message.turnId === turn.turnId :
           !!message.time && !!turn.startedAt && Date.parse(message.time) >= Date.parse(turn.startedAt));
       });
-      if (index >= 0) position = index + 1;
+      if (index >= 0) {
+        const message = messages[index];
+        const earlierInTurn = messages.findIndex((row, at) => at >= position && at < index && !!turn.turnId && row.turnId === turn.turnId);
+        const insertAt = earlierInTurn >= 0 ? earlierInTurn : Math.min(index, position);
+        const destination = index < position || earlierInTurn >= 0 ? insertAt : index;
+        messages.splice(index, 1);
+        messages.splice(destination, 0, { ...message, turnId: message.turnId ?? turn.turnId, step: item.step ?? message.step });
+        position = destination + 1;
+      }
       else {
         const nextIndex = messages.findIndex((message, index) => index >= position && !!message.turnId &&
           (message.turnId === turn.turnId || followingTurns.has(message.turnId)));
@@ -36,6 +52,27 @@ export function mergeTranscript(history: ConversationMessage[], turns: LiveTurn[
     }
   }
   return messages;
+}
+
+export function imagePreviewLink(path: string, source: 'upload' | 'generated', environment: string) {
+  return '/api/files/preview?' + new URLSearchParams({ path, source, environment });
+}
+
+export function replyImages(rows: ConversationMessage[], activeTurn?: string) {
+  const images = new Map<string, ConversationStep[]>(), replies = new Map<string, string>();
+  for (const row of rows) {
+    if (!row.turnId || row.turnId === activeTurn) continue;
+    if (row.role === 'assistant') replies.set(row.turnId, row.id);
+    if (row.step?.image && row.step.imageSource) {
+      const group = images.get(row.turnId) ?? [];
+      if (!group.some(step => step.image === row.step!.image && step.imageSource === row.step!.imageSource)) group.push(row.step);
+      images.set(row.turnId, group);
+    }
+  }
+  return new Map([...images].flatMap(([turn, steps]) => {
+    const reply = replies.get(turn);
+    return reply ? [[reply, steps] as const] : [];
+  }));
 }
 
 export function uploadDownloadLink(href: string, root: string, environment: string) {

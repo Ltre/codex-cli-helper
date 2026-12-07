@@ -64,6 +64,7 @@
 | --- | --- |
 | [deploy-via-ssh/README.md](deploy-via-ssh/README.md) | 完整部署步骤、服务准备的判断依据、前置环境与失败范围。 |
 | [deploy-via-ssh/deploy.ps1](deploy-via-ssh/deploy.ps1) | Windows完整部署入口，无参数构建并发布、按需准备服务定义后重启验证；不提供运维选择参数，不建立HTTP预览隧道。可在本目录或项目根调用。 |
+| [build-desktop/build.ps1](build-desktop/build.ps1) | 编译 Windows 原生桌面文件传输程序，输出 `dist/desktop/CodexDesktop.exe`。可在本目录或项目根调用。 |
 | [deploy-via-ssh/deploy-release.sh](deploy-via-ssh/deploy-release.sh) | 上传到本次私有暂存目录，由Deploy准备私有运行时/生产依赖、对照源码及现场定义按需prepare，切换产物后重启并检查HTTP；不接收任意目录或命令。 |
 
 ## 共享文件与历史脚本

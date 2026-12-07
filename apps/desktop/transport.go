@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -29,15 +30,18 @@ func (e environment) String() string {
 
 type customer struct {
 	ID           int           `json:"id"`
+	Username     string        `json:"username"`
 	Admin        bool          `json:"admin"`
 	Environments []environment `json:"environments"`
 }
 
 type fileInfo struct {
-	Path      string `json:"path"`
-	Directory bool   `json:"directory"`
-	Size      int64  `json:"size"`
-	SHA256    string `json:"sha256"`
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	Directory   bool   `json:"directory"`
+	Unsupported bool   `json:"unsupported"`
+	Modified    string `json:"modified"`
+	Size        int64  `json:"size"`
 }
 
 type webClient struct {
@@ -46,6 +50,12 @@ type webClient struct {
 	csrf    string
 	account customer
 }
+type webResponseError struct {
+	code    int
+	message string
+}
+
+func (e *webResponseError) Error() string { return e.message }
 
 func workbenchURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
@@ -61,7 +71,7 @@ func workbenchURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-func loginWeb(ctx context.Context, base, username, password string) (*webClient, error) {
+func newWebClient(base string) (*webClient, error) {
 	origin, err := workbenchURL(base)
 	if err != nil {
 		return nil, err
@@ -70,22 +80,38 @@ func loginWeb(ctx context.Context, base, username, password string) (*webClient,
 	if err != nil {
 		return nil, err
 	}
-	client := &webClient{origin: origin, client: &http.Client{
-		Jar: jar, Timeout: 2 * time.Minute,
+	return &webClient{origin: origin, client: &http.Client{
+		Jar: jar, Timeout: 30 * time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	}}, nil
+}
+
+func (client *webClient) identity(ctx context.Context, method, route string, input any) error {
 	var out struct {
 		CSRF    string   `json:"csrf"`
 		Account customer `json:"account"`
 	}
-	err = client.json(ctx, http.MethodPost, "/api/login", nil, map[string]string{"username": username, "password": password}, &out)
+	if err := client.json(ctx, method, route, nil, input, &out); err != nil {
+		return err
+	}
+	if out.Account.ID <= 0 || out.Account.Admin || out.CSRF == "" {
+		return errors.New("该地址未返回前台客户会话")
+	}
+	client.csrf, client.account = out.CSRF, out.Account
+	return nil
+}
+
+func loginWeb(ctx context.Context, base, username, password string) (*webClient, error) {
+	client, err := newWebClient(base)
 	if err != nil {
 		return nil, err
 	}
-	if out.Account.ID <= 0 || out.Account.Admin || out.CSRF == "" {
-		return nil, errors.New("该地址未返回前台客户会话")
+	if err = client.identity(ctx, http.MethodPost, "/api/login", map[string]string{"username": username, "password": password}); err != nil {
+		return nil, err
 	}
-	client.csrf, client.account = out.CSRF, out.Account
+	if client.account.Username == "" {
+		client.account.Username = username
+	}
 	return client, nil
 }
 
@@ -114,10 +140,10 @@ func (c *webClient) request(ctx context.Context, method, path string, query url.
 	defer res.Body.Close()
 	var result struct{ Error string }
 	_ = json.NewDecoder(io.LimitReader(res.Body, 16*1024)).Decode(&result)
-	if result.Error != "" {
-		return nil, errors.New(result.Error)
+	if result.Error == "" {
+		result.Error = fmt.Sprintf("前台服务请求失败（HTTP %d）", res.StatusCode)
 	}
-	return nil, fmt.Errorf("前台服务请求失败（HTTP %d）", res.StatusCode)
+	return nil, &webResponseError{code: res.StatusCode, message: result.Error}
 }
 
 func (c *webClient) json(ctx context.Context, method, path string, query url.Values, input, output any) error {
@@ -138,39 +164,51 @@ func (c *webClient) json(ctx context.Context, method, path string, query url.Val
 	return json.NewDecoder(io.LimitReader(res.Body, 8*1024*1024)).Decode(output)
 }
 
-func (c *webClient) manifest(ctx context.Context, environment, folder string) ([]fileInfo, string, error) {
-	var result struct {
-		Entries    []fileInfo `json:"entries"`
-		RemotePath string     `json:"remotePath"`
+func (c *webClient) files(ctx context.Context, environment, directory string) ([]fileInfo, error) {
+	var entries []fileInfo
+	for offset := 0; ; {
+		var page struct {
+			Files []fileInfo
+			Limit int
+		}
+		query := url.Values{"environment": {environment}, "path": {directory}, "offset": {strconv.Itoa(offset)}}
+		if err := c.json(ctx, http.MethodGet, "/api/files", query, nil, &page); err != nil {
+			return entries, err
+		}
+		entries = append(entries, page.Files...)
+		if page.Limit <= 0 || len(page.Files) < page.Limit {
+			return entries, nil
+		}
+		offset += len(page.Files)
+		if offset >= 20_000 {
+			return entries, errors.New("目录超过 20000 项，请进入子目录")
+		}
 	}
-	err := c.json(ctx, http.MethodGet, "/api/desktop/manifest", url.Values{"environment": {environment}, "folder": {folder}}, nil, &result)
-	return result.Entries, result.RemotePath, err
 }
 
-func (c *webClient) mkdir(ctx context.Context, environment, path string) error {
-	var result struct{ OK bool }
-	return c.json(ctx, http.MethodPut, "/api/desktop/directory", url.Values{"environment": {environment}}, map[string]string{"path": path}, &result)
+func (c *webClient) fileAction(ctx context.Context, environment, route string, input any) error {
+	var result json.RawMessage
+	return c.json(ctx, http.MethodPost, route, url.Values{"environment": {environment}}, input, &result)
 }
 
-func (c *webClient) upload(ctx context.Context, environment, path, expected string, file fileInfo, input io.Reader) error {
-	query := url.Values{"environment": {environment}, "path": {path}, "expected": {expected}, "sha256": {file.SHA256}}
-	res, err := c.request(ctx, http.MethodPut, "/api/desktop/file", query, input, "application/octet-stream", file.Size)
+func (c *webClient) uploadFile(ctx context.Context, environment, destination string, size int64, input io.Reader) error {
+	res, err := c.request(ctx, http.MethodPut, "/api/files/content", url.Values{"environment": {environment}, "path": {destination}}, input, "application/octet-stream", size)
 	if err != nil {
 		return err
 	}
 	defer res.Body.Close()
-	var stored struct{ SHA256 string }
+	var stored fileInfo
 	if err := json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&stored); err != nil {
 		return err
 	}
-	if stored.SHA256 != file.SHA256 {
-		return errors.New("服务器返回了不一致的文件摘要")
+	if stored.Path != destination || stored.Size != size {
+		return errors.New("服务器返回的目标路径或大小不符")
 	}
 	return nil
 }
 
-func (c *webClient) download(ctx context.Context, environment, path string) (io.ReadCloser, error) {
-	res, err := c.request(ctx, http.MethodGet, "/api/desktop/file", url.Values{"environment": {environment}, "path": {path}}, nil, "", 0)
+func (c *webClient) downloadFile(ctx context.Context, environment, source string) (io.ReadCloser, error) {
+	res, err := c.request(ctx, http.MethodGet, "/api/files/download", url.Values{"environment": {environment}, "path": {source}}, nil, "", 0)
 	if err != nil {
 		return nil, err
 	}

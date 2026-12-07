@@ -3,9 +3,10 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { FileGuard } from './guard.js';
 import { requireValue } from './common.js';
+import { completedProgress, type Progress } from './turn-progress.js';
 const maxRecord = 16 * 1024 ** 2;
 const pageBytes = 4 * 1024 ** 2;
-type Message = { id: string; role: 'user' | 'assistant'; text: string; time?: string; turnId?: string; itemId?: string };
+type Message = { id: string; role: 'user' | 'assistant' | 'operation'; text: string; time?: string; turnId?: string; itemId?: string; step?: Progress };
 
 function publicMessage(payload: any): Omit<Message, 'id' | 'time'> | undefined {
   const turnId = typeof payload?.turn_id === 'string' ? payload.turn_id : undefined;
@@ -19,7 +20,7 @@ function publicMessage(payload: any): Omit<Message, 'id' | 'time'> | undefined {
   if (!['UserMessage', 'AgentMessage'].includes(item?.type) || !Array.isArray(item.content)) return;
   const role = item.type === 'UserMessage' ? 'user' : 'assistant';
   const textType = role === 'user' ? 'text' : 'Text';
-  const text = item.content.filter((part: any) => part?.type === textType && typeof part.text === 'string')
+  const text = item.content.filter((part: any) => (part?.type === textType || part?.type === 'text') && typeof part.text === 'string')
     .map((part: any) => part.text).join('');
   const hasImage = role === 'user' && item.content.some((part: any) => ['image', 'local_image'].includes(part?.type));
   if (text || hasImage) return { role, text: text || '［图片］', turnId, itemId: typeof item.id === 'string' ? item.id : undefined };
@@ -80,15 +81,15 @@ export class Rollouts {
       return { id, modified, size, title: path.basename(file), nativeId };
     }));
   }
-  async events(id: string, cursor = 0, expectedGeneration?: string) {
-    const { log: _log, ...page } = await this.read(id, cursor, expectedGeneration);
+  async events(id: string, cursor = 0, expectedGeneration?: string, includeOperations = false) {
+    const { log: _log, ...page } = await this.read(id, cursor, expectedGeneration, false, includeOperations);
     return page;
   }
   async log(id: string) {
     const page = await this.read(id, 0, undefined, true);
     return { text: page.log.join('\n\n'), truncated: page.truncated || !!page.skipped };
   }
-  private async read(id: string, cursor: number, expectedGeneration?: string, forLog = false) {
+  private async read(id: string, cursor: number, expectedGeneration?: string, forLog = false, includeOperations = false) {
     requireValue(/^[a-f0-9]{64}$/.test(id) && Number.isSafeInteger(cursor) && cursor >= 0, '会话或游标无效');
     if (!this.files.has(id)) await this.list();
     const relative = this.files.get(id); requireValue(relative, '会话不存在', 404);
@@ -103,6 +104,7 @@ export class Rollouts {
       const events: Message[] = [], log: string[] = [];
       let offset = cursor, consumed = cursor, skipped = 0;
       let fragments: Buffer[] = [], length = 0, discarding = false;
+      let omittedLog = false;
       if (cursor > 0) {
         const previous = Buffer.alloc(1);
         await handle.read(previous, 0, 1, cursor - 1);
@@ -137,20 +139,24 @@ export class Rollouts {
                 if (forLog) {
                   const operation = operationLog(p);
                   if (operation) log.push([time, operation].filter(Boolean).join('\n'));
-                  if (log.length > 64) log.shift();
+                  if (log.length > 64) { log.shift(); omittedLog = true; }
                 } else {
                   const message = publicMessage(p);
-                  if (message) events.push({ id: id + ':' + generation + ':' + at, ...message, time });
+                  const step = includeOperations && !message ? completedProgress(p) : undefined;
+                  const eventId = id + ':' + generation + ':' + at;
+                  if (message) events.push({ id: eventId, ...message, time });
+                  if (step) events.push({ id: eventId, role: 'operation', text: '', time,
+                    turnId: typeof p.turn_id === 'string' ? p.turn_id : undefined, itemId: step.id || undefined, step });
                 }
               }
             } catch { /* 忽略无效记录，不返回原始 JSON。 */ }
           }
           discarding = false;
-          if (consumed - cursor >= pageBytes) return { events, log, cursor: consumed, generation, reset, more: consumed < stat.size, skipped, truncated };
+          if (consumed - cursor >= pageBytes) return { events, log, cursor: consumed, generation, reset, more: consumed < stat.size, skipped, truncated: truncated || omittedLog };
         }
         offset += bytesRead;
       }
-      return { events, log, cursor: consumed, generation, reset, more: offset < stat.size, skipped, truncated };
+      return { events, log, cursor: consumed, generation, reset, more: offset < stat.size, skipped, truncated: truncated || omittedLog };
     } finally { await handle.close(); }
   }
   async close() { await this.guard?.close(); }

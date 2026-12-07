@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue';
 import MarkdownIt from 'markdown-it';
 import DOMPurify from 'dompurify';
 import { io, type Socket } from 'socket.io-client';
@@ -8,7 +8,7 @@ import QuotaBadge from './QuotaBadge.vue';
 import CodexSignIn from './CodexSignIn.vue';
 import PromptLibrary from './PromptLibrary.vue';
 import { filePrompt, filePromptOptions, type PromptItem } from './prompts';
-import { mergeTranscript, uploadDownloadLink, type ConversationMessage, type LiveTurn } from './conversation-content';
+import { imagePreviewLink, mergeTranscript, replyImages, uploadDownloadLink, type ConversationMessage, type ConversationStep, type LiveTurn } from './conversation-content';
 const props = defineProps<{
   request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any>;
   csrf: string;
@@ -102,12 +102,47 @@ md.renderer.rules.link_open = (tokens, index, options, _env, self) => {
 const image = md.renderer.rules.image!;
 md.renderer.rules.image = (tokens, index, options, env, self) => {
   const url = download(tokens[index].attrGet('src') || '');
-  return url ? '<a href="' + md.utils.escapeHtml(url) + '">' + md.utils.escapeHtml(tokens[index].content || '下载图片') + '</a>'
-    : image(tokens, index, options, env, self);
+  if (url) {
+    const relative = new URLSearchParams(url.slice(url.indexOf('?') + 1)).get('path');
+    if (relative) tokens[index].attrSet('src', imagePreviewLink(relative, 'upload', props.environment));
+  }
+  tokens[index].attrSet('loading', 'lazy');
+  return image(tokens, index, options, env, self);
 };
-const messages = computed(() => mergeTranscript(events.value,
-  live.value?.busy ? [...finishedTurns.value, live.value] : finishedTurns.value)
-  .map(message => ({ ...message, html: DOMPurify.sanitize(md.render(message.text)) })));
+const transcript = computed(() => mergeTranscript(events.value, live.value?.busy ? [...finishedTurns.value, live.value] : finishedTurns.value));
+const imagesByReply = computed(() => replyImages(transcript.value, live.value?.busy ? live.value.turnId : undefined));
+const attachedSteps = computed(() => new Set([...imagesByReply.value.values()].flat()));
+const messages = computed(() => transcript.value.map(message => {
+  const previews = (imagesByReply.value.get(message.id) ?? []).map(preview);
+  const blocks = md.parse(message.text, {});
+  for (const block of blocks) for (const token of block.children ?? []) {
+    if (token.type !== 'link_open') continue;
+    const url = download(token.attrGet('href') ?? '');
+    const relative = url && new URLSearchParams(url.slice(url.indexOf('?') + 1)).get('path');
+    if (relative && /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(relative)) previews.push(imagePreviewLink(relative, 'upload', props.environment));
+  }
+  return { ...message, html: DOMPurify.sanitize(md.renderer.render(blocks, md.options, {})), previews: [...new Set(previews)] };
+}));
+const failedImages = ref(new Set<string>());
+const imageDialog = ref('');
+function preview(step: ConversationStep) { return imagePreviewLink(step.image!, step.imageSource!, props.environment); }
+function markBroken(source: string) { failedImages.value = new Set(failedImages.value).add(source); }
+const historyBox = ref<HTMLElement>();
+const following = ref(true);
+const readingPosition = new Map<string, number>();
+function rememberPosition() {
+  const view = historyBox.value;
+  if (!view || !selected.value) return;
+  following.value = view.scrollHeight - view.scrollTop - view.clientHeight < 72;
+  const key = storageKey + ':offset:' + selected.value;
+  if (following.value) { readingPosition.delete(selected.value); sessionStorage.removeItem(key); }
+  else { readingPosition.set(selected.value, view.scrollTop); sessionStorage.setItem(key, String(view.scrollTop)); }
+}
+function toLatest() {
+  const view = historyBox.value;
+  if (view && following.value) view.scrollTop = view.scrollHeight;
+}
+watch([messages, () => live.value?.revision], async () => { await nextTick(); toLatest(); }, { flush: 'post' });
 const fileNotice = ref('');
 async function run(action: () => Promise<any>) { error.value = ''; try { return await action(); } catch (e: any) { error.value = e.message || '操作失败'; if (isActive.value) ElNotification({ title: '操作未完成', message: error.value, type: 'error', position: 'bottom-right', duration: 10000 }); } }
 async function refreshFiles() {
@@ -121,23 +156,25 @@ async function readHistory(immediate = false) {
   historyController = controller;
   lastHistoryRead = Date.now();
   try {
-    let offset = cursor.value, version = generation.value, batch: ConversationMessage[] = [], more = false, replace = false;
-    do {
-      const query = new URLSearchParams({ cursor: String(offset) });
+    for (let index = 0; index < 6; index++) {
+      const offset = cursor.value, version = generation.value;
+      const query = new URLSearchParams({ cursor: String(offset), timeline: '1' });
       if (version && version !== 'pending') query.set('generation', version);
       const page = await api('/sessions/' + id + '/events?' + query, 'GET', undefined, controller.signal);
       if (controller.signal.aborted || id !== selected.value) return;
       if (page.generation === 'pending' && version && version !== 'pending') return;
-      if (page.reset || version !== page.generation || page.cursor < offset) { batch = []; replace = true; }
-      more = page.more && (page.cursor > offset || version !== page.generation || page.reset);
-      offset = page.cursor; version = page.generation;
-      batch.push(...page.events);
-    } while (more);
-    if (replace) events.value = batch;
-    else if (batch.length) events.value.push(...batch);
-    cursor.value = offset; generation.value = version;
-    historyLoaded.value = true;
-    historyWarning.value = '';
+      if (page.reset || version !== page.generation || page.cursor < offset) events.value = page.events;
+      else if (page.events.length) events.value.push(...page.events);
+      if (Array.isArray(page.turns)) {
+        const snapshots = new Map<string, LiveTurn>(page.turns.map((turn: LiveTurn) => [turn.turnId!, turn]));
+        for (const turn of finishedTurns.value) if (turn.turnId) snapshots.set(turn.turnId, turn);
+        finishedTurns.value = [...snapshots.values()].sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? '')).slice(-32);
+      }
+      cursor.value = page.cursor; generation.value = page.generation;
+      historyLoaded.value = true; historyWarning.value = '';
+      await nextTick();
+      if (!page.more || page.cursor <= offset && version === page.generation) break;
+    }
   } catch (e: any) {
     if (!controller.signal.aborted && id === selected.value && !dismissedHistory.has(id + ':' + e.message)) historyWarning.value = e.message;
   } finally { if (historyController === controller) historyController = undefined; }
@@ -148,7 +185,7 @@ function setLive(result: LiveTurn) {
   live.value = result;
   if (result.busy || !result.turnId) return;
   if (!finishedTurns.value.some(turn => turn.turnId === result.turnId)) {
-    finishedTurns.value = [...finishedTurns.value.slice(-7), result];
+    finishedTurns.value = [...finishedTurns.value.slice(-31), result];
     void readHistory(true);
   }
 }
@@ -201,10 +238,18 @@ async function choose(id: string) {
   if (id === selected.value) return readHistory(true);
   historyController?.abort(); historyController = undefined;
   logController?.abort(); logOpen.value = false;
+  rememberPosition();
+  const savedOffset = sessionStorage.getItem(storageKey + ':offset:' + id);
+  const savedPosition = readingPosition.get(id) ?? (savedOffset ? Number(savedOffset) : undefined);
+  following.value = savedPosition === undefined;
   const epoch = ++preferenceEpoch;
   lastHistoryRead = 0; selected.value = id; cursor.value = 0; generation.value = '';
   events.value = []; finishedTurns.value = []; live.value = undefined; historyWarning.value = ''; historyLoaded.value = false;
-  void readHistory(true);
+  void readHistory(true).then(async () => {
+    await nextTick();
+    if (epoch === preferenceEpoch && savedPosition !== undefined && historyBox.value) historyBox.value.scrollTop = savedPosition;
+  });
+  imageDialog.value = '';
   sessionStorage.setItem(storageKey, id);
   loadingPreferences.value = true;
   model.value = '';
@@ -353,23 +398,51 @@ onUnmounted(() => { alive = false; suspend(); document.removeEventListener('past
         <el-button v-if="selected" class="conversation-log-button" text size="small" @click="openLog">log</el-button>
       </div>
       <el-alert v-if="historyWarning" title="历史暂时无法读取" :description="historyWarning" type="warning" show-icon @close="dismissHistory" />
-      <details v-if="live?.progress?.length" class="codex-progress" open>
-        <summary>处理过程</summary>
-        <div v-for="step in live.progress" :key="step.id">
-          <small>{{ step.label }}{{ step.status ? ' · ' + step.status : step.done ? ' · 已结束' : '' }}</small>
-          <pre v-if="step.text">{{ step.text }}</pre>
-          <pre v-if="step.output">{{ step.output }}</pre>
-        </div>
-      </details>
-      <div class="conversation-history">
+      <div ref="historyBox" class="conversation-history" @scroll.passive="rememberPosition" @load.capture="toLatest">
         <p v-if="!selected" class="conversation-empty">选择左侧会话，或直接输入消息开始新会话。</p>
         <p v-else-if="!messages.length && !historyWarning" class="conversation-empty">{{ historyLoaded ? '还没有可显示的消息。' : '正在读取会话…' }}</p>
-        <article v-for="m in messages" :key="m.id" class="message" :class="m.role">
-          <small>{{ m.role === 'user' ? '你' : 'Codex' }}{{ m.time ? ' · ' + m.time : '' }}</small>
-          <div v-html="m.html"></div>
-        </article>
+        <template v-for="m in messages" :key="m.turnId && m.itemId ? m.turnId + ':' + m.itemId + ':' + m.role : m.id">
+          <div v-if="m.step?.imageState" class="image-operation" :data-state="m.step.imageState" role="status">
+            <div v-if="m.step.imageState === 'running'" class="image-progress" aria-hidden="true"><i v-for="tile in 12" :key="tile" :style="{ '--tile': tile }"></i></div>
+            <span>{{ m.step.imageState === 'running' ? '正在生成图片' : m.step.imageState === 'failed' ? '图片生成未完成' : '图片已生成' }}</span>
+            <button v-if="m.step.image && m.step.imageSource && !attachedSteps.has(m.step) && !failedImages.has(preview(m.step))" class="image-preview" type="button" @click="imageDialog = preview(m.step)">
+              <img :src="preview(m.step)" alt="生成的图片" @load="toLatest" @error="markBroken(preview(m.step))" />
+            </button>
+            <small v-if="m.step.image && m.step.imageSource && failedImages.has(preview(m.step))">图片暂不可读取。</small>
+            <small v-else-if="m.step.text">{{ m.step.text }}</small>
+          </div>
+          <details v-else-if="m.step" class="codex-progress">
+            <summary><span aria-hidden="true" class="operation-dot" :class="{ working: !m.step.done }"></span>{{ m.step.label }}<small>{{ m.step.status || (m.step.done ? '已完成' : '执行中') }}</small></summary>
+            <pre v-if="m.step.text">{{ m.step.text }}</pre>
+            <pre v-if="m.step.output">{{ m.step.output }}</pre>
+          </details>
+          <article v-else class="message" :class="m.role">
+            <small>{{ m.role === 'user' ? '你' : 'Codex' }}{{ m.time ? ' · ' + m.time : '' }}</small>
+            <div v-html="m.html"></div>
+            <div v-if="m.previews.length" class="message-images">
+              <template v-for="source in m.previews" :key="source">
+                <button v-if="!failedImages.has(source)" class="image-preview" type="button" @click="imageDialog = source">
+                  <img :src="source" alt="会话图片" @error="markBroken(source)" />
+                </button>
+                <button v-else class="image-retry" type="button" @click="failedImages.delete(source)">图片暂不可读取，重试</button>
+              </template>
+            </div>
+          </article>
+        </template>
+        <div v-for="approval in live?.approvals || []" :key="approval.id" class="approval-card" role="status">
+          <strong>待审批 · {{ approval.title }}</strong>
+          <pre v-if="approval.details">{{ approval.details }}</pre>
+          <el-button size="small" @click="answerApproval(approval.id, 'decline')">拒绝</el-button>
+          <el-button size="small" type="primary" v-if="approval.canAccept" @click="answerApproval(approval.id, 'accept')">同意</el-button>
+        </div>
+        <p v-if="live?.busy" class="conversation-working" role="status"><span class="operation-dot working" aria-hidden="true"></span>{{ live.status }}</p>
         <el-alert v-if="live?.error" :title="live.error" type="error" :closable="false" show-icon />
       </div>
+      <button v-if="selected && !following" type="button" class="conversation-follow" @click="following = true; toLatest()">↓ 回到最新消息</button>
+      <el-dialog :model-value="!!imageDialog" title="图片预览" width="min(900px, 94vw)" align-center append-to-body @close="imageDialog = ''">
+        <img v-if="imageDialog" class="conversation-image-full" :src="imageDialog" alt="生成的图片" />
+        <a v-if="imageDialog" :href="imageDialog + '&download=1'" class="image-download">下载图片</a>
+      </el-dialog>
       <el-dialog v-model="logOpen" title="log.md" width="80vw" align-center append-to-body destroy-on-close
         class="conversation-log-dialog" @close="logController?.abort()">
         <p v-if="logLoading" role="status">正在读取日志…</p>
@@ -380,12 +453,6 @@ onUnmounted(() => { alive = false; suspend(); document.removeEventListener('past
           <p v-else>这段会话没有可补查的操作日志。</p>
         </template>
       </el-dialog>
-      <div v-for="approval in live?.approvals || []" :key="approval.id" class="approval-card" role="status">
-        <strong>待审批 · {{ approval.title }}</strong>
-        <pre v-if="approval.details">{{ approval.details }}</pre>
-        <el-button size="small" @click="answerApproval(approval.id, 'decline')">拒绝</el-button>
-        <el-button size="small" type="primary" v-if="approval.canAccept" @click="answerApproval(approval.id, 'accept')">同意</el-button>
-      </div>
       <form v-if="available" class="composer" @submit.prevent="sendMessage"><el-alert v-if="composerError" :title="composerError" type="error" show-icon @close="composerError = ''" /><div v-if="attachments.length" class="composer-attachments"><el-tag v-for="(image, i) in attachments" :key="image.path" closable @close="attachments.splice(i, 1)">{{ image.name }}</el-tag></div><el-input v-model="draft" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" placeholder="向 Codex 发送消息，可粘贴图片；Enter 换行，Ctrl+Enter 发送" aria-label="发送给Codex的消息" @keydown.ctrl.enter.prevent="sendMessage" /><div class="composer-tools"><div class="composer-attachments-tools">
         <PromptLibrary :request="request" :active="isActive" />
         <el-button text @click="fileInput?.click()">+ 文件</el-button>

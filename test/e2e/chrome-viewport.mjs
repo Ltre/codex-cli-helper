@@ -197,9 +197,12 @@ try {
       const scopedLink=file.pathname==='/api/files/download'&&file.searchParams.get('path')==='111/example.png'&&file.searchParams.get('environment')==='00000000000000000000000000000001';
       await submit();
       await until(()=>history()?.includes('回覆 1'),'first live reply');
-      const output=!!await until(()=>document.querySelector('.codex-progress')?.textContent.includes('fixture stdout'),'live output');
+      const output=!!await until(()=>document.querySelector('.conversation-history .codex-progress')?.textContent.includes('fixture stdout'),'live output');
+      const animation=!!await until(()=>document.querySelector('.conversation-history .image-progress i'),'image generation indicator');
+      const inlineOrder=/重复提问[\\s\\S]*终端命令[\\s\\S]*正在生成图片[\\s\\S]*回覆 1/.test(history());
       await fetch('/api/fixture-finish-turn',{method:'POST'});
       await until(()=>document.querySelector('.composer button[type=submit]'),'first finish');
+      const finalImage=!!await until(()=>{const i=document.querySelector('.message.assistant .message-images img[src*="source=generated"]'); return i?.naturalWidth && i;},'image in final reply');
       await submit();
       await until(()=>history()?.includes('回覆 2'),'second live reply');
       const retained=/历史答复[\\s\\S]*重复提问[\\s\\S]*回覆 1[\\s\\S]*重复提问[\\s\\S]*回覆 2/.test(history());
@@ -210,10 +213,20 @@ try {
       const logSize=Math.abs(bounds.width-innerWidth*0.8)<2&&Math.abs(bounds.height-innerHeight*0.65)<2;
       await fetch('/api/fixture-finish-turn',{method:'POST'});
       await until(()=>document.querySelectorAll('.conversation-history article small').length===6,'stored messages');
-      return {scopedLink,output,retained,separateLog,logSize};
+      return {scopedLink,output,animation,inlineOrder,finalImage,retained,separateLog,logSize};
     })()` });
     featureChecks = result.result.value;
     if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Chat regression: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
+    await send('Page.reload');
+    for (let attempts = 0; attempts < 140; attempts++) {
+      const restored = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+        const history = document.querySelector('.conversation-history');
+        return !!(history?.textContent.includes('回覆 1') && history?.textContent.includes('回覆 2') && history?.querySelector('.message-images img[src*="source=generated"]')?.naturalWidth);
+      })()` }).catch(() => undefined);
+      if (restored?.result.value === true) { featureChecks.reload = true; break; }
+      await wait(80);
+    }
+    if (!featureChecks.reload) throw Error('Chat regression: history or generated image did not recover after refresh');
   }
   if (process.argv.includes('--check-operations')) {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async()=>{

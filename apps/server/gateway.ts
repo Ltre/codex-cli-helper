@@ -388,6 +388,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const mappings: [string, string, string][] = [
     ['GET', '/api/files', '/files'], ['POST', '/api/files/folder', '/files/folder'], ['POST', '/api/files/rename', '/files/rename'],
     ['POST', '/api/files/trash', '/files/trash'], ['GET', '/api/files/download', '/files/download'], ['POST', '/api/uploads', '/uploads'],
+    ['GET', '/api/files/preview', '/files/preview'],
+    ['PUT', '/api/files/content', '/files/content'],
     ['GET', '/api/trash', '/trash'], ['POST', '/api/trash/restore', '/trash/restore'], ['GET', '/api/sessions', '/sessions'],
     ['GET', '/api/sessions/:id/events', '/sessions/:id/events'],
     ['GET', '/api/sessions/:id/log', '/sessions/:id/log'],
@@ -409,10 +411,11 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     let route = target;
     if (target.includes(':id')) { const id = (request.params as any).id; requireValue(/^[a-f0-9]{64}$/.test(id), '会话ID无效'); route = target.replace(':id', id); }
     const qs = new URLSearchParams(); const query = request.query as any;
-    for (const key of ['path', 'cursor', 'generation', 'since', 'folder', 'expected', 'sha256']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
+    for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'since', 'folder', 'expected', 'sha256', 'source', 'download']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
     if (qs.size) route += '?' + qs;
-    const uploading = target === '/uploads' || target === '/desktop/file' && method === 'PUT';
-    if (target === '/desktop/file' && method === 'PUT') requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
+    const binaryUpload = method === 'PUT' && ['/desktop/file', '/files/content'].includes(target);
+    const uploading = target === '/uploads' || binaryUpload;
+    if (binaryUpload) requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
     const headers = { 'x-codex-environment': environment.id, ...(uploading ? { 'content-type': request.headers['content-type']! } : {}) };
     const response = await upstream(w.socket, method, route, uploading ? undefined : request.body, headers, uploading ? request.body as Readable : undefined);
     if (!accounts.environments(a.id).some(item => item.id === environment.id)) {
@@ -429,7 +432,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         catch { request.log.error('Customer activity record failed'); }
       });
     }
-    for (const name of ['content-type', 'content-disposition', 'content-security-policy', 'content-length', 'cache-control']) if (response.headers[name]) reply.header(name, response.headers[name]!);
+    for (const name of ['content-type', 'content-disposition', 'content-security-policy', 'content-length', 'cache-control', 'x-content-type-options']) if (response.headers[name]) reply.header(name, response.headers[name]!);
     return reply.send(response);
   } });
   const io = new SocketServer(app.server, { serveClient: false, maxHttpBufferSize: 16 * 1024,

@@ -1,4 +1,4 @@
-import { mkdir, readdir, lstat, rename, unlink, statfs, readFile } from 'node:fs/promises';
+import { mkdir, readdir, lstat, rename, rmdir, unlink, statfs, readFile } from 'node:fs/promises';
 import { constants, createReadStream } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -99,11 +99,11 @@ export class Files {
     for (const dir of [config.uploadDir, config.trashDir, config.stateDir]) await privateDirectory(dir);
     const f = new Files(config); await f.upload.init(); await f.trash.init(); return f;
   }
-  async list(relative: string) {
+  async list(relative: string, offset = 0) {
     return this.upload.parent(relative, async directory => {
       const s = await lstat(directory); requireValue(s.isDirectory() && !s.isSymbolicLink(), '不是安全目录');
       const entries = await readdir(directory, { withFileTypes: true });
-      return Promise.all(entries.filter(e => !e.name.startsWith('.upload-')).slice(0, 2000).map(async e => {
+      return Promise.all(entries.filter(e => !e.name.startsWith('.upload-')).sort((a, b) => a.name.localeCompare(b.name) || (a.name < b.name ? -1 : Number(a.name !== b.name))).slice(offset, offset + 2000).map(async e => {
         const stat = await lstat(path.join(directory, e.name));
         return { name: e.name, path: [relative, e.name].filter(Boolean).join('/'), directory: stat.isDirectory(), unsupported: stat.isSymbolicLink(), size: stat.size, modified: stat.mtime.toISOString(), realPath: path.join(this.config.uploadDir, relative, e.name) };
       }));
@@ -112,15 +112,24 @@ export class Files {
   async mkdir(relative: string) {
     return this.upload.parent(relative, async file => { await mkdir(file, { mode: 0o700 }); return { ok: true }; });
   }
-  async save(stream: Readable & { truncated?: boolean }, original: string, mime: string, limit = 100 * 1024 ** 2) {
+  async save(stream: Readable & { truncated?: boolean }, original: string, mime: string, limit = 100 * 1024 ** 2, destination?: string) {
     const name = safeName(original);
     requireValue(allowed.has(extension(name)), '不允许该扩展名', 415);
     const space = await statfs(this.config.uploadDir);
     requireValue(Number(space.bavail) * Number(space.bsize) > limit + 1024 * 1024, '磁盘剩余空间不足', 507);
-    const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Singapore' }).format(new Date()).replaceAll('-', '');
-    await this.upload.parent(date, async file => { try { await mkdir(file, { mode: 0o700 }); } catch (e: any) { if (e.code !== 'EEXIST') throw e; } });
-    const id = randomUUID(), target = date + '/' + id + '_' + name, temporary = date + '/.upload-' + id;
-    return this.upload.parent(temporary, async tempFile => {
+    const id = randomUUID();
+    let target: string;
+    if (destination !== undefined) {
+      const names = parts(destination);
+      requireValue(names.at(-1) === name && names.every(part => !part.startsWith('.upload-')), '目标文件名无效');
+      target = destination;
+    } else {
+      const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Singapore' }).format(new Date()).replaceAll('-', '');
+      await this.upload.parent(date, async file => { try { await mkdir(file, { mode: 0o700 }); } catch (e: any) { if (e.code !== 'EEXIST') throw e; } });
+      target = date + '/' + id + '_' + name;
+    }
+    return this.upload.parent(target, async finalFile => {
+      const tempFile = path.join(path.dirname(finalFile), '.upload-' + id);
       let handle;
       try {
         const { open } = await import('node:fs/promises');
@@ -138,18 +147,33 @@ export class Files {
         await handle.sync(); await handle.close(); handle = undefined;
         requireValue(!stream.truncated, '文件超过大小限制', 413);
         const format = await validateUpload(tempFile, name, mime);
-        await this.upload.parent(target, async finalFile => {
-          // 唯一UUID路径＋硬链接排他创建，绝不覆盖同名文件。
-          const { link } = await import('node:fs/promises'); await link(tempFile, finalFile); await unlink(tempFile);
-        });
+        const { link } = await import('node:fs/promises');
+        await link(tempFile, finalFile);
         return { path: target, originalName: name, realPath: path.join(this.config.uploadDir, target), size, ...format };
       } finally { if (handle) await handle.close(); await unlink(tempFile).catch(() => {}); }
     });
   }
+  async saveAt(stream: Readable, destination: unknown) {
+    const names = parts(destination);
+    return this.save(stream, names.at(-1)!, 'application/octet-stream', undefined, names.join('/'));
+  }
   async rename(source: string, destination: string) {
     parts(source); parts(destination);
     return this.upload.parent(source, async from => this.upload.parent(destination, async to => {
-      requireValue((await lstat(from)).isFile(), '本阶段仅支持普通文件安全重命名；目录重命名尚未开放', 501);
+      const stat = await lstat(from);
+      if (stat.isDirectory()) {
+        requireValue(process.platform === 'linux' && path.posix.dirname(source) === path.posix.dirname(destination), '目录只允许在同一位置改名', 501);
+        await mkdir(to, { mode: 0o700 });
+        const reserved = await lstat(to);
+        try { await rename(from, to); }
+        catch (error) {
+          const current = await lstat(to).catch(() => undefined);
+          if (current?.ino === reserved.ino && current.dev === reserved.dev) await rmdir(to).catch(() => {});
+          throw error;
+        }
+        return { ok: true };
+      }
+      requireValue(stat.isFile(), '只支持普通文件与目录重命名');
       const { link } = await import('node:fs/promises');
       await link(from, to); await unlink(from); return { ok: true };
     }));

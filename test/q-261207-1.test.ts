@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { worker } from '../apps/server/worker.js';
-import { mergeTranscript, uploadDownloadLink, type LiveTurn } from '../apps/web/src/conversation-content.js';
+import { mergeTranscript, replyImages, uploadDownloadLink, type LiveTurn } from '../apps/web/src/conversation-content.js';
 
 test('Worker reopens legacy and Codex 0.174 paginated history and reads the log separately', { skip: (process.getuid?.() ?? 1000) < 1000 }, async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'chat-history-'));
@@ -19,10 +19,15 @@ test('Worker reopens legacy and Codex 0.174 paginated history and reads the log 
   await mkdir(sessionsDir);
   await mkdir(path.join(uploadDir, '111'), { recursive: true });
   await writeFile(path.join(uploadDir, '111', '测试 #.png'), image);
+  const generated = path.join(home, '.codex', 'generated_images', 'thread');
+  await mkdir(generated, { recursive: true });
+  await writeFile(path.join(generated, 'example.png'), image);
+  await writeFile(path.join(generated, 'fake.png'), '<svg>alert</svg>');
   await writeFile(filename, record({ type: 'user_message', message: '旧问题' }) + record({ type: 'agent_message', message: '旧回答' }) +
     item('t1', 'u1', 'UserMessage', '重复问题') + item('t1', 'a1', 'AgentMessage', '回答一') +
     record({ type: 'item_completed', item: { id: 'private', type: 'Reasoning', raw_content: ['PRIVATE'] } }) +
     record({ type: 'item_completed', item: { id: 'command', type: 'CommandExecution', command: ['pwd'], aggregated_output: '/fixture', exit_code: 0 } }) +
+    record({ type: 'item_completed', turn_id: 't2', item: { id: 'generated', type: 'ImageGeneration', saved_path: path.join(generated, 'example.png') } }) +
     item('t2', 'u2', 'UserMessage', '重复问题') + item('t2', 'a2', 'AgentMessage', '回答二'));
   const app = await worker(config);
   try {
@@ -31,6 +36,19 @@ test('Worker reopens legacy and Codex 0.174 paginated history and reads the log 
     const history = (await app.inject(base + '/events')).json();
     assert.deepEqual(history.events.map((message: any) => message.text), ['旧问题', '旧回答', '重复问题', '回答一', '重复问题', '回答二']);
     assert.deepEqual(history.events.slice(-2).map((message: any) => [message.turnId, message.itemId]), [['t2', 'u2'], ['t2', 'a2']]);
+    const timeline = (await app.inject(base + '/events?timeline=1')).json();
+    assert.equal(timeline.events.find((row: any) => row.itemId === 'generated').step.image, 'thread/example.png');
+    assert.doesNotMatch(JSON.stringify(timeline), /fake\.png/);
+    const preview = await app.inject('/files/preview?source=generated&path=thread%2Fexample.png');
+    assert.equal(preview.statusCode, 200);
+    assert.match(String(preview.headers['content-disposition']), /^inline/);
+    assert.deepEqual(preview.rawPayload, image);
+    assert.equal((await app.inject('/files/preview?source=generated&path=thread%2Ffake.png')).statusCode, 415);
+    assert.equal((await app.inject('/files/preview?source=generated&path=..%2Foutside.png')).statusCode, 400);
+    const put = { method: 'PUT' as const, url: '/files/content?path=111%2Ftransfer.txt', headers: { 'content-type': 'application/octet-stream' }, payload: Buffer.from('desktop test') };
+    assert.equal((await app.inject(put)).json().path, '111/transfer.txt');
+    assert.equal((await app.inject(put)).statusCode, 409);
+    assert.equal((await app.inject({ ...put, url: '/files/content?path=111%2Fempty.txt', payload: Buffer.alloc(0) })).statusCode, 200);
     const log = await app.inject(base + '/log');
     assert.match(log.json().text, /"pwd"\n退出码 0\n\/fixture/);
     assert.doesNotMatch(log.body + JSON.stringify(history), /PRIVATE/);
@@ -41,13 +59,25 @@ test('Worker reopens legacy and Codex 0.174 paginated history and reads the log 
     }))).json();
     assert.equal(replacement.reset, true);
     assert.equal(replacement.events[0].turnId, 't1');
-    const link = uploadDownloadLink('sandbox:' + uploadDir + '/111/' + encodeURIComponent('测试 #.png'), uploadDir, 'fixture')!;
+    const linuxUploadRoot = '/home/fixture/mydir/codex/upload';
+    const link = uploadDownloadLink('sandbox:' + linuxUploadRoot + '/111/' + encodeURIComponent('测试 #.png'), linuxUploadRoot, 'fixture')!;
     const download = await app.inject(link.replace('/api', ''));
     assert.equal(download.statusCode, 200);
     assert.match(download.headers['content-disposition'] as string, /^attachment/);
     assert.deepEqual(download.rawPayload, image);
     assert.equal((await app.inject('/files/download?path=111%2Fmissing.png')).statusCode, 404);
   } finally { await app.close(); await rm(home, { recursive: true, force: true }); }
+});
+
+test('the same turn orders operations between messages and attaches media to its last reply', () => {
+  const item = { id: 'image', label: '生成图片', image: 'thread/example.png', imageSource: 'generated' as const, imageState: 'completed' as const, done: true, order: 2 };
+  const turn: LiveTurn = { turnId: 'one', userItemId: 'u', userText: '问题', status: '已完成', revision: 3, busy: false, approvals: [], progress: [item],
+    messages: [{ id: 'start', text: '开始', order: 1, done: true }, { id: 'end', text: '完成', order: 3, done: true }] };
+  const result = mergeTranscript([], [turn]);
+  assert.deepEqual(result.map(row => row.itemId), ['u', 'start', 'image', 'end']);
+  assert.deepEqual(mergeTranscript([result[0], result[1], result[3], result[2]], [turn]).map(row => row.itemId), ['u', 'start', 'image', 'end']);
+  assert.deepEqual(replyImages(result).get(result[3].id), [item]);
+  assert.equal(replyImages(result, 'one').size, 0);
 });
 
 test('transcript retains earlier live messages and reconciles repeated text by item ID', () => {

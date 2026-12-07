@@ -84,18 +84,27 @@ const app = http.createServer(async (request, response) => {
   if (chatRegression && url.pathname.endsWith('/messages') && request.method === 'POST') {
     const { text } = await read(), number = turns.length + 1;
     turns.push({ busy: true, revision: number * 2, turnId: 't' + number, userItemId: 'u' + number, userText: text, status: '正在处理',
-      messages: [{ id: 'a' + number, text: '回覆 ' + number, done: false }], approvals: [],
-      progress: [{ id: 'command', label: '终端命令', text: 'printf fixture', output: 'fixture stdout' }] });
+      messages: [{ id: 'a' + number, text: '回覆 ' + number, done: false, order: 3 }], approvals: [],
+      progress: [{ id: 'command-' + number, order: 1, label: '终端命令', text: 'printf fixture', output: 'fixture stdout' },
+        ...(number === 1 ? [{ id: 'image-1', order: 2, label: '生成图片', imageState: 'running' }] : [])] });
     return json({ accepted: true });
   }
   if (chatRegression && url.pathname === '/api/fixture-finish-turn') {
     const turn = turns.at(-1);
     turn.busy = false; turn.revision++; turn.messages[0].done = true;
+    for (const task of turn.progress) {
+      task.done = true;
+      if (task.imageState) Object.assign(task, { imageState: 'completed', imageSource: 'generated', image: 'thread/example.png' });
+    }
     persist = turns.length === 2;
     return json({ ok: true });
   }
   if (chatRegression && url.pathname.endsWith('/live') && turns.length) return json(turns.at(-1));
   if (chatRegression && url.pathname.endsWith('/log')) return json({ text: '回放 fixture log', truncated: false });
+  if (chatRegression && url.pathname === '/api/files/preview') {
+    response.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
+    return response.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+kvygAAAAASUVORK5CYII=', 'base64'));
+  }
   if (chatRegression && url.pathname.endsWith('/events')) {
     const history = [
       { id: 'old-u', role: 'user', text: '历史问题' },
@@ -106,7 +115,10 @@ const app = http.createServer(async (request, response) => {
       ]) : []),
     ];
     const cursor = Number(url.searchParams.get('cursor') ?? 0);
-    return json({ events: history.slice(cursor), cursor: history.length, generation: '1:1' });
+    const pageSize = 2;
+    const next = Math.min(history.length, cursor + pageSize);
+    return json({ events: history.slice(cursor, next), cursor: next, more: next < history.length, generation: '1:1',
+      ...(cursor === 0 ? { turns: turns.filter(turn => !turn.busy) } : {}) });
   }
   if (url.pathname.endsWith('/live')) return json(q2
     ? { busy: true, messages: [{ id: 'reply', text: '实时正文' }], userText: '', status: '正在回复', progress: [{ id: 'reasoning', label: '思考摘要', text: '公开进展' }], revision: 2 }

@@ -1,0 +1,137 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func fakeDesktopAPI(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/login" {
+			var login struct{ Username string }
+			_ = json.NewDecoder(r.Body).Decode(&login)
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: login.Username, Path: "/", HttpOnly: true})
+		}
+		cookie, _ := r.Cookie("session")
+		name := "alice"
+		if cookie != nil {
+			name = cookie.Value
+		}
+		if r.URL.Path == "/api/login" {
+			for _, value := range w.Header().Values("Set-Cookie") {
+				if strings.Contains(value, "session=bob") {
+					name = "bob"
+				}
+			}
+		}
+		if r.URL.Path == "/api/login" || r.URL.Path == "/api/me" {
+			id := 1
+			if name == "bob" {
+				id = 2
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"csrf": "csrf-" + name, "account": customer{ID: id, Username: name, Environments: []environment{{ID: "env-" + name, Label: name}}}})
+			return
+		}
+		if cookie == nil || r.URL.Query().Get("environment") != "env-"+name || r.Header.Get("X-CSRF-Token") != "csrf-"+name {
+			http.Error(w, "wrong account", 403)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/files/folder":
+			w.Write([]byte(`{"ok":true}`))
+		case "/api/files/content":
+			data, _ := io.ReadAll(r.Body)
+			if name != "alice" || string(data) != "local payload" || r.URL.Query().Get("path") != "remote/tree/example.txt" {
+				http.Error(w, "wrong upload", 400)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(fileInfo{Path: r.URL.Query().Get("path"), Size: int64(len(data))})
+		case "/api/files":
+			entries := []fileInfo{{Name: "report.txt", Path: "sub/tree/report.txt", Size: 11}, {Name: "empty", Path: "sub/tree/empty", Directory: true}}
+			if r.URL.Query().Get("path") == "sub/tree/empty" {
+				entries = nil
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": entries, "limit": 2000})
+		case "/api/files/download":
+			if name != "bob" || r.URL.Query().Get("path") != "sub/tree/report.txt" {
+				http.Error(w, "wrong download", 400)
+				return
+			}
+			w.Write([]byte("server data"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+func TestDesktopTwoAccountsDirectoryTransfers(t *testing.T) {
+	server := fakeDesktopAPI(t)
+	defer server.Close()
+	ctx := context.Background()
+	alice, err := loginWeb(ctx, server.URL, "alice", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := loginWeb(ctx, server.URL, "bob", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := t.TempDir()
+	if err := os.Mkdir(filepath.Join(local, "tree"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(local, "tree", "example.txt"), []byte("local payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var progress transferProgress
+	update := func(next transferProgress) { progress = next }
+	upload := transferTask{client: alice, environment: "env-alice", local: local, remote: "remote", entry: fileInfo{Name: "tree", Path: "tree", Directory: true}, upload: true}
+	if err := upload.run(ctx, update); err != nil {
+		t.Fatal(err)
+	}
+	if progress.files != 1 || progress.directories != 1 || progress.bytes != 13 || progress.totalBytes != 13 {
+		t.Fatalf("upload progress: %+v", progress)
+	}
+	down := transferTask{client: bob, environment: "env-bob", local: t.TempDir(), remote: "sub", entry: fileInfo{Name: "tree", Path: "tree", Directory: true}}
+	if err := down.run(ctx, update); err != nil {
+		t.Fatal(err)
+	}
+	if progress.files != 1 || progress.directories != 2 || progress.bytes != 11 || progress.totalBytes != 11 {
+		t.Fatalf("download progress: %+v", progress)
+	}
+	data, err := os.ReadFile(filepath.Join(down.local, "tree", "report.txt"))
+	if err != nil || string(data) != "server data" {
+		t.Fatalf("download: %s, %v", data, err)
+	}
+	if err := down.run(ctx, update); err == nil {
+		t.Fatal("existing directory silently overwritten")
+	}
+	if info, err := os.Stat(filepath.Join(down.local, "tree", "empty")); err != nil || !info.IsDir() {
+		t.Fatal("empty directory missing")
+	}
+}
+
+func TestShortDownloadNeverPublishes(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := receiveFile(root, "short.txt", 8, strings.NewReader("short")); err == nil {
+		t.Fatal("truncated transfer accepted")
+	}
+	items, err := fs.ReadDir(root.FS(), ".")
+	if err != nil || len(items) != 0 {
+		t.Fatalf("transfer left partial output: %v", items)
+	}
+}

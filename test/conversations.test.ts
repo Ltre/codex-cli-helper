@@ -83,13 +83,17 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     const waitingForOutput = c.waitLive(id, 'environment-a', c.live(id, 'environment-a').revision, new AbortController().signal);
     notify('item/commandExecution/outputDelta', { itemId: 'cmd', delta: '/fixture\n' });
     assert.deepEqual((await waitingForOutput).progress.at(-1), {
-      id: 'cmd', label: '终端命令', text: 'pwd\n/fixture', output: '/fixture\n', done: false, status: 'inProgress',
+      id: 'cmd', label: '终端命令', text: 'pwd\n/fixture', output: '/fixture\n', done: false, status: 'inProgress', order: 4,
     });
     notify('item/completed', { item: { id: 'cmd', type: 'commandExecution', command: 'pwd', aggregatedOutput: '/fixture\n', exitCode: 0 } });
     assert.equal(c.live(id, 'environment-a').progress.at(-1)?.output, '/fixture\n');
     notify('item/fileChange/patchUpdated', { itemId: 'patch', changes: [{ path: 'notes.txt', kind: { type: 'add' }, diff: '+hello' }] });
     assert.match(c.live(id, 'environment-a').progress.at(-1)?.text ?? '', /notes\.txt\n\+hello/);
     notify('item/agentMessage/delta', { itemId: 'answer', delta: '初稿' });
+    notify('item/started', { item: { id: 'img', type: 'imageGeneration', status: 'inProgress' } });
+    assert.equal(c.live(id, 'environment-a').progress.at(-1)?.imageState, 'running');
+    notify('item/completed', { item: { id: 'img', type: 'imageGeneration', savedPath: path.join(home, '.codex/generated_images/thread/example.png') } });
+    assert.equal(c.live(id, 'environment-a').progress.at(-1)?.image, 'thread/example.png');
     notify('item/completed', { item: { id: 'answer', type: 'agentMessage', text: '最终回复' } });
     notify('item/completed', { turnId: 'other-turn', item: { id: 'unexpected', type: 'agentMessage', text: '不应显示' } });
     assert.deepEqual(c.live(id, 'environment-a').messages.map(item => item.text), ['increment', '最终回复']);

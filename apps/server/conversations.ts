@@ -10,7 +10,7 @@ import { applyProgress, type Progress } from './turn-progress.js';
 type Thread = { id: string; nativeId: string; title: string; modified: string; pinned: boolean; pendingFirstTurn?: number | null };
 type Live = {
   busy: boolean; userText: string; userItemId?: string; status: string; revision: number; progress: Progress[];
-  messages: { id: string; text: string; done: boolean }[]; error?: string; turnId?: string; startedAt?: string;
+  messages: { id: string; text: string; done: boolean; order: number }[]; error?: string; turnId?: string; startedAt?: string;
 };
 export class Conversations {
   private db: DatabaseSync;
@@ -25,6 +25,7 @@ export class Conversations {
     if (!columns.some(column => column.name === 'pending_first_turn')) this.db.exec('ALTER TABLE web_threads ADD COLUMN pending_first_turn INTEGER');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_model_preferences(id TEXT PRIMARY KEY, model TEXT NOT NULL, effort TEXT)');
     this.db.exec('CREATE TABLE IF NOT EXISTS hidden_threads(id TEXT PRIMARY KEY, native_id TEXT)');
+    this.db.exec('CREATE TABLE IF NOT EXISTS web_turns(thread_id TEXT NOT NULL, owner TEXT NOT NULL, turn_id TEXT NOT NULL, started TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(thread_id, owner, turn_id))');
   }
   async list() {
     const rows: any[] = await this.rollouts.list(), saved = this.db.prepare('SELECT * FROM web_threads').all() as any[];
@@ -46,9 +47,29 @@ export class Conversations {
     const s = await lstat(dir), real = await realpath(dir);
     requireValue(s.isDirectory() && !s.isSymbolicLink() && real.startsWith(await realpath(this.config.homeDir) + path.sep), '客户工作目录越界', 403); return real;
   }
-  async events(id: string, cursor: number, generation?: string) {
+  private scopeImage(step: Progress) {
+    const candidate = step.image;
+    if (!candidate) return;
+    delete step.image;
+    const roots = { generated: path.join(this.config.homeDir, '.codex', 'generated_images'), upload: this.config.uploadDir } as const;
+    for (const [source, root] of Object.entries(roots)) {
+      if (!path.isAbsolute(candidate)) return;
+      const relative = path.relative(root, candidate);
+      if (!relative || path.isAbsolute(relative) || relative.split(path.sep).some(part => part === '..')) continue;
+      step.image = relative.split(path.sep).join('/');
+      step.imageSource = source as keyof typeof roots;
+      return;
+    }
+  }
+  async events(id: string, cursor: number, generation?: string, timeline = false, owner = '') {
     const t = await this.thread(id);
-    return t.webOnly ? { events: [], cursor: 0, generation: 'pending' } : this.rollouts.events(t.rolloutId || id, cursor, generation);
+    const page = t.webOnly ? { events: [], cursor: 0, generation: 'pending', reset: false }
+      : await this.rollouts.events(t.rolloutId || id, cursor, generation, timeline);
+    if (!timeline) return page;
+    for (const event of page.events) if (event.step) this.scopeImage(event.step);
+    if (cursor && !page.reset) return page;
+    const snapshots = this.db.prepare('SELECT snapshot FROM web_turns WHERE thread_id=? AND owner=? ORDER BY started DESC LIMIT 32').all(id, owner);
+    return { ...page, turns: snapshots.reverse().map(row => ({ ...JSON.parse(String(row.snapshot)), approvals: [] })) };
   }
   async log(id: string) {
     const t = await this.thread(id);
@@ -84,6 +105,7 @@ export class Conversations {
   }
   private removeIndex(id: string) {
     for (const table of ['web_threads', 'pins', 'web_model_preferences']) this.db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
+    this.db.prepare('DELETE FROM web_turns WHERE thread_id=?').run(id);
     const job = this.jobs.get(id);
     if (job) { clearTimeout(job.timer); this.jobs.delete(id); }
     this.index.delete(id);
@@ -186,10 +208,11 @@ export class Conversations {
       busy: true, userText: body.text || '［图片］', status: '正在连接Codex', revision: ++this.revision, progress: [], messages: [],
       startedAt: new Date().toISOString(),
     };
+    let order = 0;
     const updateMessage = (itemId: string, text: string, done: boolean) => {
       let message = live.messages.find(message => message.id === itemId);
       if (!message) {
-        message = { id: itemId, text: '', done: false };
+        message = { id: itemId, text: '', done: false, order: ++order };
         live.messages.push(message);
         if (live.messages.length > 32) live.messages.shift();
       }
@@ -199,7 +222,20 @@ export class Conversations {
       }
     };
     const previous = this.jobs.get(id); if (previous) clearTimeout(previous.timer);
-    const finish = (error?: string) => { if (!live.busy) return; live.busy = false; live.status = error ? '未完成' : '已完成'; live.error = error; clearTimeout(job.timer); this.update(job); cli.close(); };
+    const finish = (error?: string) => {
+      if (!live.busy) return;
+      live.busy = false; live.status = error ? '未完成' : '已完成'; live.error = error;
+      for (const step of live.progress) {
+        if (step.imageState === 'running') step.imageState = 'failed';
+        step.done = true;
+      }
+      clearTimeout(job.timer); this.update(job); cli.close();
+      if (!live.turnId) return;
+      try {
+        this.db.prepare('INSERT OR REPLACE INTO web_turns VALUES (?,?,?,?,?)').run(id, owner, live.turnId, live.startedAt!, JSON.stringify(live));
+        this.db.prepare('DELETE FROM web_turns WHERE thread_id=? AND owner=? AND turn_id NOT IN (SELECT turn_id FROM web_turns WHERE thread_id=? AND owner=? ORDER BY started DESC LIMIT 32)').run(id, owner, id, owner);
+      } catch { live.error ??= '回复已处理，操作进度未能保存。'; }
+    };
     const job = { owner, live, cli, approvals: new Approvals(), listeners: new Set<() => void>(), timer: setTimeout(() => finish('本次处理超过30分钟，已关闭交互进程，请核对会话后继续'), 30 * 60_000) };
     this.jobs.set(id, job);
     cli.on('notification', ({ method, params: p }) => {
@@ -216,8 +252,12 @@ export class Conversations {
         live.userItemId = p.item.id;
       } else if (method === 'turn/completed') { finish(p.turn?.status === 'completed' ? undefined : 'Codex处理未完成，请检查客户会话或稍后重试'); return; }
       else {
-        const progress = applyProgress(live.progress, method, p);
+        const progress = applyProgress(live.progress, method, p, ++order);
         if (!progress) return;
+        if (p.item?.type === 'imageGeneration' && method === 'item/completed') {
+          const step = live.progress.find(item => item.id === p.item.id);
+          if (step) this.scopeImage(step);
+        }
         if (progress.label) live.status = progress.running ? '正在' + progress.label : '正在处理';
       }
       this.update(job);

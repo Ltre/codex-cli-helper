@@ -12,6 +12,8 @@ import { CodexAccount } from './codex-account.js';
 import { CustomerTerminal } from './customer-terminal.js';
 import { ClientActivity } from './client-activity.js';
 import { DesktopFiles } from './desktop-files.js';
+import { FileGuard, parts } from './guard.js';
+import { fileTypeFromBuffer } from 'file-type';
 import type { Readable } from 'node:stream';
 async function hasUidCodex(uid: number) {
   if (process.platform !== 'linux') return false;
@@ -36,6 +38,7 @@ export async function worker(config: WorkerConfig) {
   });
   const terminal = new CustomerTerminal(config);
   const desktop = new DesktopFiles(config);
+  const homeFiles = await new FileGuard(config.homeDir).init();
   await app.register(multipart, { limits: { fileSize: 100 * 1024 ** 2, files: 1, fields: 0, parts: 1 }, throwFileSizeLimit: true });
   app.addContentTypeParser('application/octet-stream', (_request, payload, done) => done(null, payload));
   app.get('/health', async () => ({ ok: true, uid: config.uid }));
@@ -77,7 +80,12 @@ export async function worker(config: WorkerConfig) {
     requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
     return desktop.upload(path, expected, sha256, request.body as Readable);
   });
-  app.get('/files', async request => ({ files: await files.list((request.query as any).path || ''), limit: 2000, uploadRoot: config.uploadDir }));
+  app.get('/files', async request => {
+    const query = request.query as { path?: string; offset?: string };
+    const offset = Number(query.offset ?? 0);
+    requireValue(Number.isSafeInteger(offset) && offset >= 0, '无效的目录分页位置');
+    return { files: await files.list(query.path || '', offset), limit: 2000, uploadRoot: config.uploadDir };
+  });
   app.post('/files/folder', async request => files.mkdir((request.body as any)?.path));
   app.post('/files/rename', async request => files.rename((request.body as any)?.source, (request.body as any)?.destination));
   app.post('/files/trash', async request => files.remove((request.body as any)?.path));
@@ -87,6 +95,10 @@ export async function worker(config: WorkerConfig) {
     const item = await request.file(); requireValue(item, '请选择文件');
     return files.save(item.file, item.filename, item.mimetype);
   });
+  app.put('/files/content', async request => {
+    requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
+    return files.saveAt(request.body as Readable, (request.query as any).path);
+  });
   app.get('/files/download', async (request, reply) => {
     const handle = await files.upload.read((request.query as any).path);
     const name = String((request.query as any).path).split('/').pop()!;
@@ -95,15 +107,34 @@ export async function worker(config: WorkerConfig) {
     reply.type('application/octet-stream');
     return reply.send(handle.createReadStream({ autoClose: true }));
   });
+  app.get('/files/preview', async (request, reply) => {
+    const query = request.query as { path?: string; source?: string; download?: string };
+    requireValue(query.source === 'upload' || query.source === 'generated', '无效的图片来源');
+    const names = parts(query.path);
+    const guard = query.source === 'upload' ? files.upload : homeFiles;
+    const handle = await guard.read(query.source === 'upload' ? names.join('/') : '.codex/generated_images/' + names.join('/'));
+    try {
+      const size = (await handle.stat()).size;
+      requireValue(size > 0 && size <= 100 * 1024 ** 2, '图片大小超出预览范围', 415);
+      const buffer = Buffer.alloc(Math.min(size, 4100));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      const type = await fileTypeFromBuffer(buffer.subarray(0, bytesRead));
+      requireValue(type && ['png', 'jpg', 'webp', 'gif', 'avif', 'bmp'].includes(type.ext), '仅支持常用位图格式', 415);
+      reply.header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff');
+      reply.header('Content-Security-Policy', "sandbox; default-src 'none'");
+      reply.header('Content-Disposition', (query.download === '1' ? 'attachment' : 'inline') + "; filename*=UTF-8''" + encodeURIComponent(names.at(-1)!));
+      return reply.type(type.mime).send(handle.createReadStream({ start: 0, autoClose: true }));
+    } catch (error) { await handle.close(); throw error; }
+  });
   app.get('/sessions', async () => ({ sessions: await conversations.list(), adapter: 'G0_NOT_VERIFIED' }));
   app.post('/sessions', async () => conversations.create());
   app.delete('/sessions/:id', async request => conversations.remove((request.params as any).id));
   app.post('/sessions/:id/hide', async request => conversations.hide((request.params as any).id));
   app.put('/sessions/:id/pin', async request => { requireValue(typeof (request.body as any)?.pinned === 'boolean', '置顶状态无效'); return conversations.pin((request.params as any).id, (request.body as any).pinned); });
   app.get('/sessions/:id/events', async request => {
-    const { cursor, generation } = request.query as { cursor?: string; generation?: string };
+    const { cursor, generation, timeline } = request.query as { cursor?: string; generation?: string; timeline?: string };
     requireValue(generation === undefined || /^\d+:\d+$/.test(generation), '历史版本无效');
-    return conversations.events((request.params as any).id, Number(cursor || 0), generation);
+    return conversations.events((request.params as any).id, Number(cursor || 0), generation, timeline === '1', owner(request));
   });
   app.get('/sessions/:id/log', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
@@ -133,6 +164,6 @@ export async function worker(config: WorkerConfig) {
   });
   app.get('/models', async () => conversations.models());
   app.get('/quota', async () => conversations.quota());
-  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); loginDb.close(); conversations.close(); await files.close(); await rollouts.close(); await desktop.close(); });
+  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); loginDb.close(); conversations.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });
   return app;
 }
