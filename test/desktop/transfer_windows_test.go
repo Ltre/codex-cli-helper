@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/richardwilkes/toolbox/v2/geom"
 	"github.com/richardwilkes/unison"
 )
 
@@ -102,7 +103,7 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 		second.directory = "aaa/bbb/ccc"
 		ui.local.marked["src"] = true
 		ui.tasks = []*queuedTask{
-			{transferTask: transferTask{client: alice, upload: true, entry: fileInfo{Name: "dist.zip"}, local: `C:\Projects\my-app`, remote: "aaa/bbb/ccc"}, progress: transferProgress{files: 1, totalFiles: 1, bytes: 168300000, totalBytes: 397600000}, state: "传输中", started: time.Now().Add(-13 * time.Second)},
+			{transferTask: transferTask{client: bob, upload: true, entry: fileInfo{Name: "dist.zip"}, local: `C:\Projects\my-app`, remote: "aaa/bbb/ccc"}, progress: transferProgress{files: 1, totalFiles: 1, bytes: 168300000, totalBytes: 397600000}, state: "传输中", started: time.Now().Add(-13 * time.Second)},
 		}
 		ui.drawPane(ui.local, nil, environment{})
 		ui.drawPane(second, ui.current, ui.current.selected)
@@ -121,13 +122,67 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 	screen.Do(func() {
 		ui.signingIn = false
 		ui.tasks = []*queuedTask{
-			{transferTask: transferTask{client: alice, upload: true, entry: fileInfo{Name: "src", Directory: true}, local: `C:\Projects\my-app`, remote: "aaa/bbb/ccc"}, progress: transferProgress{files: 428, totalFiles: 632, directories: 12, totalDirectories: 18, bytes: 168300000, totalBytes: 245700000}, state: "传输中"},
+			{transferTask: transferTask{client: bob, upload: true, entry: fileInfo{Name: "src", Directory: true}, local: `C:\Projects\my-app`, remote: "aaa/bbb/ccc"}, progress: transferProgress{files: 428, totalFiles: 632, directories: 12, totalDirectories: 18, bytes: 168300000, totalBytes: 245700000}, state: "传输中"},
 			{transferTask: transferTask{client: bob, entry: fileInfo{Name: "dist", Directory: true}, local: `C:\Projects\my-app`, remote: "aaa/bbb/ccc"}, progress: transferProgress{files: 256, totalFiles: 610, directories: 8, totalDirectories: 20, bytes: 397600000, totalBytes: 952400000}, state: "传输中"},
-			{transferTask: transferTask{client: alice, upload: true, entry: fileInfo{Name: "backup.zip"}, local: `C:\Projects\my-app`, remote: "aaa/bbb/ccc"}, progress: transferProgress{files: 1, totalFiles: 1, bytes: 12400000, totalBytes: 98300000}, state: "传输中"},
+			{transferTask: transferTask{client: bob, upload: true, entry: fileInfo{Name: "backup.zip"}, local: `C:\Projects\my-app`, remote: "aaa/bbb/ccc"}, progress: transferProgress{files: 1, totalFiles: 1, bytes: 12400000, totalBytes: 98300000}, state: "传输中"},
 		}
 		ui.display()
 	})
 	save("UI-4-A-below-panes")
+	screen.Do(func() {
+		ui.window.SetContentRect(geom.NewRect(65, 55, 1236, 696))
+		ui.contents.ValidateLayout()
+		if ui.queueCard.FrameRect().Height > 696*.35 {
+			failure = fmt.Errorf("queue exceeded 35%% of viewport")
+		}
+		ui.setQueueCollapsed(true)
+		ui.contents.ValidateLayout()
+		if ui.queueCard.FrameRect().Height > 42 || len(ui.queueCard.Children()) != 1 {
+			failure = fmt.Errorf("queue did not collapse to one row")
+		}
+		ui.local.grid = true
+		ui.drawPane(ui.local, nil, environment{})
+		ui.contents.ValidateLayout()
+		for _, pane := range []*filePane{ui.local, ui.remotePane(ui.current)} {
+			toolbar := pane.refresh.Parent()
+			pathBox := toolbar.Children()[3].FrameRect()
+			refresh := pane.refresh.FrameRect()
+			picker := pane.pickFolder.FrameRect()
+			if pathBox.Right() >= refresh.X || refresh.Right() >= picker.X || picker.Right() != toolbar.ContentRect(false).Right() ||
+				refresh.Width != 35 || picker.Width != 35 {
+				failure = fmt.Errorf("path toolbar did not preserve its two visible icon actions")
+			}
+		}
+		area := ui.local.rows.ContentRect(false)
+		items := ui.local.rows.Children()
+		columns := gridColumns(area.Width)
+		if len(items) < columns || items[columns-1].FrameRect().Right() != area.Right() {
+			failure = fmt.Errorf("icon grid does not reach its container's right edge")
+		}
+		for _, item := range items {
+			if item.FrameRect().Right() > area.Right() {
+				failure = fmt.Errorf("icon grid clips an item at the right edge")
+			}
+		}
+	})
+	save("UI-2-minimum-grid-collapsed")
+	screen.Do(func() {
+		ui.remotePane(ui.current).pickFolder.ClickCallback()
+		ui.contents.ValidateLayout()
+		if ui.dialog == nil || ui.dialog.Window() != ui.window || len(ui.dialog.Children()) < 4 {
+			failure = fmt.Errorf("remote folder picker is unavailable inside the main window")
+		}
+	})
+	save("UI-2-remote-folder-picker")
+	screen.Do(func() {
+		ui.openDialog("确认上传", "确定将 src 上传 到 /aaa/bbb/ccc 吗？", nil, "上传", func() {})
+		ui.contents.ValidateLayout()
+		if ui.overlay == nil || ui.overlay.Window() != ui.window {
+			failure = fmt.Errorf("dialog is not in the main window")
+		}
+	})
+	save("UI-2-in-window-dialog")
+	screen.Do(func() { ui.closeDialog(); ui.setQueueCollapsed(false) })
 	screen.Do(func() {
 		ui.tasks[2].state = "已完成"
 		ui.tasks[2].progress.bytes = ui.tasks[2].progress.totalBytes
@@ -139,11 +194,13 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 		controls[1].Self.(*unison.Button).ClickCallback()
 		minimized := ui.window.IsMinimized()
 		controls[1].Self.(*unison.Button).ClickCallback()
+		before := ui.window.FrameRect()
 		controls[2].Self.(*unison.Button).ClickCallback()
-		maximized := ui.window.IsMaximized()
+		maximized := ui.restoreFrame != nil && ui.window.FrameRect().Width >= before.Width
 		controls[2].Self.(*unison.Button).ClickCallback()
+		restored := ui.restoreFrame == nil && ui.window.FrameRect() == before
 		controls[3].Self.(*unison.Button).ClickCallback()
-		if !minimized || !maximized || ui.window.IsValid() {
+		if !minimized || !maximized || !restored || ui.window.IsValid() {
 			failure = fmt.Errorf("window controls did not minimize, maximize and close")
 		}
 	})

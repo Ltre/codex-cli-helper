@@ -7,8 +7,10 @@ export type LiveTurn = {
   busy: boolean; userText: string; userItemId?: string; turnId?: string; status: string; revision: number; startedAt?: string;
   messages: { id: string; text: string; done: boolean; order?: number }[];
   progress: ConversationStep[];
-  approvals: { id: string; title: string; details?: string; canAccept: boolean }[];
+  approvals: { id: string; title: string; details?: string; canAccept: boolean; canAcceptForSession?: boolean }[];
   error?: string;
+  queued?: string[];
+  followups?: { id: string; text: string; order: number }[];
 };
 
 export function mergeTranscript(history: ConversationMessage[], turns: LiveTurn[]) {
@@ -18,6 +20,7 @@ export function mergeTranscript(history: ConversationMessage[], turns: LiveTurn[
     const followingTurns = new Set(turns.slice(turnIndex + 1).map(next => next.turnId).filter(Boolean));
     const turnKey = turn.turnId ?? turn.startedAt ?? 'pending';
     const body: (ConversationMessage & { order?: number })[] = [
+      ...(turn.followups ?? []).map(item => ({ id: 'live:' + turnKey + ':' + item.id, role: 'user' as const, itemId: item.id, text: item.text, order: item.order })),
       ...turn.messages.map(item => ({ id: 'live:' + turnKey + ':' + item.id, role: 'assistant' as const, itemId: item.id, text: item.text, order: item.order })),
       ...turn.progress.map(step => ({ id: 'live:' + turnKey + ':op:' + step.id, role: 'operation' as const, itemId: step.id, text: '', step, order: step.order })),
     ];

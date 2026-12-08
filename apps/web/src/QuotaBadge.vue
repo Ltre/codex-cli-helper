@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-const props = defineProps<{ value?: any; error?: string }>();
+import { displayTime } from './display-time';
+const props = defineProps<{ value?: any; error?: string; identity?: { type: string; name?: string; email?: string } }>();
 defineEmits<{ refresh: [] }>();
 const expanded = ref(false);
 const widget = ref<HTMLElement>();
@@ -15,8 +16,21 @@ const windows = computed(() => [300, 10080].map(minutes => props.value?.windows?
   <div ref="widget" class="quota-widget" @keydown.esc.stop="expanded = false">
     <button class="quota-badge" aria-label="查看Codex 5小时及每周剩余额度" :aria-expanded="expanded" @click="expanded = !expanded">
       <svg viewBox="0 0 44 44" aria-hidden="true"><path d="M 5 21 A 17 17 0 0 1 39 21" class="quota-track" /><path d="M 39 25 A 17 17 0 0 1 5 25" class="quota-track" /><path v-if="windows[0]" d="M 5 21 A 17 17 0 0 1 39 21" class="quota-fill" pathLength="100" :stroke-dasharray="windows[0].remaining + ' 100'" /><path v-if="windows[1]" d="M 39 25 A 17 17 0 0 1 5 25" class="quota-fill quota-week" pathLength="100" :stroke-dasharray="windows[1].remaining + ' 100'" /><text x="22" y="26" text-anchor="middle">{{ value?.available ? '%' : '?' }}</text></svg>
-      <span>Codex 额度</span><small>{{ expanded ? '收起' : '展开' }}</small>
+      <span>Codex 额度</span><small class="quota-identity" :title="[identity?.name, identity?.email].filter(Boolean).join(' · ')">
+        <span v-if="identity?.name">{{ identity.name }}</span>
+        <span v-if="identity?.email">{{ identity.email }}</span>
+        <span v-else-if="identity?.type === 'apiKey'">API Key</span>
+      </small>
     </button>
-    <div v-if="expanded" class="quota-detail"><p v-if="error" role="alert">{{ error }}</p><p v-else-if="!value?.available">当前账号暂未返回额度数据。</p><p v-for="(w, i) in windows" :key="i"><strong>{{ i === 0 ? '5 小时' : '每周' }}</strong> {{ w ? w.remaining.toFixed(0) + '% 剩余' : '暂无数据' }}<small v-if="w?.resetsAt">重置 {{ new Date(w.resetsAt * 1000).toLocaleString('zh-CN') }}</small></p><el-button text @click="$emit('refresh')">刷新额度</el-button></div>
+    <div v-if="expanded" class="quota-detail">
+      <p v-if="error" role="alert">{{ error }}</p><p v-else-if="!value?.available">当前账号暂未返回额度数据。</p>
+      <p v-for="(w, i) in windows" :key="i"><strong>{{ i === 0 ? '5 小时' : '每周' }}</strong> {{ w ? w.remaining.toFixed(0) + '% 剩余' : '暂无数据' }}<small v-if="w?.resetsAt">重置 {{ displayTime(w.resetsAt * 1000) }}</small></p>
+      <template v-if="value?.resetCredits">
+        <p><strong>未使用重置卡 · {{ value.resetCredits.count }}</strong></p>
+        <p v-for="(card, index) in value.resetCredits.cards || []" :key="index">{{ card.title || '额度重置卡' }}<small>{{ card.expiresAt == null ? '无使用期限' : '最迟使用 ' + displayTime(card.expiresAt * 1000) }}</small></p>
+        <small v-if="value.resetCredits.count > (value.resetCredits.cards?.length || 0)">OpenAI 未返回全部卡片明细。</small>
+      </template>
+      <el-button text @click="$emit('refresh')">刷新额度</el-button>
+    </div>
   </div>
 </template>

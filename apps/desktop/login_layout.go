@@ -16,8 +16,8 @@ type loginScene struct {
 }
 
 func (scene loginScene) LayoutSizes(_ *unison.Panel, hint geom.Size) (geom.Size, geom.Size, geom.Size) {
-	preferred := hint.Max(geom.NewSize(850, 510))
-	return geom.NewSize(540, 370), preferred, unison.MaxSize(preferred)
+	preferred := hint.Max(minimumWindow)
+	return minimumWindow, preferred, unison.MaxSize(preferred)
 }
 
 func (scene loginScene) PerformLayout(panel *unison.Panel) {
@@ -36,6 +36,7 @@ func (scene loginScene) PerformLayout(panel *unison.Panel) {
 	ui.body.SetFrameRect(geom.NewRect(area.X, area.Y+band, area.Width, area.Height-band))
 	rect := geom.NewRect((area.Width-card.Width*scale)/2, top+card.Y*scale-band, card.Width*scale, card.Height*scale)
 	ui.loginForm.SetFrameRect(rect)
+	ui.layoutDialog(area)
 }
 
 type loginCard struct {

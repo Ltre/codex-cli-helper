@@ -201,8 +201,9 @@ try {
       const animation=!!await until(()=>document.querySelector('.conversation-history .image-progress i'),'image generation indicator');
       const inlineOrder=/重复提问[\\s\\S]*终端命令[\\s\\S]*正在生成图片[\\s\\S]*回覆 1/.test(history());
       await fetch('/api/fixture-finish-turn',{method:'POST'});
-      await until(()=>document.querySelector('.composer button[type=submit]'),'first finish');
+      await until(()=>!Array.from(document.querySelectorAll('.composer button')).some(button=>button.textContent.trim()==='停止'),'first finish');
       const finalImage=!!await until(()=>{const i=document.querySelector('.message.assistant .message-images img[src*="source=generated"]'); return i?.naturalWidth && i;},'image in final reply');
+      const deduplicated = document.querySelectorAll('.conversation-history .message.assistant').item(1).querySelectorAll('img[src*="source=upload"]').length === 1;
       await submit();
       await until(()=>history()?.includes('回覆 2'),'second live reply');
       const retained=/历史答复[\\s\\S]*重复提问[\\s\\S]*回覆 1[\\s\\S]*重复提问[\\s\\S]*回覆 2/.test(history());
@@ -213,7 +214,7 @@ try {
       const logSize=Math.abs(bounds.width-innerWidth*0.8)<2&&Math.abs(bounds.height-innerHeight*0.65)<2;
       await fetch('/api/fixture-finish-turn',{method:'POST'});
       await until(()=>document.querySelectorAll('.conversation-history article small').length===6,'stored messages');
-      return {scopedLink,output,animation,inlineOrder,finalImage,retained,separateLog,logSize};
+      return {scopedLink,output,animation,inlineOrder,finalImage,deduplicated,retained,separateLog,logSize};
     })()` });
     featureChecks = result.result.value;
     if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Chat regression: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
@@ -227,6 +228,21 @@ try {
       await wait(80);
     }
     if (!featureChecks.reload) throw Error('Chat regression: history or generated image did not recover after refresh');
+    const imageCenter = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+      const image = document.querySelector('.message-images img[src*="source=generated"]');
+      image.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const rect = image.getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, height: document.scrollingElement.scrollHeight };
+    })()` });
+    const { x, y, height } = imageCenter.result.value;
+    await send('Input.dispatchMouseEvent', { type:'mouseMoved', x, y });
+    await wait(100);
+    const hover = await send('Runtime.evaluate', { returnByValue: true, expression: `({
+      hovering: !!document.querySelector('.image-preview:hover'),
+      height: document.scrollingElement.scrollHeight
+    })` });
+    featureChecks.hoverStable = hover.result.value.hovering && hover.result.value.height === height;
+    if (!featureChecks.hoverStable) throw Error('Hovering a generated image changed document height');
   }
   if (process.argv.includes('--check-operations')) {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async()=>{

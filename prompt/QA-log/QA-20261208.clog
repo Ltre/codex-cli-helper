@@ -1,0 +1,119 @@
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Q-261208-1 / 开发与复验 / R01
+原始提问及补充时间未提供。交接快照 2026-12-08 02:41:29 +08:00，回复整理 2026-12-08 02:49:48 +08:00。
+仓库 codex-cli-helper，分支 dev/2612-s2-SERVERTRY，基线 20d6e0a，关联 doc/dev-log/dev-20261208.md 和 doc/dev-progress/R01.md。
+
+[用户问题原文]
+本条源问题为当前对话【旧】【新】[Q-261208-1] 两版；需求分项和执行依据保存在 prompt/routemap/change-requests/20261208-Q-261208-1-桌面精修与Web会话网盘.md。以下为四次追加的可见原话。
+
+1. 客户端的文件/目录宫格图标太大了，你就按照windows explorer经典的尺寸来排列宫格，也不要有宫格边缘和宫格背景色
+2. 而且我看你的截图里，客户端文件宫格都溢出边缘到不可见区了
+3. 你要适配宫格尺寸，与文件夹容器计算好比例关系，右边缘不要留太多空，也不要让宫格超出边缘被隐藏
+4. 客户端的两栏文件夹UI的路径右边，`刷新按钮`(icon)和`选择以打开文件夹`按钮(icon)有个别被挤压出可视范围，左右两边都存在问题。要确保两边都在路径框右边有这两个icon型按钮
+
+[AI 思考输出／可见分析摘要]
+截图确认旧路径工具栏按钮和宫格末列可被截断。根据窗口实际可用宽度分配路径空间及宫格列宽，单独保留刷新与选择文件夹按钮。复验合格后才同步下载 EXE。
+实际用户可见反馈见 doc/acceptance/20261208-R01-manual-宫格尺寸与右边界反馈.md。初始设计图与相关补充按引用保存。
+
+[操作与测试记录]
+Windows 原生四项、Node 四十三项、浏览器十一项通过，两条 Linux 用例跳过。VPS Web 发布及历史回退清理完成，最终 EXE 已校验 SHA-256 一致。命令、适用边界、实际测试与未执行项见 doc/acceptance/20261208-R01-auto-Q-261208-1桌面Web与部署.md。
+
+[AI 正式回答原文]
+已修好。**本地目录和服务器目录的路径框右侧，都固定显示「刷新」和「选择文件夹」两个图标。** 在 1236 × 696 的最小窗口下，长路径只会压缩输入框，两个按钮都能完整显示。宫格改成 32 像素图标，去掉边框和底色，列宽按容器均分，最右一列完整可见。
+
+![最小窗口实测，双栏路径按钮和宫格均完整显示](E:/Workspaces/github/Ltre/codex-cli-helper/test/evidence/20261208/R01/desktop-ui/UI-2-minimum-grid-collapsed.png)
+
+新版已构建，VPS 下载文件与本地 SHA-256 一致。[本地 EXE](E:/Workspaces/github/Ltre/codex-cli-helper/dist/desktop/CodexDesktop.exe) · [服务器下载页，需打开前台隧道](http://127.0.0.1:13577/desktop-download) · [文件夹选择器截图](E:/Workspaces/github/Ltre/codex-cli-helper/test/evidence/20261208/R01/desktop-ui/UI-2-remote-folder-picker.png)
+
+**Web 与部署。** 图片去重、悬停溢出、追问排队与插队、目录 ZIP 下载和客户审计已发布。VPS 清理了 22 个历史发布目录，释放 8.48 GB，保留两个回退版本。
+
+Windows 原生测试通过 4 项，Web 测试通过 43 项，浏览器检查通过 11 项。Windows 跳过 2 项 Linux 专用测试。实际 Windows 任务栏表现、真实客户的长回合生图和审批仍待复验。现有 HAR 无法确认偶发断线的根因，重置卡只显示官方接口返回的明细。**R01 仍为 PARTIAL，R02 尚未启动。** [验收记录](E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261208-R01-auto-Q-261208-1桌面Web与部署.md)
+
+```text
+fix: 精修桌面双栏与传输并完善 Web 会话
+```
+
+```text
+- 修正最小窗口下的路径图标裁切和宫格溢出，改进文件操作、队列和窗口交互。
+- 完善 Web 追问、图片预览、目录下载和客户审计，限制历史发布目录累积。
+- Windows 原生测试 4 项、Web 测试 43 项和浏览器检查 11 项通过，真实客户场景待复验。
+- 改动保留在 dev/2612-s2-SERVERTRY 工作区，未暂存、提交、推送或切换分支。
+```
+
+[可复制 Git title]
+```text
+fix: 精修桌面双栏与传输并完善 Web 会话
+```
+
+[可复制 Git description]
+```text
+- 修正最小窗口下的路径图标裁切和宫格溢出，改进文件操作、队列和窗口交互。
+- 完善 Web 追问、图片预览、目录下载和客户审计，限制历史发布目录累积。
+- Windows 原生测试 4 项、Web 测试 43 项和浏览器检查 11 项通过，真实客户场景待复验。
+- 改动保留在 dev/2612-s2-SERVERTRY 工作区，未暂存、提交、推送或切换分支。
+```
+
+[本次已修改文件与增删行数]
+
+
+| 文件 | 增删行数 | 基准 |
+| --- | --- | --- |
+| `apps/desktop/file_operations.go` | +248/-0 | 本轮新建 |
+| `apps/desktop/go.mod` | +1/-1 | 20d6e0a |
+| `apps/desktop/interaction.go` | +192/-0 | 本轮新建 |
+| `apps/desktop/layout.go` | +7/-4 | 20d6e0a |
+| `apps/desktop/login_layout.go` | +3/-2 | 20d6e0a |
+| `apps/desktop/main.go` | +171/-277 | 20d6e0a |
+| `apps/desktop/pane_views.go` | +396/-0 | 本轮新建 |
+| `apps/desktop/rename_other.go` | +26/-0 | 本轮新建 |
+| `apps/desktop/rename_windows.go` | +71/-0 | 本轮新建 |
+| `apps/desktop/transfer.go` | +25/-5 | 20d6e0a |
+| `apps/desktop/transport.go` | +9/-2 | 20d6e0a |
+| `apps/desktop/window_controls.go` | +38/-3 | 20d6e0a |
+| `apps/desktop/workspace_layout.go` | +27/-6 | 20d6e0a |
+| `apps/server/approvals.ts` | +9/-7 | 20d6e0a |
+| `apps/server/client-activity.ts` | +2/-1 | 20d6e0a |
+| `apps/server/codex-account.ts` | +11/-1 | 20d6e0a |
+| `apps/server/codex.ts` | +29/-7 | 20d6e0a |
+| `apps/server/conversations.ts` | +79/-8 | 20d6e0a |
+| `apps/server/files.ts` | +17/-5 | 20d6e0a |
+| `apps/server/folder-archive.ts` | +74/-0 | 本轮新建 |
+| `apps/server/gateway.ts` | +31/-4 | 20d6e0a |
+| `apps/server/worker.ts` | +30/-4 | 20d6e0a |
+| `apps/web/src/AdminConsole.vue` | +2/-2 | 20d6e0a |
+| `apps/web/src/ClientWorkspace.vue` | +71/-27 | 20d6e0a |
+| `apps/web/src/CodexSignIn.vue` | +4/-2 | 20d6e0a |
+| `apps/web/src/QuotaBadge.vue` | +17/-3 | 20d6e0a |
+| `apps/web/src/conversation-content.ts` | +4/-1 | 20d6e0a |
+| `apps/web/src/display-time.ts` | +9/-0 | 本轮新建 |
+| `apps/web/src/theme/layout.css` | +7/-2 | 20d6e0a |
+| `doc/acceptance/20261208-R01-auto-Q-261208-1桌面Web与部署.md` | +15/-0 | 本轮新建 |
+| `doc/acceptance/20261208-R01-manual-宫格尺寸与右边界反馈.md` | +13/-0 | 本轮新建 |
+| `doc/desktop-client.md` | +2/-2 | 20d6e0a |
+| `doc/dev-log/dev-20261208.md` | +101/-0 | 本轮新建 |
+| `doc/dev-progress/R01.md` | +16/-0 | 20d6e0a |
+| `doc/dev-progress/acceptance-snapshot/acceptance-20261208-024129.md` | +295/-0 | 本轮新建 |
+| `doc/dev-progress/acceptance.md` | +1/-0 | 20d6e0a |
+| `doc/dev-progress/status-snapshot/status-20261208-024129.md` | +113/-0 | 本轮新建 |
+| `doc/dev-progress/status.md` | +11/-6 | 20d6e0a |
+| `doc/tickets/202612/[处理中]0003-R01主体交互与客户管理复验.md` | +6/-0 | 20d6e0a |
+| `prompt/QA-log/QA-20261208.clog` | +119/-0 | 本轮新建 |
+| `prompt/routemap/change-requests/20261208-Q-261208-1-桌面精修与Web会话网盘.md` | +9/-0 | 本轮新建 |
+| `test/conversations.test.ts` | +25/-1 | 20d6e0a |
+| `test/desktop/transfer_test.go` | +48/-0 | 20d6e0a |
+| `test/desktop/transfer_windows_test.go` | +62/-5 | 20d6e0a |
+| `test/e2e/chrome-viewport.mjs` | +18/-2 | 20d6e0a |
+| `test/e2e/totp-page-fixture.mjs` | +4/-0 | 20d6e0a |
+| `test/evidence/20261208/R01/desktop-ui/UI-1-login.png` | N/A（二进制） | 本轮新建 |
+| `test/evidence/20261208/R01/desktop-ui/UI-2-file-panes.png` | N/A（二进制） | 本轮新建 |
+| `test/evidence/20261208/R01/desktop-ui/UI-2-in-window-dialog.png` | N/A（二进制） | 本轮新建 |
+| `test/evidence/20261208/R01/desktop-ui/UI-2-minimum-grid-collapsed.png` | N/A（二进制） | 本轮新建 |
+| `test/evidence/20261208/R01/desktop-ui/UI-2-remote-folder-picker.png` | N/A（二进制） | 本轮新建 |
+| `test/evidence/20261208/R01/desktop-ui/UI-3-add-account.png` | N/A（二进制） | 本轮新建 |
+| `test/evidence/20261208/R01/desktop-ui/UI-4-A-below-panes.png` | N/A（二进制） | 本轮新建 |
+| `test/evidence/20261208/R01/desktop-ui/UI-4-B-task-list.png` | N/A（二进制） | 本轮新建 |
+| `test/q-261208-1.test.ts` | +54/-0 | 本轮新建 |
+| `tool/deploy-via-ssh/README.md` | +5/-1 | 20d6e0a |
+| `tool/deploy-via-ssh/deploy-release.sh` | +13/-1 | 20d6e0a |
+| `tool/deploy-via-ssh/deploy.ps1` | +5/-1 | 20d6e0a |
+| `tool/deploy-via-ssh/prune-releases.py` | +132/-0 | 本轮新建 |

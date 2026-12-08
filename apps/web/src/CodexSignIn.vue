@@ -2,9 +2,10 @@
 import { onBeforeUnmount, ref, watch } from 'vue';
 
 type Mode = 'device' | 'browser' | 'apiKey';
-type State = { status: 'ready' | 'required' | 'pending' | 'failed'; mode?: Mode; url?: string; code?: string; message?: string };
+type Identity = { type: string; name?: string; email?: string };
+type State = { status: 'ready' | 'required' | 'pending' | 'failed'; mode?: Mode; url?: string; code?: string; message?: string; account?: Identity };
 const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; active: boolean }>();
-const emit = defineEmits<{ ready: [value: boolean] }>();
+const emit = defineEmits<{ ready: [value: boolean]; identity: [value?: Identity] }>();
 const state = ref<State>(), busy = ref(false), error = ref(''), choice = ref<Mode>('device');
 const apiKey = ref(''), callback = ref('');
 let timer: ReturnType<typeof setTimeout> | undefined, epoch = 0;
@@ -12,6 +13,7 @@ let timer: ReturnType<typeof setTimeout> | undefined, epoch = 0;
 function apply(value: State) {
   state.value = value;
   emit('ready', value.status === 'ready');
+  emit('identity', value.account);
   clearTimeout(timer);
   if (value.status === 'pending' && props.active) timer = setTimeout(retry, 1400);
 }

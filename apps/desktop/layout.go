@@ -50,7 +50,7 @@ func (layout columnsLayout) PerformLayout(panel *unison.Panel) {
 var directoryColumns = []float32{.067, .367, .155, .17, .241}
 var taskColumns = []float32{.256, .087, .196, .181, .137, .143}
 
-type transferLayout struct{ taskCount func() int }
+type transferLayout struct{ ui *desktopUI }
 
 func (transferLayout) LayoutSizes(_ *unison.Panel, hint geom.Size) (geom.Size, geom.Size, geom.Size) {
 	preferred := hint.Max(geom.NewSize(1080, 620))
@@ -64,10 +64,13 @@ func (layout transferLayout) PerformLayout(panel *unison.Panel) {
 	}
 	area := panel.ContentRect(false)
 	queueRatio := float32(146.0 / 815)
-	if layout.taskCount() > 1 {
-		queueRatio = float32(418.0 / 830)
+	if layout.ui.compactQueueCount() > 1 {
+		queueRatio = .38
 	}
-	queueHeight := max(float32(105), area.Height*queueRatio)
+	queueHeight := min(layout.ui.contents.ContentRect(false).Height*.35, max(float32(104), area.Height*queueRatio))
+	if layout.ui.queueCollapsed {
+		queueHeight = 39
+	}
 	queueTop := area.Bottom() - queueHeight
 	children[0].SetFrameRect(geom.NewRect(area.X, area.Y, area.Width, max(0, queueTop-area.Y-31)))
 	children[1].SetFrameRect(geom.NewRect(area.X, queueTop-26, area.Width, 23))

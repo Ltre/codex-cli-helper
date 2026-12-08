@@ -8,6 +8,7 @@ type LoginView = {
   url?: string;
   code?: string;
   message?: string;
+  account?: { type: string; email?: string; name?: string };
 };
 type Attempt = {
   owner: string;
@@ -67,7 +68,16 @@ export class CodexAccount {
       const result = await cli.request('account/read', { refreshToken: false });
       const attempt = this.attempt as Attempt | undefined;
       if (attempt) return attempt.owner === owner ? attempt.view : { status: 'required' };
-      if (result.account || result.requiresOpenaiAuth === false) return { status: 'ready' };
+      if (result.account || result.requiresOpenaiAuth === false) {
+        const account = result.account;
+        return { status: 'ready', ...(account && (account.type === 'apiKey' || typeof account.email === 'string' || typeof account.workspaceName === 'string') && {
+          account: {
+            type: account.type,
+            ...(account.type === 'chatgpt' && typeof account.email === 'string' && { email: account.email }),
+            ...(account.type === 'chatgpt' && typeof account.workspaceName === 'string' && { name: account.workspaceName }),
+          },
+        }) };
+      }
       return this.failure ?? { status: 'required' };
     } catch (error) { throw cliError(error); }
   }

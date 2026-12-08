@@ -26,7 +26,11 @@ Windows个人电脑使用Node22、npm、OpenSSH的ssh/scp及系统tar。优先�
 
 首次发布若项目runtime不存在，自动下载并校验已验证的Linux x86_64 Node22.23.5到项目私有runtime；已有Node22继续使用，不覆盖系统Node或未知的部分安装目录。其他架构须先提供兼容的私有Node22。缺少基础下载工具会明确停止，不擅自安装系统软件。
 
-构建和暂存依赖安装失败时不会切换已运行版本；发布前会按需停旧服务，切换不是整机事务。若切换/prepare/启动失败，保留阶段输出及本次`.deploy-发布ID/previous`中的上个版本，停止并核对现场，不宣称自动回滚。旧版本备份不自动删除；目录仅包含本次发布资料，数据库、客户HOME及TOTP状态不搬动。完整成功后仅清理本次上传包，本机包也会清理。
+构建和暂存依赖安装失败时继续运行现有版本。切换、prepare 或启动失败时保留阶段输出和 `.deploy-发布ID/previous`。双入口健康检查通过后给发布目录打标，保留最近两个成功发布形成的回退点。仅清理更早、通过归属和活动引用检查的已标记目录。数据库、客户 HOME 和 TOTP 状态由各自的运行目录保存。
+
+发布包存在 `dist/desktop/CodexDesktop.exe` 时一并上传。未重新构建桌面端时沿用服务器已发布的可信 EXE。下载入口为客户前台的 `/desktop-download`。
+
+升级前的历史目录使用 `prune-releases.py --legacy-preview` 核对候选和清单哈希，确认后以 `--legacy-apply <清单哈希>` 清理。操作使用同一发布锁，清单变化时重新核对。两套命令均由 Deploy 在服务器调用当前发布目录中随包提供的脚本。
 
 部署入口不接受`-Action`，不需要选择prepare、停止、重启或查看日志。单独运维使用[一次SSH管理脚本](../manage-service-via-ssh-tunnel/README.md)；已登录服务器则使用[服务器管理脚本](../manage-service/README.md)。
 

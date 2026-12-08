@@ -1,5 +1,4 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createInterface } from 'node:readline';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { constants } from 'node:fs';
@@ -74,11 +73,13 @@ export class Codex extends EventEmitter {
     if (this.closed) throw new Error('CLI disconnected');
     this.child = launch([launcher, '-c', 'sandbox_mode="danger-full-access"', 'app-server', '--listen', 'stdio://'], env);
     this.child.stderr.on('data', () => { /* never return raw CLI diagnostics or authentication output */ });
-    this.child.on('error', error => this.close(error)); this.child.on('close', () => this.close(new Error('CLI disconnected')));
+    this.child.on('error', error => this.close(error));
+    this.child.on('close', (code, signal) => this.close(new Error('CLI process exited' + (code !== null ? ' (' + code + ')' : signal ? ' (' + signal + ')' : ''))));
     this.child.stdin.on('error', error => this.close(error));
-    const lines = createInterface({ input: this.child.stdout });
-    lines.on('line', line => {
-      if (line.length > 2 * 1024 ** 2) { this.close(new Error('CLI output limit')); return; }
+    // Bound the input before parsing. Discard an oversized frame without losing the
+    // following turn/completed notification or terminating a running user task.
+    let line = '', dropping = false;
+    const receive = (line: string) => {
       let message: any; try { message = JSON.parse(line); } catch { return; }
       if (message.method) {
         if (typeof message.id === 'number' || typeof message.id === 'string') {
@@ -89,6 +90,19 @@ export class Codex extends EventEmitter {
         const p = this.pending.get(message.id); if (!p) return;
         this.pending.delete(message.id); clearTimeout(p.timer);
         if (message.error) p.reject(new CodexRpcError(String(message.error.message || 'CLI RPC failed'), message.error.code)); else p.resolve(message.result);
+      }
+    };
+    this.child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      let offset = 0;
+      while (offset < chunk.length && !this.closed) {
+        const newline = chunk.indexOf('\n', offset);
+        const end = newline === -1 ? chunk.length : newline;
+        if (!dropping && line.length + end - offset <= 32 * 1024 ** 2) line += chunk.slice(offset, end);
+        else { dropping = true; line = ''; }
+        if (newline === -1) break;
+        if (!dropping) receive(line);
+        else this.emit('frameDropped');
+        line = ''; dropping = false; offset = newline + 1;
       }
     });
     await this.request('initialize', { clientInfo: { name: 'codex_web_monitor', version: '0.1.0' }, capabilities: {} }); this.write({ method: 'initialized' });
@@ -107,7 +121,7 @@ export class Codex extends EventEmitter {
   close(error = new Error('CLI disconnected')) {
     if (this.closed) return; this.closed = true;
     for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(error); } this.pending.clear();
-    this.emit('disconnect'); this.child?.stdin.end(); this.child?.kill('SIGTERM');
+    this.emit('disconnect', error); this.child?.stdin.end(); this.child?.kill('SIGTERM');
     setTimeout(() => { if (this.child?.exitCode === null && this.child?.signalCode === null) this.child.kill('SIGKILL'); }, 1000).unref();
   }
 }
@@ -117,5 +131,13 @@ export function quotaView(result: any) {
     const w = limit?.[key]; if (!Number.isFinite(w?.usedPercent) || !Number.isFinite(w?.windowDurationMins)) return [];
     return [{ key, minutes: w.windowDurationMins, remaining: Math.max(0, Math.min(100, 100 - w.usedPercent)), resetsAt: Number.isFinite(w.resetsAt) ? w.resetsAt : null }];
   });
-  return { available: !!windows.length, windows, updatedAt: new Date().toISOString() };
+  const summary = result?.rateLimitResetCredits;
+  const resetCredits = Number.isSafeInteger(summary?.availableCount) && summary.availableCount >= 0 ? {
+    count: summary.availableCount,
+    cards: Array.isArray(summary.credits) ? summary.credits.filter((credit: any) => credit?.status === 'available').map((credit: any) => ({
+      title: typeof credit.title === 'string' ? credit.title.slice(0, 180) : null,
+      expiresAt: Number.isFinite(credit.expiresAt) ? credit.expiresAt : null,
+    })) : null,
+  } : null;
+  return { available: !!windows.length, windows, resetCredits, updatedAt: new Date().toISOString() };
 }

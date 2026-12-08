@@ -96,6 +96,10 @@ const app = http.createServer(async (request, response) => {
       task.done = true;
       if (task.imageState) Object.assign(task, { imageState: 'completed', imageSource: 'generated', image: 'thread/example.png' });
     }
+    if (turn.turnId === 't1') {
+      const same = uploadRoot + '/111/example.png';
+      turn.messages[0].text += '\n\n![同一张图](' + same + ')\n\n[同一张图](' + same + ')\n\n![重复图](' + same + ')';
+    }
     persist = turns.length === 2;
     return json({ ok: true });
   }

@@ -40,6 +40,8 @@ type transferTask struct {
 	client                     *webClient
 	environment, local, remote string
 	entry                      fileInfo
+	selection                  []fileInfo
+	localIdentity              fs.FileInfo
 	upload                     bool
 	gate                       *transferGate
 }
@@ -99,6 +101,10 @@ func (task transferTask) plan(ctx context.Context, root *os.Root) ([]fileInfo, e
 			return nil
 		}
 		if task.upload {
+			info, err := root.Lstat(filepath.FromSlash(item.Path))
+			if err != nil || !info.IsDir() || (item.identity != nil && !os.SameFile(info, item.identity)) {
+				return errors.New("上传目录已变化，请刷新后再提交")
+			}
 			dir, err := root.Open(filepath.FromSlash(item.Path))
 			if err != nil {
 				return err
@@ -113,7 +119,7 @@ func (task transferTask) plan(ctx context.Context, root *os.Root) ([]fileInfo, e
 				if err != nil {
 					return err
 				}
-				child := fileInfo{Name: entry.Name(), Path: path.Join(item.Path, entry.Name()), Size: info.Size(), Directory: info.IsDir(), Unsupported: !info.IsDir() && !info.Mode().IsRegular()}
+				child := fileInfo{Name: entry.Name(), Path: path.Join(item.Path, entry.Name()), Size: info.Size(), Directory: info.IsDir(), Unsupported: !info.IsDir() && !info.Mode().IsRegular(), identity: info}
 				if err := visit(child); err != nil {
 					return err
 				}
@@ -135,8 +141,16 @@ func (task transferTask) plan(ctx context.Context, root *os.Root) ([]fileInfo, e
 		}
 		return nil
 	}
-	err := visit(task.entry)
-	return plan, err
+	items := task.selection
+	if len(items) == 0 {
+		items = []fileInfo{task.entry}
+	}
+	for _, item := range items {
+		if err := visit(item); err != nil {
+			return nil, err
+		}
+	}
+	return plan, nil
 }
 
 type transferReader struct {
@@ -181,6 +195,12 @@ func (task transferTask) run(ctx context.Context, update func(transferProgress))
 		return err
 	}
 	defer root.Close()
+	if task.localIdentity != nil {
+		directory, err := root.Stat(".")
+		if err != nil || !os.SameFile(directory, task.localIdentity) {
+			return errors.New("本地目录已变化，传输未开始")
+		}
+	}
 	plan, err := task.plan(ctx, root)
 	if err != nil {
 		return err
@@ -230,7 +250,7 @@ func (task transferTask) run(ctx context.Context, update func(transferProgress))
 		if task.upload {
 			var info fs.FileInfo
 			info, err = root.Lstat(local)
-			if err == nil && (!info.Mode().IsRegular() || info.Size() != item.Size) {
+			if err == nil && (!info.Mode().IsRegular() || info.Size() != item.Size || (item.identity != nil && (!os.SameFile(info, item.identity) || info.ModTime() != item.identity.ModTime()))) {
 				err = errors.New("本地文件已变化")
 			}
 			if err == nil {
@@ -243,7 +263,7 @@ func (task transferTask) run(ctx context.Context, update func(transferProgress))
 			}
 		} else {
 			var body io.ReadCloser
-			body, err = task.client.downloadFile(ctx, task.environment, remote)
+			body, err = task.client.downloadFile(ctx, task.environment, remote, item.Version)
 			if err == nil {
 				err = receiveFile(root, local, item.Size, reader(body))
 				body.Close()

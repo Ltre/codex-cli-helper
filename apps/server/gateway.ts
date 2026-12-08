@@ -119,7 +119,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.post('/api/login', async (request, reply) => {
     const body = request.body as any; requireValue(body, '请求无效');
     const result = audience === 'admin' ? accounts.loginAdmin(body.totp) : await accounts.login(body.username, body.password);
-    if (audience === 'client') activity.touch(String(result.account.id));
+    if (audience === 'client') activity.record(String(result.account.id), 'web_login', '');
     return setSession(request, reply, result);
   });
   app.get('/api/me', async request => {
@@ -388,14 +388,16 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const mappings: [string, string, string][] = [
     ['GET', '/api/files', '/files'], ['POST', '/api/files/folder', '/files/folder'], ['POST', '/api/files/rename', '/files/rename'],
     ['POST', '/api/files/trash', '/files/trash'], ['GET', '/api/files/download', '/files/download'], ['POST', '/api/uploads', '/uploads'],
-    ['GET', '/api/files/preview', '/files/preview'],
+    ['GET', '/api/files/preview', '/files/preview'], ['GET', '/api/files/folder-download', '/files/folder-download'],
     ['PUT', '/api/files/content', '/files/content'],
     ['GET', '/api/trash', '/trash'], ['POST', '/api/trash/restore', '/trash/restore'], ['GET', '/api/sessions', '/sessions'],
     ['GET', '/api/sessions/:id/events', '/sessions/:id/events'],
     ['GET', '/api/sessions/:id/log', '/sessions/:id/log'],
     ['POST', '/api/sessions/:id/hide', '/sessions/:id/hide'],
     ['POST', '/api/sessions', '/sessions'], ['DELETE', '/api/sessions/:id', '/sessions/:id'], ['PUT', '/api/sessions/:id/pin', '/sessions/:id/pin'],
+    ['PUT', '/api/sessions/:id/title', '/sessions/:id/title'],
     ['POST', '/api/sessions/:id/messages', '/sessions/:id/messages'], ['GET', '/api/sessions/:id/live', '/sessions/:id/live'], ['POST', '/api/sessions/:id/stop', '/sessions/:id/stop'],
+    ['POST', '/api/sessions/:id/queue', '/sessions/:id/queue'],
     ['GET', '/api/models', '/models'], ['GET', '/api/quota', '/quota'],
     ['GET', '/api/desktop/manifest', '/desktop/manifest'], ['PUT', '/api/desktop/directory', '/desktop/directory'],
     ['GET', '/api/desktop/file', '/desktop/file'], ['PUT', '/api/desktop/file', '/desktop/file'],
@@ -411,7 +413,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     let route = target;
     if (target.includes(':id')) { const id = (request.params as any).id; requireValue(/^[a-f0-9]{64}$/.test(id), '会话ID无效'); route = target.replace(':id', id); }
     const qs = new URLSearchParams(); const query = request.query as any;
-    for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'since', 'folder', 'expected', 'sha256', 'source', 'download']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
+    for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
     if (qs.size) route += '?' + qs;
     const binaryUpload = method === 'PUT' && ['/desktop/file', '/files/content'].includes(target);
     const uploading = target === '/uploads' || binaryUpload;
@@ -423,7 +425,13 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       throw new AppError(403, '该运行环境已解绑');
     }
     reply.code(response.statusCode || 502);
-    const kind: ActivityKind | undefined = uploading ? 'upload' : target === '/files/download' || target === '/desktop/file' ? 'download' : target === '/sessions/:id/messages' ? 'question' : undefined;
+    const kinds: Record<string, ActivityKind> = {
+      'GET /files/download': 'download', 'GET /files/folder-download': 'download', 'GET /desktop/file': 'download',
+      'POST /files/folder': 'create_folder', 'PUT /desktop/directory': 'create_folder', 'POST /files/rename': 'rename_file',
+      'POST /files/trash': 'trash_file', 'POST /trash/restore': 'restore_file', 'POST /sessions': 'create_session',
+      'POST /sessions/:id/messages': 'question', 'PUT /sessions/:id/title': 'rename_session', 'DELETE /sessions/:id': 'delete_session',
+    };
+    const kind = uploading ? 'upload' : kinds[method + ' ' + target];
     if (kind && response.statusCode && response.statusCode >= 200 && response.statusCode < 300) {
       reply.raw.once('finish', () => {
         try {
@@ -433,6 +441,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       });
     }
     for (const name of ['content-type', 'content-disposition', 'content-security-policy', 'content-length', 'cache-control', 'x-content-type-options']) if (response.headers[name]) reply.header(name, response.headers[name]!);
+    if (target === '/files/folder-download' && response.statusCode === 303) reply.header('Location', '/desktop-download');
     return reply.send(response);
   } });
   const io = new SocketServer(app.server, { serveClient: false, maxHttpBufferSize: 16 * 1024,
@@ -466,6 +475,24 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   let web: FileGuard | undefined;
   try { web = await new FileGuard(webRoot).init(); } catch { /* 未构建时API仍可测试，不能冒充已交付UI */ }
+  app.get('/desktop-download', async (request, reply) => {
+    auth(request);
+    requireValue(audience === 'client', '页面不存在', 404);
+    return reply.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+      .type('text/html; charset=utf-8').send('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>下载桌面客户端</title><style>body{margin:12vh auto;max-width:42rem;padding:24px;font:16px system-ui;color:#172033}a{display:inline-block;padding:10px 16px;border-radius:6px;background:#1749c5;color:white}</style><h1>使用 Windows 客户端下载</h1><p>该目录超出网页打包范围。打开桌面客户端，选择同一账号和运行环境，再下载该目录。</p><a href="/api/desktop/download">下载 CodexDesktop.exe</a></html>');
+  });
+  app.get('/api/desktop/download', async (request, reply) => {
+    auth(request);
+    requireValue(audience === 'client', '接口不存在', 404);
+    const root = path.join(path.dirname(webRoot), 'desktop');
+    const guard = await new FileGuard(root).init().catch(() => { throw new AppError(404, '桌面客户端尚未发布'); });
+    try {
+      const handle = await guard.read('CodexDesktop.exe').catch(() => { throw new AppError(404, '桌面客户端尚未发布'); });
+      return reply.header('Content-Disposition', 'attachment; filename="CodexDesktop.exe"')
+        .header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff')
+        .type('application/octet-stream').send(handle.createReadStream());
+    } finally { await guard.close(); }
+  });
   app.get('/*', async (request, reply) => {
     if (request.url.startsWith('/api/')) return reply.code(404).send({ error: '接口不存在' });
     requireValue(web, '前端尚未构建', 503);

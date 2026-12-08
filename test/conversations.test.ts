@@ -36,7 +36,18 @@ test('RPC handshake, matching replies, fail-closed approval and isolated environ
   const child: any = new EventEmitter(); Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: 0, signalCode: null, kill() {} });
   let written = '', received: any[] = []; child.stdin.on('data', (chunk: Buffer) => { written += chunk.toString(); let index; while ((index = written.indexOf('\n')) >= 0) { const msg = JSON.parse(written.slice(0, index)); written = written.slice(index + 1); received.push(msg); if (msg.method === 'initialize') child.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\n'); } });
   const cli = new Codex(home, home, ((args: string[], env: any) => { assert.equal(env.CODEX_HOME, path.join(home, '.codex')); assert.equal(env.OPENAI_API_KEY, undefined); assert.ok(!args.some(a => a.includes('password'))); return child; }) as any, async () => {});
-  try { await cli.ready; assert.ok(received.some(m => m.method === 'initialized')); child.stdout.write('{"id":99,"method":"item/commandExecution/requestApproval","params":{}}\n'); await new Promise(r => setTimeout(r, 10)); assert.equal(received.find(m => m.id === 99).error.code, -32601); }
+  try {
+    await cli.ready;
+    assert.ok(received.some(m => m.method === 'initialized'));
+    let complete = false;
+    cli.on('notification', ({ method }) => { if (method === 'turn/completed') complete = true; });
+    child.stdout.write(JSON.stringify({ method: 'item/completed', params: { data: 'x'.repeat(3 * 1024 ** 2) } }) + '\n');
+    child.stdout.write('{"method":"turn/completed","params":{}}\n{"id":99,"method":"item/commandExecution/requestApproval","params":{}}\n');
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(complete, true);
+    assert.equal(cli.closed, false);
+    assert.equal(received.find(m => m.id === 99).error.code, -32601);
+  }
   finally { cli.close(); await rm(home, { recursive: true, force: true }); }
 });
 test('New/pin/delete/stream use allowlisted native methods and validated model effort', async () => {
@@ -105,6 +116,19 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     assert.throws(() => c.answerApproval(id, { id: approval.id, decision: 'accept' }, 'environment-b'), /已过期/);
     c.answerApproval(id, { id: approval.id, decision: 'decline' }, 'environment-a');
     assert.deepEqual(calls.find(x => x.method === 'server-response').result, { decision: 'decline' });
+    await assert.rejects(c.send(id, { mode: 'steer', text: 'stale', expectedTurnId: 'wrong' }, [], 'environment-a'), /回合已变化/);
+    await assert.rejects(c.send(id, { mode: 'queue', text: 'not their turn' }, [], 'environment-b'), /其它连接/);
+    assert.equal((await c.send(id, { mode: 'steer', text: 'add detail', expectedTurnId: 'turn-test' }, [], 'environment-a')).steered, true);
+    assert.equal(calls.find(x => x.method === 'turn/steer').params.expectedTurnId, 'turn-test');
+    assert.equal((await c.send(id, { mode: 'queue', text: 'next question' }, [], 'environment-a')).queued, true);
+    const queued = c.live(id, 'environment-a');
+    assert.deepEqual('queued' in queued && queued.queued, ['next question']);
+    await c.controlQueue(id, 'clear', 'environment-a');
+    const cleared = c.live(id, 'environment-a');
+    assert.deepEqual('queued' in cleared && cleared.queued, []);
+    const renamed = await c.rename(id, 'My title');
+    assert.equal(renamed.title, 'My title');
+    assert.equal((await c.list())[0].title, 'My title');
     await assert.rejects(c.remove(id), /处理中/);
     cli.emit('notification', { method: 'turn/completed', params: { threadId: 'test-native-thread', turn: { status: 'completed' } } });
     await c.remove(id); assert.equal((await c.list()).length, 0); assert.equal(c.live(id).text, ''); assert.ok(calls.some(x => x.method === 'thread/delete'));

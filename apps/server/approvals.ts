@@ -1,7 +1,7 @@
 import { secret, requireValue } from './common.js';
 import type { ServerRequest } from './codex.js';
 
-export type ApprovalView = { id: string; title: string; details: string; canAccept: boolean };
+export type ApprovalView = { id: string; title: string; details: string; canAccept: boolean; canAcceptForSession?: boolean };
 
 export class Approvals {
   private pending = new Map<string, { request: ServerRequest; view: ApprovalView; accept: unknown; decline: unknown }>();
@@ -13,14 +13,14 @@ export class Approvals {
     const p = request.params || {};
     const id = secret().slice(0, 32);
     let title: string, details: unknown, accept: unknown, decline: unknown;
-    let canAccept = true;
+    let canAccept = true, canAcceptForSession = false;
     switch (request.method) {
       case 'item/commandExecution/requestApproval': {
         title = '执行命令';
         details = p.command ?? p.commandActions ?? p.networkApprovalContext;
         const choices = p.availableDecisions;
-        const allowed = !Array.isArray(choices) || choices.includes('accept') ? 'accept' : choices.includes('acceptForSession') ? 'acceptForSession' : undefined;
-        if (allowed === 'acceptForSession') title += '（本会话）';
+        const allowed = !Array.isArray(choices) || choices.includes('accept') ? 'accept' : undefined;
+        canAcceptForSession = Array.isArray(choices) && choices.includes('acceptForSession');
         const rejected = Array.isArray(choices) && !choices.includes('decline') && choices.includes('cancel') ? 'cancel' : 'decline';
         canAccept = !!allowed;
         accept = { decision: allowed };
@@ -41,17 +41,19 @@ export class Approvals {
     }
     const description = [typeof p.reason === 'string' ? p.reason : '',
       typeof p.cwd === 'string' ? p.cwd : '', typeof details === 'string' ? details : JSON.stringify(details)].filter(Boolean).join('\n');
-    this.pending.set(id, { request, view: { id, title, details: description.slice(0, 12000), canAccept }, accept, decline });
+    this.pending.set(id, { request, view: { id, title, details: description.slice(0, 12000), canAccept,
+      ...(canAcceptForSession && { canAcceptForSession }) }, accept, decline });
     return true;
   }
 
   answer(id: unknown, decision: unknown) {
-    requireValue(typeof id === 'string' && (decision === 'accept' || decision === 'decline'), '审批参数无效');
+    requireValue(typeof id === 'string' && (decision === 'accept' || decision === 'decline' || decision === 'acceptForSession'), '审批参数无效');
     const entry = this.pending.get(id);
     requireValue(entry, '审批已处理或已过期', 409);
     requireValue(decision !== 'accept' || entry.view.canAccept, 'Codex 未提供这一批准选项', 409);
+    requireValue(decision !== 'acceptForSession' || entry.view.canAcceptForSession, 'Codex 未提供本会话批准选项', 409);
     this.pending.delete(id);
-    return { id: entry.request.id, result: decision === 'accept' ? entry.accept : entry.decline };
+    return { id: entry.request.id, result: decision === 'accept' ? entry.accept : decision === 'acceptForSession' ? { decision } : entry.decline };
   }
 
   resolved(requestId: unknown) {

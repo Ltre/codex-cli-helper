@@ -13,6 +13,54 @@ import (
 	"testing"
 )
 
+func TestLocalMutationRejectsStaleAndConflictingTargets(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("picked.txt", "original")
+	write("existing.txt", "keep")
+	info, err := root.Lstat("picked.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := fileInfo{Name: "picked.txt", identity: info}
+	if err := localEdit(root, entry, "重命名", "existing.txt"); err == nil {
+		t.Fatal("existing file was accepted")
+	}
+	if err := localEdit(root, entry, "重命名", "../escape.txt"); err == nil {
+		t.Fatal("escaped directory")
+	}
+	if err := root.Rename("picked.txt", "original.txt"); err != nil {
+		t.Fatal(err)
+	}
+	write("picked.txt", "replacement")
+	if err := localEdit(root, entry, "删除", ""); err == nil {
+		t.Fatal("stale selection was deleted")
+	}
+	if contents, err := os.ReadFile(filepath.Join(dir, "picked.txt")); err != nil || string(contents) != "replacement" {
+		t.Fatalf("replacement changed: %q %v", contents, err)
+	}
+	info, err = root.Lstat("original.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := localEdit(root, fileInfo{Name: "original.txt", identity: info}, "删除", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Lstat("original.txt"); !os.IsNotExist(err) {
+		t.Fatalf("validated item was not deleted: %v", err)
+	}
+}
+
 func fakeDesktopAPI(t *testing.T) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

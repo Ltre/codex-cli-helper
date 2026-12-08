@@ -5,9 +5,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"log"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -31,13 +31,16 @@ type accountView struct {
 }
 
 type filePane struct {
-	panel, rows     *unison.Panel
-	address         *unison.Field
-	directory       string
-	entries         []fileInfo
-	marked          map[string]bool
-	previous, next  []string
-	loading, loaded bool
+	panel, rows         *unison.Panel
+	address             *unison.Field
+	directory           string
+	entries             []fileInfo
+	marked              map[string]bool
+	previous, next      []string
+	loading, loaded     bool
+	grid                bool
+	heading             *unison.Panel
+	refresh, pickFolder *unison.Button
 }
 
 type queuedTask struct {
@@ -50,6 +53,15 @@ type queuedTask struct {
 }
 
 type desktopUI struct {
+	pausedAccounts                                                                              map[int]bool
+	overlay, dialog, queueCard, queueContent, queueStrip                                        *unison.Panel
+	queueCollapsed                                                                              bool
+	queueSummaryLine                                                                            *unison.Button
+	restoreFrame                                                                                *geom.Rect
+	maximizeKeys                                                                                []*unison.Button
+	popupAnchor                                                                                 *geom.Point
+	thumbnailCache                                                                              map[string]*unison.Image
+	thumbnailPending                                                                            map[string]bool
 	window                                                                                      *unison.Window
 	address, config                                                                             string
 	contents, header, body, loginForm, fileView, queueView, remoteSlot, queueRows, queueSummary *unison.Panel
@@ -61,7 +73,7 @@ type desktopUI struct {
 	current                                                                                     *accountView
 	local                                                                                       *filePane
 	tasks                                                                                       []*queuedTask
-	busy, paused, showingQueue, signingIn, checking, updating                                   bool
+	showingQueue, signingIn, checking, updating                                                 bool
 	queueFilter                                                                                 string
 	accountMenu                                                                                 *unison.PopupMenu[string]
 	accountOptions                                                                              []string
@@ -81,6 +93,9 @@ var desktopLine = unison.RGB(224, 230, 239)
 var desktopAccent = unison.RGB(8, 97, 255)
 var desktopStrip = unison.RGB(241, 245, 251)
 var selectionColor = unison.RGB(232, 239, 252)
+var chromeColor = unison.RGB(226, 234, 247)
+var uploadColor = unison.RGB(194, 76, 11)
+var downloadColor = unison.RGB(6, 133, 49)
 
 func surface(panel *unison.Panel, color unison.Color, radius float32) {
 	panel.DrawCallback = func(canvas *unison.Canvas, rect geom.Rect) {
@@ -96,6 +111,7 @@ func button(name string, action func()) *unison.Button {
 	b.HMargin, b.VMargin = 10, 5
 	b.SetTitle(name)
 	b.ClickCallback = action
+	interactiveButton(b)
 	return b
 }
 
@@ -171,7 +187,7 @@ func startUI(address string) (*desktopUI, error) {
 	if err != nil {
 		return nil, err
 	}
-	config, err := os.UserConfigDir()
+	executable, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +195,7 @@ func startUI(address string) (*desktopUI, error) {
 	if err != nil {
 		return nil, err
 	}
-	ui := &desktopUI{window: window, address: endpoint.String(), config: filepath.Join(config, "CodexDesktop", "sessions.dat"), checking: true}
+	ui := &desktopUI{window: window, address: endpoint.String(), config: filepath.Join(filepath.Dir(executable), "data", "sessions.dat"), checking: true, pausedAccounts: make(map[int]bool), thumbnailCache: make(map[string]*unison.Image), thumbnailPending: make(map[string]bool)}
 	ui.contents, ui.header, ui.body = row(1), row(6), row(1)
 	ui.contents.SetBorder(unison.NewEmptyBorder(geom.NewUniformInsets(16)))
 	surface(ui.contents, desktopBackground, 0)
@@ -190,7 +206,7 @@ func startUI(address string) (*desktopUI, error) {
 	ui.loginHeader = row(6)
 	ui.loginHeader.SetBorder(unison.NewEmptyBorder(geom.Insets{Left: 27, Right: 7}))
 	ui.loginHeader.SetLayout(&unison.FlexLayout{Columns: 6, HSpacing: 13, VAlign: align.Middle})
-	surface(ui.loginHeader, unison.RGB(248, 249, 252), 0)
+	surface(ui.loginHeader, chromeColor, 0)
 	brand := caption("Codex CLI Web", "")
 	brand.Font = unison.EmphasizedSystemFont.Face().Font(13)
 	brand.Drawable = brandMark()
@@ -208,6 +224,7 @@ func startUI(address string) (*desktopUI, error) {
 	ui.contents.AddChild(ui.header)
 	ui.contents.AddChild(ui.body)
 	window.SetContent(ui.contents)
+	ui.contents.DrawOverCallback = drawWindowEdge
 	window.MouseDownCallback = func(where geom.Point, _, _ int, _ mod.Modifiers) bool {
 		if ui.accountPopup != nil && !where.In(ui.accountPopup.RectToRoot(ui.accountPopup.ContentRect(false))) &&
 			!where.In(ui.accountToggle.RectToRoot(ui.accountToggle.ContentRect(false))) {
@@ -264,7 +281,7 @@ func startUI(address string) (*desktopUI, error) {
 	ui.local = ui.newPane(nil, environment{})
 	ui.local.directory = home
 	ui.remoteSlot, ui.fileView = row(1), row(1)
-	ui.fileView.SetLayout(transferLayout{taskCount: func() int { return len(ui.tasks) }})
+	ui.fileView.SetLayout(transferLayout{ui: ui})
 	fill(ui.remoteSlot, true)
 	fill(ui.fileView, true)
 	panes := unison.NewPanel()
@@ -272,16 +289,18 @@ func startUI(address string) (*desktopUI, error) {
 	fill(panes, true)
 	panes.AddChild(ui.local.panel)
 	arrows := row(1)
+	arrows.SetLayout(&unison.FlexLayout{Columns: 1, VSpacing: 18})
 	spacer := row(1)
 	fill(spacer, true)
 	arrows.AddChild(spacer)
 	for _, upward := range []bool{true, false} {
-		arrow := "←"
+		arrow, color, tint := "←", downloadColor, unison.RGB(227, 246, 232)
 		if upward {
-			arrow = "→"
+			arrow, color, tint = "→", uploadColor, unison.RGB(255, 238, 221)
 		}
 		key := button(arrow, func() { ui.enqueueSelected(upward) })
-		key.BackgroundInk, key.OnBackgroundInk = selectionColor, desktopAccent
+		key.BackgroundInk, key.OnBackgroundInk = tint, color
+		key.Font = unison.EmphasizedSystemFont.Face().Font(20)
 		key.SetTitle(arrow)
 		fill(key, false)
 		arrows.AddChild(key)
@@ -293,7 +312,7 @@ func startUI(address string) (*desktopUI, error) {
 	panes.AddChild(ui.remoteSlot)
 	ui.fileView.AddChild(panes)
 	ui.fileView.AddChild(ui.notice)
-	queueHeading := row(5)
+	queueHeading := row(6)
 	queueHeaderSpacer := row(1)
 	fill(queueHeaderSpacer, false)
 	queueHeading.SetBorder(unison.NewEmptyBorder(geom.Insets{Top: 7, Left: 13, Right: 13, Bottom: 7}))
@@ -314,12 +333,17 @@ func startUI(address string) (*desktopUI, error) {
 	ui.compactToolbar.AddChild(button("Ⅱ 全部暂停", func() { ui.setQueuePaused(true) }))
 	ui.compactToolbar.AddChild(button("▷ 全部继续", func() { ui.setQueuePaused(false) }))
 	ui.compactToolbar.AddChild(button("清空已完成", ui.clearFinished))
+	queueHeading.AddChild(flatButton("", "M5 12h14", func() { ui.setQueueCollapsed(true) }))
 	ui.queueSummary = row(1)
 	summaryCard := row(1)
+	ui.queueCard, ui.queueStrip = summaryCard, queueHeading
 	summaryCard.SetBorder(unison.NewLineBorder(desktopLine, geom.NewUniformSize(8), geom.NewUniformInsets(1), false))
 	surface(summaryCard, desktopCard, 8)
 	summaryCard.AddChild(queueHeading)
-	summaryCard.AddChild(scroll(ui.queueSummary))
+	ui.queueContent = scroll(ui.queueSummary).AsPanel()
+	summaryCard.AddChild(ui.queueContent)
+	ui.queueSummaryLine = button("", func() { ui.setQueueCollapsed(false) })
+	fill(ui.queueSummaryLine, false)
 	ui.fileView.AddChild(summaryCard)
 	ui.queueView, ui.queueRows = row(1), row(1)
 	fill(ui.queueView, true)
@@ -411,7 +435,7 @@ func (ui *desktopUI) display() {
 		ui.header.AddChild(ui.accountBar)
 	}
 	if ui.current != nil {
-		surface(ui.header, unison.RGB(247, 249, 252), 0)
+		surface(ui.header, chromeColor, 0)
 		activeTab(ui.fileTab, !ui.signingIn && !ui.showingQueue)
 		activeTab(ui.taskTab, !ui.signingIn && ui.showingQueue)
 		var choices []string
@@ -434,7 +458,7 @@ func (ui *desktopUI) display() {
 		}
 		ui.accountMenu.Select(selection)
 		ui.selectingAccount = false
-		ui.accountToggle.SetTitle(ui.current.client.account.Username + "  ⌄")
+		setDropdownTitle(ui.accountToggle, ui.current.client.account.Username)
 	}
 	swapBody := func(view *unison.Panel) {
 		if ui.shownBody == view {
@@ -477,21 +501,11 @@ func (ui *desktopUI) display() {
 			ui.remoteSlot.AddChild(label("该账号未绑定运行环境"))
 		} else {
 			account := ui.current
-			environments := unison.NewPopupMenu[environment]()
-			for _, env := range account.client.account.Environments {
-				environments.AddItem(env)
-			}
-			environments.Select(account.selected)
-			environments.SelectionChangedCallback = func(menu *unison.PopupMenu[environment]) {
-				if env, ok := menu.Selected(); ok {
-					account.selected = env
-					ui.display()
-				}
-			}
-			if len(account.client.account.Environments) > 1 {
-				ui.remoteSlot.AddChild(environments)
-			}
 			pane := ui.remotePane(account)
+			if len(pane.heading.Children()) > 2 {
+				pane.heading.Children()[2].RemoveFromParent()
+			}
+			pane.heading.AddChild(ui.selectEnvironmentButton(account))
 			ui.remoteSlot.AddChild(pane.panel)
 			if !pane.loaded {
 				ui.loadPane(pane, account, account.selected, "", true)
@@ -506,11 +520,11 @@ func (ui *desktopUI) display() {
 }
 
 func (ui *desktopUI) showSettings() {
-	unison.QuestionDialog("当前传输配置", "前台地址  "+ui.address+"\n使用启动参数 -url 可指定其它前台地址。")
+	ui.openDialog("当前传输配置", "前台地址  "+ui.address+"\n使用启动参数 -url 可指定其它前台地址。", nil, "关闭", nil)
 }
 
 func (ui *desktopUI) showHelp() {
-	unison.QuestionDialog("Codex CLI Web", "使用前台 Web 账号登录，登录后可在本地目录与服务器目录之间传输文件。")
+	ui.openDialog("Codex CLI Web", "使用前台 Web 账号登录，登录后可在本地目录与服务器目录之间传输文件。", nil, "关闭", nil)
 }
 
 func (ui *desktopUI) enqueueFromToolbar() {
@@ -532,7 +546,9 @@ func (ui *desktopUI) enqueueFromToolbar() {
 }
 
 func (ui *desktopUI) clearFinished() {
-	ui.tasks = slices.DeleteFunc(ui.tasks, func(task *queuedTask) bool { return task.state == "已完成" })
+	ui.tasks = slices.DeleteFunc(ui.tasks, func(task *queuedTask) bool {
+		return ui.current != nil && task.client.account.ID == ui.current.client.account.ID && task.state == "已完成"
+	})
 	ui.drawQueue()
 }
 
@@ -647,7 +663,8 @@ func localFiles(directory string) ([]fileInfo, error) {
 		if err != nil {
 			continue
 		}
-		files = append(files, fileInfo{Name: entry.Name(), Path: entry.Name(), Directory: info.IsDir(), Size: info.Size(), Modified: info.ModTime().Format("2006-01-02 15:04"), Unsupported: !info.IsDir() && !info.Mode().IsRegular()})
+		stable := os.SameFile(info, info)
+		files = append(files, fileInfo{Name: entry.Name(), Path: entry.Name(), Directory: info.IsDir(), Size: info.Size(), Modified: info.ModTime().Format("2006-01-02 15:04"), Unsupported: !stable || !info.IsDir() && !info.Mode().IsRegular(), identity: info})
 	}
 	return files, nil
 }
@@ -664,18 +681,28 @@ func (ui *desktopUI) newPane(account *accountView, env environment) *filePane {
 	pane := &filePane{panel: row(1), rows: row(1), address: field(), marked: make(map[string]bool)}
 	pane.rows.SetLayout(&unison.FlexLayout{Columns: 1, VSpacing: 1})
 	fill(pane.panel, true)
+	pane.panel.SetLayout(filePaneLayout{})
 	pane.panel.SetBorder(unison.NewCompoundBorder(unison.NewLineBorder(desktopLine, geom.NewUniformSize(10), geom.NewUniformInsets(1), false), unison.NewEmptyBorder(geom.NewUniformInsets(9))))
 	surface(pane.panel, desktopCard, 10)
 	name, symbol := "本地目录", iconComputer
 	if account != nil {
 		name, symbol = "服务器目录", iconServer
 	}
-	heading := designRow([]float32{1}, 42)
+	heading := centeredRow([]float32{.52, .17, .31}, 34)
+	pane.heading = heading
 	heading.SetBorder(unison.NewEmptyBorder(geom.Insets{Left: 10, Top: 7}))
 	surface(heading, desktopStrip, 7)
 	heading.AddChild(caption(name, symbol))
+	headingSpace := row(1)
+	fill(headingSpace, false)
+	heading.AddChild(headingSpace)
 	pane.panel.AddChild(heading)
-	navigation, actions := row(7), row(6)
+	navigation := unison.NewPanel()
+	navigation.SetLayout(pathToolbarLayout{})
+	actions := centeredRow([]float32{.24, .20, .17, .17, .22}, 34)
+	if account == nil {
+		actions.SetLayout(columnsLayout{widths: []float32{.205, .184, .115, .118, .301, .077}, height: 34, center: true})
+	}
 	fill(navigation, false)
 	up := func() {
 		parent := filepath.Dir(pane.directory)
@@ -690,7 +717,7 @@ func (ui *desktopUI) newPane(account *accountView, env environment) *filePane {
 		}
 	}
 	goHistory := func(from, to *[]string) {
-		if len(*from) == 0 {
+		if pane.loading || len(*from) == 0 {
 			return
 		}
 		last := len(*from) - 1
@@ -703,50 +730,36 @@ func (ui *desktopUI) newPane(account *accountView, env environment) *filePane {
 	navigation.AddChild(button("→", func() { goHistory(&pane.next, &pane.previous) }))
 	navigation.AddChild(button("↑", up))
 	navigation.AddChild(pathInput(pane.address))
-	goTo := flatButton("", "M6 9l6 6 6-6", func() {
-		address := strings.TrimSpace(pane.address.Text())
-		if account != nil {
-			address = strings.TrimPrefix(address, "/")
-			if address != "" && !portable(address) {
-				ui.notice.SetTitle("远程路径无效")
-				return
-			}
-		} else if !filepath.IsAbs(address) {
-			ui.notice.SetTitle("请输入本地绝对路径")
-			return
+	pane.address.KeyDownCallback = func(key unison.KeyCode, modifiers mod.Modifiers, repeat bool) bool {
+		if key == unison.KeyReturn && !repeat {
+			ui.openPanePath(pane, account, env, pane.address.Text())
+			return true
 		}
-		ui.loadPane(pane, account, env, address, false)
-	})
-	goTo.Tooltip = unison.NewTooltipWithText("前往输入的路径")
-	navigation.AddChild(goTo)
-	refresh := flatButton("", iconRefresh, func() { ui.loadPane(pane, account, env, pane.directory, true) })
-	refresh.Tooltip = unison.NewTooltipWithText("刷新")
-	navigation.AddChild(refresh)
-	if account == nil {
-		pickDirectory := flatButton("", iconNewDir, func() {
-			dialog := unison.NewOpenDialog()
-			dialog.SetCanChooseFiles(false)
-			dialog.SetCanChooseDirectories(true)
-			if dialog.RunModal() && len(dialog.Paths()) == 1 {
-				ui.loadPane(pane, nil, env, dialog.Paths()[0], false)
-			}
-		})
-		pickDirectory.Tooltip = unison.NewTooltipWithText("选择本地目录")
-		navigation.AddChild(pickDirectory)
+		return pane.address.DefaultKeyDown(key, modifiers, repeat)
 	}
+	refresh := button("", func() { ui.loadPane(pane, account, env, pane.directory, true) })
+	refresh.Drawable = graphic(iconRefresh, "#344155", 17)
+	refresh.Tooltip = unison.NewTooltipWithText("刷新目录")
+	pane.refresh = refresh
+	navigation.AddChild(refresh)
+	pickDirectory := button("", func() { ui.choosePaneFolder(pane, account, env) })
+	pickDirectory.Drawable = graphic("M3 7h7l2 2h9v11H3z M3 7V5h7l2 2h8v2 M10 13l2 2 4-4", "#344155", 17)
+	pickDirectory.Tooltip = unison.NewTooltipWithText("选择以打开文件夹")
+	pane.pickFolder = pickDirectory
+	navigation.AddChild(pickDirectory)
 	actions.AddChild(flatButton("新建文件夹", iconNewDir, func() { ui.edit(pane, account, env, fileInfo{}, "新建目录") }))
 	actions.AddChild(flatButton("新建文件", iconNewFile, func() { ui.edit(pane, account, env, fileInfo{}, "新建文件") }))
 	transfer, symbol := "上传", iconUpload
 	if account != nil {
 		transfer, symbol = "下载", iconDownload
 	}
-	actions.AddChild(flatButton(transfer, symbol, func() {
-		for _, entry := range pane.entries {
-			if pane.marked[entry.Path] {
-				ui.enqueue(pane, account, env, entry)
-			}
-		}
-	}))
+	transferKey := flatButton(transfer, symbol, func() { ui.enqueueSelected(account == nil) })
+	transferKey.OnBackgroundInk = uploadColor
+	if account != nil {
+		transferKey.OnBackgroundInk = downloadColor
+	}
+	transferKey.SetTitle(transfer)
+	actions.AddChild(transferKey)
 	pane.panel.AddChild(navigation)
 	selected := func(action string) {
 		for _, entry := range pane.entries {
@@ -758,7 +771,26 @@ func (ui *desktopUI) newPane(account *accountView, env environment) *filePane {
 		ui.notice.SetTitle("请先勾选一个文件或目录。")
 	}
 	actions.AddChild(flatButton("删除", iconTrash, func() { selected("删除") }))
-	actions.AddChild(flatButton("重命名", iconPencil, func() { selected("重命名") }))
+	if account == nil && runtime.GOOS == "windows" {
+		actions.AddChild(flatButton("定位到 Explorer", iconFolder, func() {
+			if pane.loading || !pane.loaded || !filepath.IsAbs(pane.directory) {
+				return
+			}
+			command := exec.Command("explorer.exe", pane.directory)
+			if err := command.Start(); err != nil {
+				ui.notice.SetTitle("无法打开 Explorer：" + err.Error())
+				return
+			}
+			go func() { _ = command.Wait() }()
+		}))
+	}
+	view := flatButton("", "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z", func() {
+		pane.grid = !pane.grid
+		ui.drawPane(pane, account, env)
+	})
+	view.Tooltip = unison.NewTooltipWithText("切换详情和宫格")
+	actions.AddChild(view)
+
 	pane.panel.AddChild(actions)
 	pane.panel.AddChild(scroll(pane.rows))
 	return pane
@@ -769,6 +801,9 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 		return
 	}
 	pane.loading = true
+	if account != nil {
+		animateRefresh(pane)
+	}
 	go func() {
 		var entries []fileInfo
 		var err error
@@ -780,10 +815,10 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 			entries, err = account.client.files(ctx, env.ID, directory)
 		}
 		unison.InvokeTask(func() {
+			pane.loading = false
 			if !ui.window.IsValid() {
 				return
 			}
-			pane.loading = false
 			if err != nil && len(entries) == 0 {
 				ui.notice.SetTitle(err.Error())
 				return
@@ -811,6 +846,21 @@ func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environm
 	}
 	pane.address.SetText(address)
 	pane.rows.RemoveAllChildren()
+	slices.SortStableFunc(pane.entries, func(a, b fileInfo) int {
+		if a.Directory != b.Directory {
+			if a.Directory {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+	if pane.grid && len(pane.entries) > 0 {
+		ui.drawGrid(pane, account, env)
+		pane.panel.MarkForLayoutAndRedraw()
+		return
+	}
+	pane.rows.SetLayout(&unison.FlexLayout{Columns: 1, VSpacing: 1})
 	header := designRow(directoryColumns, 35)
 	surface(header, unison.RGB(245, 247, 250), 5)
 	all := designCheck()
@@ -838,15 +888,6 @@ func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environm
 		header.AddChild(tableText(name))
 	}
 	pane.rows.AddChild(header)
-	slices.SortStableFunc(pane.entries, func(a, b fileInfo) int {
-		if a.Directory != b.Directory {
-			if a.Directory {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
-	})
 	for index, entry := range pane.entries {
 		line := designRow(directoryColumns, 31)
 		if pane.marked[entry.Path] {
@@ -861,30 +902,14 @@ func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environm
 		}
 		box.ClickCallback = func() { pane.marked[entry.Path] = box.State == check.On; ui.drawPane(pane, account, env) }
 		line.AddChild(box)
-		item := button("", func() {
-			if entry.Unsupported {
-				return
-			}
-			if entry.Directory {
-				directory := entry.Path
-				if account == nil {
-					directory = filepath.Join(pane.directory, directory)
-				}
-				ui.loadPane(pane, account, env, directory, false)
-				return
-			}
-			pane.marked[entry.Path] = !pane.marked[entry.Path]
-			ui.drawPane(pane, account, env)
-		})
-		item.HideBase, item.HAlign, item.VMargin, item.HMargin = true, align.Start, 4, 0
-		item.Font = unison.SystemFont.Face().Font(13)
+		item := tableText(shorten(entry.Name, 27))
 		item.Drawable = graphic(iconFile, "#344155", 17)
 		if entry.Directory {
 			item.Drawable = folderIcon(19)
 		}
-		item.SetTitle(shorten(entry.Name, 27))
-		menu := func(_ geom.Point) unison.Menu { return ui.fileMenu(pane, account, env, entry) }
-		item.ContextMenuCallback = menu
+		ui.attachThumbnail(item, pane, account, env, entry, 24)
+		ui.fileInputHandlers(item.AsPanel(), pane, account, env, entry)
+		item.Tooltip = unison.NewTooltipWithText(entry.Name)
 		line.AddChild(item)
 		kind, size := "文件", byteLabel(entry.Size)
 		if entry.Directory {
@@ -899,10 +924,10 @@ func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environm
 		}
 		for _, value := range []string{size, kind, shorten(modified, 16)} {
 			cell := tableText(value)
-			cell.ContextMenuCallback = menu
+			ui.fileInputHandlers(cell.AsPanel(), pane, account, env, entry)
 			line.AddChild(cell)
 		}
-		line.ContextMenuCallback = menu
+		ui.fileInputHandlers(line, pane, account, env, entry)
 		pane.rows.AddChild(line)
 	}
 	if len(pane.entries) == 0 {
@@ -921,16 +946,18 @@ func (ui *desktopUI) enqueueSelected(upload bool) {
 	} else {
 		pane = ui.remotePane(account)
 	}
-	marked := false
+	var entries []fileInfo
 	for _, entry := range pane.entries {
-		if pane.marked[entry.Path] {
-			ui.enqueue(pane, account, env, entry)
-			marked = true
+		if pane.marked[entry.Path] && !entry.Unsupported {
+			entries = append(entries, entry)
 		}
 	}
-	if !marked {
+	if len(entries) == 0 {
 		ui.notice.SetTitle("请先勾选要传输的文件或目录。")
+		return
 	}
+	ui.confirmTransfer(pane, account, env, entries)
+
 }
 
 func shorten(value string, length int) string {
@@ -941,154 +968,12 @@ func shorten(value string, length int) string {
 	return string(characters[:length-1]) + "…"
 }
 
-func (ui *desktopUI) fileMenu(pane *filePane, account *accountView, env environment, entry fileInfo) unison.Menu {
-	if entry.Unsupported {
-		return nil
-	}
-	factory := unison.DefaultMenuFactory()
-	menu := factory.NewMenu(810, "文件操作", nil)
-	add := func(id int, title string, action func()) {
-		menu.InsertItem(-1, factory.NewItem(id, title, unison.KeyBinding{}, nil, func(unison.MenuItem) { action() }))
-	}
-	verb := "上传到服务器当前目录"
-	if account != nil {
-		verb = "下载到本地当前目录"
-	}
-	add(811, verb, func() { ui.enqueue(pane, account, env, entry) })
-	add(812, "重命名", func() { ui.edit(pane, account, env, entry, "重命名") })
-	add(813, "删除", func() { ui.edit(pane, account, env, entry, "删除") })
-	add(814, "选择／取消选择", func() { pane.marked[entry.Path] = !pane.marked[entry.Path]; ui.drawPane(pane, account, env) })
-	return menu
-}
-
-func askName(title, value string) (string, bool) {
-	form := row(1)
-	input := field()
-	input.SetText(value)
-	input.SetMinimumTextWidthUsing("请输入文件或文件夹名称                       ")
-	form.AddChild(label(title))
-	form.AddChild(input)
-	dialog, err := unison.NewDialog(nil, nil, form, []*unison.DialogButtonInfo{unison.NewCancelButtonInfo(), {Title: "确定", ResponseCode: unison.ModalResponseOK, KeyCodes: []unison.KeyCode{unison.KeyReturn}}})
-	if err != nil {
-		return "", false
-	}
-	input.RequestFocus()
-	if dialog.RunModal() != unison.ModalResponseOK {
-		return "", false
-	}
-	return strings.TrimSpace(input.Text()), true
-}
-
-func (ui *desktopUI) edit(pane *filePane, account *accountView, env environment, entry fileInfo, action string) {
-	var name string
-	if action == "删除" {
-		if unison.YesNoDialog("删除 "+entry.Name+"？", "确认后执行。远程文件将移入回收站。") != unison.ModalResponseOK {
-			return
-		}
-	} else {
-		var ok bool
-		name, ok = askName(action, entry.Name)
-		if !ok {
-			return
-		}
-		if !portable(name) || strings.Contains(name, "/") {
-			ui.notice.SetTitle("名称无效")
-			return
-		}
-		if name == entry.Name {
-			return
-		}
-	}
-	directory := pane.directory
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		var err error
-		if account != nil {
-			location := path.Join(directory, name)
-			switch action {
-			case "新建目录":
-				err = account.client.fileAction(ctx, env.ID, "/api/files/folder", map[string]string{"path": location})
-			case "新建文件":
-				err = account.client.uploadFile(ctx, env.ID, location, 0, strings.NewReader(""))
-			case "重命名":
-				err = account.client.fileAction(ctx, env.ID, "/api/files/rename", map[string]string{"source": entry.Path, "destination": location})
-			case "删除":
-				err = account.client.fileAction(ctx, env.ID, "/api/files/trash", map[string]string{"path": entry.Path})
-			}
-		} else {
-			var local *os.Root
-			local, err = os.OpenRoot(directory)
-			if err == nil {
-				defer local.Close()
-				switch action {
-				case "新建目录":
-					err = local.Mkdir(name, 0700)
-				case "新建文件":
-					var file *os.File
-					file, err = local.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-					if err == nil {
-						err = file.Close()
-					}
-				case "重命名":
-					if _, err = local.Lstat(name); errors.Is(err, fs.ErrNotExist) {
-						err = local.Rename(entry.Name, name)
-					} else if err == nil {
-						err = fs.ErrExist
-					}
-				case "删除":
-					err = local.RemoveAll(entry.Name)
-				}
-			}
-		}
-		unison.InvokeTask(func() {
-			if !ui.window.IsValid() {
-				return
-			}
-			if err != nil {
-				ui.notice.SetTitle(action + "失败：" + err.Error())
-				return
-			}
-			ui.notice.SetTitle(action + "完成")
-			if pane.directory == directory {
-				ui.loadPane(pane, account, env, directory, true)
-			}
-		})
-	}()
-}
-
-func (ui *desktopUI) enqueue(pane *filePane, account *accountView, env environment, entry fileInfo) {
-	if entry.Unsupported || ui.current == nil {
-		return
-	}
-	upload := account == nil
-	if upload {
-		account = ui.current
-		env = account.selected
-	}
-	if env.ID == "" {
-		ui.notice.SetTitle("请先选择运行环境。")
-		return
-	}
-	remote := ui.remotePane(account)
-	if !upload {
-		remote = pane
-	}
-	if !remote.loaded || !ui.local.loaded {
-		ui.notice.SetTitle("请等待两侧目录读取完成。")
-		return
-	}
-	entry.Path = entry.Name
-	ui.tasks = append(ui.tasks, &queuedTask{transferTask: transferTask{client: account.client, environment: env.ID,
-		local: ui.local.directory, remote: remote.directory, entry: entry, upload: upload, gate: &transferGate{}}, state: "排队"})
-	ui.notice.SetTitle("已加入传输队列：" + entry.Name)
-	ui.runQueue()
-	ui.drawQueue()
-}
-
 func (ui *desktopUI) setQueuePaused(paused bool) {
-	ui.paused = paused
-	for _, item := range ui.tasks {
+	if ui.current == nil {
+		return
+	}
+	ui.pausedAccounts[ui.current.client.account.ID] = paused
+	for _, item := range ui.visibleTasks() {
 		if item.gate != nil {
 			item.gate.set(paused || item.manualPause)
 		}
@@ -1101,15 +986,20 @@ func (ui *desktopUI) setQueuePaused(paused bool) {
 }
 
 func (ui *desktopUI) runQueue() {
-	if ui.busy || ui.paused {
-		return
+	running := make(map[int]bool)
+	for _, task := range ui.tasks {
+		if task.cancel != nil {
+			running[task.client.account.ID] = true
+		}
 	}
 	for _, task := range ui.tasks {
-		if task.state != "排队" || task.manualPause {
+		accountID := task.client.account.ID
+		if running[accountID] || ui.pausedAccounts[accountID] || task.state != "排队" || task.manualPause {
 			continue
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		task.cancel, task.state, ui.busy = cancel, "传输中", true
+		task.cancel, task.state = cancel, "传输中"
+		running[accountID] = true
 		task.started = time.Now()
 		go func() {
 			err := task.run(ctx, func(progress transferProgress) {
@@ -1125,7 +1015,7 @@ func (ui *desktopUI) runQueue() {
 				if !ui.window.IsValid() {
 					return
 				}
-				ui.busy, task.cancel, task.state = false, nil, "已完成"
+				task.cancel, task.state = nil, "已完成"
 				if err != nil {
 					task.state, task.problem = "失败", err.Error()
 					if errors.Is(err, context.Canceled) {
@@ -1148,7 +1038,6 @@ func (ui *desktopUI) runQueue() {
 				ui.drawQueue()
 			})
 		}()
-		return
 	}
 }
 
@@ -1163,17 +1052,19 @@ func byteLabel(n int64) string {
 }
 
 func (ui *desktopUI) drawQueue() {
-	targetRows, tasks := ui.queueRows, ui.tasks
+	targetRows, tasks := ui.queueRows, ui.visibleTasks()
+	ui.updateQueueSummary()
 	queueTitle := fmt.Sprintf("传输队列 (%d)", ui.compactQueueCount())
 	ui.queueCaption.SetTitle(queueTitle)
 	if len(tasks) > 1 && ui.compactToolbar.Parent() == nil {
-		ui.queueCaption.Parent().AddChild(ui.compactToolbar)
+		parent := ui.queueCaption.Parent()
+		parent.AddChildAtIndex(ui.compactToolbar, len(parent.Children())-1)
 	} else if len(tasks) <= 1 {
 		ui.compactToolbar.RemoveFromParent()
 	}
 	if !ui.showingQueue {
 		targetRows = ui.queueSummary
-		tasks = slices.Clone(ui.tasks)
+		tasks = slices.Clone(tasks)
 		slices.SortStableFunc(tasks, func(a, b *queuedTask) int {
 			rank := func(t *queuedTask) int {
 				if t.state == "传输中" {
@@ -1213,8 +1104,8 @@ func (ui *desktopUI) drawQueue() {
 		direction, color, target := "下载", unison.RGB(6, 150, 39), task.local
 		badge := unison.RGB(223, 243, 226)
 		if task.upload {
-			direction, color, target = "上传", unison.RGB(220, 22, 27), "/"+task.remote
-			badge = unison.RGB(252, 224, 226)
+			direction, color, target = "上传", uploadColor, "/"+task.remote
+			badge = unison.RGB(254, 231, 206)
 		}
 		if ui.showingQueue && !ui.queueMatches(task, ui.queueFilter) {
 			continue
@@ -1240,7 +1131,7 @@ func (ui *desktopUI) drawQueue() {
 		line.SetBorder(unison.NewEmptyBorder(geom.NewUniformInsets(10)))
 		tint := unison.RGB(241, 248, 242)
 		if task.upload {
-			tint = unison.RGB(252, 242, 243)
+			tint = unison.RGB(255, 246, 235)
 		}
 		if task.state == "已完成" && ui.showingQueue || !ui.showingQueue && ui.compactQueueCount() <= 1 {
 			tint = desktopCard
@@ -1254,7 +1145,6 @@ func (ui *desktopUI) drawQueue() {
 			meterColor = unison.RGB(8, 149, 33)
 		}
 		if !ui.showingQueue && ui.compactQueueCount() <= 1 {
-			meterColor = desktopAccent
 			meter.SetLayout(columnsLayout{widths: []float32{.21, .79}, height: 24, center: true})
 		}
 		percent.OnBackgroundInk = meterColor
@@ -1273,7 +1163,7 @@ func (ui *desktopUI) drawQueue() {
 		indicator.SetTitle(direction)
 		indicators.AddChild(indicator)
 		state := task.state
-		if state == "排队" && ui.paused {
+		if state == "排队" && ui.pausedAccounts[task.client.account.ID] {
 			state = "等待继续"
 		}
 		if task.manualPause && (task.state == "排队" || task.state == "传输中") {
@@ -1306,7 +1196,7 @@ func (ui *desktopUI) drawQueue() {
 			}
 			status.AddChild(flatButton("", pauseIcon, func() {
 				task.manualPause = !task.manualPause
-				task.gate.set(ui.paused || task.manualPause)
+				task.gate.set(ui.pausedAccounts[task.client.account.ID] || task.manualPause)
 				ui.runQueue()
 				ui.drawQueue()
 			}))
@@ -1326,7 +1216,11 @@ func (ui *desktopUI) drawQueue() {
 		if task.entry.Directory {
 			symbol = iconFolder
 		}
-		identity.AddChild(caption(shorten(task.entry.Name, 28), symbol))
+		title := shorten(task.entry.Name, 28)
+		if ui.showingQueue {
+			title = direction
+		}
+		identity.AddChild(caption(title, symbol))
 		origin := "/" + path.Join(task.remote, task.entry.Name)
 		if task.upload {
 			origin = filepath.Join(task.local, task.entry.Name)

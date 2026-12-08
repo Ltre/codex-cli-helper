@@ -5,6 +5,7 @@ go 1.27.3
 require (
 	github.com/richardwilkes/toolbox/v2 v2.22.0
 	github.com/richardwilkes/unison v0.125.0
+	golang.org/x/image v0.48.0
 	golang.org/x/sys v0.50.0
 )
 
@@ -16,7 +17,6 @@ require (
 	github.com/richardwilkes/canvas v0.3.2 // indirect
 	github.com/yuin/goldmark v1.8.7 // indirect
 	github.com/zeebo/xxh3 v1.1.0 // indirect
-	golang.org/x/image v0.48.0 // indirect
 	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )

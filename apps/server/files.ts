@@ -1,6 +1,7 @@
 import { mkdir, readdir, lstat, rename, rmdir, unlink, statfs, readFile } from 'node:fs/promises';
 import { constants, createReadStream } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import type { Stats } from 'node:fs';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
@@ -105,7 +106,7 @@ export class Files {
       const entries = await readdir(directory, { withFileTypes: true });
       return Promise.all(entries.filter(e => !e.name.startsWith('.upload-')).sort((a, b) => a.name.localeCompare(b.name) || (a.name < b.name ? -1 : Number(a.name !== b.name))).slice(offset, offset + 2000).map(async e => {
         const stat = await lstat(path.join(directory, e.name));
-        return { name: e.name, path: [relative, e.name].filter(Boolean).join('/'), directory: stat.isDirectory(), unsupported: stat.isSymbolicLink(), size: stat.size, modified: stat.mtime.toISOString(), realPath: path.join(this.config.uploadDir, relative, e.name) };
+        return { name: e.name, path: [relative, e.name].filter(Boolean).join('/'), directory: stat.isDirectory(), unsupported: !stat.isDirectory() && !stat.isFile(), size: stat.size, modified: stat.mtime.toISOString(), version: fileVersion(stat), realPath: path.join(this.config.uploadDir, relative, e.name) };
       }));
     }, true);
   }
@@ -157,10 +158,11 @@ export class Files {
     const names = parts(destination);
     return this.save(stream, names.at(-1)!, 'application/octet-stream', undefined, names.join('/'));
   }
-  async rename(source: string, destination: string) {
+  async rename(source: string, destination: string, expected?: unknown) {
     parts(source); parts(destination);
     return this.upload.parent(source, async from => this.upload.parent(destination, async to => {
       const stat = await lstat(from);
+      checkVersion(stat, expected);
       if (stat.isDirectory()) {
         requireValue(process.platform === 'linux' && path.posix.dirname(source) === path.posix.dirname(destination), '目录只允许在同一位置改名', 501);
         await mkdir(to, { mode: 0o700 });
@@ -178,11 +180,13 @@ export class Files {
       await link(from, to); await unlink(from); return { ok: true };
     }));
   }
-  async remove(relative: string) {
+  async remove(relative: string, expected?: unknown) {
     const id = randomUUID();
     return this.upload.parent(relative, async source => {
-      requireValue(!(await lstat(source)).isSymbolicLink(), '不操作符号链接');
       await this.trash.parent(id, async destination => {
+        const current = await lstat(source);
+        requireValue(current.isFile() || current.isDirectory(), '不操作链接及特殊文件');
+        checkVersion(current, expected);
         this.db.prepare('INSERT INTO trash VALUES(?,?,?)').run(id, relative, new Date().toISOString());
         try { await rename(source, destination); }
         catch (error) { this.db.prepare('DELETE FROM trash WHERE id=?').run(id); throw error; }
@@ -201,4 +205,12 @@ export class Files {
     }));
   }
   async close() { this.db.close(); await this.upload.close(); await this.trash.close(); }
+}
+
+function fileVersion(stat: Stats) {
+  return createHash('sha256').update([stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeMs, stat.ctimeMs].join(':')).digest('hex');
+}
+
+export function checkVersion(stat: Stats, expected: unknown) {
+  requireValue(expected === undefined || expected === fileVersion(stat), '文件或目录已变化，请刷新后再操作', 409);
 }

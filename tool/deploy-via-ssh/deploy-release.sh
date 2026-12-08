@@ -14,6 +14,9 @@ stage=$project/.deploy-$1
 [ "$(stat -c %u "$project")" = "$(id -u)" ] || fail '发布目录属主不符。'
 [ -d "$stage" ] && [ ! -L "$stage" ] && [ "$(readlink -f "$stage")" = "$stage" ] || fail '发布暂存目录异常。'
 [ "$(stat -c %u "$stage")" = "$(id -u)" ] || fail '发布暂存目录属主不符。'
+[ ! -L "$project/.deploy.lock" ] || fail '发布锁路径异常。'
+exec 9>>"$project/.deploy.lock"
+flock -n 9 || fail '另一项发布或清理正在执行。'
 for item in dist node_modules package.json package-lock.json runtime tool tool/manage-service; do
     [ ! -L "$project/$item" ] || fail '发布目标为链接，停止。'
 done
@@ -35,6 +38,11 @@ PATH=$project/runtime/bin:$PATH
 export PATH
 cd "$stage"
 [ -f dist/server/entry.js ] && [ -f dist/web/index.html ] || fail '发布包缺少编译入口。'
+if [ ! -f dist/desktop/CodexDesktop.exe ] && [ -f "$project/dist/desktop/CodexDesktop.exe" ]; then
+    [ ! -L "$project/dist/desktop" ] && [ ! -L "$project/dist/desktop/CodexDesktop.exe" ] || fail '已有桌面下载项不是可信文件。'
+    mkdir -p dist/desktop
+    cp -- "$project/dist/desktop/CodexDesktop.exe" dist/desktop/CodexDesktop.exe
+fi
 printf '%s\n' '在暂存目录安装生产依赖；失败时尚未停止已运行服务。'
 npm ci --omit=dev --no-audit --no-fund
 helper=/opt/codex-web-provision/manage-services
@@ -110,4 +118,8 @@ printf 'restart\n' | sudo -n "$helper"
 printf 'status\n' | sudo -n "$helper"
 node --input-type=module -e 'for (const [port,surface] of [[3210,"client"],[3211,"admin"]]) { let ready=false; for(let i=0;i<20;i++){ try { const r=await fetch(`http://127.0.0.1:${port}/api/bootstrap`,{signal:AbortSignal.timeout(2000)}); if(r.ok&&(await r.json()).surface===surface){ready=true;break;} }catch{} await new Promise(r=>setTimeout(r,500)); } if(!ready)throw Error("HTTP health check failed"); } console.log("PASS: client/admin HTTP health");'
 rm -f -- "$stage/release.tar.gz"
-printf '发布成功；上个版本保留在 %s/previous，未删除数据库、TOTP、客户HOME或旧版本。\n' "$stage"
+touch "$stage/.verified-release"
+printf '发布成功；上个版本保留在 %s/previous。\n' "$stage"
+if command -v python3 >/dev/null 2>&1; then
+    python3 "$stage/prune-releases.py" --after-release "$1" || printf '%s\n' '旧版本留存检查未完成，本次发布健康状态不受影响。' >&2
+fi

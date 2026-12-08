@@ -11,7 +11,7 @@ const terminalMinimized = ref(false), terminalFullscreen = ref(false);
 const codexStates = reactive<Record<number, string>>({});
 const activityOpen = ref(false), activityUser = ref<{id: number; username: string}>(), activityRecords = ref<any[]>([]);
 const activityBefore = ref<{ occurred: number; id: string } | null>(null), activityLast = ref<number | null>(null), activityPartial = ref(false);
-const activityKinds: Record<string, string> = { question: '提问', upload: '上传文件', download: '下载文件', codex_login: '登录 OpenAI 账号' };
+const activityKinds: Record<string, string> = { question: '提问', upload: '上传文件', download: '下载文件', codex_login: '登录 OpenAI 账号', web_login: '登录 Web 账号', create_session: '创建会话', create_folder: '新建目录', rename_file: '移动或重命名', trash_file: '移入回收站', restore_file: '从回收站恢复', rename_session: '修改会话标题', delete_session: '删除会话' };
 const formatTime = (value: number | null) => value ? new Date(value).toLocaleString('zh-CN') : '暂无记录';
 const accountSelections = reactive<Record<number, number | undefined>>({});
 const auditCursor = ref<number | null>(null);
@@ -268,7 +268,7 @@ onMounted(() => action('accounts', refresh));
       <template #header="{ titleId }"><div class="terminal-header"><strong :id="titleId" class="el-dialog__title">{{ terminalUser?.username }} · Linux 终端</strong><div><el-button text @click="terminalMinimized = true">最小化</el-button><el-button text @click="terminalFullscreen = !terminalFullscreen">{{ terminalFullscreen ? '退出全屏' : '全屏' }}</el-button></div></div></template>
       <AdminTerminal v-if="terminalOpen && terminalUser" :key="terminalUser.uid" :uid="terminalUser.uid" :request="request" />
     </el-dialog>
-    <el-dialog v-model="activityOpen" :title="(activityUser?.username || '') + ' · 访问记录'" width="min(660px, 94vw)">
+    <el-dialog v-model="activityOpen" :title="(activityUser?.username || '') + ' · Web 客户审计'" width="min(660px, 94vw)">
       <div class="table-heading"><strong>最后访问 {{ formatTime(activityLast) }}</strong><el-button text @click="loadActivity()">刷新</el-button></div>
       <el-alert v-if="activityPartial" title="部分运行环境的 OpenAI 登录记录暂不可查询" type="warning" show-icon :closable="false" />
       <el-alert v-if="activityUser && notices['activity-' + activityUser.id]" :title="notices['activity-' + activityUser.id].text" type="error" show-icon />

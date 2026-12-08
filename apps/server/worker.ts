@@ -3,7 +3,7 @@ import path from 'node:path';
 import { readlink, readdir, stat } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { server } from './http.js';
-import { Files } from './files.js';
+import { checkVersion, Files } from './files.js';
 import { Rollouts } from './rollouts.js';
 import { requireValue, type WorkerConfig } from './common.js';
 import { Conversations } from './conversations.js';
@@ -14,6 +14,8 @@ import { ClientActivity } from './client-activity.js';
 import { DesktopFiles } from './desktop-files.js';
 import { FileGuard, parts } from './guard.js';
 import { fileTypeFromBuffer } from 'file-type';
+import sharp from 'sharp';
+import { folderArchive } from './folder-archive.js';
 import type { Readable } from 'node:stream';
 async function hasUidCodex(uid: number) {
   if (process.platform !== 'linux') return false;
@@ -87,8 +89,8 @@ export async function worker(config: WorkerConfig) {
     return { files: await files.list(query.path || '', offset), limit: 2000, uploadRoot: config.uploadDir };
   });
   app.post('/files/folder', async request => files.mkdir((request.body as any)?.path));
-  app.post('/files/rename', async request => files.rename((request.body as any)?.source, (request.body as any)?.destination));
-  app.post('/files/trash', async request => files.remove((request.body as any)?.path));
+  app.post('/files/rename', async request => files.rename((request.body as any)?.source, (request.body as any)?.destination, (request.body as any)?.expected));
+  app.post('/files/trash', async request => files.remove((request.body as any)?.path, (request.body as any)?.expected));
   app.get('/trash', async () => ({ entries: files.deleted() }));
   app.post('/trash/restore', async request => files.restore((request.body as any)?.id));
   app.post('/uploads', async request => {
@@ -101,14 +103,27 @@ export async function worker(config: WorkerConfig) {
   });
   app.get('/files/download', async (request, reply) => {
     const handle = await files.upload.read((request.query as any).path);
+    try { checkVersion(await handle.stat(), (request.query as any).expected); }
+    catch (error) { await handle.close(); throw error; }
     const name = String((request.query as any).path).split('/').pop()!;
     reply.header('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(name));
     reply.header('Content-Security-Policy', "sandbox; default-src 'none'");
     reply.type('application/octet-stream');
     return reply.send(handle.createReadStream({ autoClose: true }));
   });
+  let archiveJobs = 0;
+  app.get('/files/folder-download', async (request, reply) => {
+    requireValue(archiveJobs < 2, '目录打包任务较多，请稍后重试', 429);
+    archiveJobs++;
+    try {
+      const result = await folderArchive(files.upload, (request.query as any).path);
+      if (!result) return reply.redirect('/desktop-download', 303);
+      return reply.type('application/zip').header('Cache-Control', 'private, no-store')
+        .header('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(result.name)).send(result.data);
+    } finally { archiveJobs--; }
+  });
   app.get('/files/preview', async (request, reply) => {
-    const query = request.query as { path?: string; source?: string; download?: string };
+    const query = request.query as { path?: string; source?: string; download?: string; thumbnail?: string };
     requireValue(query.source === 'upload' || query.source === 'generated', '无效的图片来源');
     const names = parts(query.path);
     const guard = query.source === 'upload' ? files.upload : homeFiles;
@@ -122,6 +137,15 @@ export async function worker(config: WorkerConfig) {
       requireValue(type && ['png', 'jpg', 'webp', 'gif', 'avif', 'bmp'].includes(type.ext), '仅支持常用位图格式', 415);
       reply.header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff');
       reply.header('Content-Security-Policy', "sandbox; default-src 'none'");
+      if (query.thumbnail === '1') {
+        requireValue(query.source === 'upload' && size <= 16 * 1024 ** 2, '图片超出缩略图范围', 415);
+        const input = Buffer.alloc(size);
+        requireValue((await handle.read(input, 0, size, 0)).bytesRead === size, '图片已变化，请刷新', 409);
+        const thumbnail = await sharp(input, { limitInputPixels: 40_000_000 })
+          .rotate().resize({ width: 192, height: 192, fit: 'inside', withoutEnlargement: true }).webp({ quality: 76 }).toBuffer();
+        await handle.close();
+        return reply.type('image/webp').send(thumbnail);
+      }
       reply.header('Content-Disposition', (query.download === '1' ? 'attachment' : 'inline') + "; filename*=UTF-8''" + encodeURIComponent(names.at(-1)!));
       return reply.type(type.mime).send(handle.createReadStream({ start: 0, autoClose: true }));
     } catch (error) { await handle.close(); throw error; }
@@ -131,6 +155,7 @@ export async function worker(config: WorkerConfig) {
   app.delete('/sessions/:id', async request => conversations.remove((request.params as any).id));
   app.post('/sessions/:id/hide', async request => conversations.hide((request.params as any).id));
   app.put('/sessions/:id/pin', async request => { requireValue(typeof (request.body as any)?.pinned === 'boolean', '置顶状态无效'); return conversations.pin((request.params as any).id, (request.body as any).pinned); });
+  app.put('/sessions/:id/title', async request => conversations.rename((request.params as any).id, (request.body as any)?.title));
   app.get('/sessions/:id/events', async request => {
     const { cursor, generation, timeline } = request.query as { cursor?: string; generation?: string; timeline?: string };
     requireValue(generation === undefined || /^\d+:\d+$/.test(generation), '历史版本无效');
@@ -153,6 +178,7 @@ export async function worker(config: WorkerConfig) {
   app.put('/sessions/:id/preferences', async request => conversations.savePreferences((request.params as any).id, request.body));
   app.post('/sessions/:id/approvals', async request => conversations.answerApproval((request.params as any).id, request.body, owner(request)));
   app.post('/sessions/:id/stop', async request => conversations.stop((request.params as any).id, owner(request)));
+  app.post('/sessions/:id/queue', async request => conversations.controlQueue((request.params as any).id, (request.body as any)?.operation, owner(request)));
   app.post('/sessions/:id/messages', async request => {
     const b = request.body as any; requireValue(b && (b.images === undefined || Array.isArray(b.images) && b.images.length <= 8 && b.images.every((i: unknown) => typeof i === 'string')), '图片附件无效');
     const images = [];

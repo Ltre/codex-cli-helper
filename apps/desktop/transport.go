@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -42,6 +43,8 @@ type fileInfo struct {
 	Unsupported bool   `json:"unsupported"`
 	Modified    string `json:"modified"`
 	Size        int64  `json:"size"`
+	Version     string `json:"version"`
+	identity    fs.FileInfo
 }
 
 type webClient struct {
@@ -207,8 +210,12 @@ func (c *webClient) uploadFile(ctx context.Context, environment, destination str
 	return nil
 }
 
-func (c *webClient) downloadFile(ctx context.Context, environment, source string) (io.ReadCloser, error) {
-	res, err := c.request(ctx, http.MethodGet, "/api/files/download", url.Values{"environment": {environment}, "path": {source}}, nil, "", 0)
+func (c *webClient) downloadFile(ctx context.Context, environment, source, version string) (io.ReadCloser, error) {
+	query := url.Values{"environment": {environment}, "path": {source}}
+	if version != "" {
+		query.Set("expected", version)
+	}
+	res, err := c.request(ctx, http.MethodGet, "/api/files/download", query, nil, "", 0)
 	if err != nil {
 		return nil, err
 	}

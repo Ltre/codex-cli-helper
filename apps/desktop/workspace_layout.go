@@ -13,14 +13,14 @@ import (
 type workspaceLayout struct{ ui *desktopUI }
 
 func (workspaceLayout) LayoutSizes(_ *unison.Panel, hint geom.Size) (geom.Size, geom.Size, geom.Size) {
-	preferred := hint.Max(geom.NewSize(1080, 620))
-	return geom.NewSize(800, 500), preferred, unison.MaxSize(preferred)
+	preferred := hint.Max(minimumWindow)
+	return minimumWindow, preferred, unison.MaxSize(preferred)
 }
 
 func (layout workspaceLayout) PerformLayout(panel *unison.Panel) {
 	ui := layout.ui
 	area := panel.ContentRect(false)
-	scale := area.Height / 928
+	scale := min(1, max(.75, area.Height/928))
 	headerHeight, top := 62*scale, 86*scale
 	switch {
 	case ui.showingQueue:
@@ -33,14 +33,21 @@ func (layout workspaceLayout) PerformLayout(panel *unison.Panel) {
 	ui.body.SetFrameRect(geom.NewRect(margin, top, max(0, area.Width-2*margin), max(0, area.Height-top-margin)))
 	if ui.accountPopup != nil {
 		_, height, _ := ui.accountPopup.Sizes(geom.NewSize(234, 0))
-		ui.accountPopup.SetFrameRect(geom.NewRect(max(0, area.Width-254), headerHeight+3, 234, height.Height))
+		x, y := max(0, area.Width-254), headerHeight+3
+		if ui.popupAnchor != nil {
+			x = max(0, min(ui.popupAnchor.X, area.Width-238))
+			y = max(0, min(ui.popupAnchor.Y, area.Height-height.Height-4))
+		}
+		ui.accountPopup.SetFrameRect(geom.NewRect(x, y, 234, height.Height))
 	}
+	ui.layoutDialog(area)
 }
 
 func (ui *desktopUI) closeAccountPopup() {
 	if ui.accountPopup != nil {
 		ui.accountPopup.RemoveFromParent()
 		ui.accountPopup = nil
+		ui.popupAnchor = nil
 		ui.contents.MarkForRedraw()
 	}
 }
@@ -95,7 +102,21 @@ func (ui *desktopUI) openAccountPopup() {
 	ui.contents.MarkForLayoutAndRedraw()
 }
 
-func (ui *desktopUI) compactQueueCount() int { return min(3, len(ui.tasks)) }
+func (ui *desktopUI) visibleTasks() []*queuedTask {
+	if ui.current == nil {
+		return nil
+	}
+	id := ui.current.client.account.ID
+	var tasks []*queuedTask
+	for _, task := range ui.tasks {
+		if task.client.account.ID == id {
+			tasks = append(tasks, task)
+		}
+	}
+	return tasks
+}
+
+func (ui *desktopUI) compactQueueCount() int { return len(ui.visibleTasks()) }
 
 func (ui *desktopUI) queueMatches(task *queuedTask, filter string) bool {
 	switch filter {
@@ -117,7 +138,7 @@ func (ui *desktopUI) drawTaskToolbar() {
 	surface(segments, unison.RGB(239, 242, 246), 13)
 	for _, filter := range []string{"全部", "上传中", "下载中", "已完成", "失败"} {
 		count := 0
-		for _, task := range ui.tasks {
+		for _, task := range ui.visibleTasks() {
 			if ui.queueMatches(task, filter) {
 				count++
 			}

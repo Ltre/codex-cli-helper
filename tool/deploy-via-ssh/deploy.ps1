@@ -50,7 +50,11 @@ $cache = Join-Path $workspaceRoot '.local/deploy-packages'
 [IO.Directory]::CreateDirectory($cache) | Out-Null
 $archive = Join-Path $cache ("release-$id.tar.gz")
 try {
-    & $tar -czf $archive -C $workspaceRoot dist/server dist/web package.json package-lock.json tool/manage-service tool/create-deploy-user/manage-services.sh -C $PSScriptRoot deploy-release.sh
+    $releaseItems = @('dist/server', 'dist/web', 'package.json', 'package-lock.json', 'tool/manage-service', 'tool/create-deploy-user/manage-services.sh')
+    if (Test-Path -LiteralPath (Join-Path $workspaceRoot 'dist/desktop/CodexDesktop.exe') -PathType Leaf) {
+        $releaseItems += 'dist/desktop/CodexDesktop.exe'
+    }
+    & $tar -czf $archive -C $workspaceRoot @releaseItems -C $PSScriptRoot deploy-release.sh prune-releases.py
     if ($LASTEXITCODE -ne 0) { throw '发布打包失败。' }
     $hasher = [Security.Cryptography.SHA256]::Create()
     $stream = [IO.File]::OpenRead($archive)
