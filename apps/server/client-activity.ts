@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
 export type ActivityKind = 'question' | 'upload' | 'download' | 'codex_login' | 'web_login' | 'create_session' |
-  'create_folder' | 'rename_file' | 'trash_file' | 'restore_file' | 'rename_session' | 'delete_session';
+  'create_folder' | 'rename_file' | 'trash_file' | 'restore_file' | 'rename_session' | 'delete_session' | 'change_password' | 'consume_reset_card';
 export type Activity = { id: string; kind: ActivityKind; occurred: number; environment: string };
 export type ActivityCursor = { occurred: number; id: string };
 
@@ -14,7 +14,8 @@ export class ClientActivity {
         id TEXT PRIMARY KEY, subject TEXT NOT NULL, kind TEXT NOT NULL,
         occurred INTEGER NOT NULL, environment TEXT NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS client_activity_subject_time ON client_activity(subject, occurred DESC, id DESC)
+      CREATE INDEX IF NOT EXISTS client_activity_subject_time ON client_activity(subject, occurred DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS client_activity_time ON client_activity(occurred DESC, id DESC)
     `);
   }
   touch(subject: string, occurred = Date.now()) {
@@ -35,5 +36,15 @@ export class ClientActivity {
     const cursor = before ?? { occurred: Number.MAX_SAFE_INTEGER, id: '' };
     return this.db.prepare('SELECT id,kind,occurred,environment FROM client_activity WHERE subject=? AND (occurred,id)<(?,?) ORDER BY occurred DESC,id DESC LIMIT 101')
       .all(subject, cursor.occurred, cursor.id) as Activity[];
+  }
+  page(page: number, size: number) {
+    const total = this.db.prepare('SELECT count(*) AS n FROM client_activity').get()!.n;
+    const records = this.db.prepare(`SELECT c.id,c.kind,c.occurred,a.username,
+      CASE WHEN c.environment='' THEN NULL ELSE COALESCE(l.label,'运行环境 ' || substr(c.environment,1,8)) END AS label
+      FROM client_activity c LEFT JOIN accounts a ON a.id=CAST(c.subject AS INTEGER)
+      LEFT JOIN environment_bindings b ON b.id=c.environment AND b.account_id=a.id
+      LEFT JOIN environment_labels l ON l.uid=b.uid
+      ORDER BY c.occurred DESC,c.id DESC LIMIT ? OFFSET ?`).all(size, (page - 1) * size);
+    return { total, records };
   }
 }

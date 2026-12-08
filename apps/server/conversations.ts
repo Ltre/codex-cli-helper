@@ -13,10 +13,10 @@ type Live = {
   messages: { id: string; text: string; done: boolean; order: number }[]; error?: string; turnId?: string; startedAt?: string;
   followups?: { id: string; text: string; order: number }[];
 };
-type QueuedMessage = { owner: string; body: { text: string; model?: string; effort?: string }; images: string[] };
+type QueuedMessage = { owner: string; body: { text: string; model?: string; effort?: string; policy?: string }; images: string[] };
 export class Conversations {
   private db: DatabaseSync;
-  private jobs = new Map<string, { owner: string; live: Live; cli: Codex; timer: NodeJS.Timeout; approvals: Approvals; listeners: Set<() => void> }>();
+  private jobs = new Map<string, { owner: string; policy: string; live: Live; cli: Codex; timer: NodeJS.Timeout; approvals: Approvals; listeners: Set<() => void> }>();
   private index = new Map<string, Thread>();
   private queued = new Map<string, QueuedMessage[]>();
   private draining = new Set<string>();
@@ -70,14 +70,15 @@ export class Conversations {
       return;
     }
   }
-  async events(id: string, cursor: number, generation?: string, timeline = false, owner = '') {
+  async events(id: string, cursor: number, generation?: string, timeline = false, owner = '', newest?: number, before?: number) {
     const t = await this.thread(id);
-    const page = t.webOnly ? { events: [], cursor: 0, generation: 'pending', reset: false }
-      : await this.rollouts.events(t.rolloutId || id, cursor, generation, timeline);
+    const page = t.webOnly ? { events: [], cursor: 0, generation: 'pending', reset: false, older: null }
+      : newest === undefined ? await this.rollouts.events(t.rolloutId || id, cursor, generation, timeline)
+        : await this.rollouts.recent(t.rolloutId || id, newest, before, generation, timeline);
     if (!timeline) return page;
     for (const event of page.events) if (event.step) this.scopeImage(event.step);
-    if (cursor && !page.reset) return page;
-    const snapshots = this.db.prepare('SELECT snapshot FROM web_turns WHERE thread_id=? AND owner=? ORDER BY started DESC LIMIT 32').all(id, owner);
+    if (before !== undefined || cursor && !page.reset) return page;
+    const snapshots = this.db.prepare('SELECT snapshot FROM web_turns WHERE thread_id=? AND owner=? ORDER BY started DESC LIMIT ?').all(id, owner, newest === undefined ? 32 : 6);
     return { ...page, turns: snapshots.reverse().map(row => ({ ...JSON.parse(String(row.snapshot)), approvals: [] })) };
   }
   async log(id: string) {
@@ -175,6 +176,17 @@ export class Conversations {
     } catch (error) { throw cliError(error); } finally { cli.close(); }
   }
   async quota() { const cli = this.open(await this.cwd()); try { await cli.ready; return quotaView(await cli.request('account/rateLimits/read')); } catch (error) { throw cliError(error); } finally { cli.close(); } }
+  async consumeResetCard(body: any) {
+    requireValue(typeof body?.creditId === 'string' && body.creditId.length > 0 && body.creditId.length <= 256 &&
+      typeof body?.idempotencyKey === 'string' && /^[a-f0-9-]{36}$/.test(body.idempotencyKey), '重置卡请求无效');
+    const cli = this.open(await this.cwd());
+    try {
+      await cli.ready;
+      const { outcome } = await cli.request('account/rateLimitResetCredit/consume', { creditId: body.creditId, idempotencyKey: body.idempotencyKey });
+      requireValue(['reset', 'alreadyRedeemed', 'nothingToReset', 'noCredit'].includes(outcome), '未能确认重置卡结果', 502);
+      return { outcome };
+    } catch (error) { throw cliError(error); } finally { cli.close(); }
+  }
   live(id: string, owner = '') {
     const job = this.jobs.get(id);
     return job?.owner === owner
@@ -210,6 +222,8 @@ export class Conversations {
     const t = await this.thread(id); requireValue(t.nativeId, '此会话尚未识别原生ID，不能发送', 409);
     requireValue(typeof body?.text === 'string' && body.text.length <= 32_000 && (body.text.trim() || images.length), '请输入消息或选择图片');
     requireValue(body.mode === undefined || body.mode === 'queue' || body.mode === 'steer', '消息发送方式无效');
+    const policy = body.policy ?? 'request';
+    requireValue(['request', 'auto', 'readonly'].includes(policy), '审批策略无效');
     const input: any[] = [];
     if (body.text) input.push({ type: 'text', text: body.text });
     for (const image of images) input.push({ type: 'localImage', path: image });
@@ -217,6 +231,7 @@ export class Conversations {
     if (body.mode === 'steer') {
       requireValue(running?.live.busy && running.owner === owner && running.live.turnId && running.live.turnId === body.expectedTurnId,
         '当前回合已变化，可以改为排队或重新发送', 409);
+      requireValue(body.policy === undefined || running.policy === policy, '插队沿用当前回合的审批策略；要使用新策略，请排队发送', 409);
       try { await running.cli.request('turn/steer', { threadId: t.nativeId, expectedTurnId: running.live.turnId, input }); }
       catch (error) { throw cliError(error); }
       return { accepted: true, steered: true };
@@ -225,7 +240,7 @@ export class Conversations {
       requireValue(running.owner === owner, '该会话正在由其它连接处理', 409);
       const pending = this.queued.get(id) ?? [];
       requireValue(pending.length < 8, '最多可以排队 8 条消息', 409);
-      pending.push({ owner, body: { text: body.text, model: body.model, effort: body.effort }, images });
+      pending.push({ owner, body: { text: body.text, model: body.model, effort: body.effort, policy }, images });
       this.queued.set(id, pending);
       this.update(running);
       return { accepted: true, queued: true };
@@ -274,7 +289,7 @@ export class Conversations {
       } catch { live.error ??= '回复已处理，操作进度未能保存。'; }
       if (!error) setImmediate(() => { void this.drain(id); });
     };
-    const job = { owner, live, cli, approvals: new Approvals(), listeners: new Set<() => void>(), timer: setTimeout(() => finish('本次处理超过30分钟，已关闭交互进程，请核对会话后继续'), 30 * 60_000) };
+    const job = { owner, policy, live, cli, approvals: new Approvals(), listeners: new Set<() => void>(), timer: setTimeout(() => finish('本次处理超过30分钟，已关闭交互进程，请核对会话后继续'), 30 * 60_000) };
     this.jobs.set(id, job);
     cli.on('notification', ({ method, params: p }) => {
       const turnId = p?.turnId ?? p?.turn?.id;
@@ -326,7 +341,9 @@ export class Conversations {
         nativeId = await this.startThread(cli, cwd);
         this.db.prepare('UPDATE web_threads SET native_id=?,pending_first_turn=1 WHERE id=?').run(nativeId, id);
       }
-      const result = await cli.request('turn/start', { threadId: nativeId, input, approvalPolicy: 'on-request', sandboxPolicy: { type: 'externalSandbox', networkAccess: 'enabled' }, ...(modelId ? { model: modelId } : {}), ...(effort ? { effort } : {}) });
+      const result = await cli.request('turn/start', { threadId: nativeId, input, approvalPolicy: policy === 'request' ? 'on-request' : 'never',
+        sandboxPolicy: policy === 'readonly' ? { type: 'readOnly', networkAccess: false } : { type: 'externalSandbox', networkAccess: 'enabled' },
+        ...(modelId ? { model: modelId } : {}), ...(effort ? { effort } : {}) });
       live.turnId = result.turn?.id || live.turnId;
       this.db.prepare('UPDATE web_threads SET title=CASE WHEN title=? THEN ? ELSE title END,modified=?,pending_first_turn=0 WHERE id=?').run('新会话', body.text.trim().slice(0, 70) || '图片会话', new Date().toISOString(), id);
       return { accepted: true };

@@ -284,7 +284,7 @@ func thumbnailBytes(client *webClient, directory, environment string, entry file
 }
 
 func (ui *desktopUI) fileInputHandlers(panel *unison.Panel, pane *filePane, account *accountView, env environment, entry fileInfo) {
-	panel.MouseDownCallback = func(where geom.Point, mouse, clicks int, _ mod.Modifiers) bool {
+	panel.MouseDownCallback = func(where geom.Point, mouse, clicks int, modifiers mod.Modifiers) bool {
 		if pane.loading || entry.Unsupported {
 			return false
 		}
@@ -292,7 +292,10 @@ func (ui *desktopUI) fileInputHandlers(panel *unison.Panel, pane *filePane, acco
 		case unison.ButtonRight:
 			ui.openFileMenu(panel.PointToRoot(where), pane, account, env, entry)
 		case unison.ButtonLeft:
-			if clicks == 2 {
+			pane.rows.RequestFocus()
+			if modifiers.ShiftDown() {
+				ui.selectFile(pane, account, env, entry, true)
+			} else if clicks == 2 {
 				if entry.Directory {
 					destination := entry.Path
 					if account == nil {
@@ -301,14 +304,108 @@ func (ui *desktopUI) fileInputHandlers(panel *unison.Panel, pane *filePane, acco
 					ui.loadPane(pane, account, env, destination, false)
 				}
 			} else {
-				pane.marked[entry.Path] = !pane.marked[entry.Path]
-				ui.drawPane(pane, account, env)
+				ui.selectFile(pane, account, env, entry, false)
 			}
 		default:
 			return false
 		}
 		return true
 	}
+}
+
+func (pane *filePane) selectedEntries() []fileInfo {
+	var entries []fileInfo
+	for _, entry := range pane.entries {
+		if pane.marked[entry.Path] && !entry.Unsupported {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
+func navigateSelection(pane *filePane) {
+	marked := make(map[string]bool)
+	hasAnchor := false
+	for _, entry := range pane.entries {
+		if entry.Unsupported {
+			continue
+		}
+		if entry.Path == pane.anchor {
+			hasAnchor = true
+		}
+		if pane.marked[entry.Path] {
+			marked[entry.Path] = true
+		}
+	}
+	pane.marked = marked
+	if !hasAnchor {
+		pane.anchor = ""
+	}
+}
+
+func (ui *desktopUI) selectFile(pane *filePane, account *accountView, env environment, entry fileInfo, extend bool) {
+	if pane.loading || entry.Unsupported {
+		return
+	}
+	first, last := -1, -1
+	if extend && pane.anchor != "" {
+		for i, item := range pane.entries {
+			if item.Path == pane.anchor {
+				first = i
+			}
+			if item.Path == entry.Path {
+				last = i
+			}
+		}
+	}
+	if first >= 0 && last >= 0 {
+		pane.marked = make(map[string]bool)
+		for _, item := range pane.entries[min(first, last) : max(first, last)+1] {
+			if !item.Unsupported {
+				pane.marked[item.Path] = true
+			}
+		}
+	} else {
+		if pane.marked[entry.Path] {
+			delete(pane.marked, entry.Path)
+		} else {
+			pane.marked[entry.Path] = true
+		}
+		pane.anchor = entry.Path
+	}
+	pane.rows.RequestFocus()
+	ui.drawPane(pane, account, env)
+}
+
+func (ui *desktopUI) updateSelectionButtons(pane *filePane) {
+	if pane.selectAll == nil {
+		return
+	}
+	controls := pane.selectAll.Parent()
+	if len(pane.marked) > 0 && pane.deselect.Parent() == nil {
+		controls.AddChild(pane.deselect)
+	} else if len(pane.marked) == 0 && pane.deselect.Parent() != nil {
+		pane.deselect.RemoveFromParent()
+	}
+}
+
+func (ui *desktopUI) selectAllFiles(pane *filePane, account *accountView, env environment) {
+	if pane.loading {
+		return
+	}
+	for _, entry := range pane.entries {
+		if !entry.Unsupported {
+			pane.marked[entry.Path] = true
+		}
+	}
+	pane.rows.RequestFocus()
+	ui.drawPane(pane, account, env)
+}
+
+func (ui *desktopUI) clearSelection(pane *filePane, account *accountView, env environment) {
+	clear(pane.marked)
+	pane.anchor = ""
+	ui.drawPane(pane, account, env)
 }
 
 const gridStepX, gridStepY = 88, 68

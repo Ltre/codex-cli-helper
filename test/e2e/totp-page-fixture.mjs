@@ -10,6 +10,7 @@ const clientView = process.argv.includes('--client') || clientWorkspace;
 const managedTerminal = process.argv.includes('--managed-terminal');
 const q2 = process.argv.includes('--q2-feedback');
 const chatRegression = process.argv.includes('--chat-regression');
+const expandedRound = process.argv.includes('--q208-2');
 const uploadRoot = '/home/demo/mydir/codex/upload';
 const turns = [];
 let persist = false;
@@ -17,10 +18,11 @@ let hiddenOlder = false;
 const bootstrapDelay = Number(process.argv.find(arg => arg.startsWith('--bootstrap-delay='))?.split('=')[1] || 0);
 let bound = process.argv.includes('--login') || adminView || clientWorkspace, loggedIn = adminView || clientWorkspace;
 const environments = [{ id: '00000000000000000000000000000001', label: '开发环境' }, { id: '00000000000000000000000000000002', label: '复核环境' }];
-const account = () => ({ id: 1, username: clientWorkspace ? 'alice' : '管理员', admin: !clientWorkspace, environments: clientWorkspace ? environments : [], totpSetupRequired: !bound });
+const account = () => ({ id: 1, username: clientWorkspace ? 'alice' : '管理员', admin: !clientWorkspace, enabled: true, milk: 450, environments: clientWorkspace ? environments : [], totpSetupRequired: !bound });
 const customers = process.argv.includes('--with-accounts') ? [{ id: 2, username: 'alice', enabled: true, admin: false, worker_uid: 1000 }, { id: 3, username: 'bob', enabled: false, admin: false, worker_uid: null }] : [];
 let accountPosts = 0;
-let prompts = [], pendingLogin = false, workbenchRequests = 0;
+let prompts = [], pendingLogin = false, workbenchRequests = 0, delayed = 0, usedCards = 0;
+const fixtureUploads = new Map();
 const preferences = new Map();
 const app = http.createServer(async (request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1');
@@ -31,7 +33,32 @@ const app = http.createServer(async (request, response) => {
   if (url.pathname === '/api/me') { if (loggedIn) return json({ account: account(), csrf: 'fixture-only' }); response.writeHead(401, { 'content-type': 'application/json' }); response.end('{"error":"fixture: not logged in"}'); return; }
   if (url.pathname === '/api/admin/totp/start') { loggedIn = true; return json({ account: account(), csrf: 'fixture-only', secret: key, uri: 'otpauth://totp/UI%20fixture?secret=' + key + '&issuer=UI%20fixture&digits=6&period=30' }); }
   if (url.pathname === '/api/admin/totp/confirm') { bound = true; return json({ account: account(), csrf: 'fixture-only' }); }
-  if (url.pathname === '/api/fixture-state') return json({ accountPosts, workbenchRequests });
+  if (url.pathname === '/api/fixture-state') return json({ accountPosts, workbenchRequests, delayed, usedCards });
+  if ((expandedRound || q2) && url.pathname === '/api/admin/client-activity') {
+    const page = Number(url.searchParams.get('page'));
+    const size = Number(url.searchParams.get('size'));
+    return json({ total: 151, records: Array.from({ length: page === 1 ? size : 1 }, (_, i) =>
+      ({ id: (page - 1) * size + i + 1, username: '客户-' + (i + 1 + (page - 1) * size), label: '运行环境甲', kind: 'question', occurred: 1796500000000 })) });
+  }
+  if (expandedRound && url.pathname === '/api/admin/milk') return json({ total: 1, records: [{ id: 1, username: 'alice', delta: 450, note: '测试发放', occurred: 1796500000000 }] });
+  if (expandedRound && url.pathname === '/api/quota/reset-card') { usedCards++; return json({ outcome: 'reset' }); }
+  if (expandedRound && url.pathname === '/api/login') { loggedIn = true; return json({ account: account(), csrf: 'fixture-only' }); }
+  if (expandedRound && url.pathname === '/api/uploads/chunks') {
+    const body = await read();
+    const index = fixtureUploads.size + 1;
+    fixtureUploads.set(body.id, { ...body, index });
+    return json({ id: body.id, received: 0, chunkSize: 2 * 1024 ** 2 });
+  }
+  if (expandedRound && url.pathname.startsWith('/api/uploads/chunks/')) {
+    const row = fixtureUploads.get(url.pathname.split('/')[4]);
+    if (request.method === 'PUT') {
+      let received = 0;
+      for await (const block of request) received += block.length;
+      return json({ received });
+    }
+    const uploaded = '20261208/' + row.index + '_' + row.name;
+    return json({ path: uploaded, originalName: row.name, realPath: uploadRoot + '/' + uploaded, image: row.mime.startsWith('image/') });
+  }
   if (url.pathname === '/api/files' || url.pathname.startsWith('/api/sessions') || ['/api/models', '/api/quota'].includes(url.pathname)) {
     workbenchRequests++;
     if (process.argv.includes('--codex-auth')) {
@@ -80,7 +107,8 @@ const app = http.createServer(async (request, response) => {
     if (request.method === 'PUT') preferences.set(id, await read());
     return json(preferences.get(id) || {});
   }
-  if (url.pathname === '/api/quota') return json({ available:true, windows:[{minutes:300,remaining:68,resetsAt:1796500000},{minutes:10080,remaining:81,resetsAt:1796800000}] });
+  if (url.pathname === '/api/quota') return json({ available:true, windows:[{minutes:300,remaining:68,resetsAt:1796500000},{minutes:10080,remaining:81,resetsAt:1796800000}],
+    resetCredits: expandedRound ? { count: usedCards ? 0 : 1, cards: usedCards ? [] : [{ id: 'fixture-card', title: '测试卡', expiresAt: 1797000000 }] } : undefined });
   if (chatRegression && url.pathname.endsWith('/messages') && request.method === 'POST') {
     const { text } = await read(), number = turns.length + 1;
     turns.push({ busy: true, revision: number * 2, turnId: 't' + number, userItemId: 'u' + number, userText: text, status: '正在处理',
@@ -103,13 +131,14 @@ const app = http.createServer(async (request, response) => {
     persist = turns.length === 2;
     return json({ ok: true });
   }
-  if (chatRegression && url.pathname.endsWith('/live') && turns.length) return json(turns.at(-1));
+  if (chatRegression && url.pathname === '/api/sessions/demo-session/live' && turns.length) return json(turns.at(-1));
   if (chatRegression && url.pathname.endsWith('/log')) return json({ text: '回放 fixture log', truncated: false });
   if (chatRegression && url.pathname === '/api/files/preview') {
     response.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
     return response.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+kvygAAAAASUVORK5CYII=', 'base64'));
   }
   if (chatRegression && url.pathname.endsWith('/events')) {
+    if (url.pathname !== '/api/sessions/demo-session/events') return json({ events: [], cursor: 0, generation: '1:2', more: false });
     const history = [
       { id: 'old-u', role: 'user', text: '历史问题' },
       { id: 'old-a', role: 'assistant', text: '历史答复 [生成图](sandbox:' + uploadRoot + '/111/example.png)' },
@@ -129,6 +158,9 @@ const app = http.createServer(async (request, response) => {
     : { busy:false,messages:[],userText:'',status:'' });
   if (url.pathname === '/api/admin/workers') return json({ workers: [{ uid: 1000, username:"codex-user-alice", ready: true }, { uid: 1001, username:"codex-user-bob", ready: false }] });
   if (url.pathname === '/api/logout') { loggedIn = false; return json({ ok: true }); }
+  if (expandedRound && url.pathname === '/api/files' && url.searchParams.get('path') === 'src') {
+    delayed++; await new Promise(resolve => setTimeout(resolve, 1200)); return json({ uploadRoot, files: [] });
+  }
   if (clientWorkspace && url.pathname === '/api/files') return json({ uploadRoot, files: alternate ? [{ name: '复核材料.md', path: 'review.md', realPath: '/home/fixture/review.md', size: 410 }] : [{ name: 'src', path: 'src', realPath: '/home/demo/project/src', directory: true }, { name: 'README.md', path: 'README.md', realPath: '/home/demo/project/README.md', size: 2840 }, { name: '需求说明.md', path: '需求说明.md', realPath: '/home/demo/project/需求说明.md', size: 8192 }] });
   if (q2 && url.pathname === '/api/sessions/demo-older' && request.method === 'DELETE') {
     response.writeHead(409, { 'content-type': 'application/json' });
@@ -139,6 +171,11 @@ const app = http.createServer(async (request, response) => {
   if (q2 && url.pathname.endsWith('/events')) {
     response.writeHead(413, { 'content-type': 'application/json' });
     return response.end(JSON.stringify({ error: '测试历史读取错误' }));
+  }
+  if (expandedRound && url.pathname.endsWith('/events')) {
+    const cursor = Number(url.searchParams.get('cursor')) || 0, before = Number(url.searchParams.get('before')) || 42, begin = Math.max(0, before - 25);
+    return json({ events: cursor ? [] : Array.from({ length: before - begin }, (_, i) =>
+      ({ id: 'history-' + (begin + i), role: i % 2 ? 'user' : 'assistant', text: '历史记录-' + (begin + i) })), cursor: 42, generation: '1:1', ...(cursor ? {} : { older: begin || null }) });
   }
   if (clientWorkspace && url.pathname.includes('/events')) return json({ events: Number(url.searchParams.get('cursor')) ? [] : [{ id: 'message-1', role: 'user', text: '请检查项目结构，并优化页面在手机上的使用体验。', time: '10:30' }, { id: 'message-2', role: 'assistant', text: '已检查项目结构。接下来会统一表单间距，保留清晰的操作入口。\n\n```ts\nconst ready = await initialize();\n```', time: '10:31' }], cursor: 2, generation: '1:1' });
   if (url.pathname.startsWith('/api/')) { response.writeHead(404); response.end(); return; }

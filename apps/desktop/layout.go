@@ -96,12 +96,6 @@ func (icon *coloredSVG) DrawInRect(canvas *unison.Canvas, rect geom.Rect, option
 	icon.SVG.DrawInRect(canvas, rect, options, nil)
 }
 
-func brandMark() unison.Drawable {
-	// The mark geometry comes from the titlebar group in the supplied desktopUI-2.svg.
-	svg := unison.MustSVGFromContentString(`<svg xmlns="http://www.w3.org/2000/svg" width="33" height="33" viewBox="0 0 33 33"><rect width="33" height="33" rx="7" fill="#0c0d0e"/><path fill="#fff" fill-rule="evenodd" d="M7 20 L8 19 L9 19 L11 21 L13 21 L15 19 L17 19 L18 20 L15 23 L14 23 L13 24 L10 24 L7 21 Z M20 15 L21 16 L21 23 L19 25 L18 25 L17 26 L16 26 L14 24 L15 23 L16 23 L18 21 L18 17 Z M15 13 L17 13 L18 14 L18 17 L17 18 L14 18 L13 17 L13 15 Z M17 12 L18 11 L19 11 L20 12 L21 12 L24 15 L24 16 L25 17 L25 19 L23 21 L22 21 L21 20 L22 19 L22 17 L20 15 L19 15 L17 13 Z M8 11 L9 12 L9 15 L11 17 L13 17 L14 18 L14 19 L13 20 L11 20 L9 18 L8 18 L7 17 L7 16 L6 15 L6 13 Z M17 8 L21 8 L24 11 L24 12 L23 13 L22 13 L21 12 L21 11 L17 11 L15 13 L14 13 L13 12 L13 11 L14 10 L15 10 Z M13 6 L15 6 L16 7 L16 8 L14 10 L13 10 L13 15 L12 16 L11 16 L10 15 L10 9 Z M14 5 L13 6 L12 6 L8 10 L7 10 L7 11 L6 12 L6 17 L7 18 L7 22 L9 24 L10 24 L11 25 L12 24 L13 25 L14 25 L15 26 L19 26 L23 22 L24 22 L24 21 L26 19 L26 17 L25 16 L25 15 L24 14 L24 10 L21 7 L18 7 L17 6 L15 6 Z"/></svg>`)
-	return &coloredSVG{unison.DrawableSVG{SVG: svg, Size: geom.NewUniformSize(29)}}
-}
-
 func designCheck() *unison.CheckBox {
 	box := unison.NewCheckBox()
 	box.DrawCallback = func(canvas *unison.Canvas, rect geom.Rect) {

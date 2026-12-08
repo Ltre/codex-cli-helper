@@ -8,7 +8,11 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 export const ADMIN_SESSION_SECONDS = 15 * 24 * 60 * 60;
 const CLIENT_SESSION_SECONDS = 8 * 60 * 60;
 const ENROLLMENT_SECONDS = 10 * 60;
-export interface Account { id: number; username: string; admin: number; enabled: number; worker_uid: number | null; hash: string; totp_secret: string | null; totp_last_step: number }
+export interface Account { id: number; username: string; admin: number; enabled: number; worker_uid: number | null; hash: string; totp_secret: string | null; totp_last_step: number; disabled_reason: string; expires_at: number | null; note: string; milk: number }
+export function unavailableReason(a: Account) {
+  if (a.expires_at !== null && a.expires_at <= Date.now()) return '该账号已到期';
+  return a.enabled ? '' : a.disabled_reason || '该账号不可用';
+}
 export interface Environment { id: string; uid: number; label: string | null }
 export class Accounts {
   db: DatabaseSync;
@@ -17,7 +21,7 @@ export class Accounts {
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
     this.db.exec('CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY,username TEXT UNIQUE NOT NULL,hash TEXT NOT NULL,admin INTEGER NOT NULL DEFAULT 0,enabled INTEGER NOT NULL DEFAULT 1,worker_uid INTEGER UNIQUE); CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,csrf TEXT NOT NULL,expires INTEGER NOT NULL);');
     // Existing databases gain columns without losing accounts; old admin sessions remain MFA-incomplete.
-    for (const [table, columns] of Object.entries({ accounts: { totp_secret: 'TEXT', totp_last_step: 'INTEGER NOT NULL DEFAULT -1', totp_pending: 'TEXT', totp_pending_session: 'TEXT', totp_pending_expires: 'INTEGER' }, sessions: { audience: "TEXT NOT NULL DEFAULT 'client'", mfa: 'INTEGER NOT NULL DEFAULT 0' } })) {
+    for (const [table, columns] of Object.entries({ accounts: { totp_secret: 'TEXT', totp_last_step: 'INTEGER NOT NULL DEFAULT -1', totp_pending: 'TEXT', totp_pending_session: 'TEXT', totp_pending_expires: 'INTEGER', disabled_reason: "TEXT NOT NULL DEFAULT ''", expires_at: 'INTEGER', note: "TEXT NOT NULL DEFAULT ''", milk: 'INTEGER NOT NULL DEFAULT 0' }, sessions: { audience: "TEXT NOT NULL DEFAULT 'client'", mfa: 'INTEGER NOT NULL DEFAULT 0' } })) {
       const existing = new Set((this.db.prepare('PRAGMA table_info(' + table + ')').all() as any[]).map(c => c.name));
       for (const [column, definition] of Object.entries(columns)) if (!existing.has(column)) this.db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + definition);
     }
@@ -35,12 +39,15 @@ export class Accounts {
         text TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS prompt_snippets_account ON prompt_snippets(account_id);
+      CREATE TABLE IF NOT EXISTS milk_entries(
+        id INTEGER PRIMARY KEY, username TEXT NOT NULL, delta INTEGER NOT NULL, note TEXT NOT NULL, occurred INTEGER NOT NULL
+      );
     `);
   }
   count() { return Number((this.db.prepare('SELECT count(*) AS n FROM accounts').get() as any).n); }
   list() {
-    const rows = this.db.prepare('SELECT id,username,admin,enabled,worker_uid FROM accounts WHERE admin=0 ORDER BY id').all();
-    return rows as unknown as Pick<Account, 'id' | 'username' | 'admin' | 'enabled' | 'worker_uid'>[];
+    const rows = this.db.prepare('SELECT id,username,admin,enabled,worker_uid,disabled_reason,expires_at,note,milk FROM accounts WHERE admin=0 ORDER BY id').all();
+    return rows as unknown as Omit<Account, 'hash' | 'totp_secret' | 'totp_last_step'>[];
   }
   get(id: number) { return this.db.prepare('SELECT * FROM accounts WHERE id=?').get(id) as unknown as Account | undefined; }
   async create(username: string, password: string) {
@@ -74,16 +81,23 @@ export class Accounts {
   }
   async hash(password: string) {
     requireValue(typeof password === 'string' && password.length >= 12 && password.length <= 256, '密码须为12～256个字符');
+    return this.deriveHash(password);
+  }
+  private async deriveHash(password: string) {
     const salt = randomBytes(16).toString('hex'), result = await derive(password, salt, 64) as Buffer;
     return salt + ':' + result.toString('hex');
+  }
+  private async matches(password: string, stored: string) {
+    const [salt, expected] = stored.split(':');
+    return timingSafeEqual(await derive(password, salt, 64) as Buffer, Buffer.from(expected, 'hex'));
   }
   async login(username: string, password: string) {
     requireValue(typeof username === 'string' && typeof password === 'string' && password.length <= 256, '账号或密码错误', 401);
     const a = this.db.prepare('SELECT * FROM accounts WHERE username=?').get(username) as unknown as Account | undefined;
-    const [salt, expected] = (a && !a.admin && a.hash ? a.hash : '00000000000000000000000000000000:' + '0'.repeat(128)).split(':');
-    const actual = await derive(password, salt, 64) as Buffer;
-    requireValue(a && !a.admin && a.enabled && timingSafeEqual(actual, Buffer.from(expected, 'hex')), '账号或密码错误', 401);
-    return this.issue(a, 'client', true);
+    const valid = await this.matches(password, a && !a.admin && a.hash ? a.hash : '0'.repeat(32) + ':' + '0'.repeat(128));
+    const current = a && this.get(a.id);
+    requireValue(valid && current && !current.admin && current.hash === a?.hash && current.username === username, '账号或密码错误', 401);
+    return this.issue(current, 'client', true);
   }
   loginAdmin(code: unknown) {
     const a = this.admin();
@@ -115,16 +129,65 @@ export class Accounts {
   }
   session(token?: string) {
     if (!token || token.length > 128) return;
-    return this.db.prepare('SELECT a.*,s.csrf,s.audience,s.mfa FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token=? AND s.expires>? AND a.enabled=1').get(digest(token), Date.now()) as unknown as (Account & { csrf: string; audience: string; mfa: number }) | undefined;
+    return this.db.prepare('SELECT a.*,s.csrf,s.audience,s.mfa FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token=? AND s.expires>? AND (a.admin=0 OR a.enabled=1)').get(digest(token), Date.now()) as unknown as (Account & { csrf: string; audience: string; mfa: number }) | undefined;
   }
   logout(token: string) { this.db.prepare('DELETE FROM sessions WHERE token=?').run(digest(token)); }
   revoke(id: number) { this.db.prepare('DELETE FROM sessions WHERE account_id=?').run(id); }
   async update(id: number, enabled?: boolean, password?: string) {
     const a = this.get(id); requireValue(a, '账号不存在', 404);
     requireValue(!a.admin, '此接口仅管理客户账号，不修改后台TOTP身份');
-    if (password !== undefined) this.db.prepare('UPDATE accounts SET hash=? WHERE id=?').run(await this.hash(password), id);
-    if (enabled !== undefined) this.db.prepare('UPDATE accounts SET enabled=? WHERE id=?').run(enabled ? 1 : 0, id);
-    this.revoke(id);
+    if (password !== undefined) {
+      this.db.prepare('UPDATE accounts SET hash=? WHERE id=?').run(await this.hash(password), id);
+      this.revoke(id);
+    }
+    if (enabled !== undefined) this.configure(id, { enabled });
+  }
+  configure(id: number, patch: { enabled?: boolean; reason?: string; expiresAt?: number | null; note?: string }) {
+    const a = this.get(id);
+    requireValue(a && !a.admin, '客户账号不存在', 404);
+    requireValue(patch.enabled === undefined || typeof patch.enabled === 'boolean', '账号状态无效');
+    requireValue(patch.reason === undefined || typeof patch.reason === 'string' && patch.reason.trim().length <= 250, '理由最多250个字符');
+    requireValue(patch.note === undefined || typeof patch.note === 'string' && patch.note.length <= 2000, '备注最多2000个字符');
+    requireValue(patch.expiresAt == null || Number.isSafeInteger(patch.expiresAt) && patch.expiresAt > 0 && patch.expiresAt <= 253402300799999, '到期时间无效');
+    this.db.prepare('UPDATE accounts SET enabled=?,disabled_reason=?,expires_at=?,note=? WHERE id=? AND admin=0').run(
+      patch.enabled === undefined ? a.enabled : Number(patch.enabled), patch.reason?.trim() ?? a.disabled_reason,
+      patch.expiresAt === undefined ? a.expires_at : patch.expiresAt, patch.note ?? a.note, id);
+  }
+  async changePassword(id: number, token: string, oldPassword: unknown, password: unknown) {
+    const a = this.get(id);
+    requireValue(a && !a.admin && !unavailableReason(a), '账号不可用', 403);
+    requireValue(typeof oldPassword === 'string' && oldPassword.length <= 256 && await this.matches(oldPassword, a.hash), '旧密码不正确');
+    requireValue(typeof password === 'string' && Array.from(password).length >= 9 && password.length <= 256 && /\p{L}/u.test(password) && /[0-9]/.test(password), '新密码须为9～256个字符，至少含一个字母和一个数字');
+    const hash = await this.deriveHash(password);
+    const session = this.session(token);
+    requireValue(session && session.id === id && session.hash === a.hash && !unavailableReason(session), '登录状态已改变，请重新登录', 409);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      requireValue(this.db.prepare('UPDATE accounts SET hash=? WHERE id=? AND hash=?').run(hash, id, a.hash).changes === 1, '密码已改变，请重新登录', 409);
+      this.revoke(id);
+      const result = this.issue(this.get(id)!, 'client', true);
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  adjustMilk(id: number, delta: number, note: string) {
+    requireValue(Number.isSafeInteger(delta) && delta !== 0 && Math.abs(delta) <= 1_000_000_000, '请输入有效的整数克数');
+    requireValue(typeof note === 'string' && note.length <= 250, '备注最多250个字符');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const a = this.get(id);
+      requireValue(a && !a.admin, '客户账号不存在', 404);
+      const milk = a.milk + delta;
+      requireValue(milk >= 0 && milk <= 1_000_000_000, '调整后余额须在 0～10 亿克之间');
+      this.db.prepare('UPDATE accounts SET milk=? WHERE id=?').run(milk, id);
+      this.db.prepare('INSERT INTO milk_entries(username,delta,note,occurred) VALUES(?,?,?,?)').run(a.username, delta, note.trim(), Date.now());
+      this.db.exec('COMMIT');
+      return { milk };
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  milkEntries(page: number, size: number) {
+    const total = this.db.prepare('SELECT count(*) AS n FROM milk_entries').get()!.n;
+    return { total, records: this.db.prepare('SELECT * FROM milk_entries ORDER BY id DESC LIMIT ? OFFSET ?').all(size, (page - 1) * size) };
   }
   environments(id: number) {
     return this.db.prepare(`SELECT b.id,b.uid,l.label FROM environment_bindings b

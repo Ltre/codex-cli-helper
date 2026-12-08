@@ -9,6 +9,8 @@ import pwd
 import grp
 import re
 import shutil
+import signal
+import select
 import stat
 import sqlite3
 import subprocess
@@ -55,16 +57,65 @@ def mounts():
                 unknown.append(point)
     return sorted(result), sorted(set(unknown))
 
+def bound(uid):
+    database = pathlib.Path('/var/lib/codex-web-monitor/accounts.sqlite')
+    if not os.path.lexists(database):
+        return False
+    require(database.is_file() and not database.is_symlink(), '账号数据库路径不安全')
+    with sqlite3.connect('file:/var/lib/codex-web-monitor/accounts.sqlite?mode=ro', uri=True) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='environment_bindings'").fetchone():
+            if db.execute('SELECT 1 FROM environment_bindings WHERE uid=? LIMIT 1', (uid,)).fetchone():
+                return True
+        return bool(db.execute('SELECT id FROM accounts WHERE worker_uid=? LIMIT 1', (uid,)).fetchone())
+
+def process_info(pid, uid):
+    proc = pathlib.Path('/proc')/str(pid)
+    status = dict(line.split(':', 1) for line in (proc/'status').read_text(errors='replace').splitlines() if ':' in line)
+    credentials = [int(value) for value in status['Uid'].split()]
+    if uid not in credentials:
+        return None
+    fields = (proc/'stat').read_text().rsplit(')', 1)[1].split()
+    name = (proc/'comm').read_text(errors='replace').strip()[:80]
+    cgroups = [line.split(':', 2)[-1] for line in (proc/'cgroup').read_text().splitlines()]
+    worker = any(re.fullmatch(rf'/system\.slice/codex-web-worker@{uid}\.service(?:/.*)?', group) for group in cgroups)
+    session = any(re.fullmatch(rf'/user\.slice/user-{uid}\.slice/session-[a-zA-Z0-9]+\.scope(?:/.*)?', group) for group in cgroups)
+    privileged = credentials != [uid]*4 or any(int(status.get(capability, '0'), 16) for capability in ('CapPrm', 'CapEff', 'CapAmb'))
+    zombie = fields[0] == 'Z'
+    can_stop = session and not worker and not privileged and not zombie and hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal')
+    if worker:
+        description = '本项目 Worker 或其子进程；由正常 Worker 停止流程处理。'
+    elif zombie:
+        description = '已退出的僵尸进程；需要由父进程回收。'
+    elif can_stop:
+        description = '该客户登录会话中的进程。停止会中断该进程当前任务，未保存的数据可能丢失。'
+    else:
+        description = '系统、共享服务或无法确认的进程；请由服务器管理员核对。'
+    return {'pid': pid, 'name': name, 'started': fields[19], 'worker': worker, 'canStop': can_stop, 'description': description}
+
+def stop_process(uid, reference):
+    pid_text, ticks = reference.split(':')
+    pid = int(pid_text)
+    account(uid)
+    require(not bound(uid), '请先解除该 Linux 环境的 Web 绑定')
+    require(hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal'), '系统不支持安全定向停止')
+    fd = os.pidfd_open(pid)
+    try:
+        record = process_info(pid, uid)
+        require(record and record['started'] == ticks and record['canStop'], '进程已变化或不在允许停止的客户会话内')
+        signal.pidfd_send_signal(fd, signal.SIGTERM)
+        wait = select.poll()
+        wait.register(fd, select.POLLIN)
+        stopped = bool(wait.poll(3000))
+        print(json.dumps({'pid': pid, 'stopped': stopped}))
+    finally:
+        os.close(fd)
+
 def inspect(uid):
     for p in ['/', '/opt', ROOT, '/home', '/etc', '/etc/systemd/system']:
         trusted(p)
     a = account(uid); home = pathlib.Path(a.pw_dir); blockers = []
-    database = pathlib.Path('/var/lib/codex-web-monitor/accounts.sqlite')
-    if os.path.lexists(database):
-        require(database.is_file() and not database.is_symlink(), '账号数据库路径不安全')
-        with sqlite3.connect('file:/var/lib/codex-web-monitor/accounts.sqlite?mode=ro', uri=True) as db:
-            if db.execute('SELECT id FROM accounts WHERE worker_uid=? LIMIT 1', (uid,)).fetchone():
-                blockers.append('Linux账号仍与Web账号绑定，请先解绑')
+    if bound(uid):
+        blockers.append('Linux账号仍与Web账号绑定，请先解绑')
     mounted, unknown = mounts()
     owned = []
     if unknown:
@@ -88,14 +139,12 @@ def inspect(uid):
         if not p.name.isdecimal():
             continue
         try:
-            status = (p/'status').read_text(); ids = re.search(r'^Uid:\s+([0-9]+)\s+([0-9]+)', status, re.M)
-            if ids and uid in (int(ids[1]), int(ids[2])):
-                processes.append({'pid': int(p.name), 'name': (p/'comm').read_text().strip()})
+            info = process_info(int(p.name), uid)
+            if info:
+                processes.append(info)
         except (FileNotFoundError, ProcessLookupError):
             pass
-    # Only the known Worker may be stopped automatically. Other live work must be closed explicitly.
-    worker_pid = command(['/usr/bin/systemctl', 'show', '-p', 'MainPID', '--value', f'codex-web-worker@{uid}.service']).decode().strip()
-    other_processes = [p for p in processes if str(p['pid']) != worker_pid]
+    other_processes = [p for p in processes if not p['worker']]
     if other_processes:
         blockers.append('仍有非Worker客户进程，请先结束对应客户会话后重新扫描')
     config = pathlib.Path(f'/etc/codex-web-monitor/workers/{uid}.json')
@@ -125,8 +174,13 @@ def inspect(uid):
 def main():
     require(os.geteuid() == 0 and len(sys.argv) in (3, 4), '仅供root固定服务入口调用')
     mode, text = sys.argv[1:3]
-    require(mode in ('scan', 'delete') and re.fullmatch(r'[1-9][0-9]{3,4}', text), '请求无效')
-    uid = int(text); a, residuals, blockers = inspect(uid)
+    require(mode in ('scan', 'delete', 'stop') and re.fullmatch(r'[1-9][0-9]{3,4}', text), '请求无效')
+    uid = int(text)
+    if mode == 'stop':
+        require(len(sys.argv) == 4 and re.fullmatch(r'[1-9][0-9]{0,8}:[0-9]{1,16}', sys.argv[3]), '进程参数无效')
+        stop_process(uid, sys.argv[3])
+        return
+    a, residuals, blockers = inspect(uid)
     store = ROOT/'.customer-plans'
     if not store.exists():
         store.mkdir(mode=0o700)

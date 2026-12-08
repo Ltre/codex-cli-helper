@@ -3,7 +3,8 @@ import path from 'node:path';
 import { readlink, readdir, stat } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { server } from './http.js';
-import { checkVersion, Files } from './files.js';
+import { checkVersion, Files, webUploadLimit } from './files.js';
+import { ChunkUploads } from './chunk-uploads.js';
 import { Rollouts } from './rollouts.js';
 import { requireValue, type WorkerConfig } from './common.js';
 import { Conversations } from './conversations.js';
@@ -32,6 +33,7 @@ async function hasUidCodex(uid: number) {
 export async function worker(config: WorkerConfig) {
   if (process.getuid) requireValue(process.getuid() === config.uid && config.uid >= 1000, 'Worker身份不匹配', 500);
   const app = server(), files = await Files.create(config), rollouts = new Rollouts(config.sessionsDir);
+  const chunks = new ChunkUploads(files);
   const conversations = new Conversations(config, rollouts);
   const loginDb = new DatabaseSync(path.join(config.stateDir, 'client-activity.sqlite'));
   const activity = new ClientActivity(loginDb);
@@ -41,7 +43,7 @@ export async function worker(config: WorkerConfig) {
   const terminal = new CustomerTerminal(config);
   const desktop = new DesktopFiles(config);
   const homeFiles = await new FileGuard(config.homeDir).init();
-  await app.register(multipart, { limits: { fileSize: 100 * 1024 ** 2, files: 1, fields: 0, parts: 1 }, throwFileSizeLimit: true });
+  await app.register(multipart, { limits: { fileSize: webUploadLimit + 1, files: 1, fields: 0, parts: 1 }, throwFileSizeLimit: false });
   app.addContentTypeParser('application/octet-stream', (_request, payload, done) => done(null, payload));
   app.get('/health', async () => ({ ok: true, uid: config.uid }));
   const owner = (request: { headers: Record<string, string | string[] | undefined> }) => String(request.headers['x-codex-environment'] ?? '');
@@ -95,8 +97,19 @@ export async function worker(config: WorkerConfig) {
   app.post('/trash/restore', async request => files.restore((request.body as any)?.id));
   app.post('/uploads', async request => {
     const item = await request.file(); requireValue(item, '请选择文件');
-    return files.save(item.file, item.filename, item.mimetype);
+    return files.save(item.file, item.filename, item.mimetype, webUploadLimit);
   });
+  app.post('/uploads/chunks', async request => chunks.start(owner(request), request.body));
+  app.put('/uploads/chunks/:transfer', async request => {
+    requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少分片数据');
+    return chunks.append(owner(request), (request.params as any).transfer, Number((request.query as any).offset), request.body as Readable);
+  });
+  app.post('/uploads/chunks/:transfer/finish', async (request, reply) => {
+    const result = await chunks.finish(owner(request), (request.params as any).transfer);
+    if (result.replayed) reply.header('X-Codex-Upload-Replayed', '1');
+    return result;
+  });
+  app.post('/internal/uploads/cleanup', async () => { await chunks.cleanExpired(); return { ok: true }; });
   app.put('/files/content', async request => {
     requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
     return files.saveAt(request.body as Readable, (request.query as any).path);
@@ -157,9 +170,9 @@ export async function worker(config: WorkerConfig) {
   app.put('/sessions/:id/pin', async request => { requireValue(typeof (request.body as any)?.pinned === 'boolean', '置顶状态无效'); return conversations.pin((request.params as any).id, (request.body as any).pinned); });
   app.put('/sessions/:id/title', async request => conversations.rename((request.params as any).id, (request.body as any)?.title));
   app.get('/sessions/:id/events', async request => {
-    const { cursor, generation, timeline } = request.query as { cursor?: string; generation?: string; timeline?: string };
+    const { cursor, generation, timeline, newest, before } = request.query as { cursor?: string; generation?: string; timeline?: string; newest?: string; before?: string };
     requireValue(generation === undefined || /^\d+:\d+$/.test(generation), '历史版本无效');
-    return conversations.events((request.params as any).id, Number(cursor || 0), generation, timeline === '1', owner(request));
+    return conversations.events((request.params as any).id, Number(cursor || 0), generation, timeline === '1', owner(request), newest === undefined ? undefined : Number(newest), before === undefined ? undefined : Number(before));
   });
   app.get('/sessions/:id/log', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
@@ -186,10 +199,23 @@ export async function worker(config: WorkerConfig) {
       const handle = await files.upload.read(image);
       try { requireValue(/\.(png|jpe?g|webp|gif|bmp)$/i.test(image), '只允许已上传的图片'); images.push(path.join(config.uploadDir, image)); } finally { await handle.close(); }
     }
-    return conversations.send((request.params as any).id, b, images, owner(request));
+    const references = [];
+    requireValue(b.files === undefined || Array.isArray(b.files) && b.files.length <= 20 && b.files.every((i: unknown) => typeof i === 'string'), '文件附件无效');
+    for (const reference of b.files || []) {
+      const handle = await files.upload.read(reference);
+      await handle.close();
+      references.push(path.join(config.uploadDir, reference));
+    }
+    const text = references.length && typeof b.text === 'string' ? b.text + '\n\n引用文件（按选择顺序）：\n' + references.map(item => JSON.stringify(item)).join('\n') : b.text;
+    return conversations.send((request.params as any).id, { ...b, text }, images, owner(request));
   });
   app.get('/models', async () => conversations.models());
   app.get('/quota', async () => conversations.quota());
-  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); loginDb.close(); conversations.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });
+  app.post('/quota/reset-card', async (request, reply) => {
+    const result = await conversations.consumeResetCard(request.body);
+    if (result.outcome === 'reset') reply.header('X-Codex-Reset-Applied', '1');
+    return result;
+  });
+  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); loginDb.close(); conversations.close(); await chunks.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });
   return app;
 }

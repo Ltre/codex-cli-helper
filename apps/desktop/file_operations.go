@@ -99,8 +99,16 @@ func (ui *desktopUI) openFileMenu(anchor geom.Point, pane *filePane, account *ac
 	if account != nil {
 		verb, direction = "下载到本地目录", iconDownload
 	}
-	add(verb, direction, func() { ui.confirmTransfer(pane, account, env, []fileInfo{entry}) })
-	add("重命名", iconPencil, func() { ui.edit(pane, account, env, entry, "重命名") })
+	add(verb, direction, func() {
+		items := []fileInfo{entry}
+		if pane.marked[entry.Path] {
+			items = pane.selectedEntries()
+		}
+		ui.confirmTransfer(pane, account, env, items)
+	})
+	if len(pane.selectedEntries()) < 2 {
+		add("重命名", iconPencil, func() { ui.edit(pane, account, env, entry, "重命名") })
+	}
 	add("删除", iconTrash, func() { ui.edit(pane, account, env, entry, "删除") })
 	ui.accountPopup, ui.popupAnchor = menu, &anchor
 	ui.contents.AddChildAtIndex(menu, 0)
@@ -221,7 +229,7 @@ func (ui *desktopUI) confirmTransfer(pane *filePane, account *accountView, env e
 		return
 	}
 	identity, err := os.Lstat(localName)
-	if err != nil || !identity.IsDir() || !filepath.IsAbs(localName) || !os.SameFile(identity, identity) {
+	if err != nil || !identity.IsDir() || !filepath.IsAbs(localName) {
 		ui.notice.SetTitle("本地目录已变化，请重新打开。")
 		return
 	}
@@ -241,6 +249,7 @@ func (ui *desktopUI) confirmTransfer(pane *filePane, account *accountView, env e
 		}
 		task := transferTask{client: client, environment: environment, local: localName, remote: remoteName, entry: selection[0], selection: selection, upload: upload, gate: &transferGate{}, localIdentity: identity}
 		ui.tasks = append(ui.tasks, &queuedTask{transferTask: task, state: "排队"})
+		ui.clearSelection(pane, account, env)
 		ui.notice.SetTitle("已加入传输队列：" + label)
 		ui.runQueue()
 		ui.drawQueue()

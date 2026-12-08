@@ -49,6 +49,6 @@ test('quota exposes only unused reset cards and never invents missing account da
   assert.deepEqual(quotaView({ rateLimitResetCredits: { availableCount: 3, credits: [
     { title: '可用额度卡', expiresAt: 1797000123, status: 'available', id: 'unused' },
     { title: '已使用', status: 'redeemed' },
-  ] }}).resetCredits,{count:3,cards:[{title:'可用额度卡',expiresAt:1797000123}]});
+  ] }}).resetCredits,{count:3,cards:[{id:'unused',title:'可用额度卡',expiresAt:1797000123}]});
   assert.match(displayTime('2026-12-07T22:12:00Z'), /2026\/12\/08 06:12:00/);
 });

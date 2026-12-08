@@ -15,12 +15,19 @@ import { FileGuard, parts } from './guard.js';
 
 const textTypes = new Set(['txt', 'md', 'json', 'csv', 'yaml', 'yml', 'toml', 'log']);
 const imageTypes = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp']);
-const allowed = new Set([...textTypes, ...imageTypes, 'pdf', 'zip', 'docx', 'xlsx', 'pptx']);
+const videoTypes = new Set(['mkv', 'webm', 'mp4', 'mov', 'm4v', 'avi', 'mpg', 'mpeg']);
+const allowed = new Set([...textTypes, ...imageTypes, ...videoTypes, 'pdf', 'zip', 'docx', 'xlsx', 'pptx']);
+export const webUploadLimit = 50_000_000;
 function extension(name: string) { return path.posix.extname(name).slice(1).toLowerCase(); }
 export function safeName(name: string) {
   requireValue(typeof name === 'string' && name.length <= 180, '文件名无效');
   requireValue(name !== '.' && name !== '..' && !/[\\/\x00-\x1f\x7f]/.test(name), '文件名包含路径或控制字符');
   return name.normalize('NFC').replace(/[<>:"|?*]/g, '_');
+}
+export function checkUploadName(name: string) {
+  const clean = safeName(name);
+  requireValue(allowed.has(extension(clean)), '不允许该扩展名：' + extension(clean), 415);
+  return clean;
 }
 async function zipEntries(file: string) {
   return new Promise<string[]>((resolve, reject) => {
@@ -62,10 +69,10 @@ export async function validateUpload(file: string, name: string, mime: string) {
   requireValue(type, '无法识别真实格式', 415);
   const normalized = ext === 'jpeg' ? 'jpg' : ext;
   const office = ['docx', 'xlsx', 'pptx'].includes(ext);
-  requireValue(type.ext === normalized || (office && (type.ext === ext || type.ext === 'zip')), '扩展名与真实格式不符', 415);
+  requireValue(type.ext === normalized || ext === 'mpeg' && type.ext === 'mpg' || (office && (type.ext === ext || type.ext === 'zip')), '扩展名与真实格式不符', 415);
   requireValue(mime === 'application/octet-stream' || mime === type.mime ||
     (office && mime === ({ docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' } as any)[ext]) ||
-    (ext === 'bmp' && mime === 'image/x-ms-bmp'), 'MIME与真实格式不符', 415);
+    (ext === 'bmp' && mime === 'image/x-ms-bmp') || videoTypes.has(ext) && mime.startsWith('video/'), 'MIME与真实格式不符', 415);
   if (imageTypes.has(ext)) {
     if (ext === 'bmp') {
       const data = await readFile(file);
@@ -113,21 +120,22 @@ export class Files {
   async mkdir(relative: string) {
     return this.upload.parent(relative, async file => { await mkdir(file, { mode: 0o700 }); return { ok: true }; });
   }
-  async save(stream: Readable & { truncated?: boolean }, original: string, mime: string, limit = 100 * 1024 ** 2, destination?: string) {
-    const name = safeName(original);
-    requireValue(allowed.has(extension(name)), '不允许该扩展名', 415);
+  async save(stream: Readable & { truncated?: boolean }, original: string, mime: string, limit = 100 * 1024 ** 2, destination?: string, generated?: { id: string; path: string }) {
+    const name = checkUploadName(original);
     const space = await statfs(this.config.uploadDir);
     requireValue(Number(space.bavail) * Number(space.bsize) > limit + 1024 * 1024, '磁盘剩余空间不足', 507);
     const id = randomUUID();
     let target: string;
-    if (destination !== undefined) {
+    if (generated) {
+      requireValue(/^[a-f0-9-]{36}$/.test(generated.id) && /^\d{8}\//.test(generated.path) &&
+        parts(generated.path).at(-1) === generated.id + '_' + name, '上传目标无效');
+      target = generated.path;
+    } else if (destination !== undefined) {
       const names = parts(destination);
       requireValue(names.at(-1) === name && names.every(part => !part.startsWith('.upload-')), '目标文件名无效');
       target = destination;
     } else {
-      const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Singapore' }).format(new Date()).replaceAll('-', '');
-      await this.upload.parent(date, async file => { try { await mkdir(file, { mode: 0o700 }); } catch (e: any) { if (e.code !== 'EEXIST') throw e; } });
-      target = date + '/' + id + '_' + name;
+      target = await this.stagedDestination(id, name);
     }
     return this.upload.parent(target, async finalFile => {
       const tempFile = path.join(path.dirname(finalFile), '.upload-' + id);
@@ -135,9 +143,11 @@ export class Files {
       try {
         const { open } = await import('node:fs/promises');
         handle = await open(tempFile, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW || 0), 0o600);
+        const digest = generated ? createHash('sha256') : undefined;
         let size = 0;
         for await (const chunk of stream) {
           const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          digest?.update(bytes);
           size += bytes.length; requireValue(size <= limit, '文件超过大小限制', 413);
           let written = 0;
           while (written < bytes.length) {
@@ -149,10 +159,26 @@ export class Files {
         requireValue(!stream.truncated, '文件超过大小限制', 413);
         const format = await validateUpload(tempFile, name, mime);
         const { link } = await import('node:fs/promises');
-        await link(tempFile, finalFile);
+        try { await link(tempFile, finalFile); }
+        catch (error: any) {
+          if (error.code !== 'EEXIST' || !digest) throw error;
+          // A worker can exit after publishing the file and before storing the completion result.
+          const existing = await this.upload.read(target);
+          try {
+            requireValue((await existing.stat()).size === size, '上传目标已存在，未覆盖', 409);
+            const hash = createHash('sha256');
+            for await (const chunk of existing.createReadStream({ autoClose: false })) hash.update(chunk);
+            requireValue(hash.digest('hex') === digest.digest('hex'), '上传目标已存在，未覆盖', 409);
+          } finally { await existing.close(); }
+        }
         return { path: target, originalName: name, realPath: path.join(this.config.uploadDir, target), size, ...format };
       } finally { if (handle) await handle.close(); await unlink(tempFile).catch(() => {}); }
     });
+  }
+  async stagedDestination(id: string, name: string) {
+    const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Singapore' }).format(new Date()).replaceAll('-', '');
+    await this.upload.parent(date, async file => { try { await mkdir(file, { mode: 0o700 }); } catch (e: any) { if (e.code !== 'EEXIST') throw e; } });
+    return date + '/' + id + '_' + name;
   }
   async saveAt(stream: Readable, destination: unknown) {
     const names = parts(destination);

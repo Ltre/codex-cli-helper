@@ -23,18 +23,12 @@ func (scene loginScene) LayoutSizes(_ *unison.Panel, hint geom.Size) (geom.Size,
 func (scene loginScene) PerformLayout(panel *unison.Panel) {
 	area := panel.ContentRect(false)
 	ui := scene.ui
-	scale := min(area.Width/loginCanvasWidth, area.Height/loginCanvasHeight)
-	headerHeight := float32(48)
-	card := geom.NewRect(528, 312, 595, 353)
-	if ui.signingIn {
-		headerHeight = 78
-		card = geom.NewRect(490, 217, 669, 576)
-	}
-	top := (area.Height - loginCanvasHeight*scale) / 2
-	ui.loginHeader.SetFrameRect(geom.NewRect(area.X, area.Y, area.Width, headerHeight*scale))
-	band := headerHeight * scale
+	scale := min(1, area.Width/loginCanvasWidth, area.Height/loginCanvasHeight)
+	band := 66 * scale
+	ui.loginHeader.SetFrameRect(geom.NewRect(area.X, area.Y, area.Width, band))
 	ui.body.SetFrameRect(geom.NewRect(area.X, area.Y+band, area.Width, area.Height-band))
-	rect := geom.NewRect((area.Width-card.Width*scale)/2, top+card.Y*scale-band, card.Width*scale, card.Height*scale)
+	cardWidth, cardHeight := 1130*scale, 460*scale
+	rect := geom.NewRect((area.Width-cardWidth)/2, (area.Height-band-cardHeight)/2, cardWidth, cardHeight)
 	ui.loginForm.SetFrameRect(rect)
 	ui.layoutDialog(area)
 }
@@ -50,14 +44,11 @@ func (form loginCard) LayoutSizes(_ *unison.Panel, hint geom.Size) (geom.Size, g
 func (form loginCard) PerformLayout(panel *unison.Panel) {
 	ui := form.ui
 	w := panel.ContentRect(false).Width
-	scale := w / 595
-	fieldX, fieldWidth, fieldHeight := float32(46), float32(503), float32(63)
-	userY, passwordY, buttonY, buttonHeight := float32(46), float32(141), float32(244), float32(63)
+	scale := w / 1130
+	fieldX, fieldWidth, fieldHeight := float32(502), float32(541), float32(68)
+	userY, passwordY, buttonY, buttonHeight := float32(106), float32(191), float32(280), float32(74)
 	if ui.signingIn {
-		scale = w / 669
-		fieldX, fieldWidth, fieldHeight = 65, 537, 58
-		userY, passwordY, buttonY, buttonHeight = 288, 368, 456, 56
-		ui.loginHeading.SetFrameRect(geom.NewRect(0, 144*scale, w, 67*scale))
+		ui.loginHeading.SetFrameRect(geom.NewRect(fieldX*scale, 48*scale, fieldWidth*scale, 42*scale))
 	}
 	ui.loginUserRow.SetFrameRect(geom.NewRect(fieldX*scale, userY*scale, fieldWidth*scale, fieldHeight*scale))
 	ui.loginPassRow.SetFrameRect(geom.NewRect(fieldX*scale, passwordY*scale, fieldWidth*scale, fieldHeight*scale))
@@ -81,7 +72,7 @@ func (ui *desktopUI) applyLoginDesign() {
 	ui.loginNote.HAlign = align.Middle
 
 	start, end, corner := "#2364ed", "#1b5de9", float32(15)
-	fillColor := desktopBackground
+	fillColor := unison.RGB(240, 245, 254)
 	if ui.signingIn {
 		ui.loginForm.AddChildAtIndex(ui.loginHeading, 0)
 		ui.loginHeading.Font = unison.EmphasizedSystemFont.Face().Font(23)
@@ -123,6 +114,16 @@ func (ui *desktopUI) applyLoginDesign() {
 		canvas.DrawRoundedRect(bounds, radius, desktopCard.Paint(canvas, bounds, paintstyle.Fill))
 		outline := unison.RGB(233, 234, 237)
 		canvas.DrawRoundedRect(bounds, radius, outline.Paint(canvas, bounds, paintstyle.Stroke))
+		scale := bounds.Width / 1130
+		top, height := float32(106)*scale, float32(248)*scale
+		x := 453 * scale
+		line := unison.RGB(220, 228, 241)
+		canvas.DrawLine(geom.NewPoint(x, top), geom.NewPoint(x, top+height), line.Paint(canvas, bounds, paintstyle.Stroke))
+		if image := loginImage(); image != nil {
+			size := image.LogicalSize()
+			width := height * size.Width / size.Height
+			image.DrawInRect(canvas, geom.NewRect((x-width)/2, top, width, height), nil, nil)
+		}
 	}
 	buttonSkin := unison.MustSVGFromContentString(`<svg xmlns="http://www.w3.org/2000/svg" width="503" height="63" viewBox="0 0 503 63" preserveAspectRatio="none"><defs><linearGradient id="fill" x2="1" y2="1"><stop stop-color="` + start + `"/><stop offset="1" stop-color="` + end + `"/></linearGradient></defs><rect width="503" height="63" rx="12" fill="url(#fill)"/></svg>`)
 	ui.loginButton.DrawCallback = func(canvas *unison.Canvas, rect geom.Rect) {

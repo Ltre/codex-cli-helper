@@ -135,6 +135,7 @@ export function quotaView(result: any) {
   const resetCredits = Number.isSafeInteger(summary?.availableCount) && summary.availableCount >= 0 ? {
     count: summary.availableCount,
     cards: Array.isArray(summary.credits) ? summary.credits.filter((credit: any) => credit?.status === 'available').map((credit: any) => ({
+      id: typeof credit.id === 'string' && credit.id.length <= 256 ? credit.id : null,
       title: typeof credit.title === 'string' ? credit.title.slice(0, 180) : null,
       expiresAt: Number.isFinite(credit.expiresAt) ? credit.expiresAt : null,
     })) : null,

@@ -8,11 +8,13 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/richardwilkes/toolbox/v2/geom"
 	"github.com/richardwilkes/unison"
+	"github.com/richardwilkes/unison/enums/mod"
 )
 
 func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
@@ -80,6 +82,15 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 	save("UI-1-login")
 	var failure error
 	screen.Do(func() {
+		ui.checking = false
+		if !ui.password.KeyDownCallback(unison.KeyReturn, mod.None, false) || !strings.Contains(ui.loginNote.Text.String(), "请输入") {
+			failure = fmt.Errorf("Enter key did not run login validation")
+		}
+	})
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	screen.Do(func() {
 		ui.addAccount(restored[0])
 		a := ui.current
 		first := ui.remotePane(a)
@@ -105,6 +116,22 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 		ui.tasks = []*queuedTask{
 			{transferTask: transferTask{client: bob, upload: true, entry: fileInfo{Name: "dist.zip"}, local: `C:\Projects\my-app`, remote: "aaa/bbb/ccc"}, progress: transferProgress{files: 1, totalFiles: 1, bytes: 168300000, totalBytes: 397600000}, state: "传输中", started: time.Now().Add(-13 * time.Second)},
 		}
+		ui.drawPane(ui.local, nil, environment{})
+		ui.clearSelection(ui.local, nil, environment{})
+		ui.selectFile(ui.local, nil, environment{}, ui.local.entries[0], false)
+		ui.selectFile(ui.local, nil, environment{}, ui.local.entries[2], true)
+		if len(ui.local.selectedEntries()) != 3 || ui.local.deselect.Parent() == nil {
+			failure = fmt.Errorf("Shift selection did not include both ends")
+		}
+		ui.local.rows.KeyDownCallback(unison.KeyA, mod.Control, false)
+		if len(ui.local.selectedEntries()) != len(ui.local.entries) {
+			failure = fmt.Errorf("Ctrl+A did not select the focused pane")
+		}
+		ui.clearSelection(ui.local, nil, environment{})
+		if ui.local.deselect.Parent() != nil {
+			failure = fmt.Errorf("cancel selection control remained visible")
+		}
+		ui.local.marked["src"] = true
 		ui.drawPane(ui.local, nil, environment{})
 		ui.drawPane(second, ui.current, ui.current.selected)
 		ui.display()

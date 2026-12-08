@@ -36,6 +36,8 @@ type filePane struct {
 	directory           string
 	entries             []fileInfo
 	marked              map[string]bool
+	anchor              string
+	selectAll, deselect *unison.Button
 	previous, next      []string
 	loading, loaded     bool
 	grid                bool
@@ -191,11 +193,14 @@ func startUI(address string) (*desktopUI, error) {
 	if err != nil {
 		return nil, err
 	}
-	window, err := unison.NewWindow("Codex CLI Web · 文件传输", unison.UndecoratedWindowOption())
+	window, err := unison.NewWindow(appName, unison.UndecoratedWindowOption())
 	if err != nil {
 		return nil, err
 	}
 	ui := &desktopUI{window: window, address: endpoint.String(), config: filepath.Join(filepath.Dir(executable), "data", "sessions.dat"), checking: true, pausedAccounts: make(map[int]bool), thumbnailCache: make(map[string]*unison.Image), thumbnailPending: make(map[string]bool)}
+	if icon := brandImage(); icon != nil {
+		window.SetTitleIcons([]*unison.Image{icon})
+	}
 	ui.contents, ui.header, ui.body = row(1), row(6), row(1)
 	ui.contents.SetBorder(unison.NewEmptyBorder(geom.NewUniformInsets(16)))
 	surface(ui.contents, desktopBackground, 0)
@@ -207,10 +212,10 @@ func startUI(address string) (*desktopUI, error) {
 	ui.loginHeader.SetBorder(unison.NewEmptyBorder(geom.Insets{Left: 27, Right: 7}))
 	ui.loginHeader.SetLayout(&unison.FlexLayout{Columns: 6, HSpacing: 13, VAlign: align.Middle})
 	surface(ui.loginHeader, chromeColor, 0)
-	brand := caption("Codex CLI Web", "")
+	brand := caption(appName, "")
 	brand.Font = unison.EmphasizedSystemFont.Face().Font(13)
 	brand.Drawable = brandMark()
-	brand.SetTitle("Codex CLI Web")
+	brand.SetTitle(appName)
 	ui.loginHeader.AddChild(brand)
 	loginHeaderSpacer := row(1)
 	fill(loginHeaderSpacer, false)
@@ -248,6 +253,15 @@ func startUI(address string) (*desktopUI, error) {
 	ui.username.Watermark, ui.password.Watermark = "账号", "密码"
 	for _, input := range []*unison.Field{ui.username, ui.password} {
 		input.SetLayoutData(&unison.FlexLayoutData{HAlign: align.Fill, HGrab: true, MinSize: geom.NewSize(405, 48)})
+		input.KeyDownCallback = func(key unison.KeyCode, modifiers mod.Modifiers, repeat bool) bool {
+			if key == unison.KeyReturn || key == unison.KeyNumPadEnter {
+				if !repeat {
+					ui.login()
+				}
+				return true
+			}
+			return input.DefaultKeyDown(key, modifiers, repeat)
+		}
 	}
 	ui.password.ObscurementRune = '•'
 	ui.loginNote, ui.notice = label("正在检查登录状态…"), label("")
@@ -383,7 +397,7 @@ func (ui *desktopUI) display() {
 		surface(ui.header, desktopCard, 0)
 	}
 	if ui.current != nil && ui.accountMenu == nil {
-		brand := caption("Codex CLI Web", "")
+		brand := caption(appName, "")
 		brand.Drawable = brandMark()
 		ui.header.AddChild(brand)
 		ui.fileTab = flatButton("文件传输", iconFolder, func() { ui.showingQueue, ui.signingIn = false, false; ui.display() })
@@ -524,7 +538,7 @@ func (ui *desktopUI) showSettings() {
 }
 
 func (ui *desktopUI) showHelp() {
-	ui.openDialog("Codex CLI Web", "使用前台 Web 账号登录，登录后可在本地目录与服务器目录之间传输文件。", nil, "关闭", nil)
+	ui.openDialog(appName, "使用前台 Web 账号登录，登录后可在本地目录与服务器目录之间传输文件。", nil, "关闭", nil)
 }
 
 func (ui *desktopUI) enqueueFromToolbar() {
@@ -680,6 +694,20 @@ func (ui *desktopUI) remotePane(account *accountView) *filePane {
 func (ui *desktopUI) newPane(account *accountView, env environment) *filePane {
 	pane := &filePane{panel: row(1), rows: row(1), address: field(), marked: make(map[string]bool)}
 	pane.rows.SetLayout(&unison.FlexLayout{Columns: 1, VSpacing: 1})
+	pane.rows.SetFocusable(true)
+	pane.rows.KeyDownCallback = func(key unison.KeyCode, modifiers mod.Modifiers, _ bool) bool {
+		if key == unison.KeyA && modifiers.ControlDown() {
+			ui.selectAllFiles(pane, account, env)
+			return true
+		}
+		return false
+	}
+	pane.rows.MouseDownCallback = func(_ geom.Point, mouse, _ int, _ mod.Modifiers) bool {
+		if mouse == unison.ButtonLeft {
+			pane.rows.RequestFocus()
+		}
+		return false
+	}
 	fill(pane.panel, true)
 	pane.panel.SetLayout(filePaneLayout{})
 	pane.panel.SetBorder(unison.NewCompoundBorder(unison.NewLineBorder(desktopLine, geom.NewUniformSize(10), geom.NewUniformInsets(1), false), unison.NewEmptyBorder(geom.NewUniformInsets(9))))
@@ -688,13 +716,16 @@ func (ui *desktopUI) newPane(account *accountView, env environment) *filePane {
 	if account != nil {
 		name, symbol = "服务器目录", iconServer
 	}
-	heading := centeredRow([]float32{.52, .17, .31}, 34)
+	heading := centeredRow([]float32{.45, .24, .31}, 34)
 	pane.heading = heading
 	heading.SetBorder(unison.NewEmptyBorder(geom.Insets{Left: 10, Top: 7}))
 	surface(heading, desktopStrip, 7)
 	heading.AddChild(caption(name, symbol))
-	headingSpace := row(1)
+	headingSpace := centeredRow([]float32{.55, .45}, 29)
 	fill(headingSpace, false)
+	pane.selectAll = flatButton("全选", "", func() { ui.selectAllFiles(pane, account, env) })
+	pane.deselect = flatButton("取消", "", func() { ui.clearSelection(pane, account, env) })
+	headingSpace.AddChild(pane.selectAll)
 	heading.AddChild(headingSpace)
 	pane.panel.AddChild(heading)
 	navigation := unison.NewPanel()
@@ -742,7 +773,19 @@ func (ui *desktopUI) newPane(account *accountView, env environment) *filePane {
 	refresh.Tooltip = unison.NewTooltipWithText("刷新目录")
 	pane.refresh = refresh
 	navigation.AddChild(refresh)
-	pickDirectory := button("", func() { ui.choosePaneFolder(pane, account, env) })
+	pickDirectory := button("", func() {
+		if account == nil && runtime.GOOS == "windows" {
+			dialog := unison.NewOpenDialog()
+			dialog.SetCanChooseFiles(false)
+			dialog.SetCanChooseDirectories(true)
+			dialog.SetInitialDirectory(pane.directory)
+			if dialog.RunModal() && len(dialog.Paths()) == 1 {
+				ui.openPanePath(pane, nil, env, dialog.Paths()[0])
+			}
+			return
+		}
+		ui.choosePaneFolder(pane, account, env)
+	})
 	pickDirectory.Drawable = graphic("M3 7h7l2 2h9v11H3z M3 7V5h7l2 2h8v2 M10 13l2 2 4-4", "#344155", 17)
 	pickDirectory.Tooltip = unison.NewTooltipWithText("选择以打开文件夹")
 	pane.pickFolder = pickDirectory
@@ -832,14 +875,17 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 			}
 			if directory != pane.directory {
 				pane.marked = make(map[string]bool)
+				pane.anchor = ""
 			}
 			pane.directory, pane.entries, pane.loaded = directory, entries, true
+			navigateSelection(pane)
 			ui.drawPane(pane, account, env)
 		})
 	}()
 }
 
 func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environment) {
+	ui.updateSelectionButtons(pane)
 	address := pane.directory
 	if account != nil {
 		address = "/" + address
@@ -876,12 +922,11 @@ func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environm
 		all.SetEnabled(false)
 	}
 	all.ClickCallback = func() {
-		for _, entry := range pane.entries {
-			if !entry.Unsupported {
-				pane.marked[entry.Path] = all.State == check.On
-			}
+		if all.State == check.On {
+			ui.selectAllFiles(pane, account, env)
+		} else {
+			ui.clearSelection(pane, account, env)
 		}
-		ui.drawPane(pane, account, env)
 	}
 	header.AddChild(all)
 	for _, name := range []string{"名称", "大小", "类型", "修改时间"} {
@@ -900,7 +945,7 @@ func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environm
 		if pane.marked[entry.Path] {
 			box.State = check.On
 		}
-		box.ClickCallback = func() { pane.marked[entry.Path] = box.State == check.On; ui.drawPane(pane, account, env) }
+		box.ClickCallback = func() { ui.selectFile(pane, account, env, entry, false) }
 		line.AddChild(box)
 		item := tableText(shorten(entry.Name, 27))
 		item.Drawable = graphic(iconFile, "#344155", 17)
@@ -946,12 +991,7 @@ func (ui *desktopUI) enqueueSelected(upload bool) {
 	} else {
 		pane = ui.remotePane(account)
 	}
-	var entries []fileInfo
-	for _, entry := range pane.entries {
-		if pane.marked[entry.Path] && !entry.Unsupported {
-			entries = append(entries, entry)
-		}
-	}
+	entries := pane.selectedEntries()
 	if len(entries) == 0 {
 		ui.notice.SetTitle("请先勾选要传输的文件或目录。")
 		return

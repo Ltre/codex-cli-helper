@@ -5,7 +5,7 @@ import type { Readable } from 'node:stream';
 import { readFile, readdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { Accounts } from './accounts.js';
+import { Accounts, unavailableReason, type Account } from './accounts.js';
 import { AppError, equal, privateDirectory, requireValue, type GatewayConfig, type WorkerConfig } from './common.js';
 import { server } from './http.js';
 import { FileGuard } from './guard.js';
@@ -28,9 +28,13 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   await app.register(cookie);
   const cookieName = audience === 'admin' ? 'admin_session' : 'session';
   const canEnroll = async (request: any) => audience === 'admin' && directLoopback(request) && await enrollmentAccess(request);
-  const publicAccount = (a: any) => ({ id: a.id, username: a.admin ? '管理员' : a.username, admin: !!a.admin, enabled: !!a.enabled,
-    environments: a.admin ? [] : accounts.environments(a.id).map((item, index) => ({ id: item.id, label: item.label || `运行环境 ${index + 1}` })),
-    totpSetupRequired: !!a.admin && !a.totp_secret });
+  const publicAccount = (a: Account) => {
+    const reason = a.admin ? '' : unavailableReason(a);
+    return { id: a.id, username: a.admin ? '管理员' : a.username, admin: !!a.admin, enabled: !reason, reason,
+      ...(reason || a.admin ? {} : { milk: a.milk }),
+      environments: a.admin || reason ? [] : accounts.environments(a.id).map((item, index) => ({ id: item.id, label: item.label || `运行环境 ${index + 1}` })),
+      totpSetupRequired: !!a.admin && !a.totp_secret };
+  };
   const setSession = (request: any, reply: any, result: Awaited<ReturnType<Accounts['login']>>) => {
     reply.setCookie(cookieName, result.token, { path: '/', httpOnly: true, secure: !directLoopback(request) && config.secureCookie !== false, sameSite: 'strict', maxAge: result.maxAge });
     return { account: publicAccount(result.account), csrf: result.csrf };
@@ -53,11 +57,13 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       if (buckets.size > 5000) for (const [k, v] of buckets) if (v.until < now) buckets.delete(k);
     }
   });
-  function auth(request: any, admin = false, allowSetup = false) {
+  function auth(request: any, admin = false, allowSetup = false, allowUnavailable = false) {
     const a = accounts.session(request.cookies[cookieName]); requireValue(a && a.audience === audience && !!a.admin === (audience === 'admin'), '请先登录', 401);
     requireValue(!a.admin || a.mfa || allowSetup, '请先通过SSH隧道完成TOTP绑定', 403);
     if (admin) requireValue(a.admin, '需要管理员权限', 403);
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) requireValue(typeof request.headers['x-csrf-token'] === 'string' && equal(request.headers['x-csrf-token'], a.csrf), '请求校验失败', 403);
+    const reason = !a.admin && !allowUnavailable ? unavailableReason(a) : '';
+    if (reason) throw new AppError(403, reason, 'ACCOUNT_UNAVAILABLE');
     return a;
   }
   function clientEnvironment(accountId: number, selected: unknown) {
@@ -78,6 +84,19 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     requireValue(worker.uid === uid && worker.socket === '/run/codex-web-monitor/worker-' + uid + '.sock', 'Worker配置不匹配', 503);
     return worker;
   }
+  let closing = false;
+  async function cleanUploadChunks() {
+    for (const file of await readdir(config.workerRegistry)) {
+      if (closing) break;
+      if (!/^[1-9][0-9]{3,4}\.json$/.test(file)) continue;
+      try {
+        const worker = await registered(Number(file.slice(0, -5)));
+        await jsonUpstream(worker.socket, 'POST', '/internal/uploads/cleanup', {});
+      } catch { /* An offline worker also cleans its own abandoned parts when it next starts. */ }
+    }
+  }
+  const uploadCleanup = audience === 'client' ? setInterval(() => { void cleanUploadChunks().catch(() => {}); }, 24 * 60 * 60_000) : undefined;
+  uploadCleanup?.unref();
   async function upstream(socketPath: string, method: string, url: string, body?: unknown, headers: Record<string, string> = {}, stream?: Readable) {
     return new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
       const req = httpRequest({ socketPath, method, path: url, headers, timeout: 120_000 }, resolve);
@@ -115,6 +134,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       }
     }
   }
+  const loginImports = new Map<string, number>();
   app.get('/api/bootstrap', async request => ({ required: audience === 'admin' && !accounts.adminConfigured(), surface: audience, enrollmentAllowed: await canEnroll(request) }));
   app.post('/api/login', async (request, reply) => {
     const body = request.body as any; requireValue(body, '请求无效');
@@ -123,11 +143,18 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     return setSession(request, reply, result);
   });
   app.get('/api/me', async request => {
-    const a = auth(request, false, true);
+    const a = auth(request, false, true, true);
     if (!a.admin) activity.touch(String(a.id));
     return { account: publicAccount(a), csrf: a.csrf };
   });
-  app.post('/api/logout', async (request, reply) => { auth(request, false, true); accounts.logout(request.cookies[cookieName]!); reply.clearCookie(cookieName, { path: '/' }); return { ok: true }; });
+  app.post('/api/logout', async (request, reply) => { auth(request, false, true, true); accounts.logout(request.cookies[cookieName]!); reply.clearCookie(cookieName, { path: '/' }); return { ok: true }; });
+  app.post('/api/account/password', async (request, reply) => {
+    const a = auth(request), body = request.body as any;
+    requireValue(body && body.password === body.repeat, '两次新密码不一致');
+    const result = await accounts.changePassword(a.id, request.cookies[cookieName]!, body.oldPassword, body.password);
+    activity.record(String(a.id), 'change_password', '');
+    return setSession(request, reply, result);
+  });
   app.get('/api/prompts', async request => ({ prompts: accounts.snippets(auth(request).id) }));
   app.post('/api/prompts', async request => accounts.saveSnippet(auth(request).id, (request.body as any)?.text));
   app.put('/api/prompts/:id', async request => accounts.saveSnippet(auth(request).id, (request.body as any)?.text, (request.params as any).id));
@@ -151,7 +178,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         const managed = users.find(u => u.uid === binding.uid);
         return { id: binding.id, uid: managed?.uid ?? null, username: managed?.username ?? null, label: managed ? binding.label : null };
       });
-      return { ...a, worker_uid: user?.uid ?? null, linuxUser: user?.username ?? null, legacyBinding: a.worker_uid !== null && !user, environments, lastAccess: activity.last(String(a.id)) };
+      return { ...a, unavailableReason: unavailableReason(a as Account), worker_uid: user?.uid ?? null, linuxUser: user?.username ?? null, legacyBinding: a.worker_uid !== null && !user, environments, lastAccess: activity.last(String(a.id)) };
     }) };
   });
   app.get('/api/admin/audit', async request => {
@@ -159,6 +186,26 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const before = Number((request.query as any).before ?? Number.MAX_SAFE_INTEGER);
     requireValue(Number.isSafeInteger(before) && before > 0, '审计游标无效');
     return audit.list(before);
+  });
+  function pagination(query: any) {
+    const page = Number(query.page ?? 1), size = Number(query.size ?? 150);
+    requireValue(Number.isSafeInteger(page) && page >= 1 && page <= 1_000_000 && Number.isInteger(size) && size > 0 && size <= 500, '分页参数无效');
+    return { page, size };
+  }
+  app.get('/api/admin/client-activity', async request => {
+    auth(request, true);
+    const { page, size } = pagination(request.query);
+    return activity.page(page, size);
+  });
+  app.get('/api/admin/milk', async request => {
+    auth(request, true);
+    const { page, size } = pagination(request.query);
+    return accounts.milkEntries(page, size);
+  });
+  app.post('/api/admin/accounts/:id/milk', async request => {
+    auth(request, true);
+    const id = Number((request.params as any).id), body = request.body as any;
+    return accounts.adjustMilk(id, body?.delta, body?.note ?? '');
   });
   app.get('/api/admin/accounts/:id/activity', async request => {
     auth(request, true);
@@ -204,11 +251,12 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.patch('/api/admin/accounts/:id', async request => {
     const actor = auth(request, true), b = request.body as any;
     requireValue(b && (b.enabled === undefined || typeof b.enabled === 'boolean'), '账号状态无效');
-    requireValue(b.password !== undefined || b.enabled !== undefined, '需要指定有变更的账号字段');
+    const configuring = ['enabled', 'reason', 'expiresAt', 'note'].some(key => b[key] !== undefined);
+    requireValue(b.password !== undefined || configuring, '需要指定有变更的账号字段');
     const id = Number((request.params as any).id);
     const group = audit.start(actor.id, 'Web 客户账号管理', accountTarget(id));
     if (b.password !== undefined) await group.run('修改 Web 客户密码', () => accounts.update(id, undefined, b.password));
-    if (b.enabled !== undefined) await group.run(b.enabled ? '启用 Web 客户账号' : '停用 Web 客户账号', () => accounts.update(id, b.enabled));
+    if (configuring) await group.run(b.enabled === undefined ? '更新 Web 客户账号设置' : b.enabled ? '启用 Web 客户账号' : '停用 Web 客户账号', () => accounts.configure(id, b));
     return { ok: true };
   });
   const deletingCustomers = new Set<number>();
@@ -325,6 +373,16 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     requireValue((await identities()).some(u => u.uid === uid && managedCustomer(u)), '只管理本系统创建的普通客户Linux账号', 403);
     return jsonUpstream(config.managerSocket, 'POST', '/customers/scan', { uid });
   });
+  app.post('/api/admin/linux-users/:uid/stop-process', async request => {
+    const actor = auth(request, true), uid = Number((request.params as any).uid);
+    const user = (await identities()).find(u => u.uid === uid && managedCustomer(u));
+    requireValue(user, '只管理本系统创建的普通客户Linux账号', 403);
+    requireValue(!accounts.bound(uid) && !deletingCustomers.has(uid), '请先解除 Web 绑定或等待清理完成', 409);
+    const group = audit.start(actor.id, '客户 Linux 残留管理', { uid, linuxUser: user.username });
+    deletingCustomers.add(uid);
+    try { return await group.run('请求停止客户会话进程', () => jsonUpstream(config.managerSocket, 'POST', '/customers/stop', { uid, process: (request.body as any)?.process })); }
+    finally { deletingCustomers.delete(uid); }
+  });
   app.post('/api/admin/linux-users/:uid/delete', async request => {
     const actor = auth(request, true), uid = Number((request.params as any).uid);
     const user = (await identities()).find(u => u.uid === uid && managedCustomer(u));
@@ -388,6 +446,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const mappings: [string, string, string][] = [
     ['GET', '/api/files', '/files'], ['POST', '/api/files/folder', '/files/folder'], ['POST', '/api/files/rename', '/files/rename'],
     ['POST', '/api/files/trash', '/files/trash'], ['GET', '/api/files/download', '/files/download'], ['POST', '/api/uploads', '/uploads'],
+    ['POST', '/api/uploads/chunks', '/uploads/chunks'], ['PUT', '/api/uploads/chunks/:transfer', '/uploads/chunks/:transfer'],
+    ['POST', '/api/uploads/chunks/:transfer/finish', '/uploads/chunks/:transfer/finish'],
     ['GET', '/api/files/preview', '/files/preview'], ['GET', '/api/files/folder-download', '/files/folder-download'],
     ['PUT', '/api/files/content', '/files/content'],
     ['GET', '/api/trash', '/trash'], ['POST', '/api/trash/restore', '/trash/restore'], ['GET', '/api/sessions', '/sessions'],
@@ -398,7 +458,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['PUT', '/api/sessions/:id/title', '/sessions/:id/title'],
     ['POST', '/api/sessions/:id/messages', '/sessions/:id/messages'], ['GET', '/api/sessions/:id/live', '/sessions/:id/live'], ['POST', '/api/sessions/:id/stop', '/sessions/:id/stop'],
     ['POST', '/api/sessions/:id/queue', '/sessions/:id/queue'],
-    ['GET', '/api/models', '/models'], ['GET', '/api/quota', '/quota'],
+    ['GET', '/api/models', '/models'], ['GET', '/api/quota', '/quota'], ['POST', '/api/quota/reset-card', '/quota/reset-card'],
     ['GET', '/api/desktop/manifest', '/desktop/manifest'], ['PUT', '/api/desktop/directory', '/desktop/directory'],
     ['GET', '/api/desktop/file', '/desktop/file'], ['PUT', '/api/desktop/file', '/desktop/file'],
     ['GET', '/api/codex/account', '/codex/account'], ['POST', '/api/codex/login', '/codex/login'],
@@ -410,19 +470,23 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const a = auth(request), environment = clientEnvironment(a.id, (request.query as any).environment);
     requireValue(environment, '账号尚未绑定可用运行环境', 409);
     const w = await registered(environment.uid);
+    auth(request);
     let route = target;
     if (target.includes(':id')) { const id = (request.params as any).id; requireValue(/^[a-f0-9]{64}$/.test(id), '会话ID无效'); route = target.replace(':id', id); }
+    if (target.includes(':transfer')) { const id = (request.params as any).transfer; requireValue(/^[a-f0-9-]{36}$/.test(id), '上传标识无效'); route = target.replace(':transfer', id); }
     const qs = new URLSearchParams(); const query = request.query as any;
-    for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
+    for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
     if (qs.size) route += '?' + qs;
-    const binaryUpload = method === 'PUT' && ['/desktop/file', '/files/content'].includes(target);
+    const binaryUpload = method === 'PUT' && ['/desktop/file', '/files/content', '/uploads/chunks/:transfer'].includes(target);
     const uploading = target === '/uploads' || binaryUpload;
     if (binaryUpload) requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
-    const headers = { 'x-codex-environment': environment.id, ...(uploading ? { 'content-type': request.headers['content-type']! } : {}) };
+    const length = request.headers['content-length'];
+    const headers = { 'x-codex-environment': environment.id, ...(uploading ? { 'content-type': request.headers['content-type']!, ...(length ? { 'content-length': length } : {}) } : {}) };
     const response = await upstream(w.socket, method, route, uploading ? undefined : request.body, headers, uploading ? request.body as Readable : undefined);
-    if (!accounts.environments(a.id).some(item => item.id === environment.id)) {
+    const current = accounts.get(a.id);
+    if (!current || unavailableReason(current) || !accounts.environments(a.id).some(item => item.id === environment.id)) {
       response.resume();
-      throw new AppError(403, '该运行环境已解绑');
+      throw new AppError(403, current && unavailableReason(current) || '该运行环境已解绑', current && unavailableReason(current) ? 'ACCOUNT_UNAVAILABLE' : undefined);
     }
     reply.code(response.statusCode || 502);
     const kinds: Record<string, ActivityKind> = {
@@ -431,7 +495,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       'POST /files/trash': 'trash_file', 'POST /trash/restore': 'restore_file', 'POST /sessions': 'create_session',
       'POST /sessions/:id/messages': 'question', 'PUT /sessions/:id/title': 'rename_session', 'DELETE /sessions/:id': 'delete_session',
     };
-    const kind = uploading ? 'upload' : kinds[method + ' ' + target];
+    const uploadFinished = target === '/uploads/chunks/:transfer/finish' && !response.headers['x-codex-upload-replayed'] ||
+      uploading && target !== '/uploads/chunks/:transfer';
+    const resetApplied = target === '/quota/reset-card' && response.headers['x-codex-reset-applied'] === '1';
+    const kind = uploadFinished ? 'upload' : resetApplied ? 'consume_reset_card' : kinds[method + ' ' + target];
     if (kind && response.statusCode && response.statusCode >= 200 && response.statusCode < 300) {
       reply.raw.once('finish', () => {
         try {
@@ -439,6 +506,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         }
         catch { request.log.error('Customer activity record failed'); }
       });
+    }
+    if (target === '/codex/account' && response.statusCode === 200 && Date.now() - (loginImports.get(environment.id) ?? 0) > 15_000) {
+      loginImports.set(environment.id, Date.now());
+      void collectLogins(a.id, environment).catch(() => {});
     }
     for (const name of ['content-type', 'content-disposition', 'content-security-policy', 'content-length', 'cache-control', 'x-content-type-options']) if (response.headers[name]) reply.header(name, response.headers[name]!);
     if (target === '/files/folder-download' && response.statusCode === 303) reply.header('Location', '/desktop-download');
@@ -449,7 +520,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   io.use((socket, next) => {
     const a = accounts.session(app.parseCookie(socket.handshake.headers.cookie || '').session);
-    if (!a || a.admin || a.audience !== 'client') return next(new Error('未登录'));
+    if (!a || a.admin || a.audience !== 'client' || unavailableReason(a)) return next(new Error('账号不可用'));
     socket.data.token = app.parseCookie(socket.handshake.headers.cookie || '').session;
     try { socket.data.environment = clientEnvironment(a.id, socket.handshake.auth.environment)?.id; }
     catch { return next(new Error('运行环境无效或已解绑')); }
@@ -461,12 +532,12 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       if (busy) return; busy = true;
       try {
         const a = accounts.session(socket.data.token);
-        if (!a || a.id !== socket.data.id) { socket.disconnect(true); return; }
+        if (!a || a.id !== socket.data.id || unavailableReason(a)) { socket.disconnect(true); return; }
         const environment = accounts.environments(a.id).find(item => item.id === socket.data.environment);
         if (!environment) { socket.disconnect(true); return; }
         const w = await registered(environment.uid), result = await jsonUpstream(w.socket, 'GET', '/sessions');
         const refreshed = accounts.session(socket.data.token);
-        if (!refreshed || !accounts.environments(refreshed.id).some(item => item.id === environment.id)) { socket.disconnect(true); return; }
+        if (!refreshed || unavailableReason(refreshed) || !accounts.environments(refreshed.id).some(item => item.id === environment.id)) { socket.disconnect(true); return; }
         const fingerprint = createHash('sha256').update(JSON.stringify(result)).digest('hex');
         if (fingerprint !== last) { last = fingerprint; socket.emit('sessions.changed', result); }
       } catch { socket.emit('worker.unavailable'); } finally { busy = false; }
@@ -499,10 +570,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const name = String((request.params as any)['*'] || 'index.html');
     if (name === 'index.html') reply.header('Cache-Control', 'no-store');
     const handle = await web.read(name);
-    const ext = path.extname(name), types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+    const ext = path.extname(name), types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
     reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
     reply.type(types[ext] || 'application/octet-stream'); return reply.send(handle.createReadStream());
   });
-  app.addHook('onClose', async () => { clearInterval(expireTerminals); io.disconnectSockets(true); io.removeAllListeners(); accounts.close(); await web?.close(); });
+  app.addHook('onClose', async () => { closing = true; clearInterval(uploadCleanup); clearInterval(expireTerminals); io.disconnectSockets(true); io.removeAllListeners(); accounts.close(); await web?.close(); });
   return app;
 }

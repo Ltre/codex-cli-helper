@@ -2,7 +2,7 @@ import { readdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { FileGuard } from './guard.js';
-import { requireValue } from './common.js';
+import { AppError, requireValue } from './common.js';
 import { completedProgress, type Progress } from './turn-progress.js';
 const maxRecord = 16 * 1024 ** 2;
 const pageBytes = 4 * 1024 ** 2;
@@ -37,6 +37,16 @@ function operationLog(payload: any) {
   const args = command.command.filter((arg: unknown) => typeof arg === 'string').map((arg: string) => JSON.stringify(arg)).join(' ');
   const output = typeof command.aggregated_output === 'string' ? command.aggregated_output.slice(0, 16_384) : '';
   return [args.slice(0, 4096), Number.isInteger(command.exit_code) ? '退出码 ' + command.exit_code : '', output].filter(Boolean).join('\n');
+}
+
+function historyEvent(row: any, id: string, includeOperations: boolean): Message | undefined {
+  if (row?.type !== 'event_msg') return;
+  const time = typeof row.timestamp === 'string' ? row.timestamp : undefined, p = row.payload;
+  const message = publicMessage(p);
+  if (message) return { id, ...message, time };
+  const step = includeOperations ? completedProgress(p) : undefined;
+  if (step) return { id, role: 'operation', text: '', time,
+    turnId: typeof p.turn_id === 'string' ? p.turn_id : undefined, itemId: step.id || undefined, step };
 }
 
 export class Rollouts {
@@ -84,6 +94,61 @@ export class Rollouts {
   async events(id: string, cursor = 0, expectedGeneration?: string, includeOperations = false) {
     const { log: _log, ...page } = await this.read(id, cursor, expectedGeneration, false, includeOperations);
     return page;
+  }
+  async recent(id: string, count: number, before?: number, expectedGeneration?: string, includeOperations = false) {
+    requireValue(/^[a-f0-9]{64}$/.test(id) && Number.isInteger(count) && count >= 1 && count <= 25 &&
+      (before === undefined || Number.isSafeInteger(before) && before >= 0), '历史分页位置无效');
+    if (!this.files.has(id)) await this.list();
+    const relative = this.files.get(id);
+    requireValue(relative, '会话不存在', 404);
+    const handle = await (await this.ready()).read(relative);
+    try {
+      const info = await handle.stat(), generation = info.dev + ':' + info.ino;
+      if (before !== undefined && (expectedGeneration !== generation || before > info.size)) throw new AppError(409, '历史已更新，请重新打开会话', 'HISTORY_CHANGED');
+      const end = before ?? info.size;
+      let offset = end, cursor = 0, boundary = end, lineEnd = end, length = 0, messages = 0, firstLine = true, skipped = 0, resultBytes = 0;
+      let fragments: Buffer[] = [];
+      const events: Message[] = [], buffer = Buffer.alloc(64 * 1024);
+      const addPart = (part: Buffer) => {
+        length += part.length;
+        if (length <= maxRecord) fragments.push(Buffer.from(part));
+      };
+      const line = (start: number) => {
+        if (firstLine) { cursor = start; firstLine = false; }
+        else if (length <= maxRecord) {
+          try {
+            const event = historyEvent(JSON.parse(Buffer.concat(fragments.reverse(), length).toString('utf8')),
+              id + ':' + generation + ':' + start, includeOperations);
+            if (event) {
+              if (event.role !== 'operation') messages++;
+              resultBytes += Buffer.byteLength(JSON.stringify(event));
+              events.push(event);
+            }
+          } catch { /* Ignore invalid or incomplete JSONL records. */ }
+        } else skipped++;
+        fragments = []; length = 0;
+        boundary = start;
+      };
+      blocks: while (offset > 0 && end - offset < maxRecord + pageBytes) {
+        const size = Math.min(buffer.length, offset);
+        offset -= size;
+        const result = await handle.read(buffer, 0, size, offset);
+        if (result.bytesRead !== size) throw new AppError(409, '历史已更新，请重新打开会话', 'HISTORY_CHANGED');
+        let right = size;
+        for (let i = size - 1; i >= 0; i--) {
+          if (buffer[i] !== 10) continue;
+          addPart(buffer.subarray(i + 1, right));
+          line(offset + i + 1);
+          lineEnd = offset + i;
+          right = i;
+          if (messages >= count || events.length >= 200 || resultBytes >= pageBytes || end - lineEnd >= maxRecord + pageBytes) break blocks;
+        }
+        addPart(buffer.subarray(0, right));
+        if (offset === 0) line(0);
+      }
+      if (boundary === end && offset > 0) boundary = offset;
+      return { events: events.reverse(), cursor, generation, reset: false, more: false, older: boundary > 0 ? boundary : null, skipped };
+    } finally { await handle.close(); }
   }
   async log(id: string) {
     const page = await this.read(id, 0, undefined, true);
@@ -141,12 +206,8 @@ export class Rollouts {
                   if (operation) log.push([time, operation].filter(Boolean).join('\n'));
                   if (log.length > 64) { log.shift(); omittedLog = true; }
                 } else {
-                  const message = publicMessage(p);
-                  const step = includeOperations && !message ? completedProgress(p) : undefined;
-                  const eventId = id + ':' + generation + ':' + at;
-                  if (message) events.push({ id: eventId, ...message, time });
-                  if (step) events.push({ id: eventId, role: 'operation', text: '', time,
-                    turnId: typeof p.turn_id === 'string' ? p.turn_id : undefined, itemId: step.id || undefined, step });
+                  const event = historyEvent(row, id + ':' + generation + ':' + at, includeOperations);
+                  if (event) events.push(event);
                 }
               }
             } catch { /* 忽略无效记录，不返回原始 JSON。 */ }

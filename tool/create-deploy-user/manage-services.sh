@@ -47,6 +47,9 @@ case "$operation" in
     customer-scan|customer-delete)
         [[ $request =~ ^customer-scan\ [1-9][0-9]{3,4}$ || $request =~ ^customer-delete\ [1-9][0-9]{3,4}\ [a-f0-9]{64}$ ]] || fail '客户管理请求无效。'
         ;;
+    customer-stop)
+        [[ $request =~ ^customer-stop\ [1-9][0-9]{3,4}\ [1-9][0-9]{0,8}:[0-9]{1,16}$ ]] || fail '客户进程请求无效。'
+        ;;
     site|certificate|proxy|renew-cert)
         [[ $request =~ ^(site|certificate|proxy|renew-cert)\ [a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$ ]] || fail '域名格式错误。'
         [[ $value != *..* && $value != *.-* && $value != *-.* ]] || fail '域名格式错误。'
@@ -147,14 +150,14 @@ check_artifacts() {
     [[ -x $project/runtime/bin/node && -f $project/dist/server/entry.js ]] || fail '先发布Node运行时和实际构建；未安装空服务。'
 }
 case "$operation" in
-customer-scan|customer-delete)
+customer-scan|customer-delete|customer-stop)
     customer_helper=/opt/codex-web-provision/manage-customers
     [[ -f $customer_helper && ! -L $customer_helper && $(stat -c '%u:%g:%a' "$customer_helper") == 0:0:700 ]] || fail '客户清理辅助程序未安装或权限异常。'
     grep -Fxq '# Managed by codex-cli-helper: constrained customer cleanup v1' "$customer_helper" || fail '客户清理辅助程序不配套。'
     if [[ $operation == customer-scan ]]; then
         /usr/bin/python3 -I "$customer_helper" scan "$value"
     else
-        /usr/bin/python3 -I "$customer_helper" delete "$value" "$extra"
+        /usr/bin/python3 -I "$customer_helper" "${operation#customer-}" "$value" "$extra"
     fi
     ;;
 prepare)

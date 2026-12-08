@@ -11,7 +11,7 @@ export function server(trustProxy = false): FastifyInstance {
       ENOTEMPTY: [409, '目标目录非空，未覆盖'], ENOSPC: [507, '磁盘空间不足'], EDQUOT: [507, '该Linux用户的磁盘配额已用尽'], ELOOP: [400, '拒绝符号链接路径'], ENOTDIR: [400, '路径中的一项不是目录'],
     };
     const mapped = filesystem[error.code], status = known ? error.statusCode : mapped?.[0] ?? (error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : 500);
-    reply.code(status).send({ error: known ? error.message : mapped?.[1] ?? (status < 500 ? '请求无效' : '服务未能完成本次操作，请重试或查看服务状态'), code: known ? undefined : mapped ? error.code : undefined });
+    reply.code(status).send({ error: known ? error.message : mapped?.[1] ?? (status < 500 ? '请求无效' : '服务未能完成本次操作，请重试或查看服务状态'), code: known || mapped ? error.code : undefined });
   });
   app.addHook('onSend', async (_request, reply, payload) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer');

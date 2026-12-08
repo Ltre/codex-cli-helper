@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import MarkdownIt from 'markdown-it';
 import DOMPurify from 'dompurify';
 import { io, type Socket } from 'socket.io-client';
@@ -9,6 +9,8 @@ import CodexSignIn from './CodexSignIn.vue';
 import PromptLibrary from './PromptLibrary.vue';
 import { filePrompt, filePromptOptions, type PromptItem } from './prompts';
 import { displayTime } from './display-time';
+import { cancelled, remember, remembered, sessionAborted } from './browser-state';
+import { uploadChunks, type UploadedFile } from './chunk-transfer';
 import { imagePreviewLink, mergeTranscript, replyImages, uploadDownloadLink, type ConversationMessage, type ConversationStep, type LiveTurn } from './conversation-content';
 const props = defineProps<{
   request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any>;
@@ -24,18 +26,33 @@ function scoped(url: string) {
   return url + (url.includes('?') ? '&' : '?') + 'environment=' + encodeURIComponent(props.environment);
 }
 const api = (url: string, method?: string, body?: any, signal?: AbortSignal) => {
-  if (!alive) return Promise.reject(new Error('工作区已关闭'));
+  if (!alive) return Promise.reject(sessionAborted());
   return props.request(scoped(url), method, body, signal);
 };
 const available = ref(false);
 const fileInput = ref<HTMLInputElement>();
 const files = ref<any[]>([]), directory = ref(''), sessions = ref<any[]>([]), selected = ref('');
 const events = ref<ConversationMessage[]>([]), cursor = ref(0), generation = ref(''), uploadRoot = ref('');
-const uploads = ref<{ name: string; progress: number; result?: string }[]>([]), trash = ref<any[]>([]), showingTrash = ref(false);
-
-
-const draft = ref(''), sending = ref(false), composerError = ref(''), sessionNotice = ref(''), modelList = ref<any[]>([]), model = ref(''), effort = ref(''), modelError = ref('');
-const quota = ref<any>(), quotaError = ref(''), live = ref<LiveTurn>(), attachments = ref<{ path: string; name: string }[]>([]);
+type UploadRow = { id: string; file?: File; name: string; progress: number; state: 'waiting' | 'sending' | 'done' | 'failed'; result?: UploadedFile; error?: string; draft?: string; order: number };
+type Attachment = { path: string; name: string; image: boolean; order: number };
+type Draft = { text: string; attachments: Attachment[] };
+const uploads = ref<UploadRow[]>([]), trash = ref<any[]>([]), showingTrash = ref(false), showingUploads = ref(false);
+const storageKey = 'session:' + props.accountId + ':' + props.environment;
+const drafts = reactive(new Map<string,Draft>());
+function draftFor(session: string) {
+  if (!drafts.has(session)) drafts.set(session, remembered(storageKey + ':draft:' + session, { text: '', attachments: [] }));
+  return drafts.get(session)!;
+}
+function saveDraft(session: string) {
+  const value = draftFor(session);
+  remember(storageKey + ':draft:' + session, value.text || value.attachments.length ? value : undefined);
+}
+const draft = computed({ get: () => draftFor(selected.value).text, set: text => { draftFor(selected.value).text = text; saveDraft(selected.value); } });
+const attachments = computed(() => draftFor(selected.value).attachments);
+const sending = ref(false), composerError = ref(''), sessionNotice = ref(''), modelList = ref<any[]>([]), model = ref(''), effort = ref(''), modelError = ref('');
+const policy = ref(remembered<'request' | 'auto' | 'readonly'>(storageKey + ':policy', 'request'));
+watch(policy, value => remember(storageKey + ':policy', value));
+const quota = ref<any>(), quotaError = ref(''), live = ref<LiveTurn>();
 const finishedTurns = ref<LiveTurn[]>([]);
 const selectedModel = computed(() => modelList.value.find(m => m.model === model.value));
 async function loadModels() { try { modelList.value = (await api('/models')).models; if (!model.value) { model.value = modelList.value[0]?.model || ''; effort.value = selectedModel.value?.defaultEffort || ''; } modelError.value = ''; } catch (e: any) { modelError.value = e.message; } }
@@ -54,33 +71,41 @@ async function deleteSession(s: any) {
       await api('/sessions/' + s.id + '/hide', 'POST');
       removed = '已从 Web 列表移除。原始记录保留。';
     }
-    if (selected.value === s.id) { selected.value = ''; events.value = []; live.value = undefined; }
+    drafts.delete(s.id); remember(storageKey + ':draft:' + s.id, undefined);
+    if (selected.value === s.id) { selected.value = ''; remember(storageKey, undefined); events.value = []; live.value = undefined; }
     await refreshSessions(); sessionNotice.value = removed;
   });
 }
 async function sendMessage(steer = false) {
-  if (!available.value || loadingPreferences.value || savingPreferences.value || sending.value || (!draft.value.trim() && !attachments.value.length)) return;
+  if (!available.value || loadingPreferences.value || savingPreferences.value || sending.value || pendingAttachments.value || (!draft.value.trim() && !attachments.value.length)) return;
   const expectedTurnId = live.value?.turnId;
   if (steer && (!live.value?.busy || !expectedTurnId)) return;
   sending.value = true; composerError.value = '';
+  let id = selected.value;
+  let source = draftFor(id);
+  const text = source.text, currentAttachments = source.attachments.slice(), modelId = model.value, intensity = effort.value;
+  const strategy = policy.value;
   try {
-    if (!selected.value) {
-      const initial = { model: model.value, effort: effort.value };
+    if (!id) {
       const r = await api('/sessions', 'POST', {});
-      await refreshSessions(); await choose(r.id);
-      if (initial.model) {
-        model.value = initial.model; effort.value = initial.effort;
-        await api('/sessions/' + r.id + '/preferences', 'PUT', preferenceBody());
+      id = r.id;
+      if (!selected.value && source.text === text && source.attachments.length === currentAttachments.length &&
+          source.attachments.every((item, index) => item.path === currentAttachments[index].path)) {
+        drafts.set(id, { text, attachments: currentAttachments.slice() });
+        drafts.delete(''); remember(storageKey + ':draft:', undefined);
+        source = draftFor(id); saveDraft(id);
+        await choose(id);
       }
+      void run(refreshSessions);
     }
-    const id = selected.value, text = draft.value, currentAttachments = attachments.value.slice();
-    await api('/sessions/' + id + '/messages', 'POST', { text, images: currentAttachments.map(i => i.path),
+    await api('/sessions/' + id + '/messages', 'POST', { text, images: currentAttachments.filter(i => i.image).map(i => i.path), files: currentAttachments.filter(i => !i.image).map(i => i.path), policy: strategy,
       mode: steer ? 'steer' : 'queue', ...(steer ? { expectedTurnId } : {}),
-      ...(model.value ? { model: model.value } : {}), ...(effort.value ? { effort: effort.value } : {}) });
-    if (draft.value === text) draft.value = '';
-    attachments.value = attachments.value.filter(image => !currentAttachments.includes(image));
-    watchLive();
-  } catch (e: any) { if (e.status === 409 && /Codex 登录状态/.test(e.message)) { available.value = false; void signIn.value?.retry(); } composerError.value = e.message; if (isActive.value) ElNotification({ title: '消息未发送', message: e.message, type: 'error', position: 'bottom-right', duration: 10000 }); }
+      ...(modelId ? { model: modelId } : {}), ...(intensity ? { effort: intensity } : {}) });
+    if (source.text === text) source.text = '';
+    source.attachments = source.attachments.filter(item => !currentAttachments.some(sent => sent.path === item.path));
+    saveDraft(source === draftFor(id) ? id : '');
+    if (id === selected.value) watchLive();
+  } catch (e: any) { if (cancelled(e)) return; if (e.status === 409 && /Codex 登录状态/.test(e.message)) { available.value = false; void signIn.value?.retry(); } if (id === selected.value || !selected.value) composerError.value = e.message; if (isActive.value) ElNotification({ title: '消息未发送', message: e.message, type: 'error', position: 'bottom-right', duration: 10000 }); }
   finally { sending.value = false; }
 }
 async function stopReply() { await run(async () => { await api('/sessions/' + selected.value + '/stop', 'POST', {}); }); }
@@ -129,10 +154,21 @@ md.renderer.rules.image = (tokens, index, options, env, self) => {
   tokens[index].attrSet('loading', 'lazy');
   return image(tokens, index, options, env, self);
 };
+const historyLimit = ref(10), olderCursor = ref<number | null>(null), loadingOlder = ref(false);
 const transcript = computed(() => mergeTranscript(events.value, live.value?.busy ? [...finishedTurns.value, live.value] : finishedTurns.value));
+const renderedTranscript = computed(() => {
+  const rows = transcript.value;
+  let count = 0, begin = rows.length;
+  while (begin > 0 && count < historyLimit.value) {
+    if (rows[--begin].role !== 'operation') count++;
+  }
+  while (begin > 0 && rows[begin - 1]?.step && rows[begin - 1].turnId === rows[begin]?.turnId) begin--;
+  return rows.slice(begin);
+});
+const hasOlder = computed(() => olderCursor.value !== null || renderedTranscript.value.length < transcript.value.length);
 const imagesByReply = computed(() => replyImages(transcript.value, live.value?.busy ? live.value.turnId : undefined));
 const attachedSteps = computed(() => new Set([...imagesByReply.value.values()].flat().map(preview)));
-const messages = computed(() => transcript.value.map(message => {
+const messages = computed(() => renderedTranscript.value.map(message => {
   const previews = new Set((imagesByReply.value.get(message.id) ?? []).map(preview));
   const blocks = md.parse(message.text, {});
   for (const block of blocks) for (const token of block.children ?? []) {
@@ -151,14 +187,13 @@ function preview(step: ConversationStep) { return imagePreviewLink(step.image!, 
 function markBroken(source: string) { failedImages.value = new Set(failedImages.value).add(source); }
 const historyBox = ref<HTMLElement>();
 const following = ref(true);
-const readingPosition = new Map<string, number>();
+let olderController: AbortController | undefined;
+let lastOlder = 0;
 function rememberPosition() {
   const view = historyBox.value;
   if (!view || !selected.value) return;
   following.value = view.scrollHeight - view.scrollTop - view.clientHeight < 72;
-  const key = storageKey + ':offset:' + selected.value;
-  if (following.value) { readingPosition.delete(selected.value); sessionStorage.removeItem(key); }
-  else { readingPosition.set(selected.value, view.scrollTop); sessionStorage.setItem(key, String(view.scrollTop)); }
+  if (view.scrollTop < 50 && !following.value) void loadOlder();
 }
 function toLatest() {
   const view = historyBox.value;
@@ -166,7 +201,7 @@ function toLatest() {
 }
 watch([messages, () => live.value?.revision], async () => { await nextTick(); toLatest(); }, { flush: 'post' });
 const fileNotice = ref('');
-async function run(action: () => Promise<any>) { error.value = ''; try { return await action(); } catch (e: any) { error.value = e.message || '操作失败'; if (isActive.value) ElNotification({ title: '操作未完成', message: error.value, type: 'error', position: 'bottom-right', duration: 10000 }); } }
+async function run(action: () => Promise<any>) { error.value = ''; try { return await action(); } catch (e: any) { if (cancelled(e) || !isActive.value) return; error.value = e.message || '操作失败'; ElNotification({ title: '操作未完成', message: error.value, type: 'error', position: 'bottom-right', duration: 10000 }); } }
 async function refreshFiles() {
   const requested = directory.value;
   const result = await api('/files?path=' + encodeURIComponent(requested));
@@ -183,12 +218,17 @@ async function readHistory(immediate = false) {
     for (let index = 0; index < 6; index++) {
       const offset = cursor.value, version = generation.value;
       const query = new URLSearchParams({ cursor: String(offset), timeline: '1' });
+      if (!version || version === 'pending') query.set('newest', '25');
       if (version && version !== 'pending') query.set('generation', version);
       const page = await api('/sessions/' + id + '/events?' + query, 'GET', undefined, controller.signal);
       if (controller.signal.aborted || id !== selected.value) return;
       if (page.generation === 'pending' && version && version !== 'pending') return;
       if (page.reset || version !== page.generation || page.cursor < offset) events.value = page.events;
-      else if (page.events.length) events.value.push(...page.events);
+      else if (page.events.length) {
+        if (!following.value) historyLimit.value += page.events.filter((item: ConversationMessage) => item.role !== 'operation').length;
+        events.value.push(...page.events);
+      }
+      if (page.older !== undefined) olderCursor.value = page.older;
       if (Array.isArray(page.turns)) {
         const snapshots = new Map<string, LiveTurn>(page.turns.map((turn: LiveTurn) => [turn.turnId!, turn]));
         for (const turn of finishedTurns.value) if (turn.turnId) snapshots.set(turn.turnId, turn);
@@ -200,8 +240,33 @@ async function readHistory(immediate = false) {
       if (!page.more || page.cursor <= offset && version === page.generation) break;
     }
   } catch (e: any) {
-    if (!controller.signal.aborted && id === selected.value && !dismissedHistory.has(id + ':' + e.message)) historyWarning.value = e.message;
+    if (!cancelled(e) && !controller.signal.aborted && id === selected.value && !dismissedHistory.has(id + ':' + e.message)) historyWarning.value = e.message;
   } finally { if (historyController === controller) historyController = undefined; }
+}
+
+async function loadOlder() {
+  const view = historyBox.value, id = selected.value;
+  if (!view || !id || !historyLoaded.value || !hasOlder.value || loadingOlder.value || Date.now() - lastOlder < 180) return;
+  const controller = new AbortController(), version = generation.value;
+  olderController = controller; loadingOlder.value = true; following.value = false;
+  const height = view.scrollHeight, top = view.scrollTop;
+  try {
+    if (renderedTranscript.value.length === transcript.value.length && olderCursor.value !== null) {
+      const query = new URLSearchParams({ newest: '25', before: String(olderCursor.value), generation: version, timeline: '1' });
+      const page = await api('/sessions/' + id + '/events?' + query, 'GET', undefined, controller.signal);
+      if (controller.signal.aborted || id !== selected.value || version !== generation.value) return;
+      const ids = new Set(events.value.map(item => item.id));
+      events.value = [...page.events.filter((item: ConversationMessage) => !ids.has(item.id)), ...events.value];
+      olderCursor.value = page.older ?? null;
+    }
+    historyLimit.value += 10;
+    await nextTick();
+    if (!controller.signal.aborted && selected.value === id) view.scrollTop = top + view.scrollHeight - height;
+  } catch (error: any) {
+    if (!cancelled(error) && id === selected.value) historyWarning.value = error.message;
+  } finally {
+    if (olderController === controller) { loadingOlder.value = false; olderController = undefined; lastOlder = Date.now(); }
+  }
 }
 
 function setLive(result: LiveTurn) {
@@ -224,7 +289,7 @@ async function openLog() {
     const result = await api('/sessions/' + id + '/log', 'GET', undefined, controller.signal);
     if (!controller.signal.aborted) { logText.value = result.text; logTruncated.value = result.truncated; }
   } catch (e: any) {
-    if (!controller.signal.aborted) logError.value = e.message;
+    if (!cancelled(e) && !controller.signal.aborted) logError.value = e.message;
   } finally {
     if (!controller.signal.aborted) logLoading.value = false;
   }
@@ -254,7 +319,6 @@ function watchLive() {
   void update();
 }
 watch([selected, isActive, available], watchLive);
-const storageKey = 'session:' + props.accountId + ':' + props.environment;
 const loadingPreferences = ref(false), savingPreferences = ref(false);
 let preferenceEpoch = 0;
 let savedPreference = { model: '', effort: '' };
@@ -263,20 +327,17 @@ async function choose(id: string) {
   mobileTab.value = 'conversation';
   if (id === selected.value) return readHistory(true);
   historyController?.abort(); historyController = undefined;
+  olderController?.abort(); olderController = undefined; loadingOlder.value = false;
   logController?.abort(); logOpen.value = false;
   rememberPosition();
-  const savedOffset = sessionStorage.getItem(storageKey + ':offset:' + id);
-  const savedPosition = readingPosition.get(id) ?? (savedOffset ? Number(savedOffset) : undefined);
-  following.value = savedPosition === undefined;
+  following.value = true;
   const epoch = ++preferenceEpoch;
+  historyLimit.value = 10; olderCursor.value = null; composerError.value = '';
   lastHistoryRead = 0; selected.value = id; cursor.value = 0; generation.value = '';
   events.value = []; finishedTurns.value = []; live.value = undefined; historyWarning.value = ''; historyLoaded.value = false;
-  void readHistory(true).then(async () => {
-    await nextTick();
-    if (epoch === preferenceEpoch && savedPosition !== undefined && historyBox.value) historyBox.value.scrollTop = savedPosition;
-  });
+  void readHistory(true);
   imageDialog.value = '';
-  sessionStorage.setItem(storageKey, id);
+  remember(storageKey, id);
   loadingPreferences.value = true;
   model.value = '';
   effort.value = '';
@@ -288,7 +349,7 @@ async function choose(id: string) {
     effort.value = saved.effort || selectedModel.value?.defaultEffort || '';
     savedPreference = { model: model.value, effort: effort.value };
   } catch (e: any) {
-    if (epoch === preferenceEpoch) modelError.value = e.message;
+    if (!cancelled(e) && epoch === preferenceEpoch) modelError.value = e.message;
   } finally {
     if (epoch === preferenceEpoch) loadingPreferences.value = false;
   }
@@ -344,7 +405,7 @@ async function start() {
   await Promise.all([refreshFiles(), refreshSessions()]);
   if (!opened) {
     opened = true;
-    const prior = sessionStorage.getItem(storageKey);
+    const prior = remembered(storageKey, '') || sessionStorage.getItem(storageKey);
     if (prior && sessions.value.some(s => s.id === prior)) await choose(prior);
   }
 }
@@ -362,7 +423,7 @@ async function renameSession(session: { id: string; title: string }) {
   await run(async () => { await api('/sessions/' + session.id + '/title', 'PUT', { title }); await refreshSessions(); });
 }
 async function remove(file: any) { if (!confirm('将“' + file.name + '”移入回收站？')) return; await run(async () => { try { await api('/files/trash', 'POST', { path: file.path }); await refreshFiles(); fileNotice.value = '“' + file.name + '”已移入回收站。'; } catch (e: any) { fileNotice.value = '“' + file.name + '”回收失败：' + e.message; throw e; } }); }
-async function showTrash() { await run(async () => { trash.value = (await api('/trash')).entries; showingTrash.value = true; }); }
+async function showTrash() { await run(async () => { trash.value = (await api('/trash')).entries; showingTrash.value = true; showingUploads.value = false; }); }
 async function restore(id: string) { await run(async () => { await api('/trash/restore', 'POST', { id }); await showTrash(); await refreshFiles(); }); }
 async function copy(value: string) { await run(async () => { await navigator.clipboard.writeText(value); }); }
 const promptItem = ref<PromptItem>();
@@ -386,23 +447,61 @@ async function copyPromptOption(text: string, index: number) {
   }
 }
 async function copyPrompt(items: { realPath: string; directory?: boolean }[]) { if (items.length) await copy(filePrompt(items)); }
-async function sendFiles(items: FileList | File[]) {
-  if (!isActive.value || !available.value || !alive) return;
-  for (const file of Array.from(items)) {
-    if (!alive) return;
-    const row = { name: file.name, progress: 0, result: '' }; uploads.value.push(row); const state = uploads.value[uploads.value.length - 1];
-    await run(() => new Promise<void>((resolve, reject) => {
-      const xhr = new XMLHttpRequest(), data = new FormData(); data.append('file', file, file.name || 'pasted.png');
-      xhr.open('POST', '/api' + scoped('/uploads')); xhr.setRequestHeader('x-csrf-token', props.csrf);
-      xhr.upload.onprogress = e => { if (e.lengthComputable) state.progress = Math.round(e.loaded / e.total * 100); };
-      xhr.onerror = () => { state.result = '网络失败'; reject(new Error('上传网络失败')); };
-      xhr.onload = () => { if (!alive) { reject(new Error('登录状态已改变，未附加原账号文件')); return; } let r; try { r = JSON.parse(xhr.responseText); } catch { r = {}; } if (xhr.status >= 400) { state.result = r.error || '上传失败'; reject(new Error(state.result)); } else { state.result = r.realPath; state.progress = 100; if (r.image) attachments.value.push({ path: r.path, name: file.name || 'pasted.png' }); resolve(); } };
-      xhr.send(data);
-    }));
-  }
-  await run(refreshFiles);
+const uploadError = ref('');
+const uploadAbort = new AbortController();
+let uploadQueue = Promise.resolve(), uploadOrder = Date.now();
+const pendingAttachments = computed(() => uploads.value.filter(row => row.draft === selected.value && ['waiting', 'sending'].includes(row.state)).length);
+function referenceFile(file: { path: string; name: string; image?: boolean }, session = selected.value, order = ++uploadOrder) {
+  const target = draftFor(session);
+  if (target.attachments.some(item => item.path === file.path)) return;
+  target.attachments.push({ path: file.path, name: file.name, image: file.image ?? raster(file.name), order });
+  target.attachments.sort((a, b) => (a.order || 0) - (b.order || 0));
+  saveDraft(session);
 }
-function paste(event: ClipboardEvent) { if (!isActive.value || !available.value) return; const items = event.clipboardData?.files; if (items?.length) { event.preventDefault(); void sendFiles(items); } }
+function removeAttachment(index: number) { attachments.value.splice(index, 1); saveDraft(selected.value); }
+function queueUpload(row: UploadRow) {
+  row.state = 'waiting'; row.error = '';
+  uploadQueue = uploadQueue.then(async () => {
+    if (!row.file || !alive) return;
+    row.state = 'sending';
+    try {
+      const value = await uploadChunks(row.file, row.id, api, scoped, props.csrf, uploadAbort.signal, progress => { row.progress = progress; });
+      if (!alive) return;
+      row.result = value; row.progress = 100; row.state = 'done'; row.file = undefined;
+      if (row.draft !== undefined) referenceFile({ path: value.path, name: value.originalName ?? row.name, image: value.image }, row.draft, row.order);
+      if (isActive.value) { showingTrash.value = false; showingUploads.value = true; }
+    } catch (e: any) {
+      if (cancelled(e)) { row.state = 'failed'; row.error = '上传已取消，可重试'; return; }
+      row.state = 'failed'; row.error = e.message || '上传未完成';
+      uploadError.value = row.name + '：' + row.error;
+      if (isActive.value) ElNotification({ title: '上传失败', message: uploadError.value, type: 'error', position: 'top-right', duration: 12000 });
+    }
+  }).catch(() => {});
+}
+function sendFiles(items: FileList | File[] | null, attach = false) {
+  if (!items?.length || !isActive.value || !available.value || !alive) return;
+  uploadError.value = '';
+  for (const file of Array.from(items)) {
+    const row = reactive<UploadRow>({ id: crypto.randomUUID(), file, name: file.name || 'pasted.png', progress: 0, state: 'waiting',
+      draft: attach ? selected.value : undefined, order: ++uploadOrder });
+    uploads.value.push(row); queueUpload(row);
+  }
+}
+function chooseFiles(event: Event, attach: boolean) {
+  const target = event.target as HTMLInputElement;
+  sendFiles(target.files, attach);
+  target.value = '';
+}
+function paste(event: ClipboardEvent) {
+  if (!isActive.value || !available.value) return;
+  const items = event.clipboardData?.files;
+  if (!items?.length) return;
+  const target = event.target instanceof Element ? event.target : undefined;
+  const composer = !!target?.closest('.composer'), filesPane = !!target?.closest('.files');
+  if (!composer && !filesPane && target?.closest('input, textarea, [contenteditable="true"]')) return;
+  event.preventDefault();
+  sendFiles(items, composer || !filesPane);
+}
 onMounted(() => { document.addEventListener('paste', paste); });
 onActivated(() => {
   isActive.value = true;
@@ -415,6 +514,7 @@ function suspend() {
   available.value = false;
   liveController?.abort();
   historyController?.abort(); historyController = undefined;
+  olderController?.abort(); olderController = undefined; loadingOlder.value = false;
   logController?.abort(); logOpen.value = false;
   clearTimeout(liveTimer);
   socket?.disconnect();
@@ -423,7 +523,7 @@ function suspend() {
   showingPrompts.value = false;
 }
 onDeactivated(suspend);
-onUnmounted(() => { alive = false; suspend(); document.removeEventListener('paste', paste); });
+onUnmounted(() => { alive = false; uploadAbort.abort(); suspend(); document.removeEventListener('paste', paste); });
 </script>
 
 <template>
@@ -442,6 +542,7 @@ onUnmounted(() => { alive = false; suspend(); document.removeEventListener('past
       </div>
       <el-alert v-if="historyWarning" title="历史暂时无法读取" :description="historyWarning" type="warning" show-icon @close="dismissHistory" />
       <div ref="historyBox" class="conversation-history" @scroll.passive="rememberPosition" @load.capture="toLatest">
+        <button v-if="selected && hasOlder" type="button" class="load-older" :disabled="loadingOlder" @click="loadOlder">{{ loadingOlder ? '正在加载更早消息…' : '加载更早消息' }}</button>
         <p v-if="!selected" class="conversation-empty">选择左侧会话，或直接输入消息开始新会话。</p>
         <p v-else-if="!messages.length && !historyWarning" class="conversation-empty">{{ historyLoaded ? '还没有可显示的消息。' : '正在读取会话…' }}</p>
         <template v-for="m in messages" :key="m.turnId && m.itemId ? m.turnId + ':' + m.itemId + ':' + m.role : m.id">
@@ -449,7 +550,7 @@ onUnmounted(() => { alive = false; suspend(); document.removeEventListener('past
             <div v-if="m.step.imageState === 'running'" class="image-progress" aria-hidden="true"><i v-for="tile in 12" :key="tile" :style="{ '--tile': tile }"></i></div>
             <span>{{ m.step.imageState === 'running' ? '正在生成图片' : m.step.imageState === 'failed' ? '图片生成未完成' : '图片已生成' }}</span>
             <button v-if="m.step.image && m.step.imageSource && !attachedSteps.has(preview(m.step)) && !failedImages.has(preview(m.step))" class="image-preview" type="button" @click="imageDialog = preview(m.step)">
-              <img :src="preview(m.step)" alt="生成的图片" @load="toLatest" @error="markBroken(preview(m.step))" />
+              <img :src="preview(m.step)" alt="生成的图片" loading="lazy" @load="toLatest" @error="markBroken(preview(m.step))" />
             </button>
             <small v-if="m.step.image && m.step.imageSource && failedImages.has(preview(m.step))">图片暂不可读取。</small>
             <small v-else-if="m.step.text">{{ m.step.text }}</small>
@@ -465,7 +566,7 @@ onUnmounted(() => { alive = false; suspend(); document.removeEventListener('past
             <div v-if="m.previews.length" class="message-images">
               <template v-for="source in m.previews" :key="source">
                 <button v-if="!failedImages.has(source)" class="image-preview" type="button" @click="imageDialog = source">
-                  <img :src="source" alt="会话图片" @error="markBroken(source)" />
+                  <img :src="source" alt="会话图片" loading="lazy" @error="markBroken(source)" />
                 </button>
                 <button v-else class="image-retry" type="button" @click="failedImages.delete(source)">图片暂不可读取，重试</button>
               </template>
@@ -497,16 +598,89 @@ onUnmounted(() => { alive = false; suspend(); document.removeEventListener('past
           <p v-else>这段会话没有可补查的操作日志。</p>
         </template>
       </el-dialog>
-      <form v-if="available" class="composer" @submit.prevent="sendMessage()"><el-alert v-if="composerError" :title="composerError" type="error" show-icon @close="composerError = ''" /><div v-if="attachments.length" class="composer-attachments"><el-tag v-for="(image, i) in attachments" :key="image.path" closable @close="attachments.splice(i, 1)">{{ image.name }}</el-tag></div><el-input v-model="draft" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" placeholder="向 Codex 发送消息，可粘贴图片；Enter 换行，Ctrl+Enter 发送" aria-label="发送给Codex的消息" @keydown.ctrl.enter.prevent="sendMessage()" /><div class="composer-tools"><div class="composer-attachments-tools">
-        <PromptLibrary :request="request" :active="isActive" />
-        <el-button text @click="fileInput?.click()">+ 文件</el-button>
-        <input ref="fileInput" hidden type="file" multiple @change="e => { const target = e.target as HTMLInputElement; if (target.files) sendFiles(target.files); target.value = ''; }" />
-      </div><div class="model-controls"><el-select v-model="model" placeholder="默认模型" aria-label="Codex模型" :disabled="!modelList.length || loadingPreferences || savingPreferences" @change="savePreference(true)"><el-option v-for="m in modelList" :key="m.model" :label="m.label" :value="m.model" /></el-select><el-select v-model="effort" placeholder="默认强度" aria-label="推理强度" :disabled="!selectedModel?.efforts?.length || loadingPreferences || savingPreferences" @change="savePreference()"><el-option v-for="e in selectedModel?.efforts || []" :key="e" :value="e" :label="e" /></el-select></div><el-button v-if="live?.busy" @click="stopReply">停止</el-button><el-button v-if="live?.busy && live.turnId" :disabled="!draft.trim() && !attachments.length" :loading="sending" @click="sendMessage(true)">插队发送</el-button><el-button native-type="submit" type="primary" :loading="sending" :disabled="loadingPreferences || savingPreferences || (!draft.trim() && !attachments.length)">{{ live?.busy ? '排队发送' : '发送 ↗' }}</el-button></div><p v-if="modelError" class="model-error">{{ modelError }} <el-button text @click="loadModels">重试</el-button></p></form>
+      <form v-if="available" class="composer" @submit.prevent="sendMessage()">
+        <el-alert v-if="composerError" :title="composerError" type="error" show-icon @close="composerError = ''" />
+        <div v-if="attachments.length" class="composer-attachments">
+          <span v-for="(item, index) in attachments" :key="item.path" class="composer-attachment" :title="item.name">
+            <img v-if="item.image" :src="imagePreviewLink(item.path, 'upload', environment) + '&thumbnail=1'" :alt="'图片 ' + (attachments.slice(0, index + 1).filter(a => a.image).length)" width="42" height="42">
+            <span v-else>{{ item.name }}</span>
+            <button type="button" :aria-label="'移除' + item.name" @click="removeAttachment(index)">×</button>
+          </span>
+        </div>
+        <el-input v-model="draft" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" placeholder="向 Codex 发送消息，可粘贴图片；Enter 换行，Ctrl+Enter 发送" aria-label="发送给Codex的消息" @keydown.ctrl.enter.prevent="sendMessage()" />
+        <div class="composer-tools">
+          <div class="composer-attachments-tools">
+            <PromptLibrary :request="request" :active="isActive" />
+            <el-button class="composer-add-file" @click="fileInput?.click()">+ 文件</el-button>
+            <input ref="fileInput" hidden type="file" multiple @change="chooseFiles($event, true)" />
+            <small v-if="pendingAttachments" role="status">正在上传 {{ pendingAttachments }} 项</small>
+          </div>
+          <div class="composer-send-controls">
+            <el-select v-model="policy" class="composer-policy" aria-label="审批策略"><el-option label="请求批准" value="request" /><el-option label="帮我批准" value="auto" /><el-option label="只读" value="readonly" /></el-select>
+            <el-select v-model="model" :style="{ width: 'calc(' + Math.min(22, String(selectedModel?.label || model || '默认模型').length) + 'ch + 42px)' }" placeholder="默认模型" aria-label="Codex模型" :disabled="!modelList.length || loadingPreferences || savingPreferences" @change="savePreference(true)"><el-option v-for="m in modelList" :key="m.model" :label="m.label" :value="m.model" /></el-select>
+            <el-select v-model="effort" :style="{ width: 'calc(' + Math.max(5, effort.length) + 'ch + 30px)' }" placeholder="强度" aria-label="推理强度" :disabled="!selectedModel?.efforts?.length || loadingPreferences || savingPreferences" @change="savePreference()"><el-option v-for="e in selectedModel?.efforts || []" :key="e" :value="e" :label="e" /></el-select>
+            <el-button v-if="live?.busy" @click="stopReply">停止</el-button>
+            <el-button v-if="live?.busy && live.turnId" :disabled="!!pendingAttachments || !draft.trim() && !attachments.length" :loading="sending" @click="sendMessage(true)">插队发送</el-button>
+            <el-button native-type="submit" type="primary" :loading="sending" :disabled="!!pendingAttachments || loadingPreferences || savingPreferences || (!draft.trim() && !attachments.length)">{{ live?.busy ? '排队发送' : '发送 ↗' }}</el-button>
+          </div>
+        </div>
+        <p v-if="modelError" class="model-error">{{ modelError }} <el-button text @click="loadModels">重试</el-button></p>
+      </form>
     </section>
-    <section class="panel files" @dragover.prevent @drop.prevent="sendFiles(Array.from($event.dataTransfer?.files || []))"><h2>我的文件</h2><el-alert v-if="fileNotice" :title="fileNotice" :type="fileNotice.includes('失败') ? 'error' : 'success'" show-icon @close="fileNotice = ''" /><div class="toolbar"><el-button @click="run(async () => { directory = directory.split('/').slice(0,-1).join('/'); await refreshFiles(); })" :disabled="!directory">上级</el-button><el-button @click="run(refreshFiles)">刷新</el-button><el-button @click="folder">新建目录</el-button><el-button @click="showTrash">回收站</el-button></div><nav class="breadcrumb" aria-label="当前文件路径">
-        <button type="button" :aria-current="!crumbs.length ? 'page' : undefined" @click="run(async () => { directory = ''; await refreshFiles(); })">根目录</button>
-        <template v-for="(crumb, index) in crumbs" :key="crumb.path"><span aria-hidden="true">/</span><button type="button" :aria-current="index === crumbs.length - 1 ? 'page' : undefined" @click="run(async () => { directory = crumb.path; await refreshFiles(); })">{{ crumb.name }}</button></template>
-      </nav><el-button v-if="checked.length" @click="copyPrompt(files.filter(f => checked.includes(f.path)))">复制所选提示词（{{ checked.length }}）</el-button><label class="upload"><span class="upload-title">上传文件 <span aria-hidden="true">↥</span></span><small>拖入文件、粘贴截图或点击选择</small><input type="file" aria-label="选择要上传的文件" multiple @change="e => sendFiles((e.target as HTMLInputElement).files!)" /></label><div v-for="u in uploads" :key="u.name + u.result" class="upload-result"><span>{{ u.name }}</span><el-progress :percentage="u.progress" /><template v-if="u.result?.startsWith('/')"><el-button text @click="copy(u.result!)">复制实际路径</el-button><el-button text @click="copyPrompt([{ realPath: u.result! }])">复制提示词</el-button></template><small v-else>{{ u.result }}</small></div><small v-if="files.length >= 2000">当前只显示前2000项，请进入子目录查看。</small><div v-for="f in files" :key="f.path" class="file"><div class="file-head"><input v-if="!f.unsupported" v-model="checked" type="checkbox" :value="f.path" :aria-label="'选择' + f.name" /><button class="file-name" :disabled="f.unsupported" @click="f.directory ? run(async () => { directory = f.path; await refreshFiles(); }) : undefined"><img v-if="!f.unsupported && !f.directory && raster(f.name) && !failedImages.has(f.path)" class="file-thumbnail" :src="imagePreviewLink(f.path, 'upload', environment) + '&thumbnail=1'" loading="lazy" alt="" @error="markBroken(f.path)" /><svg v-else viewBox="0 0 20 20" aria-hidden="true"><path v-if="f.directory" d="M2.5 5h5l2 2h8v9h-15z" /><path v-else d="M5 2.5h7l3 3v12H5z M12 2.5v4h3" /></svg><span>{{ f.name }}</span></button><small>{{ f.unsupported ? '不支持链接' : f.directory ? '目录' : Math.ceil(f.size / 1024) + ' KB' }}</small></div><div v-if="!f.unsupported" class="file-actions"><el-button text @click="copy(f.realPath)">路径</el-button><el-button text @click="showPrompts(f)">提示词</el-button><el-button v-if="!f.directory" text @click="renameFile(f)">重命名</el-button><a v-if="!f.directory" :href="'/api' + scoped('/files/download?path=' + encodeURIComponent(f.path))">下载</a><a v-else :href="'/api' + scoped('/files/folder-download?path=' + encodeURIComponent(f.path))" target="_blank" rel="noopener">ZIP 下载</a><el-button text type="danger" @click="remove(f)">回收</el-button></div></div></section>
+    <section class="panel files" @dragover.prevent @drop.prevent="sendFiles(Array.from($event.dataTransfer?.files || []))">
+      <h2><button type="button" class="file-home" @click="showingUploads = false; showingTrash = false; run(refreshFiles)">我的文件</button></h2>
+      <el-alert v-if="fileNotice" :title="fileNotice" :type="fileNotice.includes('失败') ? 'error' : 'success'" show-icon @close="fileNotice = ''" />
+      <el-alert v-if="uploadError" :title="uploadError" type="error" show-icon @close="uploadError = ''" />
+      <div class="toolbar">
+        <el-button @click="run(async () => { directory = directory.split('/').slice(0,-1).join('/'); await refreshFiles(); })" :disabled="showingUploads || !directory">上级</el-button>
+        <el-button @click="run(refreshFiles)">刷新</el-button><el-button :disabled="showingUploads" @click="folder">新建目录</el-button>
+        <el-button :type="showingUploads ? 'primary' : 'default'" :aria-pressed="showingUploads" @click="showingUploads = true; showingTrash = false">最近上传</el-button>
+        <el-button @click="showTrash">回收站</el-button>
+      </div>
+      <label class="upload"><span class="upload-title">上传文件 <span aria-hidden="true">↥</span></span><small>拖入文件或点击选择 · 单个文件最多 50 MB</small><input type="file" aria-label="选择要上传的文件" multiple @change="chooseFiles($event, false)" /></label>
+      <button v-if="!showingUploads && uploads.some(row => row.state === 'sending')" type="button" class="file-home" @click="showingUploads = true">正在上传 {{ uploads.find(row => row.state === 'sending')?.progress }}% · 查看进度</button>
+      <div v-if="showingUploads" class="recent-uploads" aria-label="最近上传">
+        <p v-if="!uploads.length">暂无最近上传。</p>
+        <article v-for="row in uploads.slice().reverse()" :key="row.id" class="upload-result">
+          <strong>{{ row.name }}</strong>
+          <el-progress :percentage="row.progress" :status="row.state === 'failed' ? 'exception' : row.state === 'done' ? 'success' : undefined" />
+          <small v-if="row.state === 'waiting'">等待上传</small>
+          <small v-else-if="row.state === 'sending'" role="status">{{ row.progress >= 99 ? '正在校验文件…' : '上传中' }}</small>
+          <template v-else-if="row.result">
+            <el-button text @click="copy(row.result.realPath)">路径</el-button>
+            <el-button text @click="showPrompts(row.result)">提示词</el-button>
+            <el-button text @click="referenceFile({ path: row.result.path, name: row.name, image: row.result.image })">引用</el-button>
+          </template>
+          <template v-else><p role="alert">{{ row.error }}</p><el-button text @click="queueUpload(row)">重试上传</el-button></template>
+        </article>
+      </div>
+      <template v-else>
+        <nav class="breadcrumb" aria-label="当前文件路径">
+          <button type="button" :aria-current="!crumbs.length ? 'page' : undefined" @click="run(async () => { directory = ''; await refreshFiles(); })">根目录</button>
+          <template v-for="(crumb, index) in crumbs" :key="crumb.path"><span aria-hidden="true">/</span><button type="button" :aria-current="index === crumbs.length - 1 ? 'page' : undefined" @click="run(async () => { directory = crumb.path; await refreshFiles(); })">{{ crumb.name }}</button></template>
+        </nav>
+        <el-button v-if="checked.length" @click="copyPrompt(files.filter(f => checked.includes(f.path)))">复制所选提示词（{{ checked.length }}）</el-button>
+        <small v-if="files.length >= 2000">当前只显示前2000项，请进入子目录查看。</small>
+        <div v-for="f in files" :key="f.path" class="file">
+          <div class="file-head">
+            <input v-if="!f.unsupported" v-model="checked" type="checkbox" :value="f.path" :aria-label="'选择' + f.name" />
+            <button class="file-name" :disabled="f.unsupported" @click="f.directory ? run(async () => { directory = f.path; await refreshFiles(); }) : undefined">
+              <img v-if="!f.unsupported && !f.directory && raster(f.name) && !failedImages.has(f.path)" class="file-thumbnail" :src="imagePreviewLink(f.path, 'upload', environment) + '&thumbnail=1'" loading="lazy" alt="" @error="markBroken(f.path)" />
+              <svg v-else viewBox="0 0 20 20" aria-hidden="true"><path v-if="f.directory" d="M2.5 5h5l2 2h8v9h-15z" /><path v-else d="M5 2.5h7l3 3v12H5z M12 2.5v4h3" /></svg>
+              <span>{{ f.name }}</span>
+            </button>
+            <small>{{ f.unsupported ? '不支持链接' : f.directory ? '目录' : Math.ceil(f.size / 1024) + ' KB' }}</small>
+          </div>
+          <div v-if="!f.unsupported" class="file-actions">
+            <el-button text @click="copy(f.realPath)">路径</el-button><el-button text @click="showPrompts(f)">提示词</el-button>
+            <el-button v-if="!f.directory" text @click="referenceFile(f)">引用</el-button><el-button v-if="!f.directory" text @click="renameFile(f)">重命名</el-button>
+            <a v-if="!f.directory" :href="'/api' + scoped('/files/download?path=' + encodeURIComponent(f.path))">下载</a>
+            <a v-else :href="'/api' + scoped('/files/folder-download?path=' + encodeURIComponent(f.path))" target="_blank" rel="noopener">ZIP 下载</a>
+            <el-button text type="danger" @click="remove(f)">回收</el-button>
+          </div>
+        </div>
+      </template>
+    </section>
   </main>
   <el-dialog v-model="showingPrompts" :title="promptItem?.directory ? '目录提示词' : '文件提示词'" width="min(680px, 94vw)">
     <p class="path">{{ promptItem?.realPath }}</p>

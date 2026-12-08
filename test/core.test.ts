@@ -26,7 +26,7 @@ test('single internal admin identity, session revocation and customer binding un
     const login = await a.login('alice', 'Alice password 123'); assert.equal(a.session(login.token)?.id, id);
     assert.equal((a.db.prepare('SELECT token FROM sessions').get() as any).token.includes(login.token), false);
     a.bind(id, 1010); assert.equal(a.session(login.token), undefined); assert.throws(() => a.bind(second, 1010));
-    await a.update(id, false); await assert.rejects(a.login('alice', 'Alice password 123'));
+    await a.update(id, false); assert.equal((await a.login('alice', 'Alice password 123')).account.enabled, 0);
     await a.update(id, true, 'New Alice password 789'); await assert.rejects(a.login('alice', 'Alice password 123'));
     assert.equal((await a.login('alice', 'New Alice password 789')).account.id, id);
   } finally { a.close(); await rm(dir, { recursive: true, force: true }); }

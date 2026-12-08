@@ -13,13 +13,15 @@ const runHelper: Run = (entry, input) => new Promise((resolve, reject) => {
 });
 export function manager(run: Run = runHelper) {
   const app = server(); let busy = false;
-  for (const operation of ['scan', 'delete'] as const) app.post('/customers/' + operation, async (request, reply) => {
+  for (const operation of ['scan', 'delete', 'stop'] as const) app.post('/customers/' + operation, async (request, reply) => {
     const b = request.body as any;
     requireValue(Number.isInteger(b?.uid) && b.uid >= 1000 && b.uid < 65534, '客户UID无效');
     requireValue(operation !== 'delete' || typeof b.confirmation === 'string' && /^[a-f0-9]{64}$/.test(b.confirmation), '缺少有效扫描确认值');
+    requireValue(operation !== 'stop' || typeof b.process === 'string' && /^[1-9][0-9]{0,8}:[0-9]{1,16}$/.test(b.process), '无效的进程标识');
     requireValue(!busy, '另一个客户管理操作正在执行，请稍后重试', 409); busy = true;
     try {
-      const result = await run('manage-services', 'customer-' + operation + ' ' + b.uid + (operation === 'delete' ? ' ' + b.confirmation : '') + '\n');
+      const parameter = operation === 'delete' ? b.confirmation : operation === 'stop' ? b.process : '';
+      const result = await run('manage-services', 'customer-' + operation + ' ' + b.uid + (parameter ? ' ' + parameter : '') + '\n');
       let value; try { value = JSON.parse(result.output); } catch { /* 旧root入口无此操作时明确提示安装配套版本 */ }
       if (result.code !== 0 || !value) return reply.code(409).send({ error: value?.error || '客户管理入口尚未更新或检查失败。请由root安装本次配套辅助程序后重试；未授予额外sudo权限。' });
       return value;

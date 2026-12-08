@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -12,6 +13,31 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestDesktopLoginTLSAndRedirectBoundary(t *testing.T) {
+	if _, err := workbenchURL("http://example.invalid"); err == nil {
+		t.Fatal("an external plaintext login URL was accepted")
+	}
+	var requests int
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		http.Redirect(w, r, "http://example.invalid/untrusted", http.StatusTemporaryRedirect)
+	}))
+	defer tlsServer.Close()
+	if _, err := loginWeb(context.Background(), tlsServer.URL, "fixture", "fixture"); err == nil || requests != 0 {
+		t.Fatal("credentials were accepted by a server with an untrusted TLS certificate")
+	}
+	client, err := newWebClient(tlsServer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.client.Transport = tlsServer.Client().Transport
+	err = client.identity(context.Background(), http.MethodPost, "/api/login", map[string]string{"username": "fixture", "password": "fixture"})
+	var remoteError *webResponseError
+	if !errors.As(err, &remoteError) || remoteError.code != http.StatusTemporaryRedirect || requests != 1 {
+		t.Fatalf("redirect was not rejected in the authenticated connection: %v", err)
+	}
+}
 
 func TestLocalMutationRejectsStaleAndConflictingTargets(t *testing.T) {
 	dir := t.TempDir()

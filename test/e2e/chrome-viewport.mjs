@@ -95,9 +95,9 @@ try {
       const copyWorks=await until(()=>document.querySelector('.el-dialog .row-result')?.textContent==='已复制');
       const clipboard=(await navigator.clipboard.readText()).includes('codex/upload');
       (await until(()=>document.querySelector('button[aria-label="新增提示词"]'))).click();
-      const input=await until(()=>document.querySelector('input[aria-label="常用提示词内容"]'));
+      const input=await until(()=>document.querySelector('textarea[aria-label="常用提示词内容"]'));
       set(input,'浏览器常用提示词');
-      input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+      textButton('.snippet-editor button','保存').click();
       const row=await until(()=>[...document.querySelectorAll('.snippet-row')].find(el=>el.textContent.includes('浏览器常用提示词')));
       const editable=!!row.querySelector('button[aria-label="编辑提示词"]');
       row.querySelector('button[aria-label="删除提示词"]').click();
@@ -159,9 +159,8 @@ try {
       return {outsideCloses,liveWithHistoryError,doesNotRepeat,hideAcknowledged:document.querySelector('.session-list').textContent.includes('原始记录保留')};
     `;
     const admin = `
-      (await until(()=>clickText('button','访问记录'))).click();
-      const activity=!!await until(()=>[...document.querySelectorAll('.el-dialog')].find(d=>d.textContent.includes('最后访问')&&d.textContent.includes('提问')));
-      (await until(()=>document.querySelector('.el-dialog__headerbtn'))).click();
+      (await until(()=>clickText('[role=tab]','Web 客户审计'))).click();
+      const activity=!!await until(()=>[...document.querySelectorAll('tr')].find(d=>d.textContent.includes('客户-1')&&d.textContent.includes('提问')));
       (await until(()=>clickText('[role=tab]','受管 Linux 客户'))).click();
       const note=!!await until(()=>document.querySelector('.environment-label button[aria-label="编辑备注名"]'));
       const concise=document.querySelector('.binding-warning')?.textContent === '删除前须解绑';
@@ -183,6 +182,91 @@ try {
     featureChecks = result.result.value;
     if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Q2 browser regression: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
   }
+  if (process.argv.includes('--check-q208-2-client') || process.argv.includes('--check-q208-2-admin')) {
+    const shared = `
+      const pause=ms=>new Promise(r=>setTimeout(r,ms));
+      const until=async(fn,label)=>{for(let i=0;i<100;i++){const value=fn();if(value)return value;await pause(65);}throw Error(label);};
+      const byText=(selector,text)=>[...document.querySelectorAll(selector)].find(el=>el.getClientRects().length&&el.textContent.trim()===text);
+      const click=async(selector,text)=>{(await until(()=>byText(selector,text),text)).click();};
+      const set=(el,value)=>{el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));};
+      const status=()=>fetch('/api/fixture-state').then(r=>r.json());
+    `;
+    const client = `
+      const history=await until(()=>document.querySelector('.conversation-history .message')&&document.querySelector('.conversation-history'),'history');
+      const newestTen=history.querySelectorAll('.message').length===10&&history.textContent.includes('历史记录-41');
+      await click('.load-older','加载更早消息');
+      const pages=!!await until(()=>history.querySelectorAll('.message').length===20,'first history page');
+      const left=document.querySelector('.session-list'), initialHeight=left.scrollHeight;
+      document.querySelector('.quota-badge').click();
+      const popup=await until(()=>document.querySelector('.quota-detail'),'quota popup');
+      const anchored=!left.contains(popup)&&left.scrollHeight===initialHeight;
+      document.querySelector('.conversation h2').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+      const outside=!!await until(()=>!document.querySelector('.quota-detail'),'quota popup outside');
+      const input=document.querySelector('.composer textarea');
+      set(input,'会话甲的草稿');
+      await click('.file-actions button','引用');
+      await click('.session strong','检查文件上传与目录权限');
+      const separateDraft=document.querySelector('.composer textarea').value===''&&!document.querySelector('.composer-attachment');
+      set(document.querySelector('.composer textarea'),'会话乙的草稿');
+      await click('.session strong','完善项目登录与页面布局');
+      const restoredDraft=document.querySelector('.composer textarea').value==='会话甲的草稿'&&!!document.querySelector('.composer-attachment');
+      const fileInput=document.querySelector('.files input[type=file]');
+      const transfer=new DataTransfer();
+      transfer.items.add(new File(['file fixture'],'document.txt',{type:'text/plain'}));
+      fileInput.files=transfer.files;fileInput.dispatchEvent(new Event('change',{bubbles:true}));
+      await until(()=>document.querySelector('.recent-uploads')?.textContent.includes('document.txt'),'recent uploads');
+      await until(()=>document.querySelector('.recent-uploads')?.textContent.includes('提示词'),'upload completed');
+      const fileOnly=document.querySelectorAll('.composer-attachment').length===1;
+      const imageFiles=new DataTransfer();
+      imageFiles.items.add(new File(['first'],'image.png',{type:'image/png'}));
+      imageFiles.items.add(new File(['second'],'image.png',{type:'image/png'}));
+      document.querySelector('.composer textarea').dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:imageFiles}));
+      const previews=await until(()=>{const images=[...document.querySelectorAll('.composer-attachment img')];return images.length===2&&images;},'pasted thumbnails');
+      const pasteOrder=previews[0].alt==='图片 1'&&previews[1].alt==='图片 2'&&previews[0].src.includes('2_image.png')&&previews[1].src.includes('3_image.png');
+      document.querySelector('button[aria-label="设置"]').click();
+      await click('.settings-card button','使用');
+      await click('.el-message-box button','继续');
+      await until(()=>byText('.el-message-box button','确认使用'),'second confirm');
+      const confirmedTwice=(await status()).usedCards===0;
+      await click('.el-message-box button','确认使用');
+      const consumed=!!await until(()=>document.querySelector('.settings-card')?.textContent.includes('重置成功'),'reset result');
+      const branded=document.title==='Codex 托儿所'&&document.querySelector('.header-user').textContent.includes('450g奶粉');
+      await click('.client-settings button','返回工作台');
+      const returnDraft=!!await until(()=>document.querySelectorAll('.composer-attachment img').length===2,'return draft');
+      await click('.files button','我的文件');
+      await click('.file-name','src');
+      await pause(120);
+      const overlapping=(await status()).delayed===1;
+      const unhandled=[];window.addEventListener('unhandledrejection',event=>unhandled.push(event.reason?.name || 'error'));
+      await click('.header-user button','退出');
+      await until(()=>document.querySelector('input[autocomplete=username]'),'logged out');
+      await pause(1400);
+      const cleanLogout=unhandled.length===0&&!document.body.textContent.includes('登录状态已改变')&&!document.querySelector('.el-notification');
+      const accountRestored=document.querySelector('input[autocomplete=username]').value==='alice';
+      set(document.querySelector('input[autocomplete=current-password]'),'fixture');
+      await click('.login button','登录');
+      const sessionRestored=!!await until(()=>document.querySelector('.session.active')?.textContent.includes('完善项目登录')&&document.querySelectorAll('.composer-attachment img').length===2,'restored session and draft');
+      return {newestTen,pages,anchored,outside,separateDraft,restoredDraft,fileOnly,pasteOrder,confirmedTwice,consumed,branded,returnDraft,overlapping,cleanLogout,accountRestored,sessionRestored};
+    `;
+    const admin = `
+      await click('[role=tab]','Web 客户审计');
+      const row=!!await until(()=>[...document.querySelectorAll('tr')].find(el=>el.textContent.includes('客户-150')),'default audit page');
+      const labels=document.querySelector('[aria-hidden=false][role=tabpanel]')?.textContent || document.body.textContent;
+      const columns=['Web 账号','运行环境','活动','时间'].every(label=>labels.includes(label));
+      (await until(()=>[...document.querySelectorAll('.btn-next')].find(el=>el.getClientRects().length&&!el.disabled),'page 2')).click();
+      const paginated=!!await until(()=>[...document.querySelectorAll('tr')].find(el=>el.textContent.includes('客户-151')),'audit page 2');
+      await click('[role=tab]','奶粉记录');
+      const milk=!!await until(()=>[...document.querySelectorAll('tr')].find(el=>el.textContent.includes('450g')&&el.textContent.includes('测试发放')),'milk ledger');
+      return {row,columns,paginated,milk};
+    `;
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true,
+      expression: '(async()=>{' + shared + (process.argv.includes('--check-q208-2-client') ? client : admin) + '})()' });
+    featureChecks = result.result.value;
+    const expected = process.argv.includes('--check-q208-2-client') ? 16 : 4;
+    if (result.exceptionDetails || !featureChecks || Object.keys(featureChecks).length !== expected || !Object.values(featureChecks).every(Boolean)) {
+      throw Error('Q-261208-2 browser regression: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
+    }
+  }
   if (process.argv.includes('--check-chat-regression')) {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async()=>{
       const until=async(fn,label)=>{for(let i=0;i<100;i++){const value=fn();if(value)return value;await new Promise(r=>setTimeout(r,70));}throw Error(label);};
@@ -200,6 +284,12 @@ try {
       const output=!!await until(()=>document.querySelector('.conversation-history .codex-progress')?.textContent.includes('fixture stdout'),'live output');
       const animation=!!await until(()=>document.querySelector('.conversation-history .image-progress i'),'image generation indicator');
       const inlineOrder=/重复提问[\\s\\S]*终端命令[\\s\\S]*正在生成图片[\\s\\S]*回覆 1/.test(history());
+      const sessionButton=title=>[...document.querySelectorAll('.session')].find(button=>button.textContent.includes(title));
+      sessionButton('检查文件上传').click();
+      await until(()=>document.querySelector('.session.active')?.textContent.includes('检查文件上传'),'other session');
+      const remainsScoped=!history().includes('回覆 1');
+      sessionButton('完善项目登录').click();
+      const activeReturn=remainsScoped&&!!await until(()=>history()?.includes('正在生成图片')&&history()?.includes('回覆 1'),'active turn after returning');
       await fetch('/api/fixture-finish-turn',{method:'POST'});
       await until(()=>!Array.from(document.querySelectorAll('.composer button')).some(button=>button.textContent.trim()==='停止'),'first finish');
       const finalImage=!!await until(()=>{const i=document.querySelector('.message.assistant .message-images img[src*="source=generated"]'); return i?.naturalWidth && i;},'image in final reply');
@@ -214,7 +304,7 @@ try {
       const logSize=Math.abs(bounds.width-innerWidth*0.8)<2&&Math.abs(bounds.height-innerHeight*0.65)<2;
       await fetch('/api/fixture-finish-turn',{method:'POST'});
       await until(()=>document.querySelectorAll('.conversation-history article small').length===6,'stored messages');
-      return {scopedLink,output,animation,inlineOrder,finalImage,deduplicated,retained,separateLog,logSize};
+      return {scopedLink,output,animation,inlineOrder,activeReturn,finalImage,deduplicated,retained,separateLog,logSize};
     })()` });
     featureChecks = result.result.value;
     if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Chat regression: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));

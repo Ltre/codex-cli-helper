@@ -2,7 +2,7 @@ import { readFile, lstat, mkdir } from 'node:fs/promises';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 export class AppError extends Error {
-  constructor(public statusCode: number, message: string) { super(message); }
+  constructor(public statusCode: number, message: string, public code?: string) { super(message); }
 }
 export function requireValue(condition: unknown, message: string, status = 400): asserts condition {
   if (!condition) throw new AppError(status, message);
