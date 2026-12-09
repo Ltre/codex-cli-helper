@@ -1,7 +1,8 @@
 export type ConversationStep = { id: string; label: string; text?: string; output?: string; status?: string; done?: boolean;
   order?: number; image?: string; imageSource?: 'upload' | 'generated'; imageState?: 'running' | 'completed' | 'failed' };
+export type MessageAttachment = { path: string; image: boolean };
 export type ConversationMessage = { id: string; role: 'user' | 'assistant' | 'operation'; text: string;
-  time?: string; turnId?: string; itemId?: string; step?: ConversationStep };
+  time?: string; turnId?: string; itemId?: string; step?: ConversationStep; attachments?: MessageAttachment[] };
 
 export type LiveTurn = {
   busy: boolean; userText: string; userItemId?: string; turnId?: string; status: string; revision: number; startedAt?: string;
@@ -10,7 +11,9 @@ export type LiveTurn = {
   approvals: { id: string; title: string; details?: string; canAccept: boolean; canAcceptForSession?: boolean }[];
   error?: string;
   queued?: string[];
-  followups?: { id: string; text: string; order: number }[];
+  queueEntries?: { id: string; text: string }[];
+  attachments?: MessageAttachment[];
+  followups?: { id: string; text: string; order: number; attachments?: MessageAttachment[] }[];
 };
 
 export function mergeTranscript(history: ConversationMessage[], turns: LiveTurn[]) {
@@ -20,20 +23,21 @@ export function mergeTranscript(history: ConversationMessage[], turns: LiveTurn[
     const followingTurns = new Set(turns.slice(turnIndex + 1).map(next => next.turnId).filter(Boolean));
     const turnKey = turn.turnId ?? turn.startedAt ?? 'pending';
     const body: (ConversationMessage & { order?: number })[] = [
-      ...(turn.followups ?? []).map(item => ({ id: 'live:' + turnKey + ':' + item.id, role: 'user' as const, itemId: item.id, text: item.text, order: item.order })),
+      ...(turn.followups ?? []).map(item => ({ id: 'live:' + turnKey + ':' + item.id, role: 'user' as const, itemId: item.id, text: item.text, order: item.order, attachments: item.attachments })),
       ...turn.messages.map(item => ({ id: 'live:' + turnKey + ':' + item.id, role: 'assistant' as const, itemId: item.id, text: item.text, order: item.order })),
       ...turn.progress.map(step => ({ id: 'live:' + turnKey + ':op:' + step.id, role: 'operation' as const, itemId: step.id, text: '', step, order: step.order })),
     ];
     const items: ConversationMessage[] = [
-      { id: 'live:' + turnKey + ':user', role: 'user' as const, itemId: turn.userItemId, text: turn.userText },
+      { id: 'live:' + turnKey + ':user', role: 'user' as const, itemId: turn.userItemId, text: turn.userText, attachments: turn.attachments },
       ...body.sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity)),
     ].map(item => ({ ...item, turnId: turn.turnId }));
-    for (const item of items.filter(item => item.text || item.step)) {
+    for (const item of items.filter(item => item.text || item.step || item.attachments?.length)) {
       const index = messages.findIndex((message, index) => {
         if (message.role !== item.role) return false;
         if (message.turnId && turn.turnId && message.turnId !== turn.turnId) return false;
         if (message.itemId && item.itemId) return message.itemId === item.itemId;
-        return index >= position && item.role !== 'operation' && message.text === item.text && (message.turnId ? message.turnId === turn.turnId :
+        const sameText = message.text === item.text || !item.text && item.attachments?.some(part => part.image) && message.text === '［图片］';
+        return index >= position && item.role !== 'operation' && sameText && (message.turnId ? message.turnId === turn.turnId :
           !!message.time && !!turn.startedAt && Date.parse(message.time) >= Date.parse(turn.startedAt));
       });
       if (index >= 0) {
@@ -42,7 +46,8 @@ export function mergeTranscript(history: ConversationMessage[], turns: LiveTurn[
         const insertAt = earlierInTurn >= 0 ? earlierInTurn : Math.min(index, position);
         const destination = index < position || earlierInTurn >= 0 ? insertAt : index;
         messages.splice(index, 1);
-        messages.splice(destination, 0, { ...message, turnId: message.turnId ?? turn.turnId, step: item.step ?? message.step });
+        messages.splice(destination, 0, { ...message, turnId: message.turnId ?? turn.turnId, step: item.step ?? message.step,
+          ...(item.attachments?.length ? { attachments: item.attachments, text: item.text } : {}) });
         position = destination + 1;
       }
       else {
@@ -94,4 +99,27 @@ export function uploadDownloadLink(href: string, root: string, environment: stri
   if (candidate.length > 2048 || /[\\\x00-\x1f\x7f]/.test(candidate) ||
     candidate.split('/').some(part => !part || part === '.' || part === '..')) return;
   return '/api/files/download?' + new URLSearchParams({ path: candidate, environment });
+}
+
+export function localReferenceLink(href: string, uploadRoot: string, environment: string, origin: string) {
+  let candidate: string;
+  try {
+    const url = /^https?:\/\//i.test(href) ? new URL(href) : undefined;
+    if (url && url.origin !== origin) return;
+    candidate = decodeURIComponent(url ? url.pathname + url.hash : href.replace(/^(?:sandbox:|file:\/\/)(?=\/)/, ''));
+  } catch { return; }
+  const match = /(?::([1-9]\d*)(?::\d+)?|#L([1-9]\d*))$/.exec(candidate);
+  const line = match?.[1] || match?.[2];
+  const target = match ? candidate.slice(0, match.index) : candidate;
+  const home = uploadRoot.endsWith('/mydir/codex/upload') ? uploadRoot.slice(0, -'/mydir/codex/upload'.length) : '';
+  const roots = { workspace: [home && home + '/mydir/codex/workspace/', '~/mydir/codex/workspace/'],
+    upload: [uploadRoot && uploadRoot + '/', '~/mydir/codex/upload/'] };
+  for (const [source, prefixes] of Object.entries(roots)) {
+    const prefix = prefixes.find(prefix => prefix && target.startsWith(prefix));
+    if (!prefix) continue;
+    const path = target.slice(prefix.length);
+    if (path.length > 2048 || /[\\\x00-\x1f\x7f]/.test(path) || path.split('/').some(name => !name || name.startsWith('.'))) return;
+    if (source === 'upload' && !line && /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(path)) return imagePreviewLink(path, 'upload', environment);
+    return '/api/files/reference?' + new URLSearchParams({ source, path, environment, ...(line ? { line } : {}) });
+  }
 }

@@ -4,11 +4,14 @@ import { ElNotification } from 'element-plus';
 import AdminConsole from './AdminConsole.vue';
 import ClientWorkspace from './ClientWorkspace.vue';
 import ClientSettings from './ClientSettings.vue';
+import CustomerLogin from './CustomerLogin.vue';
+import DesktopDownload from './DesktopDownload.vue';
 import { cancelled, remember, remembered, sessionAborted } from './browser-state';
 import QRCode from 'qrcode';
 import { totpUriWithName } from './totp-label';
 const account = ref<any>(), csrf = ref(''), error = ref(''), busy = ref(false), bootstrap = ref(false);
 const username = ref(''), password = ref('');
+const desktopPage = typeof window !== 'undefined' && window.location.pathname === '/desktop-download';
 const settings = ref(false), signingOut = ref(false);
 let identityEpoch = 0, statusTimer: ReturnType<typeof setInterval>;
 const surface = ref<'client' | 'admin'>(), initializing = ref(true), enrollmentAllowed = ref(false), totp = ref(''), totpSecret = ref(''), totpUri = ref('');
@@ -129,7 +132,10 @@ onUnmounted(() => clearInterval(statusTimer));
 </script>
 
 <template>
-  <header class="app-header"><div class="brand"><img v-if="surface !== 'admin'" class="client-brand-icon" src="/favicon.png" alt="" width="36" height="36"><span v-else class="brand-mark" aria-hidden="true">&gt;_</span><div><strong>{{ surface === 'admin' ? 'Codex 辅助工作台' : 'Codex 托儿所' }}</strong><small v-if="surface === 'admin'">管理后台</small></div></div><div v-if="account" class="header-user">
+  <header class="app-header" :class="{ 'client-header': surface !== 'admin' }">
+    <a v-if="surface !== 'admin'" class="brand brand-home" href="/"><img class="client-brand-icon" src="/favicon.png" alt="" width="36" height="36"><strong>Codex 托儿所</strong></a>
+    <div v-else class="brand"><span class="brand-mark" aria-hidden="true">&gt;_</span><div><strong>Codex 辅助工作台</strong><small>管理后台</small></div></div>
+    <div v-if="account" class="header-user">
     <el-button v-if="!account.admin && account.enabled" circle text aria-label="设置" title="设置" @click="settings = !settings">
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 3h4l.6 2.5 2 .9 2.3-1.2 2 3.5-1.8 1.8.2 2.3 2 1.6-2 3.5-2.5-.8-2 1-.8 2.6h-4l-.6-2.5-2-.9-2.3 1.2-2-3.5L5 13.5l-.2-2.3-2-1.6 2-3.5 2.5.8 2-1z"/><circle cx="12" cy="12" r="3"/></svg>
     </el-button>
@@ -138,7 +144,8 @@ onUnmounted(() => clearInterval(statusTimer));
     </el-select><template v-if="account.enabled"><span class="session-dot" aria-hidden="true"></span><span>{{ account.username }}</span><span v-if="!account.admin" class="milk-balance">{{ account.milk ?? 0 }}g奶粉</span></template><el-button text :loading="signingOut" @click="logout">退出</el-button></div></header>
   <el-alert v-if="error" class="notice" :title="error" type="error" show-icon :closable="true" @close="error = ''" />
   <main v-if="initializing || !surface" class="login" role="status"><p>{{ initializing ? '正在加载页面…' : '页面未能加载，请重试。' }}</p><el-button v-if="!initializing" @click="initialize">重新加载</el-button></main>
-  <main v-else-if="!account" class="login"><h1>{{ surface === 'admin' ? (bootstrap ? '扫码绑定后台TOTP' : '管理后台登录') : '客户工作台登录' }}</h1><template v-if="surface === 'admin' && bootstrap"><p v-if="!enrollmentAllowed">首次绑定请通过SSH隧道访问127.0.0.1或localhost后台地址。</p><template v-else><p>正在准备绑定二维码，无需管理员账号、密码或初始化令牌。</p><el-button @click="beginTotp">显示绑定二维码</el-button></template></template><el-form v-else @submit.prevent="login"><template v-if="surface === 'client'"><el-form-item label="账号"><el-input v-model="username" autocomplete="username" /></el-form-item><el-form-item label="密码"><el-input v-model="password" type="password" show-password autocomplete="current-password" /></el-form-item></template><el-form-item v-else label="TOTP动态码"><el-input v-model="totp" maxlength="6" inputmode="numeric" autocomplete="one-time-code" placeholder="输入身份验证器的6位动态码" /></el-form-item><el-button native-type="submit" type="primary" :loading="busy">登录</el-button></el-form></main>
+  <CustomerLogin v-else-if="!account && surface === 'client'" v-model:username="username" v-model:password="password" :busy="busy" @login="login" />
+  <main v-else-if="!account" class="login"><h1>{{ bootstrap ? '扫码绑定后台TOTP' : '管理后台登录' }}</h1><template v-if="bootstrap"><p v-if="!enrollmentAllowed">首次绑定请通过SSH隧道访问127.0.0.1或localhost后台地址。</p><template v-else><p>正在准备绑定二维码，无需管理员账号、密码或初始化令牌。</p><el-button @click="beginTotp">显示绑定二维码</el-button></template></template><el-form v-else @submit.prevent="login"><el-form-item label="TOTP动态码"><el-input v-model="totp" maxlength="6" inputmode="numeric" autocomplete="one-time-code" placeholder="输入身份验证器的6位动态码" /></el-form-item><el-button native-type="submit" type="primary" :loading="busy">登录</el-button></el-form></main>
   <main v-else-if="account.totpSetupRequired" class="login">
     <h1>扫码绑定后台TOTP</h1>
     <p>先填写身份验证器中的备注名称，再扫码并输入6位动态码完成绑定。二维码仅在浏览器本地生成。</p>
@@ -164,9 +171,10 @@ onUnmounted(() => clearInterval(statusTimer));
   </main>
   <AdminConsole v-else-if="account.admin" :request="api" />
   <main v-else-if="!account.enabled" class="login"><h1>账号无效</h1><p>{{ account.reason }}</p></main>
+  <DesktopDownload v-else-if="desktopPage" />
   <ClientSettings v-else-if="settings" :request="api" :environment="activeEnvironment" @close="settings = false" @identity="acceptIdentity" />
-  <main v-if="account && !account.admin && account.enabled && !settings && !activeEnvironment" class="login"><h1>环境尚未绑定</h1><p>请管理员准备运行环境并绑定。</p><el-button @click="run(refreshEnvironments)">检查绑定</el-button></main>
-  <KeepAlive v-if="account && !account.admin && account.enabled" :key="account.id" :max="8">
+  <main v-if="!desktopPage && account && !account.admin && account.enabled && !settings && !activeEnvironment" class="login"><h1>环境尚未绑定</h1><p>请管理员准备运行环境并绑定。</p><el-button @click="run(refreshEnvironments)">检查绑定</el-button></main>
+  <KeepAlive v-if="!desktopPage && account && !account.admin && account.enabled" :key="account.id" :max="8">
     <ClientWorkspace v-if="activeEnvironment && !settings" :key="account.id + ':' + activeEnvironment" :request="api" :csrf="csrf" :account-id="account.id" :environment="activeEnvironment" />
   </KeepAlive>
 </template>

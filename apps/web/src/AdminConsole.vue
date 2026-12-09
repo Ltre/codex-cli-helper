@@ -36,6 +36,16 @@ function auditTarget(target: { username?: string; accountId?: number; linuxUser?
 }
 const fieldErrors = reactive({ name: '', password: '', linuxName: '', linuxPassword: '', forAccount: '' });
 const scan = ref<any>(), scanOpen = ref(false), confirmation = ref('');
+const scanStages = ref<string[]>([]), scanRunning = ref(false), scanProblem = ref('');
+const scanLabels: Record<string, string> = {
+  started: '管理进程已接收请求', mounts: '检查挂载和账号归属', home: '核对 HOME 文件',
+  processes: '核对客户进程', worker: '核对 Worker 配置和账号残留', 'stop-worker': '停止 Worker 和监听 Socket',
+  rescan: '停止后重新核对残留', 'remove-worker': '清理 Worker 配置', 'remove-account': '删除 Linux 账号',
+  'remove-home': '清理 HOME', reload: '重新加载 systemd 配置',
+};
+function scanStageLabel(stage: string) {
+  return stage.startsWith('owned ') ? '扫描文件系统 ' + stage.slice(6) : scanLabels[stage] || stage;
+}
 function notice(key: string, text: string, type: 'success' | 'error') {
   notices[key] = { text, type };
   ElNotification({ title: type === 'success' ? '操作成功' : '操作未完成', message: text, type, position: 'bottom-right', duration: type === 'success' ? 7000 : 10000 });
@@ -187,8 +197,39 @@ async function readAudit(older = false) {
     auditCursor.value = result.nextBefore;
   });
 }
+async function trackLinuxOperation(url: string, settings: Record<string, unknown> = {}) {
+  const progressId = crypto.randomUUID();
+  const progressUrl = '/admin/linux-users/operations/' + progressId;
+  scanStages.value = []; scanProblem.value = ''; scanRunning.value = true;
+  let polling = true;
+  let timer: ReturnType<typeof setTimeout>;
+  async function update() {
+    try {
+      const { stages } = await props.request(progressUrl);
+      if (polling && stages?.length) scanStages.value = stages;
+    } catch { /* 主请求仍负责报告操作结果。 */ }
+    if (polling) timer = setTimeout(update, 600);
+  }
+  timer = setTimeout(update, 350);
+  try {
+    const result = await props.request(url, 'POST', { ...settings, progressId });
+    polling = false;
+    try {
+      const { stages } = await props.request(progressUrl);
+      if (stages?.length) scanStages.value = stages;
+    } catch { /* 已确认主操作结果。 */ }
+    return result;
+  } catch (e: any) {
+    scanProblem.value = e.message || '操作未能完成';
+    throw e;
+  } finally { polling = false; clearTimeout(timer); scanRunning.value = false; }
+}
 async function inspect(u: any) {
-  await action('user-' + u.uid, async () => { scan.value = await props.request('/admin/linux-users/' + u.uid + '/scan', 'POST', {}); confirmation.value = ''; scanOpen.value = true; });
+  if (scanRunning.value) return;
+  await action('user-' + u.uid, async () => {
+    scan.value = undefined; confirmation.value = ''; scanOpen.value = true;
+    scan.value = await trackLinuxOperation('/admin/linux-users/' + u.uid + '/scan');
+  });
 }
 async function stopProcess(process: { pid: number; name: string; started: string; canStop: boolean; description: string }) {
   const target = scan.value;
@@ -197,14 +238,14 @@ async function stopProcess(process: { pid: number; name: string; started: string
   await action('stop-process', async () => {
     const base = '/admin/linux-users/' + target.uid;
     const result = await props.request(base + '/stop-process', 'POST', { process: process.pid + ':' + process.started });
-    scan.value = await props.request(base + '/scan', 'POST', {});
+    scan.value = await trackLinuxOperation(base + '/scan');
     confirmation.value = '';
     notice('stop-process', result.stopped ? '进程已退出。' : '已发送停止信号，进程仍在退出中。', 'success');
   });
 }
 async function deleteLinux() {
-  if (!scan.value || confirmation.value !== scan.value.username) return;
-  await action('delete-linux', async () => { await props.request('/admin/linux-users/' + scan.value.uid + '/delete', 'POST', { confirmation: scan.value.confirmation }); scanOpen.value = false; await refresh(); notice('users', '受管 Linux 用户及扫描确认的残留已删除。', 'success'); });
+  if (!scan.value || scanRunning.value || confirmation.value !== scan.value.username) return;
+  await action('delete-linux', async () => { await trackLinuxOperation('/admin/linux-users/' + scan.value.uid + '/delete', { confirmation: scan.value.confirmation }); scanOpen.value = false; await refresh(); notice('users', '受管 Linux 用户及扫描确认的残留已删除。', 'success'); });
 }
 onMounted(() => action('accounts', refresh));
 </script>
@@ -360,14 +401,20 @@ onMounted(() => action('accounts', refresh));
         <el-button type="primary" native-type="submit" :loading="pending['milk-adjust']">确认调整</el-button>
       </el-form>
     </el-dialog>
-    <el-dialog v-model="scanOpen" title="核对 Linux 用户与残留" width="min(820px, 94vw)" :close-on-click-modal="false">
+    <el-dialog v-model="scanOpen" title="核对 Linux 用户与残留" width="min(820px, 94vw)" :close-on-click-modal="false" :show-close="!scanRunning" :close-on-press-escape="!scanRunning">
+      <div v-if="scanRunning || scanStages.length" class="residual-preview" role="log" aria-live="polite">
+        <p>{{ scanRunning ? '执行中' : '已结束' }}</p>
+        <ol v-if="scanStages.length"><li v-for="(stage, index) in scanStages" :key="index">{{ scanStageLabel(stage) }}</li></ol>
+        <p v-else>等待管理进程回应…</p>
+      </div>
+      <el-alert v-if="scanProblem" :title="scanProblem" type="error" :closable="false" />
       <template v-if="scan">
         <p><strong>{{ scan.username }} · UID {{ scan.uid }}</strong>。扫描完成后请逐项核对；删除不可恢复。</p>
         <el-alert v-for="reason in scan.blockers" :key="reason" :title="reason" type="error" :closable="false" show-icon />
         <el-table :data="scan.residuals?.processes || []" row-key="pid" empty-text="没有发现该用户的进程">
           <el-table-column prop="pid" label="PID" width="100" /><el-table-column prop="name" label="进程" min-width="160" />
           <el-table-column label="操作" min-width="150"><template #default="s">
-            <el-button text type="danger" :disabled="!s.row.canStop || pending['stop-process'] || scan.blockers.some((reason: string) => reason.includes('Web账号绑定'))" @click="stopProcess(s.row)">停止</el-button>
+            <el-button text type="danger" :disabled="scanRunning || !s.row.canStop || pending['stop-process'] || scan.blockers.some((reason: string) => reason.includes('Web账号绑定'))" @click="stopProcess(s.row)">停止</el-button>
             <el-tooltip :content="s.row.description || '辅助程序未返回身份信息，无法安全停止。'"><button type="button" class="process-info" :aria-label="'进程说明 ' + s.row.pid">ⓘ</button></el-tooltip>
           </template></el-table-column>
         </el-table>
@@ -376,7 +423,7 @@ onMounted(() => action('accounts', refresh));
         <el-input v-model="confirmation" :placeholder="'输入 ' + scan.username + ' 确认删除'" />
         <el-alert v-if="notices['delete-linux']" :title="notices['delete-linux'].text" type="error" :closable="false" show-icon />
       </template>
-      <template #footer><el-button @click="scanOpen = false">取消</el-button><el-button type="danger" :disabled="!scan?.confirmation || scan.blockers?.length || confirmation !== scan.username" :loading="pending['delete-linux']" @click="deleteLinux">删除账号及确认的残留</el-button></template>
+      <template #footer><el-button :disabled="scanRunning" @click="scanOpen = false">关闭</el-button><el-button type="danger" :disabled="scanRunning || !scan?.confirmation || scan.blockers?.length || confirmation !== scan.username" :loading="pending['delete-linux']" @click="deleteLinux">删除账号及确认的残留</el-button></template>
     </el-dialog>
   </main>
 </template>

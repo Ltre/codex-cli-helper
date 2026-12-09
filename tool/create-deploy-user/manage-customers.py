@@ -110,30 +110,46 @@ def stop_process(uid, reference):
     finally:
         os.close(fd)
 
+def progress(stage):
+    print('CODEX_CUSTOMER_PROGRESS ' + stage, file=sys.stderr, flush=True)
+
+
 def inspect(uid):
     for p in ['/', '/opt', ROOT, '/home', '/etc', '/etc/systemd/system']:
         trusted(p)
     a = account(uid); home = pathlib.Path(a.pw_dir); blockers = []
     if bound(uid):
         blockers.append('Linux账号仍与Web账号绑定，请先解绑')
+    progress('mounts')
     mounted, unknown = mounts()
     owned = []
     if unknown:
         blockers.append('存在未覆盖文件系统：' + ', '.join(unknown))
-    # find never follows symlinks and never crosses each scanned mount.
-    for mount in mounted:
-        data = command(['/usr/bin/find', mount, '-xdev', '(', '-uid', str(uid), '-o', '-gid', str(a.pw_gid), ')', '-printf', '%p\\0'], timeout=120)
+    # Keep the full mount scan, and visit the customer HOME only in its own pass.
+    for index, mount in enumerate(mounted, 1):
+        progress(f'owned {index}/{len(mounted)}')
+        data = command(['/usr/bin/find', mount, '-xdev', '(', '-path', str(home), '-prune', '-o',
+                        '(', '-uid', str(uid), '-o', '-gid', str(a.pw_gid), ')', '-printf', '%p\\0', ')'], timeout=120)
         owned.extend(os.fsdecode(item) for item in data.split(b'\0') if item)
+    progress('home')
+    home_data = command(['/usr/bin/find', str(home), '-xdev', '-printf', '%U\\0%G\\0%p\\0'], timeout=60)
+    fields = home_data.split(b'\0')
+    home_entries = []
+    for owner, group, name in zip(fields[0::3], fields[1::3], fields[2::3]):
+        entry = os.fsdecode(name)
+        home_entries.append(entry)
+        if owner == str(uid).encode() or group == str(a.pw_gid).encode():
+            owned.append(entry)
+    home_entries.sort()
     owned = sorted(set(owned))
     outside = [p for p in owned if p != str(home) and not p.startswith(str(home) + '/')]
-    home_data = command(['/usr/bin/find', str(home), '-xdev', '-printf', '%p\\0'], timeout=60)
-    home_entries = sorted(os.fsdecode(item) for item in home_data.split(b'\0') if item)
     if len(home_entries) > 2000:
         blockers.append('HOME残留超过2000项，请管理员分批核对后再清理；当前预览已截断')
     if outside:
         blockers.append('HOME之外仍有该UID文件；本工具不会猜测删除归属，请管理员先处理后重新扫描')
     if any(p != str(home) and p.startswith(str(home) + '/') for p in mounted):
         blockers.append('HOME内存在子挂载，禁止递归清理')
+    progress('processes')
     processes = []
     for p in pathlib.Path('/proc').iterdir():
         if not p.name.isdecimal():
@@ -147,6 +163,7 @@ def inspect(uid):
     other_processes = [p for p in processes if not p['worker']]
     if other_processes:
         blockers.append('仍有非Worker客户进程，请先结束对应客户会话后重新扫描')
+    progress('worker')
     config = pathlib.Path(f'/etc/codex-web-monitor/workers/{uid}.json')
     dropin = pathlib.Path(f'/etc/systemd/system/codex-web-worker@{uid}.service.d')
     known = []
@@ -202,10 +219,13 @@ def main():
     require(plan['token'] == sys.argv[3] and plan['expires'] > time.time() and plan['fingerprint'] == fingerprint and plan['name'] == a.pw_name and not blockers, '扫描已过期或状态改变，请重新扫描核对')
     # Consume confirmation before mutations; errors require a fresh scan, never a blind retry.
     filename.unlink()
+    progress('stop-worker')
     command(['/usr/bin/systemctl', 'stop', f'codex-web-worker@{uid}.socket', f'codex-web-worker@{uid}.service'], accepted=(0, 5))
     command(['/usr/bin/systemctl', 'disable', f'codex-web-worker@{uid}.socket'], accepted=(0, 1, 5))
+    progress('rescan')
     a2, residuals2, blockers2 = inspect(uid)
     require(not blockers2 and not residuals2['processes'] and a2.pw_name == a.pw_name, '停止Worker后状态改变，未删除账号，请重新扫描')
+    progress('remove-worker')
     for p in residuals2['workerFiles']:
         pathlib.Path(p).unlink()
     dropin = pathlib.Path(f'/etc/systemd/system/codex-web-worker@{uid}.service.d')
@@ -213,10 +233,12 @@ def main():
         dropin.rmdir()
     # GNU userdel -r handles HOME/mail using the validated fixed passwd identity; no shell interpolation.
     require(shutil.rmtree.avoids_symlink_attacks, '系统不支持安全HOME删除')
+    progress('remove-account')
     command(['/usr/sbin/userdel', '--', a.pw_name])
     require(not any(p.pw_uid == uid for p in pwd.getpwall()), 'UID已复用，保留HOME并停止')
     home = pathlib.Path(a.pw_dir)
     require(home.parent == pathlib.Path('/home') and home.name == a.pw_name and not home.is_symlink(), 'HOME路径已改变，停止')
+    progress('remove-home')
     shutil.rmtree(home)
     try:
         group = grp.getgrgid(a.pw_gid)
@@ -224,6 +246,7 @@ def main():
         command(['/usr/sbin/groupdel', '--', a.pw_name])
     except KeyError:
         pass
+    progress('reload')
     command(['/usr/bin/systemctl', 'daemon-reload'])
     print(json.dumps({'deleted': True, 'username': a.pw_name, 'uid': uid, 'globalDatabaseAndOtherCustomersUntouched': True}))
 

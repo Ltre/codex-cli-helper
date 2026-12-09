@@ -35,6 +35,16 @@ export function applyProgress(progress: Progress[], method: string, params: any,
     return row;
   }
   const item = params.item;
+  if (method === 'item/completed' && item?.type === 'reasoning' && typeof item.id === 'string' && Array.isArray(item.summary)) {
+    const text = strings(...item.summary.slice(0, 24));
+    if (text) {
+      const summary = step(item.id + ':summary:0', '思考摘要');
+      summary.text = text;
+      summary.done = true;
+      for (const row of progress) if (row.id.startsWith(item.id + ':summary:')) row.done = true;
+      return { label: '思考摘要', running: false };
+    }
+  }
   if ((method === 'item/started' || method === 'item/completed') &&
     typeof item?.id === 'string' && Object.hasOwn(labels, item.type)) {
     const row = step(item.id, labels[item.type]);

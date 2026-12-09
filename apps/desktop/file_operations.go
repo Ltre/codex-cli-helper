@@ -109,13 +109,23 @@ func (ui *desktopUI) openFileMenu(anchor geom.Point, pane *filePane, account *ac
 	if len(pane.selectedEntries()) < 2 {
 		add("重命名", iconPencil, func() { ui.edit(pane, account, env, entry, "重命名") })
 	}
-	add("删除", iconTrash, func() { ui.edit(pane, account, env, entry, "删除") })
+	add("删除", iconTrash, func() {
+		items := []fileInfo{entry}
+		if pane.marked[entry.Path] {
+			items = pane.selectedEntries()
+		}
+		ui.deleteEntries(pane, account, env, items)
+	})
 	ui.accountPopup, ui.popupAnchor = menu, &anchor
 	ui.contents.AddChildAtIndex(menu, 0)
 	ui.contents.MarkForLayoutAndRedraw()
 }
 
 func (ui *desktopUI) edit(pane *filePane, account *accountView, env environment, entry fileInfo, action string) {
+	if action == "删除" {
+		ui.deleteEntries(pane, account, env, []fileInfo{entry})
+		return
+	}
 	directory := pane.directory
 	if pane.loading || entry.Unsupported {
 		return
@@ -133,7 +143,7 @@ func (ui *desktopUI) edit(pane *filePane, account *accountView, env environment,
 		}
 	}
 	run := func(name string) {
-		if action != "删除" && (!leafName(name) || name == entry.Name) {
+		if !leafName(name) || name == entry.Name {
 			ui.notice.SetTitle("名称无效或未变化")
 			return
 		}
@@ -154,8 +164,6 @@ func (ui *desktopUI) edit(pane *filePane, account *accountView, env environment,
 					err = client.uploadFile(ctx, env.ID, location, 0, strings.NewReader(""))
 				case "重命名":
 					err = client.fileAction(ctx, env.ID, "/api/files/rename", map[string]string{"source": entry.Path, "destination": location, "expected": entry.Version})
-				case "删除":
-					err = client.fileAction(ctx, env.ID, "/api/files/trash", map[string]string{"path": entry.Path, "expected": entry.Version})
 				}
 			} else {
 				var root *os.Root
@@ -185,17 +193,92 @@ func (ui *desktopUI) edit(pane *filePane, account *accountView, env environment,
 			})
 		}()
 	}
-	if action == "删除" {
-		message := "此操作会永久删除所选本地文件或目录。"
-		if client != nil {
-			message = "所选项目将移入服务器回收站。"
-		}
-		ui.openDialog("删除 "+shorten(entry.Name, 22)+"？", paneLocation(account, directory)+"\n"+entry.Name+"\n"+message, nil, "确认删除", func() { run("") })
-		return
-	}
 	input := field()
 	input.SetText(entry.Name)
 	ui.openDialog(action, paneLocation(account, directory), input, "确定", func() { run(strings.TrimSpace(input.Text())) })
+}
+
+func (ui *desktopUI) deleteEntries(pane *filePane, account *accountView, env environment, entries []fileInfo) {
+	if !pane.loaded || pane.loading || len(entries) == 0 {
+		ui.notice.SetTitle("请先勾选要删除的文件或目录。")
+		return
+	}
+	directory := pane.directory
+	entries = append([]fileInfo(nil), entries...)
+	var client *webClient
+	var identity fs.FileInfo
+	if account != nil {
+		client = account.client
+	} else {
+		identity, _ = os.Lstat(directory)
+		if identity == nil || !identity.IsDir() || !filepath.IsAbs(directory) {
+			ui.notice.SetTitle("本地目录已变化，请重新打开。")
+			return
+		}
+	}
+	for _, entry := range entries {
+		if entry.Unsupported || !leafName(entry.Name) || (client != nil && (entry.Path != path.Join(directory, entry.Name) || entry.Version == "")) {
+			ui.notice.SetTitle("选中项目的路径或版本已变化，请刷新。")
+			return
+		}
+	}
+	message := "所选本地文件和文件夹会被永久删除。"
+	if client != nil {
+		message = "所选项目将移入服务器回收站。"
+	}
+	summary := entries[0].Name
+	if len(entries) > 1 {
+		summary = fmt.Sprintf("%s 等 %d 项", summary, len(entries))
+	}
+	ui.openDialog("删除 "+shorten(summary, 28)+"？", paneLocation(account, directory)+"\n"+message, nil, "确认删除", func() {
+		if pane.directory != directory || pane.loading || account != nil && (ui.current != account || account.client != client || account.selected.ID != env.ID) {
+			ui.notice.SetTitle("目录或账号已切换，请重新确认。")
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			var root *os.Root
+			var problem error
+			if client == nil {
+				root, problem = os.OpenRoot(directory)
+				if problem == nil {
+					defer root.Close()
+					current, err := root.Stat(".")
+					if err != nil || !os.SameFile(current, identity) {
+						problem = errors.New("本地目录已变化，请重新打开")
+					}
+				}
+			}
+			removed := 0
+			for _, entry := range entries {
+				if problem != nil {
+					break
+				}
+				if client == nil {
+					problem = localEdit(root, entry, "删除", "")
+				} else {
+					problem = client.fileAction(ctx, env.ID, "/api/files/trash", map[string]string{"path": entry.Path, "expected": entry.Version})
+				}
+				if problem == nil {
+					removed++
+				}
+			}
+			unison.InvokeTask(func() {
+				if !ui.window.IsValid() {
+					return
+				}
+				result := fmt.Sprintf("已删除 %d/%d 项", removed, len(entries))
+				if problem != nil {
+					result += "。其余操作已停止：" + problem.Error()
+				}
+				ui.notice.SetTitle(result)
+				if pane.directory == directory && !pane.loading {
+					ui.loadPane(pane, account, env, directory, true)
+				}
+			})
+		}()
+	})
 }
 
 func (ui *desktopUI) confirmTransfer(pane *filePane, account *accountView, env environment, entries []fileInfo) {

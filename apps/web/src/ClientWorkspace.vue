@@ -7,11 +7,12 @@ import { ElMessageBox, ElNotification } from 'element-plus';
 import QuotaBadge from './QuotaBadge.vue';
 import CodexSignIn from './CodexSignIn.vue';
 import PromptLibrary from './PromptLibrary.vue';
+import ComposerGlow from './ComposerGlow.vue';
 import { filePrompt, filePromptOptions, type PromptItem } from './prompts';
 import { displayTime } from './display-time';
 import { cancelled, remember, remembered, sessionAborted } from './browser-state';
 import { uploadChunks, type UploadedFile } from './chunk-transfer';
-import { imagePreviewLink, mergeTranscript, replyImages, uploadDownloadLink, type ConversationMessage, type ConversationStep, type LiveTurn } from './conversation-content';
+import { imagePreviewLink, localReferenceLink, mergeTranscript, replyImages, uploadDownloadLink, type ConversationMessage, type ConversationStep, type LiveTurn } from './conversation-content';
 const props = defineProps<{
   request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any>;
   csrf: string;
@@ -50,6 +51,7 @@ function saveDraft(session: string) {
 const draft = computed({ get: () => draftFor(selected.value).text, set: text => { draftFor(selected.value).text = text; saveDraft(selected.value); } });
 const attachments = computed(() => draftFor(selected.value).attachments);
 const sending = ref(false), composerError = ref(''), sessionNotice = ref(''), modelList = ref<any[]>([]), model = ref(''), effort = ref(''), modelError = ref('');
+const sentGlow = ref(0);
 const policy = ref(remembered<'request' | 'auto' | 'readonly'>(storageKey + ':policy', 'request'));
 watch(policy, value => remember(storageKey + ':policy', value));
 const quota = ref<any>(), quotaError = ref(''), live = ref<LiveTurn>();
@@ -104,22 +106,34 @@ async function sendMessage(steer = false) {
     if (source.text === text) source.text = '';
     source.attachments = source.attachments.filter(item => !currentAttachments.some(sent => sent.path === item.path));
     saveDraft(source === draftFor(id) ? id : '');
-    if (id === selected.value) watchLive();
+    if (id === selected.value) { sentGlow.value++; watchLive(); }
   } catch (e: any) { if (cancelled(e)) return; if (e.status === 409 && /Codex 登录状态/.test(e.message)) { available.value = false; void signIn.value?.retry(); } if (id === selected.value || !selected.value) composerError.value = e.message; if (isActive.value) ElNotification({ title: '消息未发送', message: e.message, type: 'error', position: 'bottom-right', duration: 10000 }); }
   finally { sending.value = false; }
 }
 async function stopReply() { await run(async () => { await api('/sessions/' + selected.value + '/stop', 'POST', {}); }); }
-async function controlQueue(operation: 'retry' | 'clear') {
+const queueChanging = ref(false);
+async function controlQueue(operation: 'retry' | 'clear' | 'steer', entryId?: string) {
+  if (queueChanging.value) return;
   const id = selected.value;
-  await run(async () => {
-    await api('/sessions/' + id + '/queue', 'POST', { operation });
-    const state = await api('/sessions/' + id + '/live');
-    if (id === selected.value) setLive(state);
-  });
+  queueChanging.value = true;
+  try {
+    await run(async () => {
+      await api('/sessions/' + id + '/queue', 'POST', { operation, entryId, expectedTurnId: live.value?.turnId });
+      const state = await api('/sessions/' + id + '/live');
+      if (id === selected.value) setLive(state);
+    });
+  } finally { queueChanging.value = false; }
 }
 
 const mobileTab = ref('sessions'), checked = ref<string[]>([]);
 const crumbs = computed(() => directory.value.split('/').filter(Boolean).map((name, i, all) => ({ name, path: all.slice(0, i + 1).join('/') })));
+const fileOrder = ref<'time' | 'name'>('time'), fileAscending = ref(false);
+const fileCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
+const sortedFiles = computed(() => files.value.slice().sort((a, b) => {
+  const byName = fileCollator.compare(a.name, b.name);
+  const order = fileOrder.value === 'name' ? byName : (Date.parse(a.uploadedAt || a.modified) - Date.parse(b.uploadedAt || b.modified)) || byName;
+  return fileAscending.value ? order : -order;
+}));
 let socket: Socket | undefined, timer: ReturnType<typeof setInterval> | undefined, lastHistoryRead = 0;
 let historyController: AbortController | undefined, logController: AbortController | undefined;
 let liveController: AbortController | undefined, liveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -133,12 +147,51 @@ function dismissHistory() {
   historyWarning.value = '';
 }
 const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
+for (const rule of ['fence', 'code_block'] as const) {
+  const render = md.renderer.rules[rule]!;
+  md.renderer.rules[rule] = (...args) => '<div class="message-code"><div class="message-code-actions">' +
+    '<button type="button" data-code-action="wrap" title="自动换行" aria-label="自动换行" aria-pressed="false">↵</button>' +
+    '<button type="button" data-code-action="copy" title="复制代码" aria-label="复制代码">⧉</button></div>' + render(...args) + '</div>';
+}
+const fileReference = ref<{ name: string; line: number; first: number; lines: string[] }>();
+const fileReferenceOpen = ref(false), fileReferenceError = ref('');
+let referenceController: AbortController | undefined;
+async function openReference(link: string) {
+  referenceController?.abort();
+  const controller = referenceController = new AbortController();
+  fileReferenceOpen.value = true; fileReference.value = undefined; fileReferenceError.value = '';
+  try {
+    const route = new URL(link, location.origin);
+    route.searchParams.delete('environment');
+    const page = await api(route.pathname.slice(4) + route.search, 'GET', undefined, controller.signal);
+    if (controller.signal.aborted) return;
+    fileReference.value = page;
+    await nextTick();
+    document.querySelector('.file-reference-dialog .reference-target')?.scrollIntoView({ block: 'center' });
+  } catch (e: any) {
+    if (!controller.signal.aborted && !cancelled(e)) fileReferenceError.value = e.message || '文件未能预览';
+  }
+}
+function messageAction(event: MouseEvent) {
+  const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[data-file-reference]') : null;
+  if (link) { event.preventDefault(); void openReference(link.href); return; }
+  const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-code-action]') : null;
+  const block = button?.closest('.message-code');
+  if (!button || !block) return;
+  if (button.dataset.codeAction === 'wrap') button.setAttribute('aria-pressed', String(block.classList.toggle('wrap-code')));
+  else void copy(block.querySelector('code')?.textContent ?? '');
+}
 const download = (href: string) => uploadDownloadLink(href, uploadRoot.value, props.environment);
+const reference = (href: string) => localReferenceLink(href, uploadRoot.value, props.environment, location.origin);
 const validateLink = md.validateLink.bind(md);
-md.validateLink = href => !!download(href) || validateLink(href);
+md.validateLink = href => !!reference(href) || !!download(href) || validateLink(href);
 md.renderer.rules.link_open = (tokens, index, options, _env, self) => {
-  const url = download(tokens[index].attrGet('href') || '');
-  if (url) tokens[index].attrSet('href', url);
+  const href = tokens[index].attrGet('href') || '';
+  const url = reference(href) || download(href);
+  if (url) {
+    tokens[index].attrSet('href', url);
+    if (url.startsWith('/api/files/reference?')) tokens[index].attrSet('data-file-reference', '1');
+  }
   return self.renderToken(tokens, index, options);
 };
 const image = md.renderer.rules.image!;
@@ -170,7 +223,8 @@ const imagesByReply = computed(() => replyImages(transcript.value, live.value?.b
 const attachedSteps = computed(() => new Set([...imagesByReply.value.values()].flat().map(preview)));
 const messages = computed(() => renderedTranscript.value.map(message => {
   const previews = new Set((imagesByReply.value.get(message.id) ?? []).map(preview));
-  const blocks = md.parse(message.text, {});
+  for (const attachment of message.attachments ?? []) if (attachment.image) previews.add(imagePreviewLink(attachment.path, 'upload', props.environment));
+  const blocks = md.parse(previews.size && message.text === '［图片］' ? '' : message.text, {});
   for (const block of blocks) for (const token of block.children ?? []) {
     if (token.type !== 'link_open') continue;
     const url = download(token.attrGet('href') ?? '');
@@ -210,7 +264,8 @@ async function refreshFiles() {
 }
 async function refreshSessions() { sessions.value = (await api('/sessions')).sessions; }
 async function readHistory(immediate = false) {
-  if (!available.value || !selected.value || historyController || !alive || (!immediate && Date.now() - lastHistoryRead < 1800)) return;
+  const interval = live.value?.busy ? 1800 : socket?.connected ? 8000 : 3500;
+  if (!available.value || !selected.value || historyController || !alive || (!immediate && Date.now() - lastHistoryRead < interval)) return;
   const id = selected.value, controller = new AbortController();
   historyController = controller;
   lastHistoryRead = Date.now();
@@ -220,7 +275,7 @@ async function readHistory(immediate = false) {
       const query = new URLSearchParams({ cursor: String(offset), timeline: '1' });
       if (!version || version === 'pending') query.set('newest', '25');
       if (version && version !== 'pending') query.set('generation', version);
-      const page = await api('/sessions/' + id + '/events?' + query, 'GET', undefined, controller.signal);
+      const page = await api('/sessions/' + id + '/events?' + query, 'GET', undefined, AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
       if (controller.signal.aborted || id !== selected.value) return;
       if (page.generation === 'pending' && version && version !== 'pending') return;
       if (page.reset || version !== page.generation || page.cursor < offset) events.value = page.events;
@@ -307,7 +362,7 @@ function watchLive() {
     let next = 1400;
     try {
       const since = live.value?.busy ? live.value.revision ?? -1 : -1;
-      const result = await api('/sessions/' + id + '/live?since=' + since, 'GET', undefined, controller.signal);
+      const result = await api('/sessions/' + id + '/live?since=' + since, 'GET', undefined, AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]));
       if (controller.signal.aborted || selected.value !== id) return;
       setLive(result);
       if (result.busy) next = 60;
@@ -400,8 +455,14 @@ function codexReady(ready: boolean) {
 }
 async function start() {
   socket?.disconnect();
-  socket = io({ transports: ['websocket', 'polling'], auth: { environment: props.environment } });
-  socket.on('sessions.changed', data => { if (isActive.value) sessions.value = data.sessions; });
+  socket = io({ transports: ['websocket', 'polling'], tryAllTransports: true, auth: { environment: props.environment } });
+  socket.on('connect', () => { if (isActive.value) void readHistory(true); });
+  socket.on('sessions.changed', data => {
+    if (!isActive.value) return;
+    const old = sessions.value.find(session => session.id === selected.value)?.modified;
+    sessions.value = data.sessions;
+    if (old !== sessions.value.find(session => session.id === selected.value)?.modified) void readHistory(true);
+  });
   await Promise.all([refreshFiles(), refreshSessions()]);
   if (!opened) {
     opened = true;
@@ -481,6 +542,8 @@ function queueUpload(row: UploadRow) {
 function sendFiles(items: FileList | File[] | null, attach = false) {
   if (!items?.length || !isActive.value || !available.value || !alive) return;
   uploadError.value = '';
+  showingTrash.value = false;
+  showingUploads.value = true;
   for (const file of Array.from(items)) {
     const row = reactive<UploadRow>({ id: crypto.randomUUID(), file, name: file.name || 'pasted.png', progress: 0, state: 'waiting',
       draft: attach ? selected.value : undefined, order: ++uploadOrder });
@@ -502,12 +565,21 @@ function paste(event: ClipboardEvent) {
   event.preventDefault();
   sendFiles(items, composer || !filesPane);
 }
-onMounted(() => { document.addEventListener('paste', paste); });
+function resumeUpdates() {
+  if (!isActive.value || document.hidden || !available.value) return;
+  void readHistory(true);
+  watchLive();
+}
+onMounted(() => {
+  document.addEventListener('paste', paste);
+  document.addEventListener('visibilitychange', resumeUpdates);
+  window.addEventListener('online', resumeUpdates);
+});
 onActivated(() => {
   isActive.value = true;
   timer = setInterval(() => {
     if (available.value && selected.value) void readHistory();
-  }, 400);
+  }, 1000);
 });
 function suspend() {
   isActive.value = false;
@@ -516,6 +588,7 @@ function suspend() {
   historyController?.abort(); historyController = undefined;
   olderController?.abort(); olderController = undefined; loadingOlder.value = false;
   logController?.abort(); logOpen.value = false;
+  referenceController?.abort(); fileReferenceOpen.value = false;
   clearTimeout(liveTimer);
   socket?.disconnect();
   if (timer) clearInterval(timer);
@@ -523,7 +596,12 @@ function suspend() {
   showingPrompts.value = false;
 }
 onDeactivated(suspend);
-onUnmounted(() => { alive = false; uploadAbort.abort(); suspend(); document.removeEventListener('paste', paste); });
+onUnmounted(() => {
+  alive = false; uploadAbort.abort(); suspend();
+  document.removeEventListener('paste', paste);
+  document.removeEventListener('visibilitychange', resumeUpdates);
+  window.removeEventListener('online', resumeUpdates);
+});
 </script>
 
 <template>
@@ -533,7 +611,19 @@ onUnmounted(() => { alive = false; uploadAbort.abort(); suspend(); document.remo
   <template v-if="available">
   <nav class="mobile-tabs"><el-button v-for="(label, key) in { files: '文件', sessions: '会话列表', conversation: '会话内容' }" :key="key" :type="mobileTab === key ? 'primary' : 'default'" @click="mobileTab = key">{{ label }}</el-button></nav>
     <main class="workspace" :class="'tab-' + mobileTab">
-    <section class="panel session-list"><div class="panel-heading"><h2>Codex 会话</h2><el-button text @click="run(refreshSessions)">刷新</el-button></div><el-button class="new-session" type="primary" plain @click="newSession">＋ 新建会话</el-button><p v-if="sessionNotice" class="row-result success" role="status">{{ sessionNotice }}</p><p v-if="!sessions.length" class="empty-sessions">还没有会话。新建后即可开始，也可在原终端运行 Codex。</p><div v-for="s in sessions" :key="s.id" class="session-wrap"><button class="session" :class="{ active: selected === s.id }" @click="choose(s.id)"><strong>{{ s.pinned ? '⌃ ' : '' }}{{ s.title }}</strong><small>{{ displayTime(s.modified) }}</small></button><div class="session-actions"><el-button text aria-label="修改会话标题" title="修改会话标题" @click="renameSession(s)">✎</el-button><el-button text @click="pinSession(s)">{{ s.pinned ? '取消置顶' : '置顶' }}</el-button><el-button text type="danger" @click="deleteSession(s)">删除</el-button></div></div><QuotaBadge  :identity="codexIdentity" :value="quota" :error="quotaError" @refresh="loadQuota" /></section>
+    <section class="panel session-list">
+      <div class="panel-heading"><h2>Codex 会话</h2><el-button text @click="run(refreshSessions)">刷新</el-button></div>
+      <el-button class="new-session" type="primary" plain @click="newSession">＋ 新建会话</el-button>
+      <p v-if="sessionNotice" class="row-result success" role="status">{{ sessionNotice }}</p>
+      <div class="side-scroll">
+        <p v-if="!sessions.length" class="empty-sessions">还没有会话。新建后即可开始，也可在原终端运行 Codex。</p>
+        <div v-for="s in sessions" :key="s.id" class="session-wrap">
+          <button class="session" :class="{ active: selected === s.id }" @click="choose(s.id)"><strong>{{ s.pinned ? '⌃ ' : '' }}{{ s.title }}</strong><small>{{ displayTime(s.modified) }}</small></button>
+          <div class="session-actions"><el-button text aria-label="修改会话标题" title="修改会话标题" @click="renameSession(s)">✎</el-button><el-button text @click="pinSession(s)">{{ s.pinned ? '取消置顶' : '置顶' }}</el-button><el-button text type="danger" @click="deleteSession(s)">删除</el-button></div>
+        </div>
+      </div>
+      <QuotaBadge :identity="codexIdentity" :value="quota" :error="quotaError" @refresh="loadQuota" />
+    </section>
     <section class="panel conversation">
       <div class="panel-heading">
         <h2>会话内容</h2>
@@ -555,14 +645,14 @@ onUnmounted(() => { alive = false; uploadAbort.abort(); suspend(); document.remo
             <small v-if="m.step.image && m.step.imageSource && failedImages.has(preview(m.step))">图片暂不可读取。</small>
             <small v-else-if="m.step.text">{{ m.step.text }}</small>
           </div>
-          <details v-else-if="m.step" class="codex-progress">
+          <details v-else-if="m.step" class="codex-progress" :open="!m.step.done">
             <summary><span aria-hidden="true" class="operation-dot" :class="{ working: !m.step.done }"></span>{{ m.step.label }}<small>{{ m.step.status || (m.step.done ? '已完成' : '执行中') }}</small></summary>
             <pre v-if="m.step.text">{{ m.step.text }}</pre>
             <pre v-if="m.step.output">{{ m.step.output }}</pre>
           </details>
           <article v-else class="message" :class="m.role">
             <small>{{ m.role === 'user' ? '你' : 'Codex' }}{{ m.time ? ' · ' + displayTime(m.time) : '' }}</small>
-            <div v-html="m.html"></div>
+            <div v-html="m.html" @click="messageAction"></div>
             <div v-if="m.previews.length" class="message-images">
               <template v-for="source in m.previews" :key="source">
                 <button v-if="!failedImages.has(source)" class="image-preview" type="button" @click="imageDialog = source">
@@ -571,6 +661,10 @@ onUnmounted(() => { alive = false; uploadAbort.abort(); suspend(); document.remo
                 <button v-else class="image-retry" type="button" @click="failedImages.delete(source)">图片暂不可读取，重试</button>
               </template>
             </div>
+            <div class="message-files">
+              <a v-for="file in m.attachments?.filter(item => !item.image) || []" :key="file.path" :href="'/api' + scoped('/files/download?path=' + encodeURIComponent(file.path))">{{ file.path.split('/').at(-1) }}</a>
+            </div>
+            <footer class="message-actions"><button type="button" title="复制消息" @click="copy(m.text)">⧉ 复制</button></footer>
           </article>
         </template>
         <div v-for="approval in live?.approvals || []" :key="approval.id" class="approval-card" role="status">
@@ -580,13 +674,29 @@ onUnmounted(() => { alive = false; uploadAbort.abort(); suspend(); document.remo
           <el-button size="small" v-if="approval.canAcceptForSession" :disabled="pendingApprovals.has(approval.id)" @click="answerApproval(approval.id, 'acceptForSession')">本次会话允许</el-button>
           <el-button size="small" type="primary" v-if="approval.canAccept" :disabled="pendingApprovals.has(approval.id)" @click="answerApproval(approval.id, 'accept')">仅允许这次</el-button>
         </div>
-        <details v-if="live?.queued?.length" class="queued-followups"><summary>排队消息（{{ live.queued.length }}）</summary><ol><li v-for="(text, index) in live.queued" :key="index">{{ text }}</li></ol><el-button v-if="!live.busy" text @click="controlQueue('retry')">继续发送</el-button><el-button text @click="controlQueue('clear')">清空等待消息</el-button></details><p v-if="live?.busy" class="conversation-working" role="status"><span class="operation-dot working" aria-hidden="true"></span>{{ live.status }}</p>
+        <details v-if="live?.queued?.length" class="queued-followups" open>
+          <summary>排队消息（{{ live.queued.length }}）</summary>
+          <ol v-if="live.queueEntries"><li v-for="item in live.queueEntries" :key="item.id">{{ item.text }} <el-button v-if="live.busy && live.turnId" text type="success" :disabled="queueChanging" @click="controlQueue('steer', item.id)">插队</el-button></li></ol>
+          <ol v-else><li v-for="(text, index) in live.queued" :key="index">{{ text }}</li></ol>
+          <el-button v-if="!live.busy" text :disabled="queueChanging" @click="controlQueue('retry')">继续发送</el-button>
+          <el-button text :disabled="queueChanging" @click="controlQueue('clear')">清空等待消息</el-button>
+        </details>
+        <p v-if="live?.busy" class="conversation-working" role="status"><span class="operation-dot working" aria-hidden="true"></span>{{ live.status }}</p>
         <el-alert v-if="live?.error" :title="live.error" type="error" :closable="false" show-icon />
       </div>
       <button v-if="selected && !following" type="button" class="conversation-follow" @click="following = true; toLatest()">↓ 回到最新消息</button>
       <el-dialog :model-value="!!imageDialog" title="图片预览" width="min(900px, 94vw)" align-center append-to-body @close="imageDialog = ''">
         <img v-if="imageDialog" class="conversation-image-full" :src="imageDialog" alt="生成的图片" />
         <a v-if="imageDialog" :href="imageDialog + '&download=1'" class="image-download">下载图片</a>
+      </el-dialog>
+      <el-dialog v-model="fileReferenceOpen" class="file-reference-dialog" :title="fileReference?.name || '文件预览'" width="min(980px, 94vw)" append-to-body @close="referenceController?.abort()">
+        <p v-if="fileReferenceError" role="alert">{{ fileReferenceError }}</p>
+        <p v-else-if="!fileReference" role="status">正在读取文件…</p>
+        <div v-else class="reference-code">
+          <div v-for="(line, offset) in fileReference.lines" :key="offset" :class="{ 'reference-target': fileReference.first + offset === fileReference.line }">
+            <span aria-hidden="true">{{ fileReference.first + offset }}</span><code>{{ line }}</code>
+          </div>
+        </div>
       </el-dialog>
       <el-dialog v-model="logOpen" title="log.md" width="80vw" align-center append-to-body destroy-on-close
         class="conversation-log-dialog" @close="logController?.abort()">
@@ -599,6 +709,7 @@ onUnmounted(() => { alive = false; uploadAbort.abort(); suspend(); document.remo
         </template>
       </el-dialog>
       <form v-if="available" class="composer" @submit.prevent="sendMessage()">
+        <ComposerGlow v-if="sentGlow" :key="sentGlow" @finished="sentGlow = 0" />
         <el-alert v-if="composerError" :title="composerError" type="error" show-icon @close="composerError = ''" />
         <div v-if="attachments.length" class="composer-attachments">
           <span v-for="(item, index) in attachments" :key="item.path" class="composer-attachment" :title="item.name">
@@ -638,6 +749,17 @@ onUnmounted(() => { alive = false; uploadAbort.abort(); suspend(); document.remo
         <el-button @click="showTrash">回收站</el-button>
       </div>
       <label class="upload"><span class="upload-title">上传文件 <span aria-hidden="true">↥</span></span><small>拖入文件或点击选择 · 单个文件最多 50 MB</small><input type="file" aria-label="选择要上传的文件" multiple @change="chooseFiles($event, false)" /></label>
+      <nav v-if="!showingUploads" class="breadcrumb" aria-label="当前文件路径">
+        <div class="breadcrumb-path">
+          <button type="button" :aria-current="!crumbs.length ? 'page' : undefined" @click="run(async () => { directory = ''; await refreshFiles(); })">根目录</button>
+          <template v-for="(crumb, index) in crumbs" :key="crumb.path"><span aria-hidden="true">/</span><button type="button" :aria-current="index === crumbs.length - 1 ? 'page' : undefined" @click="run(async () => { directory = crumb.path; await refreshFiles(); })">{{ crumb.name }}</button></template>
+        </div>
+        <div class="file-sort">
+          <button type="button" :aria-label="fileOrder === 'time' ? '按时间排序，切换为按名称排序' : '按名称排序，切换为按时间排序'" :title="fileOrder === 'time' ? '按上传时间排序' : '按名称排序'" @click="fileOrder = fileOrder === 'time' ? 'name' : 'time'">{{ fileOrder === 'time' ? '◷' : 'A–Z' }}</button>
+          <button type="button" :aria-label="fileAscending ? '升序，切换为降序' : '降序，切换为升序'" :title="fileAscending ? '升序' : '降序'" @click="fileAscending = !fileAscending">{{ fileAscending ? '↑' : '↓' }}</button>
+        </div>
+      </nav>
+      <div class="side-scroll">
       <button v-if="!showingUploads && uploads.some(row => row.state === 'sending')" type="button" class="file-home" @click="showingUploads = true">正在上传 {{ uploads.find(row => row.state === 'sending')?.progress }}% · 查看进度</button>
       <div v-if="showingUploads" class="recent-uploads" aria-label="最近上传">
         <p v-if="!uploads.length">暂无最近上传。</p>
@@ -655,18 +777,15 @@ onUnmounted(() => { alive = false; uploadAbort.abort(); suspend(); document.remo
         </article>
       </div>
       <template v-else>
-        <nav class="breadcrumb" aria-label="当前文件路径">
-          <button type="button" :aria-current="!crumbs.length ? 'page' : undefined" @click="run(async () => { directory = ''; await refreshFiles(); })">根目录</button>
-          <template v-for="(crumb, index) in crumbs" :key="crumb.path"><span aria-hidden="true">/</span><button type="button" :aria-current="index === crumbs.length - 1 ? 'page' : undefined" @click="run(async () => { directory = crumb.path; await refreshFiles(); })">{{ crumb.name }}</button></template>
-        </nav>
         <el-button v-if="checked.length" @click="copyPrompt(files.filter(f => checked.includes(f.path)))">复制所选提示词（{{ checked.length }}）</el-button>
         <small v-if="files.length >= 2000">当前只显示前2000项，请进入子目录查看。</small>
-        <div v-for="f in files" :key="f.path" class="file">
+        <div v-for="f in sortedFiles" :key="f.path" class="file">
           <div class="file-head">
             <input v-if="!f.unsupported" v-model="checked" type="checkbox" :value="f.path" :aria-label="'选择' + f.name" />
             <button class="file-name" :disabled="f.unsupported" @click="f.directory ? run(async () => { directory = f.path; await refreshFiles(); }) : undefined">
               <img v-if="!f.unsupported && !f.directory && raster(f.name) && !failedImages.has(f.path)" class="file-thumbnail" :src="imagePreviewLink(f.path, 'upload', environment) + '&thumbnail=1'" loading="lazy" alt="" @error="markBroken(f.path)" />
-              <svg v-else viewBox="0 0 20 20" aria-hidden="true"><path v-if="f.directory" d="M2.5 5h5l2 2h8v9h-15z" /><path v-else d="M5 2.5h7l3 3v12H5z M12 2.5v4h3" /></svg>
+              <svg v-else-if="f.directory" class="file-folder-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M1.5 5.5a2 2 0 0 1 2-2H9l2.2 2h9.3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-17a2 2 0 0 1-2-2Z"/><path d="M1.5 9h21v9a2 2 0 0 1-2 2h-17a2 2 0 0 1-2-2Z"/></svg>
+              <svg v-else viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.5h7l3 3v12H5z M12 2.5v4h3" /></svg>
               <span>{{ f.name }}</span>
             </button>
             <small>{{ f.unsupported ? '不支持链接' : f.directory ? '目录' : Math.ceil(f.size / 1024) + ' KB' }}</small>
@@ -680,6 +799,7 @@ onUnmounted(() => { alive = false; uploadAbort.abort(); suspend(); document.remo
           </div>
         </div>
       </template>
+      </div>
     </section>
   </main>
   <el-dialog v-model="showingPrompts" :title="promptItem?.directory ? '目录提示词' : '文件提示词'" width="min(680px, 94vw)">

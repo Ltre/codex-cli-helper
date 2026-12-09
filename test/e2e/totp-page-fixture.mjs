@@ -11,6 +11,7 @@ const managedTerminal = process.argv.includes('--managed-terminal');
 const q2 = process.argv.includes('--q2-feedback');
 const chatRegression = process.argv.includes('--chat-regression');
 const expandedRound = process.argv.includes('--q208-2');
+const fileViewReview = process.argv.includes('--q209-1');
 const uploadRoot = '/home/demo/mydir/codex/upload';
 const turns = [];
 let persist = false;
@@ -161,6 +162,11 @@ const app = http.createServer(async (request, response) => {
   if (expandedRound && url.pathname === '/api/files' && url.searchParams.get('path') === 'src') {
     delayed++; await new Promise(resolve => setTimeout(resolve, 1200)); return json({ uploadRoot, files: [] });
   }
+  if (fileViewReview && clientWorkspace && url.pathname === '/api/files') return json({ uploadRoot,
+    files: Array.from({ length: 35 }, (_, index) => {
+      const name = `示例-${String(index).padStart(2, '0')}.md`;
+      return { name, path: name, realPath: `${uploadRoot}/${name}`, uploadedAt: new Date(1796500000000 - index * 1000).toISOString(), size: 500 };
+    }) });
   if (clientWorkspace && url.pathname === '/api/files') return json({ uploadRoot, files: alternate ? [{ name: '复核材料.md', path: 'review.md', realPath: '/home/fixture/review.md', size: 410 }] : [{ name: 'src', path: 'src', realPath: '/home/demo/project/src', directory: true }, { name: 'README.md', path: 'README.md', realPath: '/home/demo/project/README.md', size: 2840 }, { name: '需求说明.md', path: '需求说明.md', realPath: '/home/demo/project/需求说明.md', size: 8192 }] });
   if (q2 && url.pathname === '/api/sessions/demo-older' && request.method === 'DELETE') {
     response.writeHead(409, { 'content-type': 'application/json' });
@@ -179,7 +185,7 @@ const app = http.createServer(async (request, response) => {
   }
   if (clientWorkspace && url.pathname.includes('/events')) return json({ events: Number(url.searchParams.get('cursor')) ? [] : [{ id: 'message-1', role: 'user', text: '请检查项目结构，并优化页面在手机上的使用体验。', time: '10:30' }, { id: 'message-2', role: 'assistant', text: '已检查项目结构。接下来会统一表单间距，保留清晰的操作入口。\n\n```ts\nconst ready = await initialize();\n```', time: '10:31' }], cursor: 2, generation: '1:1' });
   if (url.pathname.startsWith('/api/')) { response.writeHead(404); response.end(); return; }
-  const file = path.resolve(web, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
+  const file = path.resolve(web, '.' + (url.pathname === '/' || fileViewReview && url.pathname === '/desktop-download' ? '/index.html' : url.pathname));
   if (!file.startsWith(web + path.sep)) { response.writeHead(403); response.end(); return; }
   try {
     let body = await readFile(file); const ext = path.extname(file);
@@ -187,7 +193,7 @@ const app = http.createServer(async (request, response) => {
       const probe = `<script>document.documentElement.dataset.passwordFlash='false';let sessionChosen=false;new MutationObserver(()=>{if(${!adminView && !clientWorkspace}&&document.querySelector('input[type="password"],input[autocomplete="username"]'))document.documentElement.dataset.passwordFlash='true';if(${clientWorkspace}&&!sessionChosen&&document.querySelector('.session')){sessionChosen=true;document.querySelector('.session').click();}if(${process.argv.includes('--files-tab')}&&document.querySelector('.mobile-tabs button:first-child'))document.querySelector('.mobile-tabs button:first-child').click();if(${process.argv.includes('--conversation-tab')}&&document.querySelector('.mobile-tabs button:last-child'))document.querySelector('.mobile-tabs button:last-child').click();}).observe(document.documentElement,{subtree:true,childList:true});setTimeout(()=>{const forms=[...document.querySelectorAll('.admin-form')].map(form=>{const controls=[...form.querySelectorAll('.el-input__wrapper,.el-select__wrapper')];const button=form.querySelector(':scope>button');const bottoms=controls.map(e=>e.getBoundingClientRect().bottom);if(button)bottoms.push(button.getBoundingClientRect().bottom);return{controls:controls.length,bottomSpread:bottoms.length?Math.max(...bottoms)-Math.min(...bottoms):0}});document.documentElement.dataset.uiMetrics=JSON.stringify({width:innerWidth,scrollWidth:document.documentElement.scrollWidth,forms,visiblePanels:[...document.querySelectorAll('.workspace>.panel')].filter(e=>getComputedStyle(e).display!=='none').map(e=>e.className),passwordInputs:document.querySelectorAll('input[type="password"]').length});},2000);</script>`;
       body = Buffer.from(body.toString().replace('<head>', '<head>' + probe));
     }
-    response.writeHead(200, { 'content-type': ext === '.js' ? 'text/javascript' : ext === '.css' ? 'text/css' : 'text/html; charset=utf-8', 'cache-control': 'no-store' }); response.end(body);
+    response.writeHead(200, { 'content-type': ext === '.js' ? 'text/javascript' : ext === '.css' ? 'text/css' : ext === '.png' ? 'image/png' : 'text/html; charset=utf-8', 'cache-control': 'no-store' }); response.end(body);
   } catch { response.writeHead(404); response.end(); }
 });
 app.listen(0, '127.0.0.1', () => console.log(JSON.stringify({ frontendFixture: true, url: 'http://127.0.0.1:' + app.address().port, pid: process.pid, sshTunnel: false })));

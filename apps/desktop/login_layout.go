@@ -66,7 +66,6 @@ func (ui *desktopUI) applyLoginDesign() {
 	ui.loginHeading.RemoveFromParent()
 	ui.loginButton.CornerRadius = geom.NewUniformSize(10)
 	ui.loginButton.Font = unison.EmphasizedSystemFont.Face().Font(16)
-	ui.username.Watermark, ui.password.Watermark = "Username", "Password"
 	ui.username.Font = unison.SystemFont.Face().Font(15)
 	ui.password.Font = ui.username.Font
 	ui.loginNote.HAlign = align.Middle
@@ -77,14 +76,13 @@ func (ui *desktopUI) applyLoginDesign() {
 		ui.loginForm.AddChildAtIndex(ui.loginHeading, 0)
 		ui.loginHeading.Font = unison.EmphasizedSystemFont.Face().Font(23)
 		ui.loginHeading.SetTitle("登录其它账号")
-		ui.username.Watermark, ui.password.Watermark = "用户名", "密码"
 		start, end, corner = "#5148f1", "#4b43eb", 23
 		fillColor = unison.RGB(244, 245, 253)
 	}
 	ui.passwordToggle.RemoveFromParent()
 	ui.loginPassRow.SetLayout(columnsLayout{widths: []float32{.135, .865}, height: 48})
 	if ui.signingIn {
-		ui.loginPassRow.SetLayout(columnsLayout{widths: []float32{.118, .795, .087}, height: 48})
+		ui.loginPassRow.SetLayout(columnsLayout{widths: []float32{.135, .778, .087}, height: 48})
 		ui.loginPassRow.AddChild(ui.passwordToggle)
 	}
 	ui.password.ObscurementRune = '•'

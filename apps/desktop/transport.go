@@ -57,6 +57,14 @@ type webResponseError struct {
 	code    int
 	message string
 }
+type accountKey struct {
+	origin string
+	id     int
+}
+
+func (client *webClient) key() accountKey {
+	return accountKey{origin: client.origin.String(), id: client.account.ID}
+}
 
 func (e *webResponseError) Error() string { return e.message }
 

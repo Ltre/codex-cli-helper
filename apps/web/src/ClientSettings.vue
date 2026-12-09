@@ -94,7 +94,7 @@ async function submitPassword() {
         <el-button type="primary" native-type="submit" :loading="saving">提交</el-button>
       </el-form>
     </section>
-    <section class="settings-card"><h2>桌面客户端下载</h2><a href="/api/desktop/download">Codex 托儿所</a></section>
+    <section class="settings-card"><h2>桌面客户端下载</h2><a href="/desktop-download">Codex 托儿所</a></section>
   </main>
 </template>
 

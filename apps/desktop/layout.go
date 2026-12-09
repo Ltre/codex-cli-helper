@@ -128,6 +128,49 @@ func flatButton(title, icon string, action func()) *unison.Button {
 	return control
 }
 
+func fileToolbarButton(title, icon string, action func()) *unison.Button {
+	control := flatButton(title, icon, action)
+	if icon == "" {
+		control.Drawable = nil
+	}
+	control.HMargin, control.DrawableOnlyHMargin, control.Gap = 6, 7, 4
+	return control
+}
+
+type fileToolbarLayout struct{ leading int }
+
+const fileToolbarGap float32 = 4
+
+func (fileToolbarLayout) LayoutSizes(panel *unison.Panel, _ geom.Size) (geom.Size, geom.Size, geom.Size) {
+	buttons := panel.Children()
+	width := fileToolbarGap * float32(max(0, len(buttons)-1))
+	for _, control := range buttons {
+		_, preferred, _ := control.Sizes(geom.Size{})
+		width += preferred.Width
+	}
+	size := geom.NewSize(width, 34)
+	return size, size, unison.MaxSize(size)
+}
+
+func (layout fileToolbarLayout) PerformLayout(panel *unison.Panel) {
+	area := panel.ContentRect(false)
+	buttons := panel.Children()
+	x := area.X
+	for _, control := range buttons[:layout.leading] {
+		_, preferred, _ := control.Sizes(geom.Size{})
+		control.SetFrameRect(geom.NewRect(x, area.Y, preferred.Width, area.Height))
+		x += preferred.Width + fileToolbarGap
+	}
+	x = area.Right()
+	for index := len(buttons) - 1; index >= layout.leading; index-- {
+		control := buttons[index]
+		_, preferred, _ := control.Sizes(geom.Size{})
+		x -= preferred.Width
+		control.SetFrameRect(geom.NewRect(x, area.Y, preferred.Width, area.Height))
+		x -= fileToolbarGap
+	}
+}
+
 func activeTab(control *unison.Button, active bool) {
 	control.OnBackgroundInk = desktopText
 	control.DrawCallback = control.DefaultDraw
@@ -229,19 +272,11 @@ func loginInput(input *unison.Field, symbol string) *unison.Panel {
 	frame.SetBorder(unison.NewCompoundBorder(unison.NewLineBorder(unison.RGB(217, 221, 228), geom.NewUniformSize(10), geom.NewUniformInsets(1), false), unison.NewEmptyBorder(geom.Insets{Left: 22, Right: 12, Top: 8, Bottom: 5})))
 	icon := label("")
 	icon.Drawable = graphic(symbol, "#303640", 22)
+	unison.UninstallFocusBorders(input, input)
 	input.SetBorder(unison.NewEmptyBorder(geom.Insets{Left: 2, Right: 2, Top: 3, Bottom: 3}))
-	input.DrawCallback = func(canvas *unison.Canvas, rect geom.Rect) {
-		watermark := input.Watermark
-		input.Watermark = ""
-		input.DefaultDraw(canvas, rect)
-		input.Watermark = watermark
-		if len(input.Text()) == 0 {
-			decoration := &unison.TextDecoration{Font: input.Font, OnBackgroundInk: unison.RGB(115, 121, 133)}
-			placeholder := unison.NewText(watermark, decoration)
-			bounds := input.ContentRect(false)
-			placeholder.Draw(canvas, geom.NewPoint(bounds.X, bounds.Y+placeholder.Baseline()))
-		}
-	}
+	input.Watermark = ""
+	input.EditableInk = unison.ARGB(0, 255, 255, 255)
+	input.BackgroundInk = input.EditableInk
 	frame.AddChild(icon)
 	frame.AddChild(input)
 	return frame

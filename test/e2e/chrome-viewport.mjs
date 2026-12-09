@@ -25,6 +25,8 @@ try {
   const send = (method, params = {}) => new Promise((resolve, reject) => { const current = ++id; pending.set(current, { resolve, reject }); socket.send(JSON.stringify({ id: current, method, params })); });
   await send('Page.enable');
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 640 });
+  const loginDesign = process.argv.find(arg => arg.startsWith('--check-q209-login='))?.split('=')[1];
+  if (loginDesign) await send('Page.addScriptToEvaluateOnNewDocument', { source: `Math.random = () => ${loginDesign === 'split' ? .25 : .75}` });
   await send('Page.navigate', { url });
   let metrics;
   for (let i = 0; i < 150; i++) {
@@ -33,6 +35,42 @@ try {
     await wait(50);
   }
   if (!metrics?.result.value) throw Error('UI metrics did not become ready');
+  if (loginDesign || process.argv.includes('--check-q209-workspace') || process.argv.includes('--check-q209-product')) {
+    const login = `
+      const card = document.querySelector('.customer-card');
+      return {design: card?.classList.contains('customer-card-split') === ${loginDesign === 'split'},
+        form: !!card?.querySelector('input[type=password]') && card.querySelector('button[type=submit]')?.textContent === '登录',
+        art: card?.querySelector('img')?.naturalWidth > 0 && card?.getBoundingClientRect().width < innerWidth};`;
+    const product = `
+      const images = [...document.querySelectorAll('.product-gallery img')];
+      for (const image of images) image.loading = 'eager';
+      await Promise.all(images.map(image => image.decode()));
+      return {screenshots: images.length === 3 && images.every(image => image.naturalWidth >= 1200),
+        download: !!document.querySelector('.product-copy a[href="/api/desktop/download"]')};`;
+    const workspace = `
+      const filePanel = document.querySelector('.files');
+      const controls = [...filePanel.querySelectorAll(':scope > h2, :scope > .toolbar, :scope > label, :scope > nav')];
+      const positions = () => controls.map(item => item.getBoundingClientRect().top).join(',');
+      const initialPositions = positions();
+      const list = filePanel.querySelector('.side-scroll');
+      list.scrollTop = 550;
+      const initialFile = () => filePanel.querySelector('.file-name')?.textContent.trim();
+      const defaultTime = initialFile() === '示例-00.md';
+      const sort = filePanel.querySelectorAll('.file-sort button');
+      sort[0].click(); await new Promise(resolve => setTimeout(resolve, 80));
+      const nameDescending = initialFile() === '示例-34.md';
+      sort[1].click(); await new Promise(resolve => setTimeout(resolve, 80));
+      return {defaultTime, nameDescending, nameAscending: initialFile() === '示例-00.md',
+        fixedControls: controls.length === 4 && list.scrollTop > 0 && positions() === initialPositions,
+        fixedQuota: !!document.querySelector('.quota-widget') && !document.querySelector('.session-list .side-scroll .quota-widget'),
+        lightHeader: getComputedStyle(document.querySelector('.client-header')).backgroundColor === 'rgb(226, 233, 247)',
+        codeControls: document.querySelectorAll('[data-code-action]').length >= 2,
+        messageCopy: document.querySelectorAll('.message-actions button').length >= 2};`;
+    const source = loginDesign ? login : process.argv.includes('--check-q209-product') ? product : workspace;
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async()=>{${source}})()` });
+    featureChecks = result.result.value;
+    if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Q-261209-1 browser check: ' + JSON.stringify(featureChecks || result.exceptionDetails));
+  }
   if (process.argv.includes('--check-file-prompts')) {
     await send('Page.bringToFront');
     await send('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -213,16 +251,17 @@ try {
       const fileInput=document.querySelector('.files input[type=file]');
       const transfer=new DataTransfer();
       transfer.items.add(new File(['file fixture'],'document.txt',{type:'text/plain'}));
+      transfer.items.add(new File(['second file fixture'],'second.txt',{type:'text/plain'}));
       fileInput.files=transfer.files;fileInput.dispatchEvent(new Event('change',{bubbles:true}));
-      await until(()=>document.querySelector('.recent-uploads')?.textContent.includes('document.txt'),'recent uploads');
-      await until(()=>document.querySelector('.recent-uploads')?.textContent.includes('提示词'),'upload completed');
+      await until(()=>['document.txt','second.txt'].every(name=>document.querySelector('.recent-uploads')?.textContent.includes(name)),'recent uploads');
+      await until(()=>[...document.querySelectorAll('.recent-uploads button')].filter(button=>button.textContent.trim()==='提示词').length===2,'both uploads completed');
       const fileOnly=document.querySelectorAll('.composer-attachment').length===1;
       const imageFiles=new DataTransfer();
       imageFiles.items.add(new File(['first'],'image.png',{type:'image/png'}));
       imageFiles.items.add(new File(['second'],'image.png',{type:'image/png'}));
       document.querySelector('.composer textarea').dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:imageFiles}));
       const previews=await until(()=>{const images=[...document.querySelectorAll('.composer-attachment img')];return images.length===2&&images;},'pasted thumbnails');
-      const pasteOrder=previews[0].alt==='图片 1'&&previews[1].alt==='图片 2'&&previews[0].src.includes('2_image.png')&&previews[1].src.includes('3_image.png');
+      const pasteOrder=previews[0].alt==='图片 1'&&previews[1].alt==='图片 2'&&previews[0].src.includes('3_image.png')&&previews[1].src.includes('4_image.png');
       document.querySelector('button[aria-label="设置"]').click();
       await click('.settings-card button','使用');
       await click('.el-message-box button','继续');
@@ -244,7 +283,7 @@ try {
       const cleanLogout=unhandled.length===0&&!document.body.textContent.includes('登录状态已改变')&&!document.querySelector('.el-notification');
       const accountRestored=document.querySelector('input[autocomplete=username]').value==='alice';
       set(document.querySelector('input[autocomplete=current-password]'),'fixture');
-      await click('.login button','登录');
+      await click('.customer-form button','登录');
       const sessionRestored=!!await until(()=>document.querySelector('.session.active')?.textContent.includes('完善项目登录')&&document.querySelectorAll('.composer-attachment img').length===2,'restored session and draft');
       return {newestTen,pages,anchored,outside,separateDraft,restoredDraft,fileOnly,pasteOrder,confirmedTwice,consumed,branded,returnDraft,overlapping,cleanLogout,accountRestored,sessionRestored};
     `;

@@ -6,14 +6,15 @@ import { AppError, requireValue } from './common.js';
 import { completedProgress, type Progress } from './turn-progress.js';
 const maxRecord = 16 * 1024 ** 2;
 const pageBytes = 4 * 1024 ** 2;
-type Message = { id: string; role: 'user' | 'assistant' | 'operation'; text: string; time?: string; turnId?: string; itemId?: string; step?: Progress };
+type Message = { id: string; role: 'user' | 'assistant' | 'operation'; text: string; time?: string; turnId?: string; itemId?: string; step?: Progress; images?: string[] };
 
 function publicMessage(payload: any): Omit<Message, 'id' | 'time'> | undefined {
   const turnId = typeof payload?.turn_id === 'string' ? payload.turn_id : undefined;
   if (['user_message', 'agent_message'].includes(payload?.type) && typeof payload.message === 'string') {
     const role = payload.type === 'user_message' ? 'user' : 'assistant';
     const text = payload.message || (role === 'user' && (payload.images?.length || payload.local_images?.length) ? '［图片］' : '');
-    return { role, text, turnId, itemId: typeof payload.item_id === 'string' ? payload.item_id : undefined };
+    const images = role === 'user' && Array.isArray(payload.local_images) ? payload.local_images.filter((image: unknown) => typeof image === 'string').slice(0, 8) : [];
+    return { role, text, turnId, itemId: typeof payload.item_id === 'string' ? payload.item_id : undefined, ...(images.length ? { images } : {}) };
   }
   if (payload?.type !== 'item_completed') return;
   const item = payload.item;
@@ -23,7 +24,8 @@ function publicMessage(payload: any): Omit<Message, 'id' | 'time'> | undefined {
   const text = item.content.filter((part: any) => (part?.type === textType || part?.type === 'text') && typeof part.text === 'string')
     .map((part: any) => part.text).join('');
   const hasImage = role === 'user' && item.content.some((part: any) => ['image', 'local_image'].includes(part?.type));
-  if (text || hasImage) return { role, text: text || '［图片］', turnId, itemId: typeof item.id === 'string' ? item.id : undefined };
+  const images = role === 'user' ? item.content.filter((part: any) => ['local_image', 'localImage'].includes(part?.type) && typeof part.path === 'string').map((part: any) => part.path).slice(0, 8) : [];
+  if (text || hasImage || images.length) return { role, text: text || '［图片］', turnId, itemId: typeof item.id === 'string' ? item.id : undefined, ...(images.length ? { images } : {}) };
 }
 
 function operationLog(payload: any) {

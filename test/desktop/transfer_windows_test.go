@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/richardwilkes/toolbox/v2/geom"
+	"github.com/richardwilkes/toolbox/v2/uti"
 	"github.com/richardwilkes/unison"
+	"github.com/richardwilkes/unison/drag"
 	"github.com/richardwilkes/unison/enums/mod"
 )
 
@@ -144,6 +146,41 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 		t.Fatal(failure)
 	}
 	save("UI-2-file-panes")
+	screen.Do(func() { ui.closeAccountPopup(); ui.setQueueCollapsed(true) })
+	save("UI-2-file-panes-clean")
+	frame := ui.window.FrameRect()
+	screen.Do(func() {
+		remote := ui.remotePane(ui.current)
+		remote.marked[remote.entries[0].Path] = true
+		ui.drawPane(remote, ui.current, ui.current.selected)
+		ui.window.SetFrameRect(geom.NewRect(frame.X, frame.Y, 1236, 696))
+	})
+	save("UI-2-file-panes-minimum")
+	screen.Do(func() {
+		for _, pane := range []*filePane{ui.local, ui.remotePane(ui.current)} {
+			toolbar := pane.selectAll.Parent()
+			buttons := toolbar.Children()
+			leading := 3
+			if pane == ui.local {
+				leading = 4
+			}
+			if buttons[0].FrameRect().X != toolbar.ContentRect(false).X || buttons[len(buttons)-1].FrameRect().Right() != toolbar.ContentRect(false).Right() || buttons[leading].FrameRect().X-buttons[leading-1].FrameRect().Right() < 20 {
+				failure = fmt.Errorf("toolbar actions did not stay at their respective edges")
+			}
+			for index, control := range buttons {
+				_, preferred, _ := control.Sizes(geom.Size{})
+				if control.FrameRect().Width != preferred.Width || index > 0 && index != leading && control.FrameRect().X-buttons[index-1].FrameRect().Right() != 4 {
+					failure = fmt.Errorf("toolbar button had clipped content or excess spacing")
+				}
+			}
+		}
+		ui.clearSelection(ui.remotePane(ui.current), ui.current, ui.current.selected)
+		ui.window.SetFrameRect(frame)
+	})
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	screen.Do(func() { ui.setQueueCollapsed(false) })
 	screen.Do(func() { ui.signingIn = true; ui.display() })
 	save("UI-3-add-account")
 	screen.Do(func() {
@@ -217,6 +254,41 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 		ui.display()
 	})
 	save("UI-4-B-task-list")
+	fixtures := t.TempDir()
+	droppedFile := filepath.Join(fixtures, "document.txt")
+	droppedFolder := filepath.Join(fixtures, "docs")
+	if err := os.WriteFile(droppedFile, []byte("drop fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(droppedFolder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var at geom.Point
+	screen.Do(func() {
+		ui.showingQueue = false
+		ui.display()
+		ui.contents.ValidateLayout()
+		remote := ui.remotePane(ui.current)
+		for index, entry := range remote.entries {
+			if entry.Name == "dist" {
+				cell := remote.rows.Children()[index+1].Children()[1]
+				at = cell.PointToRoot(geom.NewPoint(12, 12)).Add(ui.window.ContentRect().Point)
+				break
+			}
+		}
+		ui.pausedAccounts[bob.key()] = true
+	})
+	result := screen.BeginExternalDrag(at, drag.Copy, drag.Data{Type: uti.FileURL, Data: []byte(droppedFile + "\n" + droppedFolder)}).Drop()
+	if !result.Handled {
+		t.Fatal("remote folder did not accept multiple dropped items")
+	}
+	screen.Do(func() {
+		ui.dialog.KeyDownCallback(unison.KeyReturn, mod.None, false)
+		task := ui.tasks[len(ui.tasks)-1]
+		if !task.upload || task.remote != "aaa/bbb/ccc/dist" || len(task.selection) != 2 || task.state != "排队" {
+			failure = fmt.Errorf("drop did not queue both items for the selected remote folder")
+		}
+	})
 	screen.Do(func() {
 		controls[1].Self.(*unison.Button).ClickCallback()
 		minimized := ui.window.IsMinimized()

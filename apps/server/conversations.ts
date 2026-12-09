@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { Codex, CodexRpcError, cliError, quotaView, type ServerRequest } from './codex.js';
@@ -11,9 +11,11 @@ type Thread = { id: string; nativeId: string; title: string; modified: string; p
 type Live = {
   busy: boolean; userText: string; userItemId?: string; status: string; revision: number; progress: Progress[];
   messages: { id: string; text: string; done: boolean; order: number }[]; error?: string; turnId?: string; startedAt?: string;
-  followups?: { id: string; text: string; order: number }[];
+  attachments?: MessageAttachment[];
+  followups?: { id: string; text: string; order: number; attachments?: MessageAttachment[] }[];
 };
-type QueuedMessage = { owner: string; body: { text: string; model?: string; effort?: string; policy?: string }; images: string[] };
+type MessageAttachment = { path: string; image: boolean };
+type QueuedMessage = { id: string; owner: string; body: { text: string; model?: string; effort?: string; policy?: string; messageText?: string; references?: string[] }; images: string[] };
 export class Conversations {
   private db: DatabaseSync;
   private jobs = new Map<string, { owner: string; policy: string; live: Live; cli: Codex; timer: NodeJS.Timeout; approvals: Approvals; listeners: Set<() => void> }>();
@@ -70,16 +72,27 @@ export class Conversations {
       return;
     }
   }
+  private uploadAttachments(images: string[], references: string[] = []): MessageAttachment[] {
+    return [...images.map(file => ({ file, image: true })), ...references.map(file => ({ file, image: false }))].flatMap(({ file, image }) => {
+      if (!path.isAbsolute(file)) return [];
+      const relative = path.relative(this.config.uploadDir, file).split(path.sep).join('/');
+      if (!relative || path.isAbsolute(relative) || relative.split('/').includes('..')) return [];
+      return [{ path: relative, image }];
+    });
+  }
   async events(id: string, cursor: number, generation?: string, timeline = false, owner = '', newest?: number, before?: number) {
     const t = await this.thread(id);
     const page = t.webOnly ? { events: [], cursor: 0, generation: 'pending', reset: false, older: null }
       : newest === undefined ? await this.rollouts.events(t.rolloutId || id, cursor, generation, timeline)
         : await this.rollouts.recent(t.rolloutId || id, newest, before, generation, timeline);
-    if (!timeline) return page;
-    for (const event of page.events) if (event.step) this.scopeImage(event.step);
-    if (before !== undefined || cursor && !page.reset) return page;
+    const publicEvents = page.events.map(({ images, ...event }) => ({
+      ...event, ...(images?.length ? { attachments: this.uploadAttachments(images) } : {}),
+    }));
+    if (!timeline) return { ...page, events: publicEvents };
+    for (const event of publicEvents) if (event.step) this.scopeImage(event.step);
+    if (before !== undefined || cursor && !page.reset) return { ...page, events: publicEvents };
     const snapshots = this.db.prepare('SELECT snapshot FROM web_turns WHERE thread_id=? AND owner=? ORDER BY started DESC LIMIT ?').all(id, owner, newest === undefined ? 32 : 6);
-    return { ...page, turns: snapshots.reverse().map(row => ({ ...JSON.parse(String(row.snapshot)), approvals: [] })) };
+    return { ...page, events: publicEvents, turns: snapshots.reverse().map(row => ({ ...JSON.parse(String(row.snapshot)), approvals: [] })) };
   }
   async log(id: string) {
     const t = await this.thread(id);
@@ -189,9 +202,11 @@ export class Conversations {
   }
   live(id: string, owner = '') {
     const job = this.jobs.get(id);
+    const queue = this.queued.get(id)?.filter(entry => entry.owner === owner) ?? [];
     return job?.owner === owner
       ? { ...job.live, text: job.live.messages.at(-1)?.text ?? '', approvals: job.live.busy ? job.approvals.views() : [],
-          queued: this.queued.get(id)?.filter(entry => entry.owner === owner).map(entry => entry.body.text || '［图片］') ?? [] }
+          queued: queue.map(entry => entry.body.messageText || entry.body.text || '［图片］'),
+          queueEntries: queue.map(entry => ({ id: entry.id, text: entry.body.messageText || entry.body.text || '［图片］' })) }
       : { busy: false, text: '', userText: '', status: '', approvals: [], progress: [], messages: [], revision: 0 };
   }
   async waitLive(id: string, owner: string, revision: number, signal: AbortSignal) {
@@ -240,7 +255,7 @@ export class Conversations {
       requireValue(running.owner === owner, '该会话正在由其它连接处理', 409);
       const pending = this.queued.get(id) ?? [];
       requireValue(pending.length < 8, '最多可以排队 8 条消息', 409);
-      pending.push({ owner, body: { text: body.text, model: body.model, effort: body.effort, policy }, images });
+      pending.push({ id: randomUUID(), owner, body: { text: body.text, messageText: body.messageText, references: body.references, model: body.model, effort: body.effort, policy }, images });
       this.queued.set(id, pending);
       this.update(running);
       return { accepted: true, queued: true };
@@ -258,7 +273,8 @@ export class Conversations {
     const cli = this.open(cwd);
     let nativeId = t.nativeId;
     const live: Live = {
-      busy: true, userText: body.text || '［图片］', status: '正在连接Codex', revision: ++this.revision, progress: [], messages: [],
+      busy: true, userText: body.messageText ?? body.text, attachments: this.uploadAttachments(images, body.references),
+      status: '正在连接Codex', revision: ++this.revision, progress: [], messages: [],
       startedAt: new Date().toISOString(),
     };
     let order = 0;
@@ -304,8 +320,10 @@ export class Conversations {
       } else if ((method === 'item/started' || method === 'item/completed') && p.item?.type === 'userMessage' && typeof p.item.id === 'string') {
         if (!live.userItemId) live.userItemId = p.item.id;
         else if (live.userItemId !== p.item.id && !live.followups?.some(item => item.id === p.item.id)) {
-          const text = Array.isArray(p.item.content) ? p.item.content.map((item: any) => item.type === 'text' ? item.text : '［图片］').join('\n') : '';
-          if (text) (live.followups ??= []).push({ id: p.item.id, text: text.slice(0, 32_000), order: ++order });
+          const content = Array.isArray(p.item.content) ? p.item.content : [];
+          const text = content.filter((item: any) => item?.type === 'text' && typeof item.text === 'string').map((item: any) => item.text).join('\n');
+          const attachments = this.uploadAttachments(content.filter((item: any) => item?.type === 'localImage' && typeof item.path === 'string').map((item: any) => item.path));
+          if (text || attachments.length) (live.followups ??= []).push({ id: p.item.id, text: text.slice(0, 32_000), attachments, order: ++order });
         }
       } else if (method === 'turn/completed') { finish(p.turn?.status === 'completed' ? undefined : 'Codex处理未完成，请检查客户会话或稍后重试'); return; }
       else {
@@ -364,7 +382,7 @@ export class Conversations {
       if (job && !job.live.busy) { job.live.error ??= '队列暂未发送，请核对会话。'; this.update(job); }
     } finally { this.draining.delete(id); }
   }
-  async controlQueue(id: string, operation: unknown, owner: string) {
+  async controlQueue(id: string, operation: unknown, owner: string, entryId?: unknown, expectedTurnId?: unknown) {
     const job = this.jobs.get(id);
     requireValue(job?.owner === owner, '没有可操作的排队消息', 404);
     requireValue(!this.draining.has(id), '队列正提交下一条，请稍后操作', 409);
@@ -374,6 +392,19 @@ export class Conversations {
     } else if (operation === 'retry') {
       requireValue(!job.live.busy, '当前回合仍在执行', 409);
       await this.drain(id);
+    } else if (operation === 'steer') {
+      const pending = this.queued.get(id);
+      const entry = pending?.find(item => item.owner === owner && item.id === entryId);
+      requireValue(entry && job.live.busy && job.live.turnId && job.live.turnId === expectedTurnId, '排队消息或当前回合已变化', 409);
+      this.draining.add(id);
+      try {
+        await this.send(id, { ...entry.body, mode: 'steer', expectedTurnId }, entry.images, owner);
+        const index = pending!.indexOf(entry);
+        if (index >= 0) pending!.splice(index, 1);
+        if (!pending!.length) this.queued.delete(id);
+        this.update(job);
+      } finally { this.draining.delete(id); }
+      if (!job.live.busy && !job.live.error) setImmediate(() => { void this.drain(id); });
     } else throw new AppError(400, '未知队列操作');
     return { ok: true };
   }

@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2100" height="1500" viewBox="0 0 2100 1500">
+<defs><marker id="blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#2563a6"/></marker><marker id="orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#b46c21"/></marker><marker id="gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#67778a"/></marker></defs>
+<rect x="0" y="0" width="2100" height="1500" rx="0" fill="#f6f8fb" stroke="#f6f8fb" stroke-width="1.8"/>
+<text x="48" y="55" font-family="Noto Sans CJK SC, sans-serif" font-size="36" font-weight="700" fill="#13283d" text-anchor="start">Codex 托儿所  /  服务治理与权限隔离架构</text>
+<text x="48" y="88" font-family="Noto Sans CJK SC, sans-serif" font-size="19" font-weight="400" fill="#607287" text-anchor="start">dev/2612-s2-SERVERTRY  ·  Git HEAD 3983b95  ·  代码静态核查，非生产环境实测</text>
+<path d="M1390 49h35" stroke="#2563a6" stroke-width="3" />
+<text x="1433" y="56" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="400" fill="#2563a6" text-anchor="start">业务 / 双向通信</text>
+<path d="M1630 49h35" stroke="#b46c21" stroke-width="3" />
+<text x="1673" y="56" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="400" fill="#b46c21" text-anchor="start">治理 / 受限提权</text>
+<path d="M1870 49h35" stroke="#67778a" stroke-width="3" stroke-dasharray="7 4"/>
+<text x="1913" y="56" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="400" fill="#67778a" text-anchor="start">文件 / 配置依赖</text>
+<rect x="48" y="118" width="470" height="110" rx="12" fill="#fff" stroke="#cdd7e2" stroke-width="1.8"/>
+<text x="68" y="152" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">Web 管理员</text>
+<text x="68" y="183" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">单人后台 · TOTP 动态码（首次 SSH 隧道绑定）</text>
+<rect x="562" y="118" width="470" height="110" rx="12" fill="#fff" stroke="#cdd7e2" stroke-width="1.8"/>
+<text x="582" y="152" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">Web 客户</text>
+<text x="582" y="183" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">用户名 / 密码 · 选择已绑定运行环境</text>
+<rect x="1076" y="118" width="470" height="110" rx="12" fill="#fff" stroke="#cdd7e2" stroke-width="1.8"/>
+<text x="1096" y="152" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">Windows 桌面客户端</text>
+<text x="1096" y="183" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">Go 双栏文件传输 · 多账号 Web 会话</text>
+<rect x="1590" y="118" width="462" height="110" rx="12" fill="#fff" stroke="#cdd7e2" stroke-width="1.8"/>
+<text x="1610" y="152" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">Linux 运维人员</text>
+<text x="1610" y="183" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">root 初始化 / Deploy SSH 发布与服务管理</text>
+<rect x="38" y="254" width="2024" height="1138" rx="18" fill="#ffffff" stroke="#a9bdcf" stroke-width="1.8"/>
+<text x="58" y="282" font-family="Noto Sans CJK SC, sans-serif" font-size="19" font-weight="700" fill="#51677e" text-anchor="start">Linux 服务器  ·  systemd 服务治理</text>
+<rect x="58" y="310" width="1488" height="253" rx="14" fill="#edf4fe" stroke="#7fa6d7" stroke-width="1.8"/>
+<text x="80" y="341" font-family="Noto Sans CJK SC, sans-serif" font-size="27" font-weight="700" fill="#164b86" text-anchor="start">Gateway  ·  codex-web-gateway.service</text>
+<text x="80" y="370" font-family="Noto Sans CJK SC, sans-serif" font-size="19" font-weight="400" fill="#365a80" text-anchor="start">普通系统账号 codex-web-gateway  |  单个 Node.js 进程 / 两个 Fastify 实例  |  无 sudo、HOME 不可访问</text>
+<rect x="80" y="390" width="430" height="83" rx="12" fill="#fff" stroke="#cdd7e2" stroke-width="1.8"/>
+<text x="100" y="424" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">管理后台 127.0.0.1:3211</text>
+<text x="100" y="455" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="400" fill="#42556b" text-anchor="start">admin_session · 管理 API</text>
+<rect x="530" y="390" width="995" height="83" rx="12" fill="#fff" stroke="#cdd7e2" stroke-width="1.8"/>
+<text x="550" y="424" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">客户前台 127.0.0.1:3210</text>
+<text x="550" y="455" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="400" fill="#42556b" text-anchor="start">session · Web UI / 文件 API / 会话 API / Socket.IO</text>
+<text x="80" y="507" font-family="Noto Sans CJK SC, sans-serif" font-size="20" font-weight="600" fill="#164b86" text-anchor="start">统一校验：会话 / audience / CSRF / 来源 / 账号有效期 / 环境绑定 / root 所有的 Worker 注册配置</text>
+<text x="80" y="538" font-family="Noto Sans CJK SC, sans-serif" font-size="19" font-weight="400" fill="#365a80" text-anchor="start">按 environment ID 查 UID → HTTP over Unix Socket；响应前复查账号及绑定；后台操作写业务审计</text>
+<rect x="1590" y="310" width="452" height="253" rx="12" fill="#f4f7fa" stroke="#cdd7e2" stroke-width="1.8"/>
+<text x="1610" y="344" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">Gateway 状态存储</text>
+<text x="1610" y="375" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">/var/lib/codex-web-monitor/</text>
+<text x="1610" y="404" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">accounts.sqlite（WAL）</text>
+<text x="1610" y="433" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">Web 账号 / sessions / TOTP</text>
+<text x="1610" y="462" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">environment_bindings（UID 唯一）</text>
+<text x="1610" y="491" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">业务审计 / 客户活动 / 提示词</text>
+<path d="M283 228 V310" fill="none" stroke="#2563a6" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#blue)" marker-start="url(#blue)" />
+<path d="M797 228 V310" fill="none" stroke="#2563a6" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#blue)" marker-start="url(#blue)" />
+<path d="M1311 228 V310" fill="none" stroke="#2563a6" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#blue)" marker-start="url(#blue)" />
+<text x="296" y="250" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="500" fill="#2563a6" text-anchor="start">HTTPS / SSH 隧道</text>
+<text x="810" y="250" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="500" fill="#2563a6" text-anchor="start">HTTPS / 回环隧道</text>
+<text x="1324" y="250" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="500" fill="#2563a6" text-anchor="start">同一前台 Web API</text>
+<path d="M1546 430 H1590" fill="none" stroke="#67778a" stroke-width="2.6" stroke-linejoin="round" stroke-dasharray="9 6" marker-end="url(#gray)" marker-start="url(#gray)" />
+<rect x="58" y="630" width="490" height="644" rx="14" fill="#fff8ed" stroke="#d7a86c" stroke-width="1.8"/>
+<text x="80" y="664" font-family="Noto Sans CJK SC, sans-serif" font-size="26" font-weight="700" fill="#8e5219" text-anchor="start">管理控制面</text>
+<rect x="80" y="687" width="446" height="127" rx="12" fill="#fff" stroke="#e2cba9" stroke-width="1.8"/>
+<text x="100" y="721" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">Manager · socket 激活</text>
+<text x="100" y="752" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">codex-web-manager.service</text>
+<text x="100" y="781" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">身份 codex-web-deploy / Node.js</text>
+<rect x="80" y="867" width="446" height="173" rx="12" fill="#fff" stroke="#e2cba9" stroke-width="1.8"/>
+<text x="100" y="901" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">root 固定辅助程序</text>
+<text x="100" y="932" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">/opt/codex-web-provision/</text>
+<text x="100" y="961" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">create-user / manage-services</text>
+<text x="100" y="990" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">限定 sudo -n · 无任意 root shell</text>
+<text x="100" y="1019" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">root 所有、不可由普通用户改写</text>
+<rect x="80" y="1089" width="446" height="150" rx="12" fill="#fff" stroke="#e2cba9" stroke-width="1.8"/>
+<text x="100" y="1123" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">systemd / Linux 用户治理</text>
+<text x="100" y="1154" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">创建客户 UID / 私有组 / HOME 0700</text>
+<text x="100" y="1183" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">Worker 配置 / Socket / 服务单元</text>
+<text x="100" y="1212" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">扫描、停止、删除受管用户残留</text>
+<path d="M293 563 V687" fill="none" stroke="#b46c21" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#orange)" marker-start="url(#orange)" />
+<text x="308" y="592" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="500" fill="#b46c21" text-anchor="start">manager.sock · 0660</text>
+<text x="308" y="616" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="500" fill="#b46c21" text-anchor="start">仅受限管理请求</text>
+<path d="M303 814 V867" fill="none" stroke="#b46c21" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#orange)" />
+<text x="318" y="846" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="500" fill="#b46c21" text-anchor="start">限定 sudo</text>
+<path d="M303 1040 V1089" fill="none" stroke="#b46c21" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#orange)" />
+<rect x="588" y="630" width="1454" height="644" rx="14" fill="#eef8f4" stroke="#7cb39d" stroke-width="1.8"/>
+<text x="610" y="664" font-family="Noto Sans CJK SC, sans-serif" font-size="26" font-weight="700" fill="#22664f" text-anchor="start">客户运行面  ·  一 UID 一 Worker 服务模板（实例按需激活）</text>
+<path d="M875 563 V687" fill="none" stroke="#2563a6" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#blue)" marker-start="url(#blue)" />
+<text x="890" y="591" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="500" fill="#2563a6" text-anchor="start">worker-1001.sock</text>
+<text x="890" y="615" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="500" fill="#2563a6" text-anchor="start">HTTP / 0660</text>
+<path d="M1400 563 V577 H1754 V687" fill="none" stroke="#2563a6" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#blue)" marker-start="url(#blue)" />
+<text x="1770" y="610" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="500" fill="#2563a6" text-anchor="start">worker-1002.sock</text>
+<rect x="610" y="687" width="856" height="554" rx="12" fill="#ffffff" stroke="#7cb39d" stroke-width="1.8" stroke-dasharray="8 5"/>
+<text x="630" y="721" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#22664f" text-anchor="start">环境 A · 示例 UID 1001 · 独立 mount namespace</text>
+<rect x="630" y="744" width="816" height="119" rx="12" fill="#fff" stroke="#b5d6ca" stroke-width="1.8"/>
+<text x="650" y="778" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">Worker  ·  codex-web-worker@1001.service</text>
+<text x="650" y="809" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">Conversations / Rollouts / Approvals / CodexAccount</text>
+<text x="650" y="838" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">Files / ChunkUploads / CustomerTerminal / DesktopFiles</text>
+<rect x="630" y="900" width="397" height="155" rx="12" fill="#fff" stroke="#b5d6ca" stroke-width="1.8"/>
+<text x="650" y="934" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">官方 Codex App Server</text>
+<text x="650" y="965" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">共享 CLI launcher 启动</text>
+<text x="650" y="994" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">stdio JSON-RPC / 回合通知</text>
+<text x="650" y="1023" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">按任务或账号操作创建进程</text>
+<rect x="1050" y="900" width="396" height="155" rx="12" fill="#fff" stroke="#b5d6ca" stroke-width="1.8"/>
+<text x="1070" y="934" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">客户 HOME（本 UID 可写）</text>
+<text x="1070" y="965" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="400" fill="#42556b" text-anchor="start">.codex/：认证 / 配置 / sessions</text>
+<text x="1070" y="994" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="400" fill="#42556b" text-anchor="start">mydir/codex/upload、trash、workspace</text>
+<text x="1070" y="1023" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="400" fill="#42556b" text-anchor="start">独立 stateDir / SQLite</text>
+<path d="M828 863 V900" fill="none" stroke="#2563a6" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#blue)" marker-start="url(#blue)" />
+<path d="M1248 863 V900" fill="none" stroke="#67778a" stroke-width="2.6" stroke-linejoin="round" stroke-dasharray="9 6" marker-end="url(#gray)" marker-start="url(#gray)" />
+<path d="M1027 982 H1050" fill="none" stroke="#67778a" stroke-width="2.6" stroke-linejoin="round" stroke-dasharray="9 6" marker-end="url(#gray)" marker-start="url(#gray)" />
+<rect x="630" y="1075" width="816" height="146" rx="8" fill="#f1f8f5" stroke="#c5ded3" stroke-width="1.8"/>
+<text x="650" y="1104" font-family="Noto Sans CJK SC, sans-serif" font-size="21" font-weight="700" fill="#22664f" text-anchor="start">外层隔离：App Server 启动前验证</text>
+<text x="650" y="1133" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">NoNewPrivileges=yes · CapEff=0 · 根目录只读</text>
+<text x="650" y="1161" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">/home 只读 tmpfs 遮蔽其他 HOME · BindPaths 当前 HOME（rw）</text>
+<text x="650" y="1189" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">拒绝 Docker Socket；客户无 sudo / 额外组；desktop 目录 noexec</text>
+<rect x="1488" y="687" width="532" height="554" rx="12" fill="#ffffff" stroke="#7cb39d" stroke-width="1.8" stroke-dasharray="8 5"/>
+<text x="1508" y="721" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#22664f" text-anchor="start">环境 B · 示例 UID 1002</text>
+<rect x="1508" y="744" width="492" height="119" rx="12" fill="#fff" stroke="#b5d6ca" stroke-width="1.8"/>
+<text x="1528" y="778" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">Worker @1002</text>
+<text x="1528" y="809" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">独立进程 / 同一服务模板</text>
+<text x="1528" y="838" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">独立客户 UID、配置及 Socket</text>
+<rect x="1508" y="900" width="492" height="155" rx="12" fill="#fff" stroke="#b5d6ca" stroke-width="1.8"/>
+<text x="1528" y="934" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">官方 Codex App Server</text>
+<text x="1528" y="965" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">同一套共享 CLI 程序</text>
+<text x="1528" y="994" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">独立 HOME / CODEX_HOME</text>
+<text x="1528" y="1023" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">按需启动，独立回合及认证状态</text>
+<path d="M1754 863 V900" fill="none" stroke="#2563a6" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#blue)" marker-start="url(#blue)" />
+<rect x="1508" y="1075" width="492" height="146" rx="8" fill="#f1f8f5" stroke="#c5ded3" stroke-width="1.8"/>
+<text x="1528" y="1104" font-family="Noto Sans CJK SC, sans-serif" font-size="21" font-weight="700" fill="#22664f" text-anchor="start">独立 HOME 与权限边界</text>
+<text x="1528" y="1133" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">数据、会话、认证、文件均按 UID 隔离</text>
+<text x="1528" y="1161" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">同样使用 systemd 外层隔离</text>
+<text x="1528" y="1189" font-family="Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" fill="#42556b" text-anchor="start">不允许跨客户 HOME 访问</text>
+<path d="M526 1165 H588" fill="none" stroke="#b46c21" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#orange)" />
+<text x="557" y="1149" font-family="Noto Sans CJK SC, sans-serif" font-size="16" font-weight="500" fill="#b46c21" text-anchor="middle">配置</text>
+<rect x="58" y="1295" width="930" height="76" rx="12" fill="#f4f7fa" stroke="#cdd7e2" stroke-width="1.8"/>
+<text x="78" y="1329" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">共享部署产物  /opt/codex-web-monitor</text>
+<text x="78" y="1360" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="400" fill="#42556b" text-anchor="start">Node.js runtime / dist/server / dist/web / node_modules/@openai/codex</text>
+<rect x="1010" y="1295" width="1032" height="76" rx="12" fill="#f4f7fa" stroke="#cdd7e2" stroke-width="1.8"/>
+<text x="1030" y="1329" font-family="Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" fill="#172b42" text-anchor="start">受保护配置  /etc/codex-web-monitor</text>
+<text x="1030" y="1360" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="400" fill="#42556b" text-anchor="start">gateway.json · workers/&lt;UID&gt;.json · /etc/systemd/system 受管单元</text>
+<rect x="588" y="1410" width="1454" height="72" rx="12" fill="#eaf1ff" stroke="#8caadc" stroke-width="1.8"/>
+<text x="1315" y="1455" font-family="Noto Sans CJK SC, sans-serif" font-size="23" font-weight="600" fill="#164b86" text-anchor="middle">OpenAI / ChatGPT 云端服务  ·  各运行环境使用各自 Codex 登录状态或 API Key</text>
+<path d="M999 1274 V1410" fill="none" stroke="#2563a6" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#blue)" marker-start="url(#blue)" />
+<text x="1018" y="1399" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="500" fill="#2563a6" text-anchor="start">各 UID 的 App Server ↔ 云端</text>
+<path d="M1821 228 H2078 V1381 H500 V1371" fill="none" stroke="#b46c21" stroke-width="2.6" stroke-linejoin="round" stroke-dasharray="9 6" marker-end="url(#orange)" />
+<text x="2045" y="246" font-family="Noto Sans CJK SC, sans-serif" font-size="17" font-weight="500" fill="#b46c21" text-anchor="end">SSH / Deploy 发布</text>
+</svg>

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue';
+import uploadDirectoryPrompt from '../../../doc/usage/web-codex-prompt/path-base-on-CODEX_UPLOAD/path-base-on-CODEX_UPLOAD.install?raw';
 
 const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; active: boolean }>();
 const builtIn = [
+  uploadDirectoryPrompt,
   '请在 `~/mydir/codex/upload/` 下新建目录 `aaa`。',
   '请在 `~/mydir/tmp/` 下新建多层目录 `aaa/bbb`。',
   '请总结上面的讨论，列出已经确定的事项和待确认的问题。',

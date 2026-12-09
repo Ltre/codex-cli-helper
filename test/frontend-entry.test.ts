@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { parse, compileScript, compileTemplate } from '@vue/compiler-sfc';
-import { build, transform } from 'esbuild';
+import { build, transform, type Plugin } from 'esbuild';
 import { createSSRApp } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import ElementPlus, { ID_INJECTION_KEY, ZINDEX_INJECTION_KEY } from 'element-plus';
@@ -18,18 +18,28 @@ function moduleValue(code: string): any {
   return module.exports;
 }
 const script = compileScript(descriptor, { id: 'entry-regression', inlineTemplate: true, templateOptions: { ssr: true } });
-const compiled = await build({ stdin: { contents: script.content, resolveDir: path.dirname(filename), loader: 'ts' }, bundle: true, packages: 'external', platform: 'node', format: 'cjs', write: false,
-  plugins: [{ name: 'vue-ssr-fixture', setup(builder) { builder.onLoad({ filter: /\.vue$/ }, async args => {
+const vueSSR: Plugin = { name: 'vue-ssr-fixture', setup(builder) {
+  builder.onResolve({ filter: /\?(raw|url)$/ }, args => {
+    const [name, mode] = args.path.split('?');
+    return { path: path.resolve(args.resolveDir, name), namespace: mode === 'raw' ? 'fixture-raw' : 'fixture-url' };
+  });
+  builder.onLoad({ filter: /.*/, namespace: 'fixture-url' }, args => ({ contents: JSON.stringify('/assets/' + path.basename(args.path)), loader: 'json' }));
+  builder.onLoad({ filter: /.*/, namespace: 'fixture-raw' }, async args => ({ contents: await readFile(args.path, 'utf8'), loader: 'text' }));
+  builder.onLoad({ filter: /\.vue$/ }, async args => {
     const { descriptor } = parse(await readFile(args.path, 'utf8'), { filename: args.path });
     return { contents: compileScript(descriptor, { id: args.path, inlineTemplate: true, templateOptions: { ssr: true } }).content, loader: 'ts', resolveDir: path.dirname(args.path) };
-  }); } }],
-});
+  });
+} };
+const bundle = { bundle: true, packages: 'external', platform: 'node', format: 'cjs', write: false, plugins: [vueSSR] } as const;
+const compiled = await build({ ...bundle, plugins: [vueSSR], stdin: { contents: script.content, resolveDir: path.dirname(filename), loader: 'ts' } });
 const App = moduleValue(compiled.outputFiles[0].text).default;
+const login = await build({ ...bundle, plugins: [vueSSR], entryPoints: [path.resolve('apps/web/src/CustomerLogin.vue')] });
+const CustomerLogin = moduleValue(login.outputFiles[0].text).default;
 const template = compileTemplate({ source: descriptor.template!.content, filename, id: 'entry-template', ssr: true, ssrCssVars: [] });
 assert.deepEqual(template.errors, []);
 const ssrRender = moduleValue((await transform(template.code, { format: 'cjs', loader: 'ts' })).code).ssrRender;
 async function render(state: object) {
-  return renderToString(configure(createSSRApp({ ssrRender, data: () => ({ account: undefined, surface: undefined, initializing: false, error: '', bootstrap: false, enrollmentAllowed: false, totp: '', username: '', password: '', busy: false, showingTrash: false, initialize() {}, login() {}, ...state }) })));
+  return renderToString(configure(createSSRApp({ ssrRender, components: { CustomerLogin }, data: () => ({ account: undefined, surface: undefined, initializing: false, error: '', bootstrap: false, enrollmentAllowed: false, totp: '', username: '', password: '', busy: false, showingTrash: false, desktopPage: false, initialize() {}, login() {}, ...state }) })));
 }
 function configure(app: ReturnType<typeof createSSRApp>) { return app.use(ElementPlus).provide(ID_INJECTION_KEY, { prefix: 100, current: 0 }).provide(ZINDEX_INJECTION_KEY, { current: 0 }); }
 function noCredentials(html: string) {

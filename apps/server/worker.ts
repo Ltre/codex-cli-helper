@@ -6,7 +6,7 @@ import { server } from './http.js';
 import { checkVersion, Files, webUploadLimit } from './files.js';
 import { ChunkUploads } from './chunk-uploads.js';
 import { Rollouts } from './rollouts.js';
-import { requireValue, type WorkerConfig } from './common.js';
+import { AppError, requireValue, type WorkerConfig } from './common.js';
 import { Conversations } from './conversations.js';
 import { Codex } from './codex.js';
 import { CodexAccount } from './codex-account.js';
@@ -135,6 +135,30 @@ export async function worker(config: WorkerConfig) {
         .header('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(result.name)).send(result.data);
     } finally { archiveJobs--; }
   });
+  app.get('/files/reference', async request => {
+    const query = request.query as { path?: string; source?: string; line?: string };
+    requireValue(query.source === 'upload' || query.source === 'workspace', '文件来源无效');
+    const names = parts(query.path);
+    requireValue(names.every(name => !name.startsWith('.')), '隐藏文件不可预览', 403);
+    const line = Number(query.line ?? 1);
+    requireValue(Number.isSafeInteger(line) && line > 0, '行号无效');
+    const handle = query.source === 'upload' ? await files.upload.read(names.join('/')) : await homeFiles.read('mydir/codex/workspace/' + names.join('/'));
+    try {
+      const size = (await handle.stat()).size;
+      requireValue(size <= 2 * 1024 ** 2, '文件太大，无法预览', 413);
+      const buffer = Buffer.alloc(size);
+      const { bytesRead } = await handle.read(buffer, 0, size, 0);
+      const bytes = buffer.subarray(0, bytesRead);
+      requireValue(!bytes.includes(0), '仅支持文本文件预览', 415);
+      let text: string;
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+      catch { throw new AppError(415, '仅支持 UTF-8 文本文件预览'); }
+      const lines = text.split(/\r?\n/);
+      requireValue(line <= lines.length, '文件已变化，行号超出范围', 416);
+      const first = Math.max(1, line - 35), last = Math.min(lines.length, line + 220);
+      return { name: names.at(-1), line, first, lines: lines.slice(first - 1, last).map(value => value.slice(0, 2000)), total: lines.length };
+    } finally { await handle.close(); }
+  });
   app.get('/files/preview', async (request, reply) => {
     const query = request.query as { path?: string; source?: string; download?: string; thumbnail?: string };
     requireValue(query.source === 'upload' || query.source === 'generated', '无效的图片来源');
@@ -191,7 +215,10 @@ export async function worker(config: WorkerConfig) {
   app.put('/sessions/:id/preferences', async request => conversations.savePreferences((request.params as any).id, request.body));
   app.post('/sessions/:id/approvals', async request => conversations.answerApproval((request.params as any).id, request.body, owner(request)));
   app.post('/sessions/:id/stop', async request => conversations.stop((request.params as any).id, owner(request)));
-  app.post('/sessions/:id/queue', async request => conversations.controlQueue((request.params as any).id, (request.body as any)?.operation, owner(request)));
+  app.post('/sessions/:id/queue', async request => {
+    const body = request.body as any;
+    return conversations.controlQueue((request.params as any).id, body?.operation, owner(request), body?.entryId, body?.expectedTurnId);
+  });
   app.post('/sessions/:id/messages', async request => {
     const b = request.body as any; requireValue(b && (b.images === undefined || Array.isArray(b.images) && b.images.length <= 8 && b.images.every((i: unknown) => typeof i === 'string')), '图片附件无效');
     const images = [];
@@ -207,7 +234,7 @@ export async function worker(config: WorkerConfig) {
       references.push(path.join(config.uploadDir, reference));
     }
     const text = references.length && typeof b.text === 'string' ? b.text + '\n\n引用文件（按选择顺序）：\n' + references.map(item => JSON.stringify(item)).join('\n') : b.text;
-    return conversations.send((request.params as any).id, { ...b, text }, images, owner(request));
+    return conversations.send((request.params as any).id, { ...b, text, messageText: b.text, references }, images, owner(request));
   });
   app.get('/models', async () => conversations.models());
   app.get('/quota', async () => conversations.quota());

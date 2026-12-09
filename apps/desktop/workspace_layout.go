@@ -106,10 +106,10 @@ func (ui *desktopUI) visibleTasks() []*queuedTask {
 	if ui.current == nil {
 		return nil
 	}
-	id := ui.current.client.account.ID
+	id := ui.current.client.key()
 	var tasks []*queuedTask
 	for _, task := range ui.tasks {
-		if task.client.account.ID == id {
+		if task.client.key() == id {
 			tasks = append(tasks, task)
 		}
 	}

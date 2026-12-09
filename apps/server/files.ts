@@ -113,7 +113,7 @@ export class Files {
       const entries = await readdir(directory, { withFileTypes: true });
       return Promise.all(entries.filter(e => !e.name.startsWith('.upload-')).sort((a, b) => a.name.localeCompare(b.name) || (a.name < b.name ? -1 : Number(a.name !== b.name))).slice(offset, offset + 2000).map(async e => {
         const stat = await lstat(path.join(directory, e.name));
-        return { name: e.name, path: [relative, e.name].filter(Boolean).join('/'), directory: stat.isDirectory(), unsupported: !stat.isDirectory() && !stat.isFile(), size: stat.size, modified: stat.mtime.toISOString(), version: fileVersion(stat), realPath: path.join(this.config.uploadDir, relative, e.name) };
+        return { name: e.name, path: [relative, e.name].filter(Boolean).join('/'), directory: stat.isDirectory(), unsupported: !stat.isDirectory() && !stat.isFile(), size: stat.size, modified: stat.mtime.toISOString(), uploadedAt: (stat.birthtimeMs > 0 ? stat.birthtime : stat.mtime).toISOString(), version: fileVersion(stat), realPath: path.join(this.config.uploadDir, relative, e.name) };
       }));
     }, true);
   }

@@ -92,7 +92,7 @@ func (ui *desktopUI) closeDialog() {
 	ui.contents.MarkForLayoutAndRedraw()
 }
 
-func (ui *desktopUI) openDialog(title, message string, input *unison.Field, confirm string, done func()) {
+func (ui *desktopUI) openDialog(title, message string, input unison.Paneler, confirm string, done func()) {
 	ui.closeAccountPopup()
 	ui.closeDialog()
 	ui.overlay = unison.NewPanel()
@@ -148,8 +148,8 @@ func (ui *desktopUI) openDialog(title, message string, input *unison.Field, conf
 	ui.overlay.AddChild(card)
 	ui.contents.AddChildAtIndex(ui.overlay, 0)
 	ui.contents.MarkForLayoutAndRedraw()
-	if input != nil {
-		input.RequestFocus()
+	if field, ok := input.(*unison.Field); ok {
+		field.RequestFocus()
 	} else {
 		primary.RequestFocus()
 	}

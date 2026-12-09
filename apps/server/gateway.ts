@@ -367,11 +367,17 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (method === 'DELETE') terminalLeases.delete(id);
     return jsonUpstream(w.socket, method, route, method === 'POST' ? request.body : undefined);
   } });
+  app.get('/api/admin/linux-users/operations/:id', async request => {
+    auth(request, true);
+    const id = (request.params as any).id;
+    requireValue(typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id), '操作标识无效');
+    return jsonUpstream(config.managerSocket, 'GET', '/customers/progress/' + id);
+  });
   app.post('/api/admin/linux-users/:uid/scan', async request => {
     auth(request, true);
     const uid = Number((request.params as any).uid);
     requireValue((await identities()).some(u => u.uid === uid && managedCustomer(u)), '只管理本系统创建的普通客户Linux账号', 403);
-    return jsonUpstream(config.managerSocket, 'POST', '/customers/scan', { uid });
+    return jsonUpstream(config.managerSocket, 'POST', '/customers/scan', { uid, progressId: (request.body as any)?.progressId });
   });
   app.post('/api/admin/linux-users/:uid/stop-process', async request => {
     const actor = auth(request, true), uid = Number((request.params as any).uid);
@@ -397,7 +403,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     deletingCustomers.add(uid);
     try {
       const result = await group.run('删除 Linux 用户', async () => {
-        const value = await jsonUpstream(config.managerSocket, 'POST', '/customers/delete', { uid, confirmation: (request.body as any)?.confirmation });
+        const value = await jsonUpstream(config.managerSocket, 'POST', '/customers/delete', { uid, confirmation: (request.body as any)?.confirmation, progressId: (request.body as any)?.progressId });
         requireValue(value.deleted === true && value.uid === uid && value.username === user.username, '清理结果未确认，请核对客户状态', 502);
         return value;
       }, 'unconfirmed');
@@ -449,6 +455,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['POST', '/api/uploads/chunks', '/uploads/chunks'], ['PUT', '/api/uploads/chunks/:transfer', '/uploads/chunks/:transfer'],
     ['POST', '/api/uploads/chunks/:transfer/finish', '/uploads/chunks/:transfer/finish'],
     ['GET', '/api/files/preview', '/files/preview'], ['GET', '/api/files/folder-download', '/files/folder-download'],
+    ['GET', '/api/files/reference', '/files/reference'],
     ['PUT', '/api/files/content', '/files/content'],
     ['GET', '/api/trash', '/trash'], ['POST', '/api/trash/restore', '/trash/restore'], ['GET', '/api/sessions', '/sessions'],
     ['GET', '/api/sessions/:id/events', '/sessions/:id/events'],
@@ -475,7 +482,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (target.includes(':id')) { const id = (request.params as any).id; requireValue(/^[a-f0-9]{64}$/.test(id), '会话ID无效'); route = target.replace(':id', id); }
     if (target.includes(':transfer')) { const id = (request.params as any).transfer; requireValue(/^[a-f0-9-]{36}$/.test(id), '上传标识无效'); route = target.replace(':transfer', id); }
     const qs = new URLSearchParams(); const query = request.query as any;
-    for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
+    for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail', 'line']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
     if (qs.size) route += '?' + qs;
     const binaryUpload = method === 'PUT' && ['/desktop/file', '/files/content', '/uploads/chunks/:transfer'].includes(target);
     const uploading = target === '/uploads' || binaryUpload;
@@ -546,12 +553,6 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   let web: FileGuard | undefined;
   try { web = await new FileGuard(webRoot).init(); } catch { /* 未构建时API仍可测试，不能冒充已交付UI */ }
-  app.get('/desktop-download', async (request, reply) => {
-    auth(request);
-    requireValue(audience === 'client', '页面不存在', 404);
-    return reply.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
-      .type('text/html; charset=utf-8').send('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>下载桌面客户端</title><style>body{margin:12vh auto;max-width:42rem;padding:24px;font:16px system-ui;color:#172033}a{display:inline-block;padding:10px 16px;border-radius:6px;background:#1749c5;color:white}</style><h1>使用 Windows 客户端下载</h1><p>该目录超出网页打包范围。打开桌面客户端，选择同一账号和运行环境，再下载该目录。</p><a href="/api/desktop/download">下载 CodexDesktop.exe</a></html>');
-  });
   app.get('/api/desktop/download', async (request, reply) => {
     auth(request);
     requireValue(audience === 'client', '接口不存在', 404);
@@ -566,8 +567,13 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.get('/*', async (request, reply) => {
     if (request.url.startsWith('/api/')) return reply.code(404).send({ error: '接口不存在' });
+    const route = String((request.params as any)['*'] || 'index.html');
+    if (route === 'desktop-download') {
+      auth(request);
+      requireValue(audience === 'client', '页面不存在', 404);
+    }
     requireValue(web, '前端尚未构建', 503);
-    const name = String((request.params as any)['*'] || 'index.html');
+    const name = route === 'desktop-download' ? 'index.html' : route;
     if (name === 'index.html') reply.header('Cache-Control', 'no-store');
     const handle = await web.read(name);
     const ext = path.extname(name), types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };

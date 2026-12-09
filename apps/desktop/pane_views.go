@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	_ "image/gif"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/richardwilkes/toolbox/v2/geom"
 	"github.com/richardwilkes/unison"
+	"github.com/richardwilkes/unison/drag"
 	"github.com/richardwilkes/unison/enums/align"
 	"github.com/richardwilkes/unison/enums/mod"
 	_ "golang.org/x/image/bmp"
@@ -284,12 +286,21 @@ func thumbnailBytes(client *webClient, directory, environment string, entry file
 }
 
 func (ui *desktopUI) fileInputHandlers(panel *unison.Panel, pane *filePane, account *accountView, env environment, entry fileInfo) {
+	var press geom.Point
+	var sourceDirectory string
+	var pressed bool
+	if account != nil && entry.Directory && !entry.Unsupported {
+		ui.installUploadDrop(panel, pane, account, env, entry.Path)
+	}
 	panel.MouseDownCallback = func(where geom.Point, mouse, clicks int, modifiers mod.Modifiers) bool {
 		if pane.loading || entry.Unsupported {
 			return false
 		}
 		switch mouse {
 		case unison.ButtonRight:
+			if len(pane.marked) != 0 && !pane.marked[entry.Path] {
+				return true
+			}
 			ui.openFileMenu(panel.PointToRoot(where), pane, account, env, entry)
 		case unison.ButtonLeft:
 			pane.rows.RequestFocus()
@@ -303,6 +314,8 @@ func (ui *desktopUI) fileInputHandlers(panel *unison.Panel, pane *filePane, acco
 					}
 					ui.loadPane(pane, account, env, destination, false)
 				}
+			} else if account == nil {
+				press, sourceDirectory, pressed = where, pane.directory, true
 			} else {
 				ui.selectFile(pane, account, env, entry, false)
 			}
@@ -310,6 +323,40 @@ func (ui *desktopUI) fileInputHandlers(panel *unison.Panel, pane *filePane, acco
 			return false
 		}
 		return true
+	}
+	if account == nil {
+		panel.MouseUpCallback = func(where geom.Point, mouse int, _ mod.Modifiers) bool {
+			click := pressed && mouse == unison.ButtonLeft && where.In(panel.ContentRect(true)) && pane.directory == sourceDirectory
+			pressed = false
+			if click {
+				ui.selectFile(pane, nil, env, entry, false)
+			}
+			return click
+		}
+		panel.MouseDragCallback = func(where geom.Point, mouse int, _ mod.Modifiers) bool {
+			if !pressed || mouse != unison.ButtonLeft || pane.directory != sourceDirectory {
+				return false
+			}
+			dx, dy := where.X-press.X, where.Y-press.Y
+			if dx*dx+dy*dy < 25 {
+				return true
+			}
+			pressed = false
+			items := []fileInfo{entry}
+			if pane.marked[entry.Path] {
+				items = pane.selectedEntries()
+			}
+			paths := make([]string, 0, len(items))
+			for _, item := range items {
+				paths = append(paths, filepath.Join(sourceDirectory, item.Name))
+			}
+			payload, err := json.Marshal(paths)
+			if err != nil {
+				return false
+			}
+			panel.StartDrag(nil, where, func() {}, drag.Copy, drag.Data{Type: localUploadDragType, Data: payload})
+			return true
+		}
 	}
 }
 
@@ -383,7 +430,7 @@ func (ui *desktopUI) updateSelectionButtons(pane *filePane) {
 	}
 	controls := pane.selectAll.Parent()
 	if len(pane.marked) > 0 && pane.deselect.Parent() == nil {
-		controls.AddChild(pane.deselect)
+		controls.AddChildAtIndex(pane.deselect, len(controls.Children())-1)
 	} else if len(pane.marked) == 0 && pane.deselect.Parent() != nil {
 		pane.deselect.RemoveFromParent()
 	}

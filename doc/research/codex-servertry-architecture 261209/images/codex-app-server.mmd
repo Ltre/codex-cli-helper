@@ -1,0 +1,15 @@
+flowchart TD
+    A[Web 客户工作台] <-->|HTTP API| B[Gateway]
+    B <-->|Unix Socket| C[客户 Worker]
+    C --> D[Conversations]
+    C --> E[CodexAccount]
+    D <-->|JSON-RPC stdio| F[Codex App Server]
+    E <-->|JSON-RPC stdio| G[账号操作 App Server]
+    H[服务器共享 Codex CLI 程序] -->|启动| F
+    H -->|启动| G
+    F <--> I[客户独立 .codex 目录]
+    G <--> I
+    F <--> J[OpenAI 云端]
+    G <--> J
+    I --> K[Rollouts 历史会话读取]
+    K --> C
