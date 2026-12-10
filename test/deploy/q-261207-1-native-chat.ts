@@ -3,17 +3,24 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { Rollouts } from '../../apps/server/rollouts.js';
+import { randomUUID } from 'node:crypto';
 
 // Real Codex with a loopback-only model response fixture. No customer authentication or workspace.
 const fixture = await mkdtemp(path.join(os.tmpdir(), 'codex-history-probe-'));
+const switchFixtureAuth = process.argv.includes('--switch-fixture-auth');
+const clientMessageId = process.argv.includes('--client-message-id');
+const requestedIds: string[] = [];
+const requests: string[] = [];
 let calls = 0;
 const http = createServer(async (request, reply) => {
   if (request.url !== '/v1/responses' || request.method !== 'POST') { reply.writeHead(404).end(); return; }
-  for await (const _ of request) { /* discard synthetic prompts */ }
+  let input = '';
+  for await (const chunk of request) input += chunk;
+  requests.push(input);
   const n = ++calls;
   const answer = '本机协议答复 ' + n, message = { type: 'message', id: 'msg_' + n, role: 'assistant', phase: 'final_answer', status: 'completed',
     content: [{ type: 'output_text', text: answer, annotations: [] }] };
@@ -35,10 +42,12 @@ model_provider = "fixture"
 model = "gpt-5.2"
 sandbox_mode = "read-only"
 approval_policy = "never"
+cli_auth_credentials_store = "file"
 [model_providers.fixture]
 name = "Loopback test"
 base_url = "http://127.0.0.1:${address.port}/v1"
 wire_api = "responses"
+requires_openai_auth = ${switchFixtureAuth}
 `);
 const completedItems: any[] = [];
 function connect() {
@@ -87,15 +96,34 @@ const rollouts = new Rollouts(path.join(fixture, 'sessions'));
 let cli = connect();
 try {
   await cli.initialize();
+  if (switchFixtureAuth) {
+    await cli.rpc('account/login/start', { type: 'apiKey', apiKey: 'fixture-account-key-one' });
+    assert.equal((await cli.rpc('account/read', { refreshToken: false })).account?.type, 'apiKey');
+    await writeFile(path.join(fixture, 'keep-fixture.txt'), 'preserved sample');
+  }
   const { thread } = await cli.rpc('thread/start', { cwd: fixture, modelProvider: 'fixture', model: 'gpt-5.2', sandbox: 'read-only', approvalPolicy: 'never' });
   for (const n of [1, 2]) {
     if (n === 2) {
+      if (switchFixtureAuth) {
+        await cli.rpc('account/logout', {});
+        assert.equal((await cli.rpc('account/read', { refreshToken: false })).account, null);
+        assert.equal(await readFile(path.join(fixture, 'keep-fixture.txt'), 'utf8'), 'preserved sample');
+        assert.ok((await rollouts.list()).some(item => item.nativeId === thread.id));
+      }
       await cli.close();
       cli = connect();
       await cli.initialize();
+      if (switchFixtureAuth) {
+        await cli.rpc('account/login/start', { type: 'apiKey', apiKey: 'fixture-account-key-two' });
+        assert.equal((await cli.rpc('account/read', { refreshToken: false })).account?.type, 'apiKey');
+      }
       await cli.rpc('thread/resume', { threadId: thread.id, cwd: fixture, excludeTurns: true, sandbox: 'read-only', approvalPolicy: 'never' });
     }
-    const { turn } = await cli.rpc('turn/start', { threadId: thread.id, input: [{ type: 'text', text: '协议样本问题 ' + n }] });
+    const requestedId = randomUUID();
+    requestedIds.push(requestedId);
+    const { turn } = await cli.rpc('turn/start', { threadId: thread.id, input: [{ type: 'text', text: '协议样本问题 ' + n }],
+      ...(clientMessageId ? { clientUserMessageId: requestedId } : {}) });
+    await cli.wait(row => row.method === 'item/agentMessage/delta' && row.params.turnId === turn.id && row.params.delta.includes('本机协议答复 ' + n));
     const event = await cli.wait(row => row.method === 'turn/completed' && row.params.turn.id === turn.id);
     assert.equal(event.params.turn.status, 'completed', JSON.stringify(event.params.turn.error));
   }
@@ -106,6 +134,16 @@ try {
     ['user', '协议样本问题 2'], ['assistant', '本机协议答复 2'],
   ]);
   assert.ok(events.every(item => completedItems.some(row => row.params.item.id === item.itemId && row.params.turnId === item.turnId)));
+  if (clientMessageId) {
+    const users = events.filter(row => row.role === 'user');
+    console.log(JSON.stringify({ modelRequests: calls, storedUserMessages: users.length,
+      clientIdMatchesNative: users.map((row, index) => row.itemId === requestedIds[index]),
+      nativeIdShapes: users.map(row => row.itemId?.replace(/[0-9a-f]/g, 'x')) }));
+  }
+  if (switchFixtureAuth) {
+    assert.ok(requests[1]?.includes('协议样本问题 1') && requests[1]?.includes('本机协议答复 1'));
+    console.log('PASS: native logout retained the session and its context, and resumed with a second isolated fixture API key');
+  }
   console.log('PASS: actual Codex App Server v0.174.0, two local stub-backed turns, rollout/API item IDs and text agree');
 } finally {
   await cli.close();

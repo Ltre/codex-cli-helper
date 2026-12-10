@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import { cancelled } from './browser-state';
 import { displayTime } from './display-time';
 
 const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; environment: string }>();
-const emit = defineEmits<{ close: []; identity: [result: any] }>();
+const emit = defineEmits<{ close: []; identity: [result: any]; codexLogout: [environment: string] }>();
 type Card = { id: string | null; title: string | null; expiresAt: number | null };
 const cards = ref<{ count: number; cards: Card[] | null }>();
 const loading = ref(false), using = ref(false), quotaError = ref(''), quotaResult = ref('');
 const saving = ref(false), passwordError = ref(''), passwordResult = ref('');
 const oldPassword = ref(''), password = ref(''), repeat = ref('');
+const closeButton = ref<{ ref?: HTMLElement }>();
+const skill = ref(''), skillBusy = ref(false), skillResult = ref(''), skillError = ref('');
+const logoutBusy = ref(false), logoutError = ref(''), logoutResult = ref('');
 let epoch = 0;
 const attempts = new Map<string, string>();
 
@@ -27,8 +30,50 @@ async function loadCards() {
   } catch (error: any) { if (epoch === operation && !cancelled(error)) quotaError.value = error.message; }
   finally { if (epoch === operation) loading.value = false; }
 }
-watch(() => props.environment, () => { quotaResult.value = ''; void loadCards(); }, { immediate: true });
+watch(() => props.environment, () => {
+  quotaResult.value = skill.value = skillResult.value = skillError.value = logoutError.value = logoutResult.value = '';
+  void loadCards();
+}, { immediate: true });
+onMounted(() => closeButton.value?.ref?.focus());
 onBeforeUnmount(() => { epoch++; });
+async function readSkill(event: Event) {
+  const input = event.target as HTMLInputElement, file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  const environment = props.environment;
+  skillError.value = '';
+  try {
+    if (file.name.toLowerCase() !== 'skill.md' || file.size > 64 * 1024) throw new Error('请选择不超过 64 KiB 的 SKILL.md。');
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+    if (environment === props.environment) skill.value = text;
+  } catch (error: any) { if (environment === props.environment) skillError.value = error.message; }
+}
+async function submitSkill() {
+  if (skillBusy.value || !props.environment || !skill.value.trim()) return;
+  const environment = props.environment;
+  skillBusy.value = true; skillResult.value = skillError.value = '';
+  try {
+    const result = await props.request(scoped('/codex/skills', environment), 'POST', { text: skill.value });
+    if (environment !== props.environment) return;
+    skillResult.value = '已安装 ' + result.name + '。' + result.reason;
+    skill.value = '';
+  } catch (error: any) { if (environment === props.environment && !cancelled(error)) skillError.value = error.message; }
+  finally { skillBusy.value = false; }
+}
+async function signOutCodex() {
+  if (logoutBusy.value || !props.environment) return;
+  const environment = props.environment;
+  logoutBusy.value = true; logoutError.value = logoutResult.value = '';
+  try {
+    try { await ElMessageBox.confirm('退出当前运行环境的 Codex 账号？会话、文件与技能仍会保留。', '退出 Codex 账号', { confirmButtonText: '退出 Codex', cancelButtonText: '取消' }); }
+    catch { return; }
+    if (environment !== props.environment) return;
+    await props.request(scoped('/codex/logout', environment), 'POST', {});
+    emit('codexLogout', environment);
+    if (environment === props.environment) { logoutResult.value = '已退出 Codex。返回工作台后可登录另一个 OpenAI 账号。'; cards.value = undefined; }
+  } catch (error: any) { if (environment === props.environment && !cancelled(error)) logoutError.value = error.message; }
+  finally { logoutBusy.value = false; }
+}
 async function consume(card: Card) {
   if (!card.id || using.value || loading.value) return;
   const environment = props.environment, operation = epoch;
@@ -70,8 +115,13 @@ async function submitPassword() {
 </script>
 
 <template>
-  <main class="client-settings">
-    <header class="panel-heading"><h1>设置</h1><el-button @click="emit('close')">返回工作台</el-button></header>
+  <div class="settings-overlay" role="dialog" aria-modal="true" aria-label="设置" @keydown.esc="emit('close')">
+  <section class="client-settings">
+    <header class="panel-heading"><h1>设置</h1><el-button ref="closeButton" @click="emit('close')">返回工作台</el-button></header>
+    <section v-if="environment" class="settings-card">
+      <div class="panel-heading"><h2>Codex 账号</h2><el-button :loading="logoutBusy" @click="signOutCodex">退出 Codex 账号</el-button></div>
+      <el-alert v-if="logoutError || logoutResult" :title="logoutError || logoutResult" :type="logoutError ? 'error' : 'success'" :closable="false" />
+    </section>
     <section class="settings-card">
       <div class="panel-heading"><h2>额度重置卡<span v-if="cards"> · {{ cards.count }} 张</span></h2><el-button v-if="environment" text :loading="loading" :disabled="using" @click="loadCards">刷新</el-button></div>
       <p v-if="!environment">绑定运行环境后可查看重置卡。</p>
@@ -84,6 +134,16 @@ async function submitPassword() {
       <p v-if="cards && cards.count > (cards.cards?.length || 0)">OpenAI 仅返回了部分卡片明细。</p>
       <el-alert v-if="quotaError || quotaResult" :title="quotaError || quotaResult" :type="quotaError ? 'error' : 'info'" :closable="false" show-icon />
     </section>
+    <section v-if="environment" class="settings-card">
+      <h2>安装技能</h2>
+      <p>选择 SKILL.md 或粘贴正文。当前运行环境的 Codex 会先检查风险。</p>
+      <el-form label-position="top" @submit.prevent="submitSkill">
+        <label>选择 SKILL.md <input type="file" accept=".md,text/markdown" :disabled="skillBusy" @change="readSkill"></label>
+        <el-form-item label="技能内容"><el-input v-model="skill" type="textarea" :rows="6" :disabled="skillBusy" /></el-form-item>
+        <el-alert v-if="skillResult || skillError" :title="skillError || skillResult" :type="skillError ? 'error' : 'success'" :closable="false" />
+        <el-button type="primary" native-type="submit" :disabled="!skill.trim()" :loading="skillBusy">{{ skillBusy ? '正在检查技能' : '检查并安装' }}</el-button>
+      </el-form>
+    </section>
     <section class="settings-card">
       <h2>修改密码</h2>
       <el-form label-position="top" @submit.prevent="submitPassword">
@@ -94,16 +154,26 @@ async function submitPassword() {
         <el-button type="primary" native-type="submit" :loading="saving">提交</el-button>
       </el-form>
     </section>
-    <section class="settings-card"><h2>桌面客户端下载</h2><a href="/desktop-download">Codex 托儿所</a></section>
-  </main>
+    <section class="settings-card settings-download">
+      <img src="/favicon.png" width="44" height="44" alt="">
+      <div><h2>桌面客户端下载</h2><p>Windows · 本地与服务器文件传输</p></div>
+      <a href="/desktop-download" target="_blank" rel="noopener noreferrer">Codex 托儿所 ↗</a>
+    </section>
+  </section>
+  </div>
 </template>
 
 <style scoped>
 .client-settings { max-width: 760px; margin: 24px auto; padding: 0 16px 32px; }
+.settings-overlay { position: fixed; inset: var(--app-header-height) 0 0; z-index: 50; overflow: auto; overscroll-behavior: contain; background: var(--app-bg, #f4f6fb); }
 .client-settings h1 { font-size: 24px; margin: 0; }
 .settings-card { margin: 12px 0; padding: 16px; border: 1px solid var(--app-line); border-radius: 8px; background: var(--app-surface); }
 .settings-card h2 { font-size: 16px; margin: 0 0 10px; }
 .settings-card .el-alert { margin: 8px 0; }
 .settings-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--app-line); }
 .settings-row small { display: block; margin-top: 4px; }
+.settings-download { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.settings-download h2, .settings-download p { margin: 0; }
+.settings-download p { margin-top: 4px; font-size: 13px; color: var(--app-muted); }
+.settings-download a { margin-left: auto; padding: 8px 12px; border-radius: 8px; background: #e8f0ff; color: #0952aa; text-decoration: none; }
 </style>

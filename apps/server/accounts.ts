@@ -3,12 +3,13 @@ import { randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { AppError, requireValue, secret } from './common.js';
 import { matchTotp, newTotpSecret } from './totp.js';
+import { defaultStorageQuota } from './storage-quota.js';
 const derive = promisify(scrypt);
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export const ADMIN_SESSION_SECONDS = 15 * 24 * 60 * 60;
 const CLIENT_SESSION_SECONDS = 8 * 60 * 60;
 const ENROLLMENT_SECONDS = 10 * 60;
-export interface Account { id: number; username: string; admin: number; enabled: number; worker_uid: number | null; hash: string; totp_secret: string | null; totp_last_step: number; disabled_reason: string; expires_at: number | null; note: string; milk: number }
+export interface Account { id: number; username: string; admin: number; enabled: number; worker_uid: number | null; hash: string; totp_secret: string | null; totp_last_step: number; disabled_reason: string; expires_at: number | null; note: string; milk: number; storage_quota: number }
 export function unavailableReason(a: Account) {
   if (a.expires_at !== null && a.expires_at <= Date.now()) return '该账号已到期';
   return a.enabled ? '' : a.disabled_reason || '该账号不可用';
@@ -21,12 +22,13 @@ export class Accounts {
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
     this.db.exec('CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY,username TEXT UNIQUE NOT NULL,hash TEXT NOT NULL,admin INTEGER NOT NULL DEFAULT 0,enabled INTEGER NOT NULL DEFAULT 1,worker_uid INTEGER UNIQUE); CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,csrf TEXT NOT NULL,expires INTEGER NOT NULL);');
     // Existing databases gain columns without losing accounts; old admin sessions remain MFA-incomplete.
-    for (const [table, columns] of Object.entries({ accounts: { totp_secret: 'TEXT', totp_last_step: 'INTEGER NOT NULL DEFAULT -1', totp_pending: 'TEXT', totp_pending_session: 'TEXT', totp_pending_expires: 'INTEGER', disabled_reason: "TEXT NOT NULL DEFAULT ''", expires_at: 'INTEGER', note: "TEXT NOT NULL DEFAULT ''", milk: 'INTEGER NOT NULL DEFAULT 0' }, sessions: { audience: "TEXT NOT NULL DEFAULT 'client'", mfa: 'INTEGER NOT NULL DEFAULT 0' } })) {
+    for (const [table, columns] of Object.entries({ accounts: { totp_secret: 'TEXT', totp_last_step: 'INTEGER NOT NULL DEFAULT -1', totp_pending: 'TEXT', totp_pending_session: 'TEXT', totp_pending_expires: 'INTEGER', disabled_reason: "TEXT NOT NULL DEFAULT ''", expires_at: 'INTEGER', note: "TEXT NOT NULL DEFAULT ''", milk: 'INTEGER NOT NULL DEFAULT 0', storage_quota: 'INTEGER NOT NULL DEFAULT ' + defaultStorageQuota }, sessions: { audience: "TEXT NOT NULL DEFAULT 'client'", mfa: 'INTEGER NOT NULL DEFAULT 0' } })) {
       const existing = new Set((this.db.prepare('PRAGMA table_info(' + table + ')').all() as any[]).map(c => c.name));
       for (const [column, definition] of Object.entries(columns)) if (!existing.has(column)) this.db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + definition);
     }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS environment_labels(uid INTEGER PRIMARY KEY, label TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS environment_limits(uid INTEGER PRIMARY KEY, task_slots INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS environment_bindings(
         id TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
         uid INTEGER NOT NULL UNIQUE
@@ -46,7 +48,7 @@ export class Accounts {
   }
   count() { return Number((this.db.prepare('SELECT count(*) AS n FROM accounts').get() as any).n); }
   list() {
-    const rows = this.db.prepare('SELECT id,username,admin,enabled,worker_uid,disabled_reason,expires_at,note,milk FROM accounts WHERE admin=0 ORDER BY id').all();
+    const rows = this.db.prepare('SELECT id,username,admin,enabled,worker_uid,disabled_reason,expires_at,note,milk,storage_quota FROM accounts WHERE admin=0 ORDER BY id').all();
     return rows as unknown as Omit<Account, 'hash' | 'totp_secret' | 'totp_last_step'>[];
   }
   get(id: number) { return this.db.prepare('SELECT * FROM accounts WHERE id=?').get(id) as unknown as Account | undefined; }
@@ -142,17 +144,27 @@ export class Accounts {
     }
     if (enabled !== undefined) this.configure(id, { enabled });
   }
-  configure(id: number, patch: { enabled?: boolean; reason?: string; expiresAt?: number | null; note?: string }) {
+  configure(id: number, patch: { enabled?: boolean; reason?: string; expiresAt?: number | null; note?: string; storageQuota?: number }) {
     const a = this.get(id);
     requireValue(a && !a.admin, '客户账号不存在', 404);
     requireValue(patch.enabled === undefined || typeof patch.enabled === 'boolean', '账号状态无效');
     requireValue(patch.reason === undefined || typeof patch.reason === 'string' && patch.reason.trim().length <= 250, '理由最多250个字符');
     requireValue(patch.note === undefined || typeof patch.note === 'string' && patch.note.length <= 2000, '备注最多2000个字符');
     requireValue(patch.expiresAt == null || Number.isSafeInteger(patch.expiresAt) && patch.expiresAt > 0 && patch.expiresAt <= 253402300799999, '到期时间无效');
-    this.db.prepare('UPDATE accounts SET enabled=?,disabled_reason=?,expires_at=?,note=? WHERE id=? AND admin=0').run(
+    requireValue(patch.storageQuota === undefined || Number.isSafeInteger(patch.storageQuota) && patch.storageQuota >= 1_000_000 && patch.storageQuota <= 1_000_000_000_000, '网盘配额须为 1～1,000,000 MB');
+    this.db.prepare('UPDATE accounts SET enabled=?,disabled_reason=?,expires_at=?,note=?,storage_quota=? WHERE id=? AND admin=0').run(
       patch.enabled === undefined ? a.enabled : Number(patch.enabled), patch.reason?.trim() ?? a.disabled_reason,
-      patch.expiresAt === undefined ? a.expires_at : patch.expiresAt, patch.note ?? a.note, id);
+      patch.expiresAt === undefined ? a.expires_at : patch.expiresAt, patch.note ?? a.note, patch.storageQuota ?? a.storage_quota, id);
   }
+  taskSlots(uid: number) {
+    return Number(this.db.prepare('SELECT task_slots FROM environment_limits WHERE uid=?').get(uid)?.task_slots ?? 2);
+  }
+  setTaskSlots(uid: number, slots: number) {
+    requireValue(Number.isInteger(slots) && slots >= 1 && slots <= 16, '并行任务槽位须为 1～16');
+    this.db.prepare('INSERT INTO environment_limits VALUES(?,?) ON CONFLICT(uid) DO UPDATE SET task_slots=excluded.task_slots').run(uid, slots);
+    return { slots };
+  }
+  clearTaskSlots(uid: number) { this.db.prepare('DELETE FROM environment_limits WHERE uid=?').run(uid); }
   async changePassword(id: number, token: string, oldPassword: unknown, password: unknown) {
     const a = this.get(id);
     requireValue(a && !a.admin && !unavailableReason(a), '账号不可用', 403);

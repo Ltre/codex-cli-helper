@@ -6,15 +6,47 @@ import ClientWorkspace from './ClientWorkspace.vue';
 import ClientSettings from './ClientSettings.vue';
 import CustomerLogin from './CustomerLogin.vue';
 import DesktopDownload from './DesktopDownload.vue';
+import FileReferencePage from './FileReferencePage.vue';
 import { cancelled, remember, remembered, sessionAborted } from './browser-state';
 import QRCode from 'qrcode';
 import { totpUriWithName } from './totp-label';
 const account = ref<any>(), csrf = ref(''), error = ref(''), busy = ref(false), bootstrap = ref(false);
 const username = ref(''), password = ref('');
 const desktopPage = typeof window !== 'undefined' && window.location.pathname === '/desktop-download';
+const referencePage = typeof window !== 'undefined' && window.location.pathname === '/file-reference';
+const separatePage = desktopPage || referencePage;
 const settings = ref(false), signingOut = ref(false);
+const codexAuthRevision = ref<Record<string, number>>({});
+function codexLoggedOut(environment: string) {
+  codexAuthRevision.value[environment] = (codexAuthRevision.value[environment] ?? 0) + 1;
+}
+function brandHome(event: MouseEvent) {
+  if (!settings.value || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  settings.value = false;
+}
 let identityEpoch = 0, statusTimer: ReturnType<typeof setInterval>;
 const surface = ref<'client' | 'admin'>(), initializing = ref(true), enrollmentAllowed = ref(false), totp = ref(''), totpSecret = ref(''), totpUri = ref('');
+watch(surface, (current, _previous, onCleanup) => {
+  if (current !== 'client') return;
+  const root = document.documentElement;
+  const preventPinch = (event: Event) => {
+    if (event.cancelable && window.matchMedia('(any-pointer: coarse)').matches) event.preventDefault();
+  };
+  const preventMultiTouchMove = (event: TouchEvent) => {
+    if (event.touches.length > 1) preventPinch(event);
+  };
+  root.classList.add('client-touch-surface');
+  document.addEventListener('touchmove', preventMultiTouchMove, { capture: true, passive: false });
+  document.addEventListener('gesturestart', preventPinch, { capture: true, passive: false });
+  document.addEventListener('gesturechange', preventPinch, { capture: true, passive: false });
+  onCleanup(() => {
+    root.classList.remove('client-touch-surface');
+    document.removeEventListener('touchmove', preventMultiTouchMove, true);
+    document.removeEventListener('gesturestart', preventPinch, true);
+    document.removeEventListener('gesturechange', preventPinch, true);
+  });
+});
 const totpQr = ref(''), totpName = ref('Codex Web'), totpAccountName = ref('管理员'), totpNameError = ref('');
 let qrVersion = 0;
 watch([totpUri, totpName, totpAccountName], async ([uri, name, accountName]) => {
@@ -133,7 +165,7 @@ onUnmounted(() => clearInterval(statusTimer));
 
 <template>
   <header class="app-header" :class="{ 'client-header': surface !== 'admin' }">
-    <a v-if="surface !== 'admin'" class="brand brand-home" href="/"><img class="client-brand-icon" src="/favicon.png" alt="" width="36" height="36"><strong>Codex 托儿所</strong></a>
+    <a v-if="surface !== 'admin'" class="brand brand-home" href="/" @click="brandHome"><img class="client-brand-icon" src="/favicon.png" alt="" width="36" height="36"><strong>Codex 托儿所</strong></a>
     <div v-else class="brand"><span class="brand-mark" aria-hidden="true">&gt;_</span><div><strong>Codex 辅助工作台</strong><small>管理后台</small></div></div>
     <div v-if="account" class="header-user">
     <el-button v-if="!account.admin && account.enabled" circle text aria-label="设置" title="设置" @click="settings = !settings">
@@ -172,9 +204,14 @@ onUnmounted(() => clearInterval(statusTimer));
   <AdminConsole v-else-if="account.admin" :request="api" />
   <main v-else-if="!account.enabled" class="login"><h1>账号无效</h1><p>{{ account.reason }}</p></main>
   <DesktopDownload v-else-if="desktopPage" />
-  <ClientSettings v-else-if="settings" :request="api" :environment="activeEnvironment" @close="settings = false" @identity="acceptIdentity" />
-  <main v-if="!desktopPage && account && !account.admin && account.enabled && !settings && !activeEnvironment" class="login"><h1>环境尚未绑定</h1><p>请管理员准备运行环境并绑定。</p><el-button @click="run(refreshEnvironments)">检查绑定</el-button></main>
-  <KeepAlive v-if="!desktopPage && account && !account.admin && account.enabled" :key="account.id" :max="8">
-    <ClientWorkspace v-if="activeEnvironment && !settings" :key="account.id + ':' + activeEnvironment" :request="api" :csrf="csrf" :account-id="account.id" :environment="activeEnvironment" />
-  </KeepAlive>
+  <FileReferencePage v-else-if="referencePage" :request="api" />
+  <ClientSettings v-if="!separatePage && account && !account.admin && account.enabled && settings" :request="api" :environment="activeEnvironment"
+    @close="settings = false" @identity="acceptIdentity" @codex-logout="codexLoggedOut" />
+  <main v-if="!separatePage && account && !account.admin && account.enabled && !settings && !activeEnvironment" class="login"><h1>环境尚未绑定</h1><p>请管理员准备运行环境并绑定。</p><el-button @click="run(refreshEnvironments)">检查绑定</el-button></main>
+  <div v-if="!separatePage && account && !account.admin && account.enabled" :inert="settings || undefined">
+    <KeepAlive :key="account.id" :max="8">
+      <ClientWorkspace v-if="activeEnvironment" :key="account.id + ':' + activeEnvironment" :request="api" :csrf="csrf" :account-id="account.id" :environment="activeEnvironment"
+        :environment-label="environments.find(item => item.id === activeEnvironment)?.label" :auth-revision="codexAuthRevision[activeEnvironment] || 0" />
+    </KeepAlive>
+  </div>
 </template>

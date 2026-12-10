@@ -25,6 +25,7 @@ try {
   const send = (method, params = {}) => new Promise((resolve, reject) => { const current = ++id; pending.set(current, { resolve, reject }); socket.send(JSON.stringify({ id: current, method, params })); });
   await send('Page.enable');
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 640 });
+  if (width < 640) await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   const loginDesign = process.argv.find(arg => arg.startsWith('--check-q209-login='))?.split('=')[1];
   if (loginDesign) await send('Page.addScriptToEvaluateOnNewDocument', { source: `Math.random = () => ${loginDesign === 'split' ? .25 : .75}` });
   await send('Page.navigate', { url });
@@ -35,6 +36,439 @@ try {
     await wait(50);
   }
   if (!metrics?.result.value) throw Error('UI metrics did not become ready');
+  const composerVariant = process.argv.find(arg => arg.startsWith('--check-composer='))?.split('=')[1];
+  if (composerVariant && composerVariant !== 'admin-touch') {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      const variant = ${JSON.stringify(composerVariant)};
+      const viewportWidth = ${width};
+      const query = selector => document.querySelector(selector);
+      const visible = element => !!element?.getClientRects().length;
+      const until = async (check, label) => {
+        for (let i = 0; i < 100; i++) {
+          const value = check();
+          if (value) return value;
+          await new Promise(resolve => setTimeout(resolve, 40));
+        }
+        throw Error(label);
+      };
+      const composer = await until(() => query('.composer'), 'composer');
+      const submit = composer.querySelector('button[type=submit]');
+      const menu = composer.querySelector('.composer-library-toggle');
+      const direct = [...composer.querySelectorAll('.composer-attachments-tools > .composer-prompts')];
+      const nav = query('.mobile-tabs');
+      if (variant === 'desktop') return {
+        desktopButtons: direct.length === 2 && direct.every(visible), desktopMenuHidden: !visible(menu), desktopTabsHidden: !visible(nav),
+      };
+      const busy = variant !== 'idle';
+      const fileInMenu = variant === 'busy-menu';
+      await until(() => submit.textContent.trim() === (busy ? '排队发送' : '发送'), 'expected send state');
+      composer.scrollIntoView({ block: 'end' });
+      const file = composer.querySelector('.composer-add-file');
+      const controls = [...composer.querySelectorAll('.composer-turn-controls button')];
+      const buttons = [menu, ...(fileInMenu ? [] : [file]), ...controls, submit];
+      const tabs = [...nav.querySelectorAll('button')];
+      const navRect = nav.getBoundingClientRect();
+      const row = buttons.map(element => element.getBoundingClientRect());
+      const sendRect = row.at(-1);
+      const rect = composer.getBoundingClientRect();
+      const style = getComputedStyle(composer);
+      const bottom = rect.bottom - parseFloat(style.paddingBottom) - parseFloat(style.borderBottomWidth);
+      const left = rect.left + parseFloat(style.paddingLeft) + parseFloat(style.borderLeftWidth);
+      const layout = {
+        oneBottomRow: row.every(bounds => Math.abs(bounds.bottom - bottom) <= 1),
+        leftMenu: Math.abs(row[0].left - left) <= 1 && (fileInMenu || row[1].left - row[0].right <= 8),
+        containsButtons: buttons.every(visible) && row.every((bounds, index) =>
+          bounds.left >= (row[index - 1]?.right ?? rect.left) && bounds.right <= rect.right),
+        fileLocation: fileInMenu === !visible(file),
+        sendLabelAndWidth: busy ? controls.map(button => button.textContent.trim()).join(',') === '停止,插队发送'
+          : controls.length === 0 && submit.textContent.trim() === '发送' && sendRect.width <= 52,
+        optionsAboveEditor: composer.querySelector('.composer-options').getBoundingClientRect().bottom <= composer.querySelector('textarea').getBoundingClientRect().top,
+        noHorizontalOverflow: document.documentElement.scrollWidth <= innerWidth,
+        directButtonsHidden: direct.length === 2 && direct.every(element => !visible(element)),
+        bottomTabOrder: tabs.map(tab => tab.textContent.trim()).join(',') === '列表,会话,文件',
+        allTabsFitViewport: Math.abs(navRect.left) <= 1 && Math.abs(navRect.right - viewportWidth) <= 1 &&
+          tabs.every(tab => tab.getBoundingClientRect().right <= viewportWidth + 1),
+        thinFixedTabs: getComputedStyle(nav).position === 'fixed' && Math.abs(navRect.height - 52.8) <= 0.1 &&
+          Math.abs(navRect.bottom - innerHeight) <= 1,
+        composerGapHalved: Math.abs(navRect.top - rect.bottom - 10) <= 0.1,
+      };
+      const editor = composer.querySelector('textarea');
+      const initialEditorHeight = editor.getBoundingClientRect().height;
+      const initialScrollHeight = document.documentElement.scrollHeight;
+      const setDraft = text => {
+        editor.value = text;
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      setDraft(Array.from({ length: 120 }, (_, index) => '长文本示例 ' + index).join(String.fromCharCode(10)));
+      await until(() => editor.getBoundingClientRect().height > initialEditorHeight, 'draft editor grows');
+      const expandedHeight = editor.getBoundingClientRect().height;
+      editor.scrollTop = editor.scrollHeight;
+      layout.editorHeightCap = expandedHeight >= initialEditorHeight * 1.5 && expandedHeight <= initialEditorHeight * 1.6 + 1;
+      layout.longDraftScrollsInside = editor.scrollTop > 0 && document.documentElement.scrollHeight <= initialScrollHeight + 1;
+      layout.sendStaysPut = Math.abs(submit.getBoundingClientRect().bottom - sendRect.bottom) <= 1;
+      setDraft('');
+      await until(() => Math.abs(editor.getBoundingClientRect().height - initialEditorHeight) <= 1, 'draft editor shrinks');
+      const input = composer.querySelector('.composer-attachments-tools input[type=file]');
+      let fileRequested = false;
+      input.addEventListener('click', event => { event.preventDefault(); fileRequested = true; }, { once: true });
+      const openMenu = async () => {
+        menu.click();
+        return until(() => visible(query('.composer-library-popup')) && query('.composer-library-popup'), 'composer library opened');
+      };
+      if (fileInMenu) {
+        const popup = await openMenu();
+        const item = popup.querySelector('.composer-file-menu-item');
+        if (!visible(item)) throw Error('missing file action from compact menu');
+        item.click();
+        await until(() => !visible(query('.composer-library-popup')), 'file menu closed');
+      } else file.click();
+      for (const [name, selector] of [['提示词', '.snippet-list'], ['规则', '.rules-page']]) {
+        const popup = await openMenu();
+        if (visible(popup.querySelector('.composer-file-menu-item')) !== fileInMenu) throw Error('incorrect file action visibility');
+        const option = [...popup.querySelectorAll('[role=menuitem]')].find(element => element.textContent.trim() === name);
+        await until(() => {
+          const { x, y, width, height } = option.getBoundingClientRect();
+          return option.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        }, name + ' menu item');
+        option.click();
+        const dialogContent = await until(() => visible(query(selector)) && query(selector), name + ' dialog');
+        dialogContent.closest('.el-dialog').querySelector('.el-dialog__headerbtn').click();
+        await until(() => !visible(query(selector)), name + ' closed');
+      }
+      for (const [id, selector] of [['sessions', '.session-list'], ['files', '.files'], ['conversation', '.conversation']]) {
+        const tab = tabs.find(button => button.dataset.tab === id);
+        tab.click();
+        await until(() => {
+          const shown = [...document.querySelectorAll('.workspace > .panel')].filter(panel => visible(panel) && !panel.inert);
+          return tab.getAttribute('aria-current') === 'page' && shown.length === 1 && shown[0].matches(selector);
+        }, id + ' tab panel');
+      }
+      composer.scrollIntoView({ block: 'end' });
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const painted = tabs.every(tab => {
+        const { x, y, width, height } = tab.getBoundingClientRect();
+        return tab.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      });
+      const viewport = window.visualViewport;
+      const tabsClickableAtBottom = painted && Math.abs(nav.getBoundingClientRect().bottom - viewport.offsetTop - viewport.height) <= 1;
+      return {
+        ...layout, bothDialogs: true, fileRequested, allTabsSwitch: query('.composer') === composer,
+        tabsClickableAtBottom,
+        ...(tabsClickableAtBottom ? {} : { debugTabs: JSON.stringify({
+          window: [innerWidth, innerHeight], viewport: [viewport.offsetTop, viewport.width, viewport.height, viewport.scale],
+          nav: [nav.getBoundingClientRect().top, nav.getBoundingClientRect().bottom], scrollY,
+          overflow: [...document.querySelectorAll('#app *')].map(element => [element, element.getBoundingClientRect().right])
+            .filter(([, right]) => right > viewportWidth + 1).slice(0, 8).map(([element, right]) => [element.className, right]),
+        }) }),
+      };
+    })()` });
+    featureChecks = result.result.value;
+    if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Composer check: ' + JSON.stringify(featureChecks || result.exceptionDetails));
+  }
+  if (composerVariant === 'busy-inline' || composerVariant === 'admin-touch') {
+    const client = composerVariant !== 'admin-touch';
+    const touch = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+      const target = document.querySelector(${JSON.stringify(client ? '.conversation-history' : '.app-header')});
+      const finger = identifier => new Touch({ identifier, target });
+      const dispatch = (type, touches) => target.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches }));
+      const gestures = ['gesturestart', 'gesturechange'].every(type =>
+        target.dispatchEvent(new Event(type, { bubbles: true, cancelable: true })) === ${!client});
+      return {
+        coarsePointer: matchMedia('(any-pointer: coarse)').matches,
+        surfaceScoped: document.documentElement.classList.contains('client-touch-surface') === ${client},
+        singleFingerAllowed: dispatch('touchmove', [finger(1)]),
+        multiTouchScoped: dispatch('touchmove', [finger(1), finger(2)]) === ${!client},
+        safariGestureScoped: gestures,
+      };
+    })()` });
+    const before = (await send('Page.getLayoutMetrics')).cssVisualViewport.scale;
+    const center = Math.round(width / 2);
+    const fingers = distance => [
+      { id: 1, x: center - distance, y: 175 }, { id: 2, x: center + distance, y: 175 },
+    ];
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: fingers(30) });
+    for (const distance of [45, 60, 75, 90, 105]) {
+      await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: fingers(distance) });
+      await wait(20);
+    }
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await wait(100);
+    const after = (await send('Page.getLayoutMetrics')).cssVisualViewport.scale;
+    featureChecks = { ...featureChecks, ...touch.result.value, nativePinchScoped: client ? Math.abs(after - before) < 0.01 : after > before + 0.1 };
+    if (!touch.result.value || !Object.values(featureChecks).every(Boolean)) throw Error('Touch check: ' + JSON.stringify({ featureChecks, before, after }));
+    if (!client) await send('Emulation.resetPageScaleFactor');
+  }
+  if (process.argv.includes('--check-swipe')) {
+    const evaluate = async expression => {
+      const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+      if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+      return result.result.value;
+    };
+    await evaluate(`(() => {
+      const scroll = document.querySelector('.session-list .side-scroll');
+      const extra = document.createElement('div');
+      extra.style.height = '1800px';
+      scroll.append(extra);
+      const editor = document.querySelector('.composer textarea');
+      editor.value = '横滑保留的草稿';
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+      const code = document.querySelector('.message-code pre');
+      code.querySelector('code').append(' '.repeat(2) + '横向代码样本'.repeat(150));
+      document.querySelector('[data-tab=sessions]').click();
+    })()`);
+    const tabState = () => evaluate(`(() => {
+      const track = document.querySelector('.workspace');
+      const tabs = document.querySelector('.mobile-tabs');
+      return {
+        tab: tabs.querySelector('[aria-current=page]').dataset.tab,
+        x: track.getBoundingClientRect().x, moving: !!track.style.transform,
+        animating: track.getAnimations().some(animation => animation.playState === 'running'),
+        bottom: tabs.getBoundingClientRect().bottom,
+        inert: [...track.children].filter(panel => panel.inert).length,
+        width: document.documentElement.scrollWidth,
+      };
+    })()`);
+    const awaitTab = async (tab, index) => {
+      for (let i = 0; i < 25; i++) {
+        const state = await tabState();
+        if (state.tab === tab && !state.moving && !state.animating && Math.abs(state.x + index * width) <= 1) return state;
+        await wait(35);
+      }
+      throw Error('Tab did not settle: ' + JSON.stringify({ tab, state: await tabState() }));
+    };
+    const touch = (kind, x, y) => send('Input.dispatchTouchEvent', {
+      type: 'touch' + kind, touchPoints: kind === 'End' || kind === 'Cancel' ? [] : [{ id: 11, x, y }],
+    });
+    const drag = async (x, y, deltas, space = 18) => {
+      await touch('Start', x, y);
+      const samples = [];
+      for (const [dx, dy] of deltas) {
+        await touch('Move', x + dx, y + dy);
+        await wait(space);
+        samples.push(await tabState());
+      }
+      return samples;
+    };
+    const initial = await awaitTab('sessions', 0);
+    const heading = await evaluate("Math.round(document.querySelector('.session-list .panel-heading').getBoundingClientRect().y + 10)");
+    const scrollArea = await evaluate("Math.round(document.querySelector('.session-list .side-scroll').getBoundingClientRect().top + 150)");
+    await drag(120, scrollArea, [[1, -20], [2, -55], [2, -90]]);
+    await touch('End');
+    await wait(170);
+    const scrolled = await evaluate("document.querySelector('.session-list .side-scroll').scrollTop");
+    const stayed = await awaitTab('sessions', 0);
+    const edge = await drag(100, heading, [[15, 0], [68, 0]]);
+    await touch('End');
+    await awaitTab('sessions', 0);
+    const small = await drag(180, heading, [[-18, 1], [-37, 1]], 100);
+    await touch('End');
+    const rebound = await evaluate(`(() => {
+      const motion = document.querySelector('.workspace').getAnimations()[0];
+      return motion?.effect.getKeyframes().map(frame => new DOMMatrixReadOnly(frame.transform).m41) ?? [];
+    })()`);
+    await awaitTab('sessions', 0);
+    const samples = await drag(width - 60, heading, [[-24, 1], [-70, 2], [-125, 2], [-160, 3]]);
+    await wait(80);
+    const held = await tabState();
+    await touch('End');
+    const conversation = await awaitTab('conversation', 1);
+    const code = await evaluate(`(async () => {
+      const pre = document.querySelector('.message-code pre');
+      pre.scrollIntoView({ block: 'center', inline: 'nearest' });
+      await new Promise(requestAnimationFrame);
+      const rect = pre.getBoundingClientRect();
+      const history = document.querySelector('.conversation-history').getBoundingClientRect();
+      const y = Math.round((Math.max(rect.top, history.top) + Math.min(rect.bottom, history.bottom)) / 2);
+      const x = Math.round(rect.right - 25);
+      return { y, x, scrollable: pre.scrollWidth > pre.clientWidth, hit: pre.contains(document.elementFromPoint(x, y)) };
+    })()`);
+    await drag(code.x, code.y, [[-22, 0], [-65, 1], [-100, 1]]);
+    await touch('End');
+    await awaitTab('conversation', 1);
+    const codeScroll = await evaluate(`(async () => {
+      const pre = document.querySelector('.message-code pre');
+      for (let i = 0; i < 12 && !pre.scrollLeft; i++) await new Promise(resolve => setTimeout(resolve, 30));
+      return pre.scrollLeft;
+    })()`);
+    await drag(width - 60, heading, [[-22, 1], [-80, 2], [-147, 2]]);
+    await touch('End');
+    await awaitTab('files', 2);
+    await drag(65, heading, [[24, 1], [72, 1], [140, 1]]);
+    await touch('End');
+    await awaitTab('conversation', 1);
+    const draft = await evaluate("document.querySelector('.composer textarea').value");
+    await drag(64, heading, [[24, 2], [78, 3], [113, 3]]);
+    await touch('Cancel');
+    await awaitTab('conversation', 1);
+    await drag(64, heading, [[25, 0], [78, 0], [145, 1]]);
+    await touch('End');
+    await awaitTab('sessions', 0);
+    const scrollAfter = await evaluate("document.querySelector('.session-list .side-scroll').scrollTop");
+    featureChecks = {
+      scrollRetained: scrolled > 0 && scrollAfter >= scrolled,
+      verticalDidNotNavigate: stayed.tab === 'sessions',
+      followsEachMove: samples.every((state, i) => Math.abs(state.x + [24, 70, 125, 160][i]) <= 2 && state.tab === 'sessions'),
+      holdsUnderFinger: Math.abs(held.x + 160) <= 2 && !held.animating,
+      resistedEdge: edge[1].x > 0 && edge[1].x < 68,
+      shortDragReturned: small[1].x < -20,
+      reboundAnimation: rebound[0] < 0 && rebound[1] > 0 && rebound[2] === 0,
+      fixedNavAndClippedTrack: samples.every(state => state.bottom === initial.bottom && state.width <= width && state.inert === 2),
+      nextAndPrevious: conversation.tab === 'conversation',
+      horizontallyScrollableCode: code.hit && code.scrollable && codeScroll > 0,
+      draftRetained: draft === '横滑保留的草稿',
+      cancelledGestureReturned: true,
+    };
+    if (!Object.values(featureChecks).every(Boolean)) throw Error('Swipe: ' + JSON.stringify({ featureChecks, samples, code, codeScroll, scrollAfter, scrolled, rebound }));
+  }
+  if (process.argv.includes('--check-send-order')) {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      const query = selector => document.querySelector(selector);
+      const until = async (condition, label) => {
+        for (let i = 0; i < 140; i++) {
+          const value = condition();
+          if (value) return value;
+          await new Promise(resolve => setTimeout(resolve, 40));
+        }
+        throw Error(label);
+      };
+      const editor = await until(() => query('.composer textarea'), 'composer');
+      const submit = query('.composer button[type=submit]');
+      const glowing = () => !!query('.composer-glow.tracing');
+      const rows = text => [...document.querySelectorAll('article.message.user')].filter(row => row.textContent.includes(text));
+      const count = text => rows(text).length;
+      const dated = text => rows(text).some(row => row.querySelector('small')?.textContent.includes(' · '));
+      let activeText;
+      const sendText = async text => {
+        activeText = text;
+        editor.value = text;
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+        await until(() => !submit.disabled, 'submit enabled');
+        submit.click();
+        await until(glowing, 'glow while submitting');
+      };
+      const first = '实时回显先到';
+      const second = '提交确认先到';
+      const rejected = '拒绝这条消息';
+      let overlap = false;
+      const observer = new MutationObserver(() => {
+        overlap ||= !!activeText && count(activeText) > 0 && (editor.value === activeText || glowing());
+      });
+      observer.observe(query('.workspace'), { subtree: true, childList: true, attributes: true, characterData: true });
+      try {
+        const legacy = '旧版本重复样本';
+        await until(() => dated(legacy), 'stored legacy snapshot restored');
+        const legacyReconciles = count(legacy) === 1;
+        await sendText(first);
+        await until(() => query('.conversation-working')?.textContent.includes('实时事件先到'), 'live response before receipt');
+        const state = await (await fetch('/api/send-order')).json();
+        const waiting = state.deliveredEarly && editor.value === first && glowing() && count(first) === 0;
+        await fetch('/api/send-order', { method: 'POST' });
+        await until(() => count(first) === 1, 'first message after receipt');
+        const firstCleared = editor.value === '' && !glowing();
+        await sendText(second);
+        await until(() => count(second) === 1, 'second message from receipt without live echo');
+        const secondCleared = editor.value === '' && !glowing();
+        await until(() => dated(second), 'the newly sent message gained its persisted timestamp');
+        await sendText(rejected);
+        await until(() => !glowing(), 'stop glow after rejection');
+        return { waiting, firstCleared, secondCleared, noOverlap: !overlap, legacyReconciles,
+          noDuplicates: count(first) === 1 && count(second) === 1, rejectedPreservesDraft: editor.value === rejected && count(rejected) === 0 };
+      } finally { observer.disconnect(); }
+    })()` });
+    featureChecks = result.result.value;
+    if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Send order: ' + JSON.stringify(featureChecks ?? result.exceptionDetails));
+    await send('Page.reload', { ignoreCache: true });
+    await wait(250);
+    const refreshed = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      for (let i = 0; i < 140; i++) {
+        const rows = [...document.querySelectorAll('article.message.user')];
+        const countDated = text => rows.filter(row => row.textContent.includes(text) && row.querySelector('small')?.textContent.includes(' · ')).length;
+        if (countDated('提交确认先到')) {
+          return ['旧版本重复样本', '实时回显先到', '提交确认先到'].every(text =>
+            countDated(text) === 1 && rows.filter(row => row.textContent.includes(text)).length === 1);
+        }
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      return false;
+    })()` });
+    featureChecks.reloadReconciles = refreshed.result.value === true;
+    if (!featureChecks.reloadReconciles) throw Error('Stored messages were missing or duplicated after reload');
+  }
+  if (process.argv.includes('--check-q209-2')) {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      const query = selector => document.querySelector(selector);
+      const button = (selector, text) => [...document.querySelectorAll(selector)].find(item => item.textContent.trim() === text);
+      const until = async (test, label) => { for (let i=0; i<70; i++) { const value = test(); if (value) return value; await new Promise(r => setTimeout(r, 50)); } throw Error(label); };
+      const workspace = await until(() => query('.workspace'), 'workspace');
+      const textarea = query('.composer textarea');
+      textarea.value = '保留的合成草稿'; textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      query('.header-user [aria-label="设置"]').click();
+      const settings = await until(() => query('.settings-overlay'), 'settings');
+      const workbenchHeld = query('.workspace') === workspace && workspace.closest('[inert]') !== null;
+      const newDownload = settings.querySelector('a[href="/desktop-download"]').target === '_blank';
+      button('.settings-overlay button', '返回工作台').click();
+      const backButtonHeld = query('.workspace') === workspace && textarea.value === '保留的合成草稿';
+      query('.header-user [aria-label="设置"]').click();
+      await until(() => query('.settings-overlay'), 'reopen settings');
+      query('.brand-home').click();
+      await until(() => !query('.settings-overlay'), 'close settings');
+      const draftHeld = workspace === query('.workspace') && textarea === query('.composer textarea') && textarea.value === '保留的合成草稿';
+      if (innerWidth <= 640) {
+        query('.composer-library-toggle').click();
+        (await until(() => {
+          const item = button('.composer-library-popup [role=menuitem]', '规则');
+          return item?.getClientRects().length && item;
+        }, 'rules menu')).click();
+      } else button('.composer button', '规则').click();
+      const enable = await until(() => query('input[aria-label="synthetic.md 用户级启用"]'), 'rules');
+      enable.click();
+      const effective = !!await until(() => [...document.querySelectorAll('.rules-page li')].some(item => item.textContent.includes('synthetic.md · 用户级 · 路径引用')), 'rule enabled');
+      const advice = !!await until(() => query('.rules-context')?.textContent.includes('previous.md'), 'rules context notice');
+      button('.rules-context button', '继续当前会话').click();
+      const jsonSummary = !!button('.rules-page summary', '查看 JSON 配置');
+      const warningsDismiss = !!await until(() => !query('.rules-context'), 'context notice dismissed');
+      query('.el-dialog__headerbtn').click();
+      await until(() => !query('.rules-page'), 'close rules');
+      query('.composer button[type=submit]').click();
+      const immediateGlow = !!await until(() => query('.composer-glow.tracing'), 'send glow');
+      await until(() => !query('.composer-glow.tracing') && textarea.value === '', 'accepted');
+      const glowStopped = !query('.composer-glow.tracing');
+      const mobile = innerWidth > 640 || query('.composer-options').getBoundingClientRect().bottom < textarea.getBoundingClientRect().top;
+      const fileNames = () => [...document.querySelectorAll('.files .file-name')].map(item => item.textContent.trim());
+      await until(() => fileNames().length > 1, 'file list');
+      const grouping = query('.file-sort button');
+      grouping.click();
+      await until(() => fileNames()[0] === 'src', 'folders first');
+      grouping.click();
+      await until(() => fileNames().at(-1) === 'src', 'files first');
+      grouping.click();
+      const noGrouping = !!await until(() => grouping.title === '取消优先排列', 'normal file order');
+      const thinSidebar = getComputedStyle(query('.files .side-scroll'), '::-webkit-scrollbar').width === '3px';
+      const code = await until(() => query('.message-code pre'), 'code sample');
+      const thinCode = getComputedStyle(code, '::-webkit-scrollbar').height === '3px';
+      const attachment = await until(() => query('.conversation-history a[href*="sample.txt"]'), 'attachment link');
+      const newAttachment = attachment.target === '_blank' && attachment.rel.includes('noopener');
+      const progress = !!await until(() => query('.conversation-history .codex-progress')?.textContent.includes('可见输出样本'), 'intermediate progress');
+      return {workbenchHeld,newDownload,backButtonHeld,draftHeld,effective,advice,jsonSummary,warningsDismiss,immediateGlow,glowStopped,mobile,noGrouping,thinSidebar,thinCode,newAttachment,progress};
+    })()` });
+    featureChecks = result.result.value;
+    if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Q-261209-2 browser check: ' + JSON.stringify(featureChecks || result.exceptionDetails));
+  }
+  if (process.argv.includes('--check-q209-2-admin')) {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      const find = (scope, text) => [...document.querySelectorAll(scope + ' button')].find(item => item.textContent.trim() === text);
+      const until = async (check, label) => { for (let i=0; i<70; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 50)); } throw Error(label); };
+      (await until(() => find('.accounts-table', '客户详情'), 'customer detail action')).click();
+      const panel = await until(() => document.querySelector('.admin-panel .page-heading')?.closest('.admin-panel'), 'standalone customer page');
+      const detail = panel.querySelector('h1')?.textContent === 'alice';
+      const slots = panel.querySelector('input[aria-label="并行任务槽位：开发环境"]')?.value === '2';
+      const quota = [...panel.querySelectorAll('.el-form-item')].some(item => item.textContent.includes('网盘配额') && item.querySelector('input')?.value === '512');
+      const controls = !!find('.admin-panel', '调整奶粉') && !!find('.admin-panel', '修改 Web 密码') && !!panel.querySelector('input[type=datetime-local]');
+      return {detail,slots,quota,controls};
+    })()` });
+    featureChecks = result.result.value;
+    if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Q-261209-2 admin check: ' + JSON.stringify(featureChecks || result.exceptionDetails));
+  }
   if (loginDesign || process.argv.includes('--check-q209-workspace') || process.argv.includes('--check-q209-product')) {
     const login = `
       const card = document.querySelector('.customer-card');

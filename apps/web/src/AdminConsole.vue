@@ -16,7 +16,8 @@ const milkRecords = reactive({ page: 1, size: 150, total: 0, records: [] as any[
 const activityKinds: Record<string, string> = { question: '提问', upload: '上传文件', download: '下载文件', codex_login: '登录 OpenAI 账号', web_login: '登录 Web 账号', create_session: '创建会话', create_folder: '新建目录', rename_file: '移动或重命名', trash_file: '移入回收站', restore_file: '从回收站恢复', rename_session: '修改会话标题', delete_session: '删除会话', change_password: '修改 Web 密码', consume_reset_card: '使用额度重置卡' };
 const formatTime = (value: number | null) => value ? displayTime(value) : '暂无记录';
 const editingAccount = ref<any>(), accountOpen = ref(false);
-const accountForm = reactive({ enabled: true, reason: '', expires: '', note: '' });
+const accountForm = reactive({ enabled: true, reason: '', expires: '', note: '', storageMb: 512 });
+const slotEdits = reactive<Record<string, number>>({});
 const adjustingAccount = ref<any>(), milkOpen = ref(false);
 const milkForm = reactive({ direction: 1, amount: 1, note: '' });
 const accountSelections = reactive<Record<number, number | undefined>>({});
@@ -89,16 +90,27 @@ function editAccount(account: any) {
   editingAccount.value = account;
   const expires = account.expires_at ? new Date(account.expires_at) : null;
   Object.assign(accountForm, { enabled: !!account.enabled, reason: account.disabled_reason || '', note: account.note || '',
+    storageMb: (account.storage_quota ?? 512_000_000) / 1_000_000,
     expires: expires ? new Date(expires.getTime() - expires.getTimezoneOffset() * 60_000).toISOString().slice(0, 16) : '' });
+  for (const env of account.environments ?? []) slotEdits[env.id] = env.taskSlots ?? 2;
   accountOpen.value = true;
+}
+async function saveSlots(env: any) {
+  const target = editingAccount.value;
+  if (!target) return;
+  await action('slots-' + env.id, async () => {
+    await props.request('/admin/accounts/' + target.id + '/environments/' + env.id + '/slots', 'PUT', { slots: slotEdits[env.id] });
+    await refresh();
+    notice('slots-' + env.id, '并行槽位已保存。', 'success');
+  });
 }
 async function saveAccount() {
   const target = editingAccount.value;
   if (!target) return;
   await action('account-edit', async () => {
     const expiresAt = accountForm.expires ? new Date(accountForm.expires).getTime() : null;
-    await props.request('/admin/accounts/' + target.id, 'PATCH', { enabled: accountForm.enabled, reason: accountForm.reason, expiresAt, note: accountForm.note });
-    accountOpen.value = false; await refresh(); notice('row-' + target.id, '账号设置已保存。', 'success');
+    await props.request('/admin/accounts/' + target.id, 'PATCH', { enabled: accountForm.enabled, reason: accountForm.reason, expiresAt, note: accountForm.note, storageQuota: accountForm.storageMb * 1_000_000 });
+    await refresh(); notice('account-edit', '账号设置已保存。', 'success');
   });
 }
 function editMilk(account: any) {
@@ -252,8 +264,8 @@ onMounted(() => action('accounts', refresh));
 
 <template>
   <main class="admin">
-    <div class="page-heading"><div><span class="eyebrow">管理控制台</span><h1>账号与环境<span class="heading-dot">.</span></h1><p>客户、独立环境与操作轨迹。</p></div><div class="page-meta"><span><b>{{ accounts.length }}</b> 客户账号</span><span><b>{{ accounts.filter(hasBinding).length }}</b> 已绑定</span></div></div>
-    <el-tabs v-model="tab" @tab-change="(value: string | number) => value === 'audit' ? readAudit() : value === 'users' ? refreshCodexStates() : value === 'activity' || value === 'milk' ? readPage(value) : undefined">
+    <div v-show="!accountOpen" class="page-heading"><div><span class="eyebrow">管理控制台</span><h1>账号与环境<span class="heading-dot">.</span></h1><p>客户、独立环境与操作轨迹。</p></div><div class="page-meta"><span><b>{{ accounts.length }}</b> 客户账号</span><span><b>{{ accounts.filter(hasBinding).length }}</b> 已绑定</span></div></div>
+    <el-tabs v-show="!accountOpen" v-model="tab" @tab-change="(value: string | number) => value === 'audit' ? readAudit() : value === 'users' ? refreshCodexStates() : value === 'activity' || value === 'milk' ? readPage(value) : undefined">
       <el-tab-pane label="客户账号" name="accounts">
         <section class="admin-panel">
           <div class="section-heading"><span class="section-index">01</span><div><h2>Web 账号</h2><p>创建客户的前台登录账号。</p></div></div>
@@ -286,7 +298,7 @@ onMounted(() => action('accounts', refresh));
                 <p v-if="notices['row-' + s.row.id]" class="row-result" :class="notices['row-' + s.row.id].type" role="status">{{ notices['row-' + s.row.id].text }}</p>
               </template>
             </el-table-column>
-            <el-table-column label="操作" min-width="252"><template #default="s"><el-button text @click="editAccount(s.row)">账号设置</el-button><el-button text @click="editMilk(s.row)">调整奶粉</el-button><el-button text @click="reset(s.row)">改密</el-button><el-tooltip :content="hasBinding(s.row) ? '先在 Linux 环境中清除绑定，再删除' : '删除 Web 账号'"><span><el-button text type="danger" :disabled="hasBinding(s.row) || pending.accounts" @click="remove(s.row)">删除</el-button></span></el-tooltip></template></el-table-column>
+            <el-table-column label="操作" min-width="190"><template #default="s"><el-button text @click="editAccount(s.row)">客户详情</el-button><el-tooltip :content="hasBinding(s.row) ? '先在 Linux 环境中清除绑定，再删除' : '删除 Web 账号'"><span><el-button text type="danger" :disabled="hasBinding(s.row) || pending.accounts" @click="remove(s.row)">删除</el-button></span></el-tooltip></template></el-table-column>
           </el-table>
         </section>
         <section class="admin-panel">
@@ -378,7 +390,9 @@ onMounted(() => action('accounts', refresh));
       <template #header="{ titleId }"><div class="terminal-header"><strong :id="titleId" class="el-dialog__title">{{ terminalUser?.username }} · Linux 终端</strong><div><el-button text @click="terminalMinimized = true">最小化</el-button><el-button text @click="terminalFullscreen = !terminalFullscreen">{{ terminalFullscreen ? '退出全屏' : '全屏' }}</el-button></div></div></template>
       <AdminTerminal v-if="terminalOpen && terminalUser" :key="terminalUser.uid" :uid="terminalUser.uid" :request="request" />
     </el-dialog>
-    <el-dialog v-model="accountOpen" :title="(editingAccount?.username || '') + ' · 账号设置'" width="min(540px, 94vw)">
+    <section v-if="accountOpen && editingAccount" class="admin-panel">
+      <div class="page-heading"><div><h1>{{ editingAccount.username }}</h1><p>客户详情 · 最后访问 {{ formatTime(editingAccount.lastAccess) }}</p></div><el-button @click="accountOpen = false">返回客户列表</el-button></div>
+      <div class="binding-row"><el-button @click="editMilk(editingAccount)">调整奶粉</el-button><el-button @click="reset(editingAccount)">修改 Web 密码</el-button></div>
       <el-form label-position="top" @submit.prevent="saveAccount">
         <el-form-item label="有效状态"><el-switch v-model="accountForm.enabled" active-text="有效" inactive-text="无效" /></el-form-item>
         <el-form-item label="无效理由" v-if="!accountForm.enabled">
@@ -388,10 +402,19 @@ onMounted(() => action('accounts', refresh));
         </el-form-item>
         <el-form-item label="到期时间（本地时间，留空为长期有效）"><input v-model="accountForm.expires" type="datetime-local" /><el-button text @click="accountForm.expires = ''">清空</el-button></el-form-item>
         <el-form-item label="管理员备注"><el-input v-model="accountForm.note" type="textarea" :rows="3" maxlength="2000" /></el-form-item>
-        <el-alert v-if="notices['account-edit']" :title="notices['account-edit'].text" type="error" :closable="false" />
+        <el-form-item label="每个运行环境的网盘配额（MB）"><el-input-number v-model="accountForm.storageMb" :min="1" :max="1000000" :precision="0" /></el-form-item>
+        <el-alert v-if="notices['account-edit']" :title="notices['account-edit'].text" :type="notices['account-edit'].type" :closable="false" />
+        <p v-if="notices['row-' + editingAccount.id]" class="row-result">{{ notices['row-' + editingAccount.id].text }}</p>
         <el-button type="primary" native-type="submit" :loading="pending['account-edit']">保存</el-button>
       </el-form>
-    </el-dialog>
+      <h2>运行环境的并行任务槽位</h2>
+      <div v-for="env in editingAccount.environments || []" :key="env.id" class="binding-row">
+        <span>{{ env.label || env.username }}</span>
+        <el-input-number v-model="slotEdits[env.id]" :min="1" :max="16" :precision="0" :aria-label="'并行任务槽位：' + (env.label || env.username)" />
+        <el-button :loading="pending['slots-' + env.id]" @click="saveSlots(env)">保存</el-button>
+        <small v-if="notices['slots-' + env.id]" role="status">{{ notices['slots-' + env.id].text }}</small>
+      </div>
+    </section>
     <el-dialog v-model="milkOpen" :title="(adjustingAccount?.username || '') + ' · 调整奶粉'" width="min(480px, 94vw)">
       <el-form label-position="top" @submit.prevent="saveMilk">
         <el-form-item label="方向"><el-radio-group v-model="milkForm.direction"><el-radio :value="1">增加</el-radio><el-radio :value="-1">减少</el-radio></el-radio-group></el-form-item>

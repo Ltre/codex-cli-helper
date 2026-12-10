@@ -68,3 +68,9 @@ SSH 测试隧道建立在运行浏览器的个人电脑上。默认在个人电�
 ## 继续验收
 
 单UID回归、合成JSONL、RFC向量及可加载页面不能替代真实双UID/CLI/G0验收。用户先完成扫码绑定、创建Web测试账号并选择健康Worker，再用原终端正常Codex会话核对历史/增量/刷新恢复和文件主链。目录重命名/恢复、完整预览缩略图及完整监听/工具事件等缺口仍在R01交接，不自动开启R02/R03。
+
+## 已部署服务器的客户清理辅助程序升级
+
+全新部署时，由 root 运行项目的 `tool/create-deploy-user/create-deploy-user.sh`，同目录的 `manage-customers.py` 会随部署账号和受限入口一起安装。Q-261209-2 修正了实例化 Worker 在 systemd 自动创建的实例切片下的进程归属。以后该切片内的进程和直属服务进程统一由 Worker 服务停止流程处理。
+
+对于已安装旧版辅助程序的服务器，普通应用发布仍通过 `codex-web-deploy`。受限的 sudo 入口不授予该身份替换 root 所有的 `manage-customers` 文件的权限。升级时由 root 使用可信发布源创建同目录临时副本，核对 SHA-256 和 Python 语法，再原子替换 `/opt/codex-web-provision/manage-customers`。该入口每次扫描重新执行文件，覆盖后即可重新扫描，无需重启 Gateway 或手工停止扫描列出的进程。

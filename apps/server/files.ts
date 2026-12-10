@@ -12,11 +12,13 @@ import { parse as yaml } from 'yaml';
 import { parse as toml } from '@iarna/toml';
 import { AppError, requireValue, privateDirectory, type WorkerConfig } from './common.js';
 import { FileGuard, parts } from './guard.js';
+import { StorageQuota, defaultStorageQuota } from './storage-quota.js';
 
-const textTypes = new Set(['txt', 'md', 'json', 'csv', 'yaml', 'yml', 'toml', 'log']);
+const textTypes = new Set(['txt', 'md', 'json', 'csv', 'tsv', 'yaml', 'yml', 'toml', 'log', 'srt', 'vtt', 'ass', 'ssa', 'lrc', 'rst', 'ini']);
 const imageTypes = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp']);
 const videoTypes = new Set(['mkv', 'webm', 'mp4', 'mov', 'm4v', 'avi', 'mpg', 'mpeg']);
-const allowed = new Set([...textTypes, ...imageTypes, ...videoTypes, 'pdf', 'zip', 'docx', 'xlsx', 'pptx']);
+const audioTypes = new Set(['mp3', 'wav', 'flac', 'm4a', 'aac', 'opus', 'ogg']);
+const allowed = new Set([...textTypes, ...imageTypes, ...videoTypes, ...audioTypes, 'pdf', 'zip', 'docx', 'xlsx', 'pptx']);
 export const webUploadLimit = 50_000_000;
 function extension(name: string) { return path.posix.extname(name).slice(1).toLowerCase(); }
 export function safeName(name: string) {
@@ -52,7 +54,9 @@ export async function validateUpload(file: string, name: string, mime: string) {
   const ext = extension(name);
   requireValue(allowed.has(ext), '不允许该文件类型', 415);
   if (textTypes.has(ext)) {
-    requireValue(['text/plain', 'text/markdown', 'text/csv', 'application/json', 'application/yaml', 'application/x-yaml', 'text/yaml', 'application/toml', 'application/octet-stream', 'application/vnd.ms-excel'].includes(mime), '文本MIME不匹配', 415);
+    requireValue(['text/plain', 'text/markdown', 'text/csv', 'text/tab-separated-values', 'text/vtt', 'application/x-subrip',
+      'text/srt', 'text/x-ssa', 'text/x-ass', 'application/json', 'application/yaml', 'application/x-yaml', 'text/yaml',
+      'application/toml', 'application/octet-stream', 'application/vnd.ms-excel'].includes(mime), '文本MIME不匹配', 415);
     const data = await readFile(file);
     let text: string;
     try { text = new TextDecoder('utf-8', { fatal: true }).decode(data); }
@@ -72,7 +76,8 @@ export async function validateUpload(file: string, name: string, mime: string) {
   requireValue(type.ext === normalized || ext === 'mpeg' && type.ext === 'mpg' || (office && (type.ext === ext || type.ext === 'zip')), '扩展名与真实格式不符', 415);
   requireValue(mime === 'application/octet-stream' || mime === type.mime ||
     (office && mime === ({ docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' } as any)[ext]) ||
-    (ext === 'bmp' && mime === 'image/x-ms-bmp') || videoTypes.has(ext) && mime.startsWith('video/'), 'MIME与真实格式不符', 415);
+    (ext === 'bmp' && mime === 'image/x-ms-bmp') || videoTypes.has(ext) && mime.startsWith('video/') ||
+    audioTypes.has(ext) && mime.startsWith('audio/'), 'MIME与真实格式不符', 415);
   if (imageTypes.has(ext)) {
     if (ext === 'bmp') {
       const data = await readFile(file);
@@ -98,8 +103,10 @@ export async function validateUpload(file: string, name: string, mime: string) {
 }
 export class Files {
   upload: FileGuard; trash: FileGuard; db: DatabaseSync;
+  quota: StorageQuota;
   constructor(public config: WorkerConfig) {
     this.upload = new FileGuard(config.uploadDir); this.trash = new FileGuard(config.trashDir);
+    this.quota = new StorageQuota(this.upload);
     this.db = new DatabaseSync(path.join(config.stateDir, 'files.sqlite'));
     this.db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS trash(id TEXT PRIMARY KEY,path TEXT NOT NULL,deleted_at TEXT NOT NULL);');
   }
@@ -120,7 +127,7 @@ export class Files {
   async mkdir(relative: string) {
     return this.upload.parent(relative, async file => { await mkdir(file, { mode: 0o700 }); return { ok: true }; });
   }
-  async save(stream: Readable & { truncated?: boolean }, original: string, mime: string, limit = 100 * 1024 ** 2, destination?: string, generated?: { id: string; path: string }) {
+  async save(stream: Readable & { truncated?: boolean }, original: string, mime: string, limit = 100 * 1024 ** 2, destination?: string, generated?: { id: string; path: string }, quota = defaultStorageQuota) {
     const name = checkUploadName(original);
     const space = await statfs(this.config.uploadDir);
     requireValue(Number(space.bavail) * Number(space.bsize) > limit + 1024 * 1024, '磁盘剩余空间不足', 507);
@@ -159,9 +166,14 @@ export class Files {
         requireValue(!stream.truncated, '文件超过大小限制', 413);
         const format = await validateUpload(tempFile, name, mime);
         const { link } = await import('node:fs/promises');
-        try { await link(tempFile, finalFile); }
-        catch (error: any) {
-          if (error.code !== 'EEXIST' || !digest) throw error;
+        await this.quota.run(async () => {
+          const existingTarget = await lstat(finalFile).catch(error => { if (error.code !== 'ENOENT') throw error; });
+          if (!existingTarget) {
+            await this.quota.requireRoom(size, quota);
+            try { await link(tempFile, finalFile); return; }
+            catch (error: any) { if (error.code !== 'EEXIST' || !digest) throw error; }
+          }
+          requireValue(digest, '上传目标已存在，未覆盖', 409);
           // A worker can exit after publishing the file and before storing the completion result.
           const existing = await this.upload.read(target);
           try {
@@ -170,7 +182,7 @@ export class Files {
             for await (const chunk of existing.createReadStream({ autoClose: false })) hash.update(chunk);
             requireValue(hash.digest('hex') === digest.digest('hex'), '上传目标已存在，未覆盖', 409);
           } finally { await existing.close(); }
-        }
+        });
         return { path: target, originalName: name, realPath: path.join(this.config.uploadDir, target), size, ...format };
       } finally { if (handle) await handle.close(); await unlink(tempFile).catch(() => {}); }
     });
@@ -180,9 +192,9 @@ export class Files {
     await this.upload.parent(date, async file => { try { await mkdir(file, { mode: 0o700 }); } catch (e: any) { if (e.code !== 'EEXIST') throw e; } });
     return date + '/' + id + '_' + name;
   }
-  async saveAt(stream: Readable, destination: unknown) {
+  async saveAt(stream: Readable, destination: unknown, quota = defaultStorageQuota) {
     const names = parts(destination);
-    return this.save(stream, names.at(-1)!, 'application/octet-stream', undefined, names.join('/'));
+    return this.save(stream, names.at(-1)!, 'application/octet-stream', undefined, names.join('/'), undefined, quota);
   }
   async rename(source: string, destination: string, expected?: unknown) {
     parts(source); parts(destination);
@@ -221,13 +233,17 @@ export class Files {
     });
   }
   deleted() { return this.db.prepare('SELECT id,path,deleted_at FROM trash ORDER BY deleted_at DESC LIMIT 1000').all(); }
-  async restore(id: string) {
+  async restore(id: string, quota = defaultStorageQuota) {
     requireValue(/^[a-f0-9-]{36}$/.test(id), '回收条目无效');
     const row = this.db.prepare('SELECT path FROM trash WHERE id=?').get(id) as any; requireValue(row, '回收条目不存在', 404);
     return this.trash.parent(id, async from => this.upload.parent(row.path, async to => {
-      requireValue((await lstat(from)).isFile(), '目录恢复尚未开放，回收内容保留', 501);
+      const info = await lstat(from);
+      requireValue(info.isFile(), '目录恢复尚未开放，回收内容保留', 501);
       const { link } = await import('node:fs/promises');
-      await link(from, to); await unlink(from); this.db.prepare('DELETE FROM trash WHERE id=?').run(id); return { ok: true };
+      return this.quota.run(async () => {
+        await this.quota.requireRoom(info.size, quota);
+        await link(from, to); await unlink(from); this.db.prepare('DELETE FROM trash WHERE id=?').run(id); return { ok: true };
+      });
     }));
   }
   async close() { this.db.close(); await this.upload.close(); await this.trash.close(); }

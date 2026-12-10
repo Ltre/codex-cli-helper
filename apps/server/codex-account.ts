@@ -32,6 +32,7 @@ export class CodexAccount {
   private client?: Codex;
   private attempt?: Attempt;
   private failure?: LoginView;
+  private signingOut = false;
   constructor(private open: () => Codex, private onLogin: (owner: string) => void = () => {}) {}
 
   async inspect(externalRunning: () => Promise<boolean>) {
@@ -62,8 +63,9 @@ export class CodexAccount {
 
   async status(owner = ''): Promise<LoginView> {
     if (this.attempt) return this.attempt.owner === owner ? this.attempt.view : { status: 'required' };
+    if (this.signingOut) return { status: 'required' };
+    const cli = this.open();
     try {
-      const cli = this.getClient();
       await this.ready(cli);
       const result = await cli.request('account/read', { refreshToken: false });
       const attempt = this.attempt as Attempt | undefined;
@@ -80,10 +82,12 @@ export class CodexAccount {
       }
       return this.failure ?? { status: 'required' };
     } catch (error) { throw cliError(error); }
+    finally { cli.close(); }
   }
 
   async start(mode: unknown, apiKey: unknown, owner = ''): Promise<LoginView> {
     requireValue(mode === 'device' || mode === 'browser' || mode === 'apiKey', '登录方式无效');
+    requireValue(!this.signingOut, '正在退出 Codex，请稍后重试', 409);
     if (this.attempt?.owner === owner) return this.attempt.view;
     if (this.attempt) { this.attempt.cli.close(); }
     if (mode === 'apiKey') requireValue(typeof apiKey === 'string' && apiKey.length > 0 && apiKey.length <= 2048 && !/\s/.test(apiKey), '请输入有效的 OpenAI API Key');
@@ -184,6 +188,21 @@ export class CodexAccount {
       attempt.cli.close();
     }
     return { status: 'required' };
+  }
+
+  async logout(): Promise<LoginView> {
+    requireValue(!this.signingOut && !this.attempt, '请先取消正在进行的 Codex 登录', 409);
+    this.signingOut = true;
+    try {
+      const cli = this.getClient();
+      await this.ready(cli);
+      await cli.request('account/logout');
+      cli.close();
+      this.client = undefined;
+      this.failure = undefined;
+      return { status: 'required' };
+    } catch (error) { throw cliError(error); }
+    finally { this.signingOut = false; }
   }
 
   close() {

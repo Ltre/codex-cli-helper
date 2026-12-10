@@ -94,9 +94,47 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .message img { max-width: 100%; }
 .trash-row { display: flex; justify-content: space-between; gap: 10px; margin: 12px 0; }
 .mobile-tabs { display: none; }
+.workbench-viewport { display: contents; }
+@media (any-pointer: coarse) {
+  .client-touch-surface, .client-touch-surface body { touch-action: pan-x pan-y; }
+}
 @media(max-width: 1000px) { .environment-form, .provision-form { grid-template-columns: repeat(3, minmax(0,1fr)); } .environment-form > .el-button { grid-column: 1 / -1; justify-self: end; min-width: 132px; } }
-@media(max-width: 900px) { .workspace { display: flex; flex-direction: column; height: auto; } .panel { max-height: 55vh; min-height: 220px; } .conversation { max-height: 80vh; } .mobile-tabs { display: flex; justify-content: center; padding: 10px; background: var(--app-surface); position: sticky; top: 0; z-index: 5; } .workspace > .panel { display: none; max-height: none; min-height: calc(100vh - 140px); } .workspace.tab-files > .files, .workspace.tab-sessions > .session-list, .workspace.tab-conversation > .conversation { display: block; } }
+@media (max-width: 900px) {
+  :root { --mobile-tabs-height: calc(52.8px + env(safe-area-inset-bottom, 0px)); }
+  .workbench-viewport { display: block; overflow: clip; }
+  .workspace {
+    position: relative; inset-inline-start: var(--mobile-page-offset, 0%);
+    grid-template-columns: repeat(3, 100%); gap: 0;
+    height: calc(100dvh - var(--app-header-height) - var(--mobile-tabs-height));
+    background: var(--app-surface); touch-action: pan-y;
+  }
+  .workspace > .panel, .workspace :is(.conversation-history, .side-scroll, .composer-attachments) { min-height: 0; touch-action: pan-y; }
+  .mobile-tabs {
+    position: fixed; inset: auto auto 0 0; width: 100dvw; z-index: 5; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    height: var(--mobile-tabs-height); padding-bottom: env(safe-area-inset-bottom, 0px); background: var(--app-surface);
+    border-top: 1px solid var(--app-line);
+  }
+  .mobile-tabs button {
+    display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 1px;
+    border: 0; background: transparent; color: var(--app-muted); font: inherit; font-size: 11px; line-height: 1.2; cursor: pointer;
+  }
+  .mobile-tabs button[aria-current="page"] { color: var(--app-accent); font-weight: 600; }
+  .mobile-tabs button:focus-visible { outline: 2px solid var(--app-accent); outline-offset: -2px; }
+  .mobile-tabs svg { width: 17px; height: 17px; }
+  .workspace .composer { scroll-margin-bottom: var(--mobile-tabs-height); }
+}
 @media(max-width: 640px) { .app-header { padding: 0 16px; } .brand strong { font-size: 13px; } .brand-mark { width: 28px; height: 28px; font-size: 15px; } .header-user { gap: 6px; } .admin { padding: 20px 12px; } .page-heading { align-items: flex-end; gap: 12px; } .page-heading h1 { font-size: 22px; } .page-heading p { max-width: 210px; } .page-meta { gap: 12px; } .page-meta span:last-child { display: none; } .admin-panel { padding: 16px; } .account-form, .environment-form, .provision-form { grid-template-columns: 1fr; gap: 12px; } .admin-form > .el-button { width: 100%; } .section-heading { gap: 10px; } .login { margin: 24px 12px; padding: 24px; } }
+@media (max-width: 640px) {
+  .client-header { gap: 8px; padding-inline: 12px; }
+  .client-header .brand-home, .client-header .header-user { min-width: 0; gap: 4px; }
+  .client-header .client-brand-icon { flex: none; width: 28px; height: 28px; }
+  .client-header .brand strong { font-size: 13px; }
+  .client-header .brand strong, .client-header .header-user > span:not(.session-dot) {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .client-header .environment-switch { flex: 0 1 100px; min-width: 64px; }
+  .client-header .header-user > .el-button { flex: none; margin: 0; padding-inline: 6px; }
+}
 
 .operation-result { margin: 16px 0; }
 .row-result { margin: 8px 0 0; font-size: 12px; line-height: 1.6; white-space: normal; }
@@ -110,9 +148,10 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .new-session { width:100%; margin:4px 0 12px; }
 .panel.session-list, .panel.files { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
 .workspace > :is(.session-list, .files) > :not(.side-scroll) { flex-shrink: 0; }
-.side-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: #788ba157 transparent; }
-.side-scroll::-webkit-scrollbar { width: 5px; }
-.side-scroll::-webkit-scrollbar-thumb { background: #788ba157; border-radius: 6px; }
+.side-scroll { flex: 1; min-height: 0; overflow: auto; }
+.side-scroll::-webkit-scrollbar { width: 3px; }
+.side-scroll::-webkit-scrollbar-thumb { background: #788ba14d; border-radius: 6px; }
+@supports not selector(::-webkit-scrollbar) { .side-scroll, .message-code pre { scrollbar-width: thin; scrollbar-color: #788ba14d transparent; } }
 .session-list .side-scroll { padding-right: 4px; }
 .session-list .quota-widget { padding-top: 8px; }
 .session-wrap { position:relative; }
@@ -152,9 +191,13 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .composer-tools { display:flex; flex-wrap:wrap; gap:6px; justify-content:space-between; align-items:center; margin-top:12px; }
 .composer-attachments-tools { display:flex; align-items:center; }
 .composer-attachments-tools .el-button { margin: 0; padding: 4px 5px; }
-.composer-attachments-tools, .composer-send-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.composer-attachments-tools, .composer-options, .composer-send-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.composer-options { margin-left: auto; }
 .composer-send-controls { justify-content: end; margin-left: auto; }
 .composer-send-controls .el-button { margin-left: 0; }
+.composer-turn-controls { display: contents; }
+.composer-attachments-tools > .composer-library-menu { display: none; }
+.composer-library-popup .composer-file-menu-item { display: none; }
 .composer-policy { width: 104px; }
 .composer .composer-prompts { background: #fff; padding-inline: 9px; }
 .composer .composer-add-file { color: #a64c10; border-color: #dc925c; background: #fff4e8; padding-inline: 9px; }
@@ -190,16 +233,23 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .quota-detail { padding:10px; background:var(--app-subtle); border-radius:6px; font-size:11px; }
 .quota-detail p { margin:8px 0; }
 .quota-detail small { display:block; margin-top:4px; color:var(--app-muted); }
-@media(max-width:900px) { .workspace.tab-conversation > .conversation { display:flex; min-height:calc(100dvh - 140px); } .conversation-history { max-height:55dvh; } }
-@media(max-width:900px) {
-  .workspace > .panel.session-list, .workspace > .panel.files { display: none; }
-  .workspace.tab-sessions > .panel.session-list, .workspace.tab-files > .panel.files {
-    display: flex; height: calc(100dvh - var(--app-header-height) - 53px); min-height: 300px;
+@media (max-width: 900px) {
+  .workspace > .conversation { padding-bottom: 10px; }
+  .composer { flex: 0 0 auto; }
+  .composer-attachments { max-height: 16dvh; overflow-y: auto; }
+  .composer .composer-editor .el-textarea__inner {
+    --composer-editor-line: 20px;
+    --composer-editor-padding: 4px;
+    line-height: var(--composer-editor-line); padding: var(--composer-editor-padding);
+    max-height: calc(1.6 * (3 * var(--composer-editor-line) + 2 * var(--composer-editor-padding)));
+    overflow-y: auto; resize: none;
   }
 }
 .message-code { background: #202326; color: #e9eae5; border-radius: var(--app-radius-small); margin: .85em 0; }
 .message-code-actions { display: flex; justify-content: flex-end; gap: 6px; padding: 4px 7px; border-bottom: 1px solid #ffffff1c; }
 .message-code pre { margin: 0; }
+.message-code pre::-webkit-scrollbar { width: 3px; height: 3px; }
+.message-code pre::-webkit-scrollbar-thumb { background: #c3cada55; border-radius: 6px; }
 .message-code.wrap-code pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .message-code-actions button, .message-actions button { border: 0; border-radius: 4px; background: transparent; color: inherit; padding: 2px 6px; cursor: pointer; }
 .message-code-actions button:hover, .message-code-actions button[aria-pressed=true] { background: #ffffff26; }
@@ -211,6 +261,32 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .reference-code span { min-width: 5ch; text-align: end; color: var(--app-muted); user-select: none; }
 .reference-code code { white-space: pre; }
 .reference-target { background: var(--app-accent-soft); }
+@media (max-width: 640px) {
+  .composer { container: composer / inline-size; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px; align-items: end; }
+  .composer-tools { display: contents; }
+  .composer > .el-alert, .composer > .model-error, .composer-attachments,
+  .composer-editor, .composer-options { grid-column: 1 / -1; }
+  .composer-options { order: -2; margin: 0; flex-wrap: nowrap; }
+  .composer-options .el-select { min-width: 0; max-width: 45%; }
+  .composer-options .el-select__wrapper { padding-inline: 5px; }
+  .composer-attachments-tools, .composer-send-controls { order: 1; }
+  .composer-attachments-tools { grid-column: 1; }
+  .composer-attachments-tools small { order: -1; flex-basis: 100%; }
+  .composer-send-controls { grid-column: 2; min-width: 0; margin: 0; flex-wrap: nowrap; }
+  .composer-turn-controls { display: flex; gap: 5px; }
+  .composer-send-controls .el-button { padding-inline: 7px; }
+  .composer-attachments-tools > .composer-prompts { display: none; }
+  .composer-attachments-tools > .composer-library-menu { display: inline-flex; }
+  .composer-library-toggle { width: 34px; }
+  .composer-library-icon { width: 14px; height: 2px; border-radius: 1px; background: currentColor; box-shadow: 0 -4px currentColor, 0 4px currentColor; }
+}
+@container composer (max-width: 300px) {
+  .composer-tools:has(.composer-turn-controls) .composer-add-file { display: none; }
+  .composer-tools:has(.composer-turn-controls) .composer-file-menu-item { display: flex; }
+}
+@container composer (max-width: 240px) {
+  .composer-send-controls .el-button { padding-inline: 5px; font-size: 12px; }
+}
 
 .audit-step { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
 .file-prompt-options { display: grid; gap: 8px; max-height: min(60vh, 560px); overflow: auto; }

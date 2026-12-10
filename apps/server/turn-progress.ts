@@ -6,6 +6,7 @@ const labels: Record<string, string> = {
   collabAgentToolCall: '协作操作', subAgentActivity: '子代理', webSearch: '网页搜索',
   imageGeneration: '生成图片', imageView: '查看图片', contextCompaction: '整理会话上下文',
   plan: '执行计划', sleep: '等待', enteredReviewMode: '开始审查', exitedReviewMode: '审查结果',
+  hookPrompt: '处理会话钩子', functionCallOutput: '收到工具结果',
 };
 const deltaLabels: Record<string, string> = {
   'item/commandExecution/outputDelta': '终端命令', 'item/fileChange/outputDelta': '文件变更',
@@ -76,6 +77,24 @@ export function applyProgress(progress: Progress[], method: string, params: any,
   }
   if (method === 'item/fileChange/patchUpdated' && typeof itemId === 'string') {
     step(itemId, '文件变更').text = fileChanges(params.changes);
+    return {};
+  }
+  if ((method === 'hook/started' || method === 'hook/completed') && typeof params.run?.id === 'string') {
+    const row = step('hook:' + params.run.id, '会话钩子');
+    row.done = method === 'hook/completed';
+    row.status = strings(params.run.status);
+    row.text = strings(params.run.eventName, params.run.handlerType);
+    return { label: row.label, running: !row.done };
+  }
+  if (method === 'model/rerouted' && typeof params.toModel === 'string') {
+    const row = step('model-rerouted', '切换模型');
+    row.done = true;
+    row.text = strings([params.fromModel, params.toModel].filter(value => typeof value === 'string').join(' → '));
+    return {};
+  }
+  if (method === 'thread/compacted' && typeof params.turnId === 'string') {
+    const row = step('context-compacted', '整理会话上下文');
+    row.done = true;
     return {};
   }
   if (method === 'turn/diff/updated' && typeof params.diff === 'string' && params.diff) {

@@ -1,0 +1,11 @@
+Chrome touch input at 320x568 and 390x900:
+PASS Active pane tracked all four sampled offsets (-24, -70, -125, -160 CSS px).
+PASS Holding at -160 CSS px did not begin a transition.
+PASS Short swipe bounced back to the selected pane. A sampled curve was -37, +4.625, 0 CSS px.
+PASS First-page edge resistance, next and previous snap, and touch cancellation.
+PASS Fixed bottom navigation, no root horizontal overflow, two offscreen panels inert.
+PASS Native vertical scrolling and horizontal code scrolling; list scroll position and composer draft retained.
+PASS Existing Chrome composer suite, six cases; existing send-order and refresh suite, two cases.
+PASS Node suite, type check, and production build.
+PASS VPS release 9b11274b12734fbeaf0a30e500c1b744; client and admin HTTP 200, Gateway active, six artifacts matched local SHA-256.
+Served assets: /assets/index-BtzrXwet.js, /assets/index-Y7n4fpxj.css

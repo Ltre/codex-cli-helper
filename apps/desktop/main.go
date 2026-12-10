@@ -35,9 +35,14 @@ type accountView struct {
 
 type filePane struct {
 	panel, rows         *unison.Panel
+	viewport            *unison.ScrollPanel
+	refreshing          bool
+	navigationVersion   uint64
 	address             *unison.Field
 	directory           string
 	entries             []fileInfo
+	entryViews          map[string]paneEntryView
+	renderedGrid        bool
 	marked              map[string]bool
 	anchor              string
 	selectAll, deselect *unison.Button
@@ -84,9 +89,6 @@ type desktopUI struct {
 	tasks                                                                                       []*queuedTask
 	showingQueue, signingIn, checking, updating                                                 bool
 	queueFilter                                                                                 string
-	accountMenu                                                                                 *unison.PopupMenu[string]
-	accountOptions                                                                              []string
-	selectingAccount                                                                            bool
 	shownBody                                                                                   *unison.Panel
 	fileTab, taskTab, settingsTab                                                               *unison.Button
 	loginHeader, loginAccount, accountBar, loginUserRow, loginPassRow                           *unison.Panel
@@ -246,6 +248,7 @@ func startUI(address string) (*desktopUI, error) {
 	ui.contents.AddChild(ui.header)
 	ui.contents.AddChild(ui.body)
 	window.SetContent(ui.contents)
+	unison.InvokeTaskAfter(ui.refreshVisiblePanes, directoryRefreshInterval)
 	ui.contents.DrawOverCallback = drawWindowEdge
 	window.MouseDownCallback = func(where geom.Point, _, _ int, _ mod.Modifiers) bool {
 		if ui.accountPopup != nil && !where.In(ui.accountPopup.RectToRoot(ui.accountPopup.ContentRect(false))) &&
@@ -418,12 +421,13 @@ func (ui *desktopUI) checkSessions() {
 
 func (ui *desktopUI) display() {
 	ui.closeAccountPopup()
-	if ui.current == nil && ui.accountMenu != nil {
+	if ui.current == nil && ui.accountToggle != nil {
 		ui.header.RemoveAllChildren()
-		ui.accountMenu, ui.accountOptions = nil, nil
+		ui.loginAccount.RemoveAllChildren()
+		ui.accountToggle = nil
 		surface(ui.header, desktopCard, 0)
 	}
-	if ui.current != nil && ui.accountMenu == nil {
+	if ui.current != nil && ui.accountToggle == nil {
 		brand := caption(appName, "")
 		brand.Drawable = brandMark()
 		ui.header.AddChild(brand)
@@ -437,34 +441,6 @@ func (ui *desktopUI) display() {
 		fill(spacer, false)
 		ui.enableTitleDrag(spacer)
 		ui.header.AddChild(spacer)
-		selectAccount := unison.NewPopupMenu[string]()
-		selectAccount.BackgroundInk, selectAccount.OnBackgroundInk, selectAccount.EdgeInk = desktopCard, desktopText, desktopLine
-		selectAccount.CornerRadius = geom.NewUniformSize(7)
-		selectAccount.VMargin = 5
-		ui.accountMenu = selectAccount
-		selectAccount.SelectionChangedCallback = func(menu *unison.PopupMenu[string]) {
-			if ui.selectingAccount {
-				return
-			}
-			name, ok := menu.Selected()
-			if !ok {
-				return
-			}
-			if name == "登录其它账号" {
-				ui.signingIn = true
-				ui.loginNote.SetTitle("")
-				ui.display()
-				return
-			}
-			for _, account := range ui.accounts {
-				if account.client.account.Username == name {
-					ui.current = account
-					ui.signingIn = false
-					ui.display()
-					break
-				}
-			}
-		}
 		ui.accountBar = row(4)
 		ui.accountToggle = button("账号", ui.openAccountPopup)
 		ui.accountToggle.Drawable = graphic(iconUser, "#111827", 17)
@@ -479,27 +455,11 @@ func (ui *desktopUI) display() {
 		surface(ui.header, chromeColor, 0)
 		activeTab(ui.fileTab, !ui.signingIn && !ui.showingQueue)
 		activeTab(ui.taskTab, !ui.signingIn && ui.showingQueue)
-		var choices []string
-		selection := ui.current.client.account.Username
+		title := ui.current.client.account.Username
 		if ui.signingIn {
-			selection = "正在登录其它账号"
-			choices = append(choices, selection)
+			title = "正在登录其它账号"
 		}
-		for _, account := range ui.accounts {
-			choices = append(choices, account.client.account.Username)
-		}
-		choices = append(choices, "登录其它账号")
-		ui.selectingAccount = true
-		if !slices.Equal(ui.accountOptions, choices) {
-			ui.accountMenu.RemoveAllItems()
-			for _, name := range choices {
-				ui.accountMenu.AddItem(name)
-			}
-			ui.accountOptions = choices
-		}
-		ui.accountMenu.Select(selection)
-		ui.selectingAccount = false
-		setDropdownTitle(ui.accountToggle, ui.current.client.account.Username)
+		setDropdownTitle(ui.accountToggle, title)
 	}
 	swapBody := func(view *unison.Panel) {
 		if ui.shownBody == view {
@@ -514,8 +474,8 @@ func (ui *desktopUI) display() {
 		if ui.loginHeader.Parent() == nil {
 			ui.contents.AddChildAtIndex(ui.loginHeader, 0)
 		}
-		if ui.signingIn && ui.accountMenu.Parent() != ui.loginAccount {
-			ui.loginAccount.AddChild(ui.accountMenu)
+		if ui.current != nil && ui.signingIn && ui.accountToggle.Parent() != ui.loginAccount {
+			ui.loginAccount.AddChild(ui.accountToggle)
 		}
 		ui.applyLoginDesign()
 		swapBody(ui.loginForm)
@@ -526,7 +486,9 @@ func (ui *desktopUI) display() {
 	if ui.header.Parent() == nil {
 		ui.contents.AddChildAtIndex(ui.header, 0)
 	}
-	ui.accountMenu.RemoveFromParent()
+	if ui.accountToggle.Parent() != ui.accountBar {
+		ui.accountBar.AddChildAtIndex(ui.accountToggle, 0)
+	}
 	ui.contents.SetLayout(workspaceLayout{ui: ui})
 	ui.contents.SetBorder(nil)
 	ui.body.SetLayout(&unison.FlexLayout{Columns: 1})
@@ -843,7 +805,11 @@ func (ui *desktopUI) newPane(account *accountView, env environment) *filePane {
 	}
 
 	pane.panel.AddChild(actions)
-	pane.panel.AddChild(scroll(pane.rows))
+	pane.viewport = scroll(pane.rows)
+	if account != nil {
+		ui.installUploadDrop(pane.viewport.AsPanel(), pane, account, env, "")
+	}
+	pane.panel.AddChild(pane.viewport)
 	return pane
 }
 
@@ -852,6 +818,7 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 		return
 	}
 	pane.loading = true
+	pane.navigationVersion++
 	if account != nil {
 		animateRefresh(pane)
 	}
@@ -870,12 +837,12 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 			if !ui.window.IsValid() {
 				return
 			}
-			if err != nil && len(entries) == 0 {
+			if err != nil {
 				ui.notice.SetTitle(err.Error())
 				return
 			}
-			if err != nil {
-				ui.notice.SetTitle(err.Error())
+			if directory == pane.directory && pane.loaded && equalPaneEntries(pane.entries, entries) {
+				return
 			}
 			if directory != pane.directory && !preserveHistory {
 				pane.previous = append(pane.previous, pane.directory)
@@ -884,9 +851,10 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 			if directory != pane.directory {
 				pane.marked = make(map[string]bool)
 				pane.anchor = ""
+				pane.entryViews = nil
 			}
-			pane.directory, pane.entries, pane.loaded = directory, entries, true
-			navigateSelection(pane)
+			pane.directory, pane.loaded = directory, true
+			pane.updateEntries(entries)
 			ui.drawPane(pane, account, env)
 		})
 	}()
@@ -899,7 +867,6 @@ func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environm
 		address = "/" + address
 	}
 	pane.address.SetText(address)
-	pane.rows.RemoveAllChildren()
 	slices.SortStableFunc(pane.entries, func(a, b fileInfo) int {
 		byName := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 		var order int
@@ -928,7 +895,9 @@ func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environm
 		pane.panel.MarkForLayoutAndRedraw()
 		return
 	}
-	pane.rows.SetLayout(&unison.FlexLayout{Columns: 1, VSpacing: 1})
+	if pane.entryViews == nil || pane.renderedGrid {
+		pane.rows.SetLayout(&unison.FlexLayout{Columns: 1, VSpacing: 1})
+	}
 	header := designRow(directoryColumns, 35)
 	surface(header, unison.RGB(245, 247, 250), 5)
 	all := designCheck()
@@ -965,17 +934,20 @@ func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environm
 			ui.drawPane(pane, account, env)
 		}))
 	}
-	pane.rows.AddChild(header)
-	for index, entry := range pane.entries {
+	children := []*unison.Panel{header}
+	if len(pane.entries) == 0 {
+		children = append(children, label("此目录为空").AsPanel())
+	}
+	pane.drawEntries(false, children, func(entry fileInfo, selected, striped bool) *unison.Panel {
 		line := designRow(directoryColumns, 31)
-		if pane.marked[entry.Path] {
+		if selected {
 			surface(line, selectionColor, 5)
-		} else if index%2 != 0 {
+		} else if striped {
 			surface(line, unison.RGB(248, 250, 253), 4)
 		}
 		box := designCheck()
 		box.SetEnabled(!entry.Unsupported)
-		if pane.marked[entry.Path] {
+		if selected {
 			box.State = check.On
 		}
 		box.ClickCallback = func() { ui.selectFile(pane, account, env, entry, false) }
@@ -987,6 +959,9 @@ func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environm
 		}
 		ui.attachThumbnail(item, pane, account, env, entry, 24)
 		ui.fileInputHandlers(item.AsPanel(), pane, account, env, entry)
+		if account != nil && entry.Directory && !entry.Unsupported {
+			ui.installUploadDrop(item.AsPanel(), pane, account, env, entry.Path)
+		}
 		item.Tooltip = unison.NewTooltipWithText(entry.Name)
 		line.AddChild(item)
 		kind, size := fileKind(entry), byteLabel(entry.Size)
@@ -1003,11 +978,8 @@ func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environm
 			line.AddChild(cell)
 		}
 		ui.fileInputHandlers(line, pane, account, env, entry)
-		pane.rows.AddChild(line)
-	}
-	if len(pane.entries) == 0 {
-		pane.rows.AddChild(label("此目录为空"))
-	}
+		return line
+	})
 	pane.panel.MarkForLayoutAndRedraw()
 }
 

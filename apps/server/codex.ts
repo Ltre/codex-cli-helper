@@ -49,6 +49,14 @@ export function cliError(error: unknown) {
   if (/sandbox|permission|denied/i.test(text)) return new AppError(403, 'Codex执行受Linux权限或沙箱限制，请检查该客户工作目录与技能读取权限');
   return new AppError(502, 'Codex未能完成请求，输入已保留；请检查客户CLI登录和服务状态');
 }
+export function codexInstallation(home: string) {
+  const launcher = path.resolve('node_modules/@openai/codex/bin/codex.js');
+  const executableDirectory = path.resolve(path.dirname(launcher), '../../../.bin');
+  const env = { HOME: home, CODEX_HOME: path.join(home, '.codex'),
+    PATH: [path.dirname(process.execPath), executableDirectory, '/usr/local/bin', '/usr/bin', '/bin'].join(path.delimiter),
+    LANG: 'C.UTF-8', TERM: 'dumb' };
+  return { launcher, env };
+}
 export class CodexRpcError extends Error {
   constructor(message: string, readonly code?: number) { super(message); }
 }
@@ -64,9 +72,8 @@ export class Codex extends EventEmitter {
   private async start(home: string, launch: (args: string[], env: NodeJS.ProcessEnv) => ChildProcessWithoutNullStreams) {
     if (this.closed) throw new Error('CLI disconnected');
     if (process.platform === 'linux') await privateDirectory(path.join(home, '.codex'));
-    const env = { HOME: home, CODEX_HOME: path.join(home, '.codex'), PATH: path.dirname(process.execPath) + ':/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8', TERM: 'dumb' };
     // Execution is confined by the verified systemd namespace/ordinary UID. Never grant this to an unconfined Worker.
-    const launcher = path.resolve('node_modules/@openai/codex/bin/codex.js');
+    const { launcher, env } = codexInstallation(home);
     if (process.platform === 'linux') {
       await access(launcher, constants.R_OK).catch(() => { throw new AppError(503, '找不到服务器共享 Codex 程序，请联系管理员'); });
     }

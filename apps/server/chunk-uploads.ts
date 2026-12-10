@@ -3,6 +3,7 @@ import { open, unlink, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { checkUploadName, Files, webUploadLimit } from './files.js';
+import { defaultStorageQuota } from './storage-quota.js';
 import { AppError, privateDirectory, requireValue } from './common.js';
 import { FileGuard } from './guard.js';
 
@@ -39,7 +40,7 @@ export class ChunkUploads {
     requireValue(entry, '该上传已过期或不存在，请重新选择文件', 404);
     return entry;
   }
-  async start(owner: string, body: any) {
+  async start(owner: string, body: any, quota = defaultStorageQuota) {
     requireValue(/^[a-f0-9]{32}$/.test(owner) && typeof body?.id === 'string' && /^[a-f0-9-]{36}$/.test(body.id), '上传标识无效');
     const id = body.id, name = checkUploadName(body.name), size = body.size, mime = body.mime || 'application/octet-stream';
     requireValue(Number.isSafeInteger(size) && size >= 0 && size <= webUploadLimit, '单个文件不得超过 50 MB', 413);
@@ -51,6 +52,7 @@ export class ChunkUploads {
       this.files.db.prepare('UPDATE chunk_uploads SET touched=? WHERE id=?').run(Date.now(), id);
       return { id, received: existing.received, chunkSize };
     }
+    await this.files.quota.requireRoom(size, quota);
     await this.root();
     const free = await statfs(this.directory);
     requireValue(Number(free.bavail) * Number(free.bsize) > size * 2 + 1024 ** 2, '磁盘剩余空间不足', 507);
@@ -96,7 +98,7 @@ export class ChunkUploads {
       return { received };
     });
   }
-  async finish(owner: string, id: unknown) {
+  async finish(owner: string, id: unknown, quota = defaultStorageQuota) {
     return this.withEntry(owner, id, async entry => {
       if (entry.result) return { ...JSON.parse(entry.result), replayed: true };
       requireValue(entry.received === entry.size, '文件分片尚未传完', 409);
@@ -106,7 +108,7 @@ export class ChunkUploads {
       const input = stream || Readable.from([]);
       try {
         if (handle) requireValue((await handle.stat()).size === entry.size, '分片数据已改变，请重新上传', 409);
-        const value = await this.files.save(input, entry.name, entry.mime, entry.size, undefined, { id: entry.id, path: entry.target });
+        const value = await this.files.save(input, entry.name, entry.mime, entry.size, undefined, { id: entry.id, path: entry.target }, quota);
         this.files.db.prepare('UPDATE chunk_uploads SET result=?,touched=? WHERE id=?').run(JSON.stringify(value), Date.now(), entry.id);
         await root.parent(entry.id, file => unlink(file)).catch(() => {});
         return value;

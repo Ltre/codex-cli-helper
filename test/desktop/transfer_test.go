@@ -11,8 +11,78 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
+
+func TestRemoteFolderReopensAfterConnectionLoss(t *testing.T) {
+	var calls atomic.Int32
+	var online atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Query().Get("path") == "denied" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if !online.Load() {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"files": []fileInfo{{Name: "report.txt", Path: "work/report.txt"}}, "limit": 2000})
+	}))
+	defer server.Close()
+	client, err := newWebClient(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.files(context.Background(), "test-environment", "work"); err == nil || calls.Load() != 2 {
+		t.Fatalf("directory read during outage should fail after one retry: %v, requests %d", err, calls.Load())
+	}
+	online.Store(true)
+	files, err := client.files(context.Background(), "test-environment", "work")
+	if err != nil || len(files) != 1 || files[0].Path != "work/report.txt" {
+		t.Fatalf("original client could not reopen the folder: %v, %v", files, err)
+	}
+	before := calls.Load()
+	_, err = client.files(context.Background(), "test-environment", "denied")
+	var responseError *webResponseError
+	if !errors.As(err, &responseError) || responseError.code != 401 || calls.Load() != before+1 {
+		t.Fatalf("invalid authentication should require login without a retry: %v", err)
+	}
+}
+
+func TestDirectoryRefreshDropsOnlyStaleSelections(t *testing.T) {
+	dir := t.TempDir()
+	getInfo := func(name string) fs.FileInfo {
+		t.Helper()
+		target := filepath.Join(dir, name)
+		if err := os.WriteFile(target, []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	local, keep := getInfo("original"), getInfo("keep")
+	pane := filePane{
+		entries: []fileInfo{{Path: "local", identity: local}, {Path: "remote", Version: "1"}, {Path: "keep", identity: keep}},
+		marked:  map[string]bool{"local": true, "remote": true, "keep": true},
+		anchor:  "local",
+	}
+	pane.updateEntries([]fileInfo{
+		{Path: "local", identity: getInfo("replacement")}, {Path: "remote", Version: "2"}, {Path: "keep", identity: keep},
+	})
+	if pane.marked["local"] || pane.marked["remote"] || !pane.marked["keep"] || pane.anchor != "" {
+		t.Fatalf("refresh transferred a stale selection to a replacement: %v, anchor %q", pane.marked, pane.anchor)
+	}
+}
 
 func TestDesktopLoginTLSAndRedirectBoundary(t *testing.T) {
 	if _, err := workbenchURL("http://example.invalid"); err == nil {

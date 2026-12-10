@@ -176,7 +176,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       const user = users.find(u => u.uid === a.worker_uid);
       const environments = accounts.environments(a.id).map(binding => {
         const managed = users.find(u => u.uid === binding.uid);
-        return { id: binding.id, uid: managed?.uid ?? null, username: managed?.username ?? null, label: managed ? binding.label : null };
+      return { id: binding.id, uid: managed?.uid ?? null, username: managed?.username ?? null, label: managed ? binding.label : null, taskSlots: accounts.taskSlots(binding.uid) };
       });
       return { ...a, unavailableReason: unavailableReason(a as Account), worker_uid: user?.uid ?? null, linuxUser: user?.username ?? null, legacyBinding: a.worker_uid !== null && !user, environments, lastAccess: activity.last(String(a.id)) };
     }) };
@@ -251,13 +251,20 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.patch('/api/admin/accounts/:id', async request => {
     const actor = auth(request, true), b = request.body as any;
     requireValue(b && (b.enabled === undefined || typeof b.enabled === 'boolean'), '账号状态无效');
-    const configuring = ['enabled', 'reason', 'expiresAt', 'note'].some(key => b[key] !== undefined);
+    const configuring = ['enabled', 'reason', 'expiresAt', 'note', 'storageQuota'].some(key => b[key] !== undefined);
     requireValue(b.password !== undefined || configuring, '需要指定有变更的账号字段');
     const id = Number((request.params as any).id);
     const group = audit.start(actor.id, 'Web 客户账号管理', accountTarget(id));
     if (b.password !== undefined) await group.run('修改 Web 客户密码', () => accounts.update(id, undefined, b.password));
     if (configuring) await group.run(b.enabled === undefined ? '更新 Web 客户账号设置' : b.enabled ? '启用 Web 客户账号' : '停用 Web 客户账号', () => accounts.configure(id, b));
     return { ok: true };
+  });
+  app.put('/api/admin/accounts/:id/environments/:environment/slots', async request => {
+    const actor = auth(request, true), { id, environment } = request.params as { id: string; environment: string };
+    const binding = accounts.environments(Number(id)).find(value => value.id === environment);
+    requireValue(binding, '运行环境未绑定到此客户', 404);
+    const group = audit.start(actor.id, 'Web 客户账号管理', { ...accountTarget(Number(id)), uid: binding.uid });
+    return group.run('更新运行环境并行任务槽位', () => accounts.setTaskSlots(binding.uid, (request.body as any)?.slots));
   });
   const deletingCustomers = new Set<number>();
   app.put('/api/admin/accounts/:id/binding', async request => {
@@ -409,6 +416,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       }, 'unconfirmed');
       group.record('清理 Linux 用户残留', 'succeeded');
       accounts.setEnvironmentLabel(uid, '');
+      accounts.clearTaskSlots(uid);
       return result;
     } catch (error) {
       group.record('清理 Linux 用户残留', 'unconfirmed');
@@ -450,6 +458,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     try { auth(request); done(null, payload); } catch (error) { done(error as Error); }
   });
   const mappings: [string, string, string][] = [
+    ['GET', '/api/storage', '/storage'],
+    ['GET', '/api/rules', '/rules'], ['POST', '/api/rules', '/rules'],
     ['GET', '/api/files', '/files'], ['POST', '/api/files/folder', '/files/folder'], ['POST', '/api/files/rename', '/files/rename'],
     ['POST', '/api/files/trash', '/files/trash'], ['GET', '/api/files/download', '/files/download'], ['POST', '/api/uploads', '/uploads'],
     ['POST', '/api/uploads/chunks', '/uploads/chunks'], ['PUT', '/api/uploads/chunks/:transfer', '/uploads/chunks/:transfer'],
@@ -469,6 +479,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['GET', '/api/desktop/manifest', '/desktop/manifest'], ['PUT', '/api/desktop/directory', '/desktop/directory'],
     ['GET', '/api/desktop/file', '/desktop/file'], ['PUT', '/api/desktop/file', '/desktop/file'],
     ['GET', '/api/codex/account', '/codex/account'], ['POST', '/api/codex/login', '/codex/login'],
+    ['POST', '/api/codex/logout', '/codex/logout'],
+    ['POST', '/api/codex/skills', '/codex/skills'],
     ['DELETE', '/api/codex/login', '/codex/login'], ['POST', '/api/codex/callback', '/codex/callback'],
     ['GET', '/api/sessions/:id/preferences', '/sessions/:id/preferences'], ['PUT', '/api/sessions/:id/preferences', '/sessions/:id/preferences'],
     ['POST', '/api/sessions/:id/approvals', '/sessions/:id/approvals'],
@@ -482,13 +494,15 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (target.includes(':id')) { const id = (request.params as any).id; requireValue(/^[a-f0-9]{64}$/.test(id), '会话ID无效'); route = target.replace(':id', id); }
     if (target.includes(':transfer')) { const id = (request.params as any).transfer; requireValue(/^[a-f0-9-]{36}$/.test(id), '上传标识无效'); route = target.replace(':transfer', id); }
     const qs = new URLSearchParams(); const query = request.query as any;
-    for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail', 'line']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
+    for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail', 'line', 'session', 'file']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
     if (qs.size) route += '?' + qs;
     const binaryUpload = method === 'PUT' && ['/desktop/file', '/files/content', '/uploads/chunks/:transfer'].includes(target);
     const uploading = target === '/uploads' || binaryUpload;
     if (binaryUpload) requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
     const length = request.headers['content-length'];
-    const headers = { 'x-codex-environment': environment.id, ...(uploading ? { 'content-type': request.headers['content-type']!, ...(length ? { 'content-length': length } : {}) } : {}) };
+    const headers = { 'x-codex-environment': environment.id, 'x-codex-task-slots': String(accounts.taskSlots(environment.uid)),
+      'x-codex-storage-quota': String(a.storage_quota),
+      ...(uploading ? { 'content-type': request.headers['content-type']!, ...(length ? { 'content-length': length } : {}) } : {}) };
     const response = await upstream(w.socket, method, route, uploading ? undefined : request.body, headers, uploading ? request.body as Readable : undefined);
     const current = accounts.get(a.id);
     if (!current || unavailableReason(current) || !accounts.environments(a.id).some(item => item.id === environment.id)) {
@@ -568,12 +582,13 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.get('/*', async (request, reply) => {
     if (request.url.startsWith('/api/')) return reply.code(404).send({ error: '接口不存在' });
     const route = String((request.params as any)['*'] || 'index.html');
-    if (route === 'desktop-download') {
+    const customerPage = route === 'desktop-download' || route === 'file-reference';
+    if (customerPage) {
       auth(request);
       requireValue(audience === 'client', '页面不存在', 404);
     }
     requireValue(web, '前端尚未构建', 503);
-    const name = route === 'desktop-download' ? 'index.html' : route;
+    const name = customerPage ? 'index.html' : route;
     if (name === 'index.html') reply.header('Cache-Control', 'no-store');
     const handle = await web.read(name);
     const ext = path.extname(name), types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };

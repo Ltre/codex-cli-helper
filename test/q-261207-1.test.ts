@@ -91,6 +91,21 @@ test('transcript retains earlier live messages and reconciles repeated text by i
   assert.deepEqual(messages.filter(message => message.role === 'user').map(message => message.id), ['stored-u1', 'stored-u2']);
 });
 
+test('history replaces a stale receipt and preserves a real identical follow-up in the same turn', () => {
+  const user = { role: 'user' as const, turnId: 't1', text: '重复问题' };
+  const first = { ...user, id: 'history-first', itemId: 'native-first', time: '2026-12-09T18:55:36.000Z' };
+  const followup = { ...user, id: 'history-second', itemId: 'native-second', time: '2026-12-09T18:55:37.000Z' };
+  const turn: LiveTurn = { userText: user.text, userItemId: 'receipt-id', turnId: user.turnId,
+    busy: false, status: '已完成', revision: 3, progress: [], approvals: [], messages: [],
+    followups: [{ id: first.itemId, text: user.text, order: 1 }, { id: followup.itemId, text: user.text, order: 2 }] };
+  const identity = ({ id, time }: { id: string; time?: string }) => [id, time];
+  assert.deepEqual(mergeTranscript([first, followup], [turn]).map(identity), [first, followup].map(identity));
+  assert.deepEqual(mergeTranscript([first, followup], [{ ...turn, nativeUserItems: true, userItemId: first.itemId, followups: turn.followups?.slice(1) }]).map(identity), [first, followup].map(identity));
+  const pending = { ...turn, nativeUserItems: true as const, userItemId: undefined, followups: undefined };
+  assert.equal(mergeTranscript([], [pending]).length, 1);
+  assert.deepEqual(mergeTranscript([first], [pending]).map(identity), [identity(first)]);
+});
+
 test('chat file links resolve within the bound upload root and keep external URLs untouched', () => {
   const root = '/home/alice/mydir/codex/upload';
   const result = '/api/files/download?path=111%2Fexample.png&environment=active';

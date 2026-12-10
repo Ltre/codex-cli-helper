@@ -1,8 +1,10 @@
 export type ConversationStep = { id: string; label: string; text?: string; output?: string; status?: string; done?: boolean;
   order?: number; image?: string; imageSource?: 'upload' | 'generated'; imageState?: 'running' | 'completed' | 'failed' };
 export type MessageAttachment = { path: string; image: boolean };
+export type RuleMessage = { messageId: string; originalPrompt: string; composedPrompt: string; changed: boolean;
+  appliedRules: { filename: string; path: string; scope: 'user' | 'session' | 'both'; injectContent: boolean }[] };
 export type ConversationMessage = { id: string; role: 'user' | 'assistant' | 'operation'; text: string;
-  time?: string; turnId?: string; itemId?: string; step?: ConversationStep; attachments?: MessageAttachment[] };
+  time?: string; turnId?: string; itemId?: string; step?: ConversationStep; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage };
 
 export type LiveTurn = {
   busy: boolean; userText: string; userItemId?: string; turnId?: string; status: string; revision: number; startedAt?: string;
@@ -13,30 +15,71 @@ export type LiveTurn = {
   queued?: string[];
   queueEntries?: { id: string; text: string }[];
   attachments?: MessageAttachment[];
-  followups?: { id: string; text: string; order: number; attachments?: MessageAttachment[] }[];
+  ruleMessage?: RuleMessage;
+  followups?: { id: string; text: string; order: number; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage; awaitingNativeId?: true }[];
+  nativeUserItems?: true;
 };
 
+function sameUserInput(display: Pick<ConversationMessage, 'text' | 'attachments'>, native: Pick<ConversationMessage, 'text' | 'attachments'>) {
+  const images = (message: typeof display) => message.attachments?.filter(file => file.image).map(file => file.path) ?? [];
+  const sent = images(display), saved = images(native);
+  if (sent.length !== saved.length || sent.some((path, index) => path !== saved[index])) return false;
+  if (display.text === native.text || !display.text && saved.length && native.text === '［图片］') return true;
+  const header = display.text + '\n\n引用文件（按选择顺序）：\n';
+  const files = display.attachments?.filter(file => !file.image) ?? [];
+  if (!files.length || !native.text.startsWith(header)) return false;
+  const lines = native.text.slice(header.length).split('\n');
+  return lines.length === files.length && lines.every((line, index) => {
+    try {
+      const path: unknown = JSON.parse(line);
+      return typeof path === 'string' && (path.endsWith('/' + files[index].path) || path.replaceAll('\\', '/').endsWith('/' + files[index].path));
+    } catch { return false; }
+  });
+}
+
 export function mergeTranscript(history: ConversationMessage[], turns: LiveTurn[]) {
-  const messages = [...history];
+  const rules = new Set<string>();
+  const messages = history.filter(message => {
+    if (!message.ruleMessage) return true;
+    if (rules.has(message.ruleMessage.messageId)) return false;
+    rules.add(message.ruleMessage.messageId);
+    return true;
+  });
   let position = 0;
   for (const [turnIndex, turn] of turns.entries()) {
     const followingTurns = new Set(turns.slice(turnIndex + 1).map(next => next.turnId).filter(Boolean));
     const turnKey = turn.turnId ?? turn.startedAt ?? 'pending';
+    const first: ConversationMessage = { id: 'live:' + turnKey + ':user', role: 'user', itemId: turn.userItemId, text: turn.userText,
+      attachments: turn.attachments, ruleMessage: turn.ruleMessage };
+    let followups = turn.followups ?? [];
+    if (!turn.nativeUserItems && turn.turnId && first.itemId && followups.length) {
+      // Old snapshots sometimes stored the starter twice, under the receipt ID and the first native user ID.
+      const storedUsers = history.filter(row => row.role === 'user' && row.turnId === turn.turnId && row.itemId);
+      const nativeStarter = storedUsers[0];
+      if (nativeStarter?.itemId === followups[0].id && !storedUsers.some(row => row.itemId === first.itemId) &&
+          sameUserInput(first, followups[0])) {
+        first.itemId = nativeStarter.itemId;
+        followups = followups.slice(1);
+      }
+    }
     const body: (ConversationMessage & { order?: number })[] = [
-      ...(turn.followups ?? []).map(item => ({ id: 'live:' + turnKey + ':' + item.id, role: 'user' as const, itemId: item.id, text: item.text, order: item.order, attachments: item.attachments })),
+      ...followups.map(item => ({ id: 'live:' + turnKey + ':' + item.id, role: 'user' as const,
+        itemId: item.awaitingNativeId ? undefined : item.id, text: item.text,
+        order: item.order, attachments: item.attachments, ruleMessage: item.ruleMessage })),
       ...turn.messages.map(item => ({ id: 'live:' + turnKey + ':' + item.id, role: 'assistant' as const, itemId: item.id, text: item.text, order: item.order })),
       ...turn.progress.map(step => ({ id: 'live:' + turnKey + ':op:' + step.id, role: 'operation' as const, itemId: step.id, text: '', step, order: step.order })),
     ];
     const items: ConversationMessage[] = [
-      { id: 'live:' + turnKey + ':user', role: 'user' as const, itemId: turn.userItemId, text: turn.userText, attachments: turn.attachments },
+      first,
       ...body.sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity)),
     ].map(item => ({ ...item, turnId: turn.turnId }));
     for (const item of items.filter(item => item.text || item.step || item.attachments?.length)) {
       const index = messages.findIndex((message, index) => {
         if (message.role !== item.role) return false;
+        if (message.ruleMessage && item.ruleMessage) return message.ruleMessage.messageId === item.ruleMessage.messageId;
         if (message.turnId && turn.turnId && message.turnId !== turn.turnId) return false;
         if (message.itemId && item.itemId) return message.itemId === item.itemId;
-        const sameText = message.text === item.text || !item.text && item.attachments?.some(part => part.image) && message.text === '［图片］';
+        const sameText = item.role === 'user' ? sameUserInput(item, message) : message.text === item.text;
         return index >= position && item.role !== 'operation' && sameText && (message.turnId ? message.turnId === turn.turnId :
           !!message.time && !!turn.startedAt && Date.parse(message.time) >= Date.parse(turn.startedAt));
       });
@@ -47,6 +90,7 @@ export function mergeTranscript(history: ConversationMessage[], turns: LiveTurn[
         const destination = index < position || earlierInTurn >= 0 ? insertAt : index;
         messages.splice(index, 1);
         messages.splice(destination, 0, { ...message, turnId: message.turnId ?? turn.turnId, step: item.step ?? message.step,
+          ...(item.ruleMessage ? { ruleMessage: item.ruleMessage, text: item.text } : {}),
           ...(item.attachments?.length ? { attachments: item.attachments, text: item.text } : {}) });
         position = destination + 1;
       }

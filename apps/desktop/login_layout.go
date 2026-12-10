@@ -30,6 +30,7 @@ func (scene loginScene) PerformLayout(panel *unison.Panel) {
 	cardWidth, cardHeight := 1130*scale, 460*scale
 	rect := geom.NewRect((area.Width-cardWidth)/2, (area.Height-band-cardHeight)/2, cardWidth, cardHeight)
 	ui.loginForm.SetFrameRect(rect)
+	ui.layoutAccountPopup(area, band)
 	ui.layoutDialog(area)
 }
 

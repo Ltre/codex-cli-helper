@@ -1,0 +1,10 @@
+Native App Server fixture on VPS, Codex 0.174.0:
+{"modelRequests":2,"storedUserMessages":2,"clientIdMatchesNative":[false,false]}
+PASS: Rollout item IDs matched the native notifications in both turns
+Production window checked: 2026-12-10 02:55:34–02:55:39 +08:00
+Gateway journal rows: 0. Deploy could not read the Nginx access log or the Gateway database.
+Chrome 390 px and 1280 px: submitted bubble shown once, timestamp added on persisted event, legacy receipt merged, hard reload shows one dated bubble per message.
+Node: 60 tests, 58 passed, 2 skipped, 0 failed.
+VPS release: 5fa10d9ad5e04841b278cf523b4407f5
+VPS verification: client 200, admin 200, gateway active, 6 production files matched local SHA-256.
+Served assets: /assets/index-7rhoZCAL.js, /assets/index-Bm2rTMfV.css

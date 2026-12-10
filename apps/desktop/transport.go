@@ -183,7 +183,13 @@ func (c *webClient) files(ctx context.Context, environment, directory string) ([
 			Limit int
 		}
 		query := url.Values{"environment": {environment}, "path": {directory}, "offset": {strconv.Itoa(offset)}}
-		if err := c.json(ctx, http.MethodGet, "/api/files", query, nil, &page); err != nil {
+		err := c.json(ctx, http.MethodGet, "/api/files", query, nil, &page)
+		var responseError *webResponseError
+		if err != nil && ctx.Err() == nil && (!errors.As(err, &responseError) || responseError.code >= 502 && responseError.code <= 504) {
+			c.client.CloseIdleConnections()
+			err = c.json(ctx, http.MethodGet, "/api/files", query, nil, &page)
+		}
+		if err != nil {
 			return entries, err
 		}
 		entries = append(entries, page.Files...)

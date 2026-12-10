@@ -18,6 +18,9 @@ import { fileTypeFromBuffer } from 'file-type';
 import sharp from 'sharp';
 import { folderArchive } from './folder-archive.js';
 import type { Readable } from 'node:stream';
+import { defaultStorageQuota } from './storage-quota.js';
+import { Rules } from './rules.js';
+import { installSkill } from './skills.js';
 async function hasUidCodex(uid: number) {
   if (process.platform !== 'linux') return false;
   for (const pid of await readdir('/proc')) {
@@ -34,7 +37,8 @@ export async function worker(config: WorkerConfig) {
   if (process.getuid) requireValue(process.getuid() === config.uid && config.uid >= 1000, 'Worker身份不匹配', 500);
   const app = server(), files = await Files.create(config), rollouts = new Rollouts(config.sessionsDir);
   const chunks = new ChunkUploads(files);
-  const conversations = new Conversations(config, rollouts);
+  const rules = new Rules(config.homeDir, config.uid);
+  const conversations = new Conversations(config, rollouts, undefined, rules);
   const loginDb = new DatabaseSync(path.join(config.stateDir, 'client-activity.sqlite'));
   const activity = new ClientActivity(loginDb);
   const codexAccount = new CodexAccount(() => new Codex(config.homeDir, config.homeDir), owner => {
@@ -47,7 +51,17 @@ export async function worker(config: WorkerConfig) {
   app.addContentTypeParser('application/octet-stream', (_request, payload, done) => done(null, payload));
   app.get('/health', async () => ({ ok: true, uid: config.uid }));
   const owner = (request: { headers: Record<string, string | string[] | undefined> }) => String(request.headers['x-codex-environment'] ?? '');
+  const storageLimit = (request: { headers: Record<string, string | string[] | undefined> }) => Number(request.headers['x-codex-storage-quota'] ?? defaultStorageQuota);
+  app.addHook('preHandler', async request => {
+    const value = request.headers['x-codex-task-slots'];
+    if (value !== undefined) conversations.setSlotLimit(Number(value));
+  });
   app.get('/codex/account', async request => codexAccount.status(owner(request)));
+  app.post('/codex/logout', async () => conversations.logout(() => codexAccount.logout()));
+  app.post('/codex/skills', async request => conversations.runAuxiliary(async () => {
+    requireValue((await codexAccount.status(owner(request))).status === 'ready', '请先在当前运行环境登录 Codex', 409);
+    return installSkill(config.homeDir, (request.body as any)?.text);
+  }));
   app.get('/codex/inspect', async () => ({ status: await codexAccount.inspect(() => hasUidCodex(config.uid)) }));
   app.get('/activity/logins', async request => {
     const environment = owner(request), query = request.query as { occurred?: string; id?: string };
@@ -90,29 +104,44 @@ export async function worker(config: WorkerConfig) {
     requireValue(Number.isSafeInteger(offset) && offset >= 0, '无效的目录分页位置');
     return { files: await files.list(query.path || '', offset), limit: 2000, uploadRoot: config.uploadDir };
   });
+  app.get('/storage', async request => ({ bytes: await files.quota.usage(), limit: storageLimit(request) }));
+  app.get('/rules', async request => {
+    const query = request.query as { session?: string; file?: string };
+    const session = await conversations.ruleSession(query.session);
+    const result = await rules.view(session, query.file);
+    if (!session || !('effective' in result) || !Array.isArray(result.effective)) return result;
+    const current = new Map(result.effective.map(rule => [rule.filename, rule.contentHash]));
+    const changedRules = conversations.lastAppliedRules(session, owner(request))
+      .filter(rule => current.get(rule.filename) !== rule.contentHash).map(rule => rule.filename);
+    return { ...result, changedRules };
+  });
+  app.post('/rules', async request => {
+    const query = request.query as { session?: string };
+    return rules.change(request.body, await conversations.ruleSession(query.session));
+  });
   app.post('/files/folder', async request => files.mkdir((request.body as any)?.path));
   app.post('/files/rename', async request => files.rename((request.body as any)?.source, (request.body as any)?.destination, (request.body as any)?.expected));
   app.post('/files/trash', async request => files.remove((request.body as any)?.path, (request.body as any)?.expected));
   app.get('/trash', async () => ({ entries: files.deleted() }));
-  app.post('/trash/restore', async request => files.restore((request.body as any)?.id));
+  app.post('/trash/restore', async request => files.restore((request.body as any)?.id, storageLimit(request)));
   app.post('/uploads', async request => {
     const item = await request.file(); requireValue(item, '请选择文件');
-    return files.save(item.file, item.filename, item.mimetype, webUploadLimit);
+    return files.save(item.file, item.filename, item.mimetype, webUploadLimit, undefined, undefined, storageLimit(request));
   });
-  app.post('/uploads/chunks', async request => chunks.start(owner(request), request.body));
+  app.post('/uploads/chunks', async request => chunks.start(owner(request), request.body, storageLimit(request)));
   app.put('/uploads/chunks/:transfer', async request => {
     requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少分片数据');
     return chunks.append(owner(request), (request.params as any).transfer, Number((request.query as any).offset), request.body as Readable);
   });
   app.post('/uploads/chunks/:transfer/finish', async (request, reply) => {
-    const result = await chunks.finish(owner(request), (request.params as any).transfer);
+    const result = await chunks.finish(owner(request), (request.params as any).transfer, storageLimit(request));
     if (result.replayed) reply.header('X-Codex-Upload-Replayed', '1');
     return result;
   });
   app.post('/internal/uploads/cleanup', async () => { await chunks.cleanExpired(); return { ok: true }; });
   app.put('/files/content', async request => {
     requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
-    return files.saveAt(request.body as Readable, (request.query as any).path);
+    return files.saveAt(request.body as Readable, (request.query as any).path, storageLimit(request));
   });
   app.get('/files/download', async (request, reply) => {
     const handle = await files.upload.read((request.query as any).path);
@@ -243,6 +272,6 @@ export async function worker(config: WorkerConfig) {
     if (result.outcome === 'reset') reply.header('X-Codex-Reset-Applied', '1');
     return result;
   });
-  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); loginDb.close(); conversations.close(); await chunks.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });
+  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); loginDb.close(); conversations.close(); await rules.close(); await chunks.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });
   return app;
 }

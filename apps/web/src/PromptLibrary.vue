@@ -20,6 +20,7 @@ async function show() {
   open.value = true; error.value = ''; message.value = '';
   try { await refresh(); } catch (e: any) { error.value = e.message; }
 }
+defineExpose({ show });
 async function edit(item?: Snippet) {
   editing.value = item?.id ?? ''; value.value = item?.text ?? ''; error.value = '';
   await nextTick(); editor.value?.focus();

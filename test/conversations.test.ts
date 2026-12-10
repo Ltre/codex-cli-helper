@@ -54,6 +54,9 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
   const home = await mkdtemp(path.join(os.tmpdir(), 'conversations-')); await mkdir(path.join(home, 'state'));
   const calls: any[] = [], connections: any[] = [];
   let starts = 0;
+  let received!: () => void, confirm!: () => void;
+  const startReceived = new Promise<void>(resolve => { received = resolve; });
+  const startConfirmed = new Promise<void>(resolve => { confirm = resolve; });
   class Fixture extends EventEmitter {
     ready = Promise.resolve(); closed = false;
     async request(method: string, params: any) {
@@ -62,7 +65,11 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
       if (method === 'thread/start') return { thread: { id: ++starts === 1 ? 'test-empty-thread' : 'test-native-thread' } };
       if (method === 'thread/resume' && params.threadId === 'test-empty-thread') throw new Error('no rollout found for thread id test-empty-thread');
       if (method === 'model/list') return { data: [{ model: 'test-model', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }] };
-      if (method === 'turn/start') return { turn: { id: 'turn-test' } };
+      if (method === 'turn/start') {
+        received();
+        await startConfirmed;
+        return { turn: { id: 'turn-test' } };
+      }
       return {};
     }
     resolveServerRequest(id: number, result: unknown) { calls.push({ method: 'server-response', id, result }); }
@@ -76,7 +83,13 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     await assert.rejects(c.send(id, { text: 'hi', model: 'test-model', effort: 'bogus' }, []), /推理强度/);
     await c.savePreferences(id, { model: 'test-model', effort: 'high' });
     assert.equal((await c.getPreferences(id) as any).model, 'test-model');
-    await c.send(id, { text: 'hi', model: 'changed-in-terminal' }, [], 'environment-a');
+    const sending = c.send(id, { text: 'hi', model: 'changed-in-terminal' }, [], 'environment-a');
+    await startReceived;
+    assert.equal(c.live(id, 'environment-a').userText, '');
+    confirm();
+    const receipt = await sending;
+    assert.equal(receipt.state.userText, 'hi');
+    assert.equal('userItemId' in receipt.state, false);
     const cli = connections[connections.length - 1]; cli.emit('notification', { method: 'item/agentMessage/delta', params: { threadId: 'different-thread', delta: 'CROSS ACCOUNT' } }); assert.equal(c.live(id).text, '');
     assert.deepEqual(calls.filter(c => c.connection === cli).map(c => c.method), ['account/read', 'thread/resume', 'thread/start', 'turn/start']);
     assert.equal(calls.find(c => c.method === 'turn/start').params.threadId, 'test-native-thread');
@@ -90,6 +103,11 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     const notify = (method: string, params: object) => cli.emit('notification', {
       method, params: { threadId: 'test-native-thread', turnId: 'turn-test', ...params },
     });
+    notify('item/started', { item: { id: 'native-start', type: 'userMessage', content: [{ type: 'text', text: 'hi' }] } });
+    notify('item/completed', { item: { id: 'native-start', type: 'userMessage', content: [{ type: 'text', text: 'hi' }] } });
+    const native = c.live(id, 'environment-a');
+    assert.equal('userItemId' in native && native.userItemId, 'native-start');
+    assert.equal('followups' in native, false);
     notify('item/started', { item: { id: 'cmd', type: 'commandExecution', command: 'pwd', cwd: '/fixture', status: 'inProgress' } });
     const waitingForOutput = c.waitLive(id, 'environment-a', c.live(id, 'environment-a').revision, new AbortController().signal);
     notify('item/commandExecution/outputDelta', { itemId: 'cmd', delta: '/fixture\n' });
@@ -118,9 +136,18 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     assert.deepEqual(calls.find(x => x.method === 'server-response').result, { decision: 'decline' });
     await assert.rejects(c.send(id, { mode: 'steer', text: 'stale', expectedTurnId: 'wrong' }, [], 'environment-a'), /回合已变化/);
     await assert.rejects(c.send(id, { mode: 'queue', text: 'not their turn' }, [], 'environment-b'), /其它连接/);
-    assert.equal((await c.send(id, { mode: 'steer', text: 'add detail', expectedTurnId: 'turn-test' }, [], 'environment-a')).steered, true);
-    assert.equal(calls.find(x => x.method === 'turn/steer').params.expectedTurnId, 'turn-test');
-    assert.equal((await c.send(id, { mode: 'queue', text: 'next question' }, [], 'environment-a')).queued, true);
+    const steered = await c.send(id, { mode: 'steer', text: 'add detail', expectedTurnId: 'turn-test' }, [], 'environment-a');
+    assert.equal(steered.steered, true);
+    const steer = calls.find(x => x.method === 'turn/steer').params;
+    assert.equal(steer.expectedTurnId, 'turn-test');
+    assert.equal('followups' in steered.state && steered.state.followups?.[0]?.id, steer.clientUserMessageId);
+    notify('item/started', { item: { id: 'native-steer', type: 'userMessage', content: [{ type: 'text', text: 'add detail' }] } });
+    notify('item/completed', { item: { id: 'native-steer', type: 'userMessage', content: [{ type: 'text', text: 'add detail' }] } });
+    const steeredLive = c.live(id, 'environment-a');
+    assert.deepEqual('followups' in steeredLive && steeredLive.followups?.map(message => [message.id, message.text]), [['native-steer', 'add detail']]);
+    const queuedReceipt = await c.send(id, { mode: 'queue', text: 'next question' }, [], 'environment-a');
+    assert.equal(queuedReceipt.queued, true);
+    assert.deepEqual('queued' in queuedReceipt.state && queuedReceipt.state.queued, ['next question']);
     const queued = c.live(id, 'environment-a');
     assert.deepEqual('queued' in queued && queued.queued, ['next question']);
     await c.controlQueue(id, 'clear', 'environment-a');

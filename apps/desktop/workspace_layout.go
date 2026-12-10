@@ -31,16 +31,22 @@ func (layout workspaceLayout) PerformLayout(panel *unison.Panel) {
 	ui.header.SetFrameRect(geom.NewRect(0, 0, area.Width, headerHeight))
 	margin := area.Width * 19 / 1648
 	ui.body.SetFrameRect(geom.NewRect(margin, top, max(0, area.Width-2*margin), max(0, area.Height-top-margin)))
-	if ui.accountPopup != nil {
-		_, height, _ := ui.accountPopup.Sizes(geom.NewSize(234, 0))
-		x, y := max(0, area.Width-254), headerHeight+3
-		if ui.popupAnchor != nil {
-			x = max(0, min(ui.popupAnchor.X, area.Width-238))
-			y = max(0, min(ui.popupAnchor.Y, area.Height-height.Height-4))
-		}
-		ui.accountPopup.SetFrameRect(geom.NewRect(x, y, 234, height.Height))
-	}
+	ui.layoutAccountPopup(area, headerHeight)
 	ui.layoutDialog(area)
+}
+
+func (ui *desktopUI) layoutAccountPopup(area geom.Rect, headerHeight float32) {
+	if ui.accountPopup == nil {
+		return
+	}
+	_, size, _ := ui.accountPopup.Sizes(geom.NewSize(234, 0))
+	anchor := ui.accountToggle.RectToRoot(ui.accountToggle.ContentRect(false))
+	x, y := max(0, min(anchor.Right()-234, area.Width-238)), headerHeight+3
+	if ui.popupAnchor != nil {
+		x = max(0, min(ui.popupAnchor.X, area.Width-238))
+		y = max(0, min(ui.popupAnchor.Y, area.Height-size.Height-4))
+	}
+	ui.accountPopup.SetFrameRect(geom.NewRect(x, y, 234, size.Height))
 }
 
 func (ui *desktopUI) closeAccountPopup() {

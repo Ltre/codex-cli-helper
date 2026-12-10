@@ -12,6 +12,13 @@ const q2 = process.argv.includes('--q2-feedback');
 const chatRegression = process.argv.includes('--chat-regression');
 const expandedRound = process.argv.includes('--q208-2');
 const fileViewReview = process.argv.includes('--q209-1');
+const settingsReview = process.argv.includes('--q209-2');
+const sendOrder = process.argv.includes('--send-order');
+let releaseSend, deliveredEarly = false, firstTurn, secondTurn;
+const idleTurn = { busy: false, status: '', userText: '', messages: [], progress: [], revision: 0 };
+const legacyUser = { id: 'legacy-event', itemId: 'legacy-native-id', role: 'user', turnId: 'legacy-turn', text: '旧版本重复样本', time: '2026-12-09T18:55:36.000Z' };
+const legacyTurn = { ...idleTurn, turnId: legacyUser.turnId, userItemId: 'legacy-receipt', userText: legacyUser.text,
+  followups: [{ id: legacyUser.itemId, text: legacyUser.text, order: 1 }] };
 const uploadRoot = '/home/demo/mydir/codex/upload';
 const turns = [];
 let persist = false;
@@ -20,21 +27,87 @@ const bootstrapDelay = Number(process.argv.find(arg => arg.startsWith('--bootstr
 let bound = process.argv.includes('--login') || adminView || clientWorkspace, loggedIn = adminView || clientWorkspace;
 const environments = [{ id: '00000000000000000000000000000001', label: '开发环境' }, { id: '00000000000000000000000000000002', label: '复核环境' }];
 const account = () => ({ id: 1, username: clientWorkspace ? 'alice' : '管理员', admin: !clientWorkspace, enabled: true, milk: 450, environments: clientWorkspace ? environments : [], totpSetupRequired: !bound });
-const customers = process.argv.includes('--with-accounts') ? [{ id: 2, username: 'alice', enabled: true, admin: false, worker_uid: 1000 }, { id: 3, username: 'bob', enabled: false, admin: false, worker_uid: null }] : [];
+const customers = process.argv.includes('--with-accounts') ? [{ id: 2, username: 'alice', enabled: true, admin: false, worker_uid: 1000,
+  ...(settingsReview && { environments: [{ id: environments[0].id, uid: 1000, username: 'codex-user-alice', label: '开发环境', taskSlots: 2 }] }) },
+{ id: 3, username: 'bob', enabled: false, admin: false, worker_uid: null }] : [];
 let accountPosts = 0;
 let prompts = [], pendingLogin = false, workbenchRequests = 0, delayed = 0, usedCards = 0;
 const fixtureUploads = new Map();
+const fixtureRules = new Map();
 const preferences = new Map();
 const app = http.createServer(async (request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1');
   const alternate = url.searchParams.get('environment') === environments[1].id;
   const read = async () => { let text = ''; for await (const chunk of request) text += chunk; return JSON.parse(text || '{}'); };
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
+  if (sendOrder && url.pathname === '/api/send-order') {
+    if (request.method === 'POST') releaseSend?.();
+    return json({ deliveredEarly });
+  }
+  if (sendOrder && url.pathname.endsWith('/messages') && request.method === 'POST') {
+    const { text } = await read();
+    if (text === '拒绝这条消息') {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      response.writeHead(409, { 'content-type': 'application/json' });
+      return response.end(JSON.stringify({ error: '测试拒绝发送' }));
+    }
+    if (!firstTurn) {
+      firstTurn = { ...idleTurn, busy: true, status: '实时事件先到', turnId: 'turn-1', userItemId: 'early', userText: text, revision: 1 };
+      await new Promise(resolve => { releaseSend = resolve; });
+      firstTurn = { ...firstTurn, busy: false, status: '已完成', revision: 2 };
+      return json({ accepted: true, state: firstTurn });
+    }
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const receipt = { ...idleTurn, busy: true, status: '等待原生历史', nativeUserItems: true, turnId: 'turn-2', userText: text, revision: 3 };
+    secondTurn = receipt;
+    setTimeout(() => { secondTurn = { ...receipt, busy: false, userItemId: 'native-second', revision: 4 }; }, 500);
+    return json({ accepted: true, state: receipt });
+  }
+  if (sendOrder && url.pathname.endsWith('/live')) {
+    if (firstTurn?.busy) deliveredEarly = true;
+    return json(secondTurn ?? firstTurn ?? idleTurn);
+  }
+  if (sendOrder && url.pathname.endsWith('/events')) {
+    const events = [legacyUser];
+    if (firstTurn?.busy === false) events.push({ ...legacyUser, id: 'first-event', itemId: firstTurn.userItemId, turnId: firstTurn.turnId, text: firstTurn.userText });
+    if (secondTurn?.busy === false) events.push({ ...legacyUser, id: 'second-event', itemId: secondTurn.userItemId, turnId: secondTurn.turnId, text: secondTurn.userText });
+    const cursor = Number(url.searchParams.get('cursor'));
+    return json({ events: events.slice(cursor), cursor: events.length, generation: '1:1',
+      ...(!cursor && { turns: [legacyTurn, ...[firstTurn, secondTurn].filter(turn => turn?.busy === false)] }) });
+  }
   if (url.pathname === '/api/bootstrap') { if (bootstrapDelay) await new Promise(resolve => setTimeout(resolve, bootstrapDelay)); return json({ required: !bound, surface: clientView ? 'client' : 'admin', enrollmentAllowed: true }); }
   if (url.pathname === '/api/me') { if (loggedIn) return json({ account: account(), csrf: 'fixture-only' }); response.writeHead(401, { 'content-type': 'application/json' }); response.end('{"error":"fixture: not logged in"}'); return; }
   if (url.pathname === '/api/admin/totp/start') { loggedIn = true; return json({ account: account(), csrf: 'fixture-only', secret: key, uri: 'otpauth://totp/UI%20fixture?secret=' + key + '&issuer=UI%20fixture&digits=6&period=30' }); }
   if (url.pathname === '/api/admin/totp/confirm') { bound = true; return json({ account: account(), csrf: 'fixture-only' }); }
   if (url.pathname === '/api/fixture-state') return json({ accountPosts, workbenchRequests, delayed, usedCards });
+  if (settingsReview && url.pathname === '/api/rules') {
+    const id = url.searchParams.get('session');
+    if (request.method === 'POST') {
+      const body = await read();
+      if (body.action === 'configure') fixtureRules.set(body.scope === 'session' ? id : 'user', body.config);
+      return json({ ok: true });
+    }
+    const user = fixtureRules.get('user') ?? { schemaVersion: 1, scope: 'user', enabled: true, rules: [] };
+    const session = fixtureRules.get(id) ?? { schemaVersion: 1, scope: 'session', sessionId: id, enabled: true, rules: [] };
+    return json({ files: ['synthetic.md'], user: { version: 'fixture', value: user }, session: { version: 'fixture', value: session },
+      changedRules: ['previous.md'], effective: user.rules.filter(rule => user.enabled && rule.enabled).map(rule => ({ filename: rule.file, scope: 'user', injectContent: rule.injectContent })) });
+  }
+  if (settingsReview && url.pathname.endsWith('/messages') && request.method === 'POST') {
+    await read();
+    await new Promise(resolve => setTimeout(resolve, 650));
+    return json({ accepted: true });
+  }
+  if (settingsReview && clientWorkspace && url.pathname.endsWith('/events')) return json({
+    events: Number(url.searchParams.get('cursor')) ? [] : [
+      { id: 'attachment-sample', role: 'user', text: '查看附件', attachments: [{ path: 'sample.txt', image: false }] },
+      { id: 'code-sample', role: 'assistant', text: '\x60\x60\x60ts\nconst ready = await initialize();\n\x60\x60\x60' },
+    ],
+    cursor: 2, generation: '1:1',
+  });
+  if (settingsReview && !process.argv.includes('--idle-composer') && url.pathname.endsWith('/live')) return json({
+    busy: true, turnId: 'fixture-turn', userText: '会话进度样本', status: '正在处理',
+    messages: [], progress: [{ id: 'step', label: '会话钩子', text: '可见输出样本' }], revision: 1,
+  });
   if ((expandedRound || q2) && url.pathname === '/api/admin/client-activity') {
     const page = Number(url.searchParams.get('page'));
     const size = Number(url.searchParams.get('size'));
@@ -190,7 +263,7 @@ const app = http.createServer(async (request, response) => {
   try {
     let body = await readFile(file); const ext = path.extname(file);
     if (ext === '.html') {
-      const probe = `<script>document.documentElement.dataset.passwordFlash='false';let sessionChosen=false;new MutationObserver(()=>{if(${!adminView && !clientWorkspace}&&document.querySelector('input[type="password"],input[autocomplete="username"]'))document.documentElement.dataset.passwordFlash='true';if(${clientWorkspace}&&!sessionChosen&&document.querySelector('.session')){sessionChosen=true;document.querySelector('.session').click();}if(${process.argv.includes('--files-tab')}&&document.querySelector('.mobile-tabs button:first-child'))document.querySelector('.mobile-tabs button:first-child').click();if(${process.argv.includes('--conversation-tab')}&&document.querySelector('.mobile-tabs button:last-child'))document.querySelector('.mobile-tabs button:last-child').click();}).observe(document.documentElement,{subtree:true,childList:true});setTimeout(()=>{const forms=[...document.querySelectorAll('.admin-form')].map(form=>{const controls=[...form.querySelectorAll('.el-input__wrapper,.el-select__wrapper')];const button=form.querySelector(':scope>button');const bottoms=controls.map(e=>e.getBoundingClientRect().bottom);if(button)bottoms.push(button.getBoundingClientRect().bottom);return{controls:controls.length,bottomSpread:bottoms.length?Math.max(...bottoms)-Math.min(...bottoms):0}});document.documentElement.dataset.uiMetrics=JSON.stringify({width:innerWidth,scrollWidth:document.documentElement.scrollWidth,forms,visiblePanels:[...document.querySelectorAll('.workspace>.panel')].filter(e=>getComputedStyle(e).display!=='none').map(e=>e.className),passwordInputs:document.querySelectorAll('input[type="password"]').length});},2000);</script>`;
+      const probe = `<script>document.documentElement.dataset.passwordFlash='false';let sessionChosen=false;new MutationObserver(()=>{if(${!adminView && !clientWorkspace}&&document.querySelector('input[type="password"],input[autocomplete="username"]'))document.documentElement.dataset.passwordFlash='true';if(${clientWorkspace}&&!sessionChosen&&document.querySelector('.session')){sessionChosen=true;document.querySelector('.session').click();}if(${process.argv.includes('--files-tab')}&&document.querySelector('.mobile-tabs button[data-tab=files]'))document.querySelector('.mobile-tabs button[data-tab=files]').click();if(${process.argv.includes('--conversation-tab')}&&document.querySelector('.mobile-tabs button[data-tab=conversation]'))document.querySelector('.mobile-tabs button[data-tab=conversation]').click();}).observe(document.documentElement,{subtree:true,childList:true});setTimeout(()=>{const forms=[...document.querySelectorAll('.admin-form')].map(form=>{const controls=[...form.querySelectorAll('.el-input__wrapper,.el-select__wrapper')];const button=form.querySelector(':scope>button');const bottoms=controls.map(e=>e.getBoundingClientRect().bottom);if(button)bottoms.push(button.getBoundingClientRect().bottom);return{controls:controls.length,bottomSpread:bottoms.length?Math.max(...bottoms)-Math.min(...bottoms):0}});document.documentElement.dataset.uiMetrics=JSON.stringify({width:innerWidth,scrollWidth:document.documentElement.scrollWidth,forms,visiblePanels:[...document.querySelectorAll('.workspace>.panel')].filter(e=>!e.inert&&getComputedStyle(e).display!=='none').map(e=>e.className),passwordInputs:document.querySelectorAll('input[type="password"]').length});},2000);</script>`;
       body = Buffer.from(body.toString().replace('<head>', '<head>' + probe));
     }
     response.writeHead(200, { 'content-type': ext === '.js' ? 'text/javascript' : ext === '.css' ? 'text/css' : ext === '.png' ? 'image/png' : 'text/html; charset=utf-8', 'cache-control': 'no-store' }); response.end(body);

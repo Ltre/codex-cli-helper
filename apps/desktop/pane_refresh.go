@@ -1,0 +1,145 @@
+package main
+
+import (
+	"context"
+	"os"
+	"time"
+
+	"github.com/richardwilkes/unison"
+)
+
+const directoryRefreshInterval = 4 * time.Second
+
+func equalPaneEntries(current, next []fileInfo) bool {
+	if len(current) != len(next) {
+		return false
+	}
+	old := make(map[string]fileInfo, len(current))
+	for _, item := range current {
+		old[item.Path] = item
+	}
+	for _, item := range next {
+		previous, found := old[item.Path]
+		if !found || !samePaneEntry(previous, item) {
+			return false
+		}
+	}
+	return true
+}
+
+func samePaneEntry(a, b fileInfo) bool {
+	if (a.identity == nil) != (b.identity == nil) ||
+		a.identity != nil && !os.SameFile(a.identity, b.identity) {
+		return false
+	}
+	a.identity, b.identity = nil, nil
+	return a == b
+}
+
+func (pane *filePane) updateEntries(entries []fileInfo) {
+	next := make(map[string]fileInfo, len(entries))
+	for _, item := range entries {
+		next[item.Path] = item
+	}
+	for _, item := range pane.entries {
+		if !pane.marked[item.Path] && pane.anchor != item.Path {
+			continue
+		}
+		replacement, exists := next[item.Path]
+		if !exists || replacement.Unsupported || item.Directory != replacement.Directory ||
+			(item.identity != nil && (replacement.identity == nil || !os.SameFile(item.identity, replacement.identity))) ||
+			(item.Version != "" && item.Version != replacement.Version) {
+			delete(pane.marked, item.Path)
+			if pane.anchor == item.Path {
+				pane.anchor = ""
+			}
+		}
+	}
+	pane.entries = entries
+	navigateSelection(pane)
+}
+
+type paneEntryView struct {
+	entry    fileInfo
+	panel    *unison.Panel
+	selected bool
+	striped  bool
+}
+
+func (pane *filePane) drawEntries(grid bool, children []*unison.Panel, makeView func(fileInfo, bool, bool) *unison.Panel) {
+	next := make(map[string]paneEntryView, len(pane.entries))
+	for i, entry := range pane.entries {
+		view, found := pane.entryViews[entry.Path]
+		selected := pane.marked[entry.Path]
+		striped := !grid && !selected && i%2 != 0
+		if !found || pane.renderedGrid != grid || selected != view.selected || striped != view.striped || !samePaneEntry(view.entry, entry) {
+			view = paneEntryView{entry: entry, panel: makeView(entry, selected, striped), selected: selected, striped: striped}
+		}
+		next[entry.Path] = view
+		children = append(children, view.panel)
+	}
+	pane.entryViews, pane.renderedGrid = next, grid
+	keep := make(map[*unison.Panel]bool, len(children))
+	for _, child := range children {
+		keep[child] = true
+	}
+	current := pane.rows.Children()
+	for i := len(current) - 1; i >= 0; i-- {
+		if !keep[current[i]] {
+			pane.rows.RemoveChildAtIndex(i)
+		}
+	}
+	for i, child := range children {
+		current := pane.rows.Children()
+		if i >= len(current) || current[i] != child {
+			pane.rows.AddChildAtIndex(child, i)
+		}
+	}
+}
+
+func (ui *desktopUI) refreshVisiblePanes() {
+	if !ui.window.IsValid() {
+		return
+	}
+	unison.InvokeTaskAfter(ui.refreshVisiblePanes, directoryRefreshInterval)
+	if ui.current == nil || ui.signingIn || ui.showingQueue || ui.overlay != nil || ui.accountPopup != nil {
+		return
+	}
+	ui.refreshVisiblePane(ui.local, nil, environment{})
+	if env := ui.current.selected; env.ID != "" {
+		ui.refreshVisiblePane(ui.remotePane(ui.current), ui.current, env)
+	}
+}
+
+func (ui *desktopUI) refreshVisiblePane(pane *filePane, account *accountView, env environment) {
+	if pane.loading || pane.refreshing || !pane.loaded {
+		return
+	}
+	pane.refreshing = true
+	directory, version := pane.directory, pane.navigationVersion
+	go func() {
+		var files []fileInfo
+		var err error
+		if account == nil {
+			files, err = localFiles(directory)
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			files, err = account.client.files(ctx, env.ID, directory)
+		}
+		unison.InvokeTask(func() {
+			pane.refreshing = false
+			if err != nil || !ui.window.IsValid() || ui.current == nil || ui.signingIn || ui.showingQueue ||
+				ui.overlay != nil || ui.accountPopup != nil || pane.navigationVersion != version || pane.loading ||
+				(account != nil && (ui.current != account || account.selected.ID != env.ID)) ||
+				equalPaneEntries(pane.entries, files) {
+				return
+			}
+			h, v := pane.viewport.Position()
+			pane.updateEntries(files)
+			ui.drawPane(pane, account, env)
+			pane.panel.ValidateLayout()
+			pane.viewport.SetPosition(h, v)
+		})
+	}()
+}

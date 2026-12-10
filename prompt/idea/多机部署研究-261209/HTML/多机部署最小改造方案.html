@@ -1,0 +1,733 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>多机部署最小改造方案</title><style>*{box-sizing:border-box}body{background:#f5f7fa;color:#202936;font:16px/1.85 system-ui,"Microsoft YaHei","PingFang SC",sans-serif;margin:0}main{max-width:980px;margin:0 auto;background:#fff;padding:42px 54px 70px;min-height:100vh}h1{font-size:25px;line-height:1.4;margin:42px 0 16px;border-bottom:1px solid #dfe4ea;padding-bottom:10px}h2{font-size:20px;line-height:1.45;margin:28px 0 12px}p{margin:12px 0}a{color:#235e9a;text-decoration:underline;overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;margin:18px 0;font-size:14px;display:table}th,td{border:1px solid #d9e0e8;padding:8px 11px;vertical-align:top}th{background:#f3f6f9;font-weight:650}tr:nth-child(even) td{background:#fafbfd}pre{background:#f4f6f8;border:1px solid #e0e5ea;border-radius:8px;padding:15px;overflow:auto;line-height:1.55}code{font-family:Consolas,"SFMono-Regular",monospace;font-size:.9em;background:#f1f3f6;padding:2px 4px;border-radius:4px;overflow-wrap:anywhere}pre code{background:none;padding:0;overflow-wrap:normal}img{display:block;width:100%;height:auto;margin:18px auto;max-width:800px}figure{margin:20px 0}iframe{width:100%;border:0;display:block;background:#fff}figcaption{font-size:13px;color:#667085}hr{border:0;border-top:1px solid #d9e0e8;margin:30px 0}li{margin:4px 0}@media(max-width:650px){main{padding:24px 16px}h1{font-size:22px}table{font-size:12px}th,td{padding:6px}iframe{min-height:400px}.prototype:first-of-type iframe{min-height:760px}}@media print{body{background:#fff}main{padding:0;max-width:none}h1,h2{break-after:avoid}img,table{break-inside:avoid}}</style></head><body><main><p>你的系统目前已经采用了 <strong>Gateway + Worker + 独立 Linux UID + Codex App Server</strong> 的架构，这实际上为多机部署提供了很好的基础。</p>
+<p>如果目的是随着客户数量增加，通过增加服务器来扩大承载能力，而不是追求高可用、自动容灾或分布式计算，那么<strong>不需要进行大规模架构重构</strong>。</p>
+<p>我建议采用：</p>
+<p><strong>单一中心 Gateway + 多台运行节点（Node）+ 运行环境固定归属节点。</strong></p>
+<p>我只读核对了 <code>dev/2612-s2</code> 分支的 README 和系统总体技术规范。目前设计中的 Gateway、Worker、SQLite、Unix Socket、WebSocket 及 Linux UID 隔离机制，大部分都可以继续沿用。</p>
+<h1>一、现有架构与多机架构对比</h1>
+<p><img src="assets/01-single-node.svg" alt="目前：单机部署" /></p>
+<p><img src="assets/02-multi-node.svg" alt="建议：多机部署" /></p>
+<p>新增的核心组件只有一个：<strong>Node Agent（节点代理服务）</strong>。</p>
+<p>它负责让中心 Gateway 能够访问其他机器上的 Worker，而 Worker 和 Codex 仍然按原来的方式运行。</p>
+<h1>二、几种多机部署方案对比</h1>
+<table>
+<thead>
+<tr>
+  <th>对比项</th>
+  <th>各机器独立部署</th>
+  <th>中心Gateway + 多节点</th>
+  <th>完全分布式集群</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>代码改动量</td>
+  <td>极小</td>
+  <td>较小</td>
+  <td>很大</td>
+</tr>
+<tr>
+  <td>统一Web入口</td>
+  <td>需要额外处理</td>
+  <td>支持</td>
+  <td>支持</td>
+</tr>
+<tr>
+  <td>统一客户账号</td>
+  <td>不支持</td>
+  <td>支持</td>
+  <td>支持</td>
+</tr>
+<tr>
+  <td>统一后台管理</td>
+  <td>不支持</td>
+  <td>支持</td>
+  <td>支持</td>
+</tr>
+<tr>
+  <td>统一奶粉计费</td>
+  <td>不支持</td>
+  <td>支持</td>
+  <td>支持</td>
+</tr>
+<tr>
+  <td>跨机器切换运行环境</td>
+  <td>困难</td>
+  <td>支持</td>
+  <td>支持</td>
+</tr>
+<tr>
+  <td>保留现有SQLite</td>
+  <td>可以</td>
+  <td>可以</td>
+  <td>通常需要更换</td>
+</tr>
+<tr>
+  <td>保留本地文件系统</td>
+  <td>可以</td>
+  <td>可以</td>
+  <td>视架构而定</td>
+</tr>
+<tr>
+  <td>自动故障迁移</td>
+  <td>不支持</td>
+  <td>不支持</td>
+  <td>支持</td>
+</tr>
+<tr>
+  <td>开发维护成本</td>
+  <td>低</td>
+  <td>较低</td>
+  <td>高</td>
+</tr>
+<tr>
+  <td>与本项目契合度</td>
+  <td>一般</td>
+  <td><strong>最高</strong></td>
+  <td>较低</td>
+</tr>
+</tbody>
+</table>
+<p>如果只是增加服务器承载更多客户，没必要引入 Kubernetes、Redis、PostgreSQL、分布式文件系统等组件。</p>
+<h1>三、具体需要调整哪些地方</h1>
+<h2>3.1 新增服务器节点概念</h2>
+<p>目前一个运行环境主要通过 Linux 用户及 Worker 标识定位。</p>
+<p>多机部署后，需要额外引入 <code>nodeId</code>。</p>
+<p>原来：</p>
+<pre><code class="language-text">Web账号 → 运行环境 → Linux UID → Worker
+</code></pre>
+<p>修改为：</p>
+<pre><code class="language-text">Web账号 → 运行环境 → 服务器节点 → Linux UID → Worker
+</code></pre>
+<p>因为不同机器可能存在相同的 Linux 用户名和 UID，所以不能再仅凭 UID 定位运行环境。</p>
+<p>例如：</p>
+<table>
+<thead>
+<tr>
+  <th>运行环境ID</th>
+  <th>节点ID</th>
+  <th>Linux用户名</th>
+  <th style="text-align:right">UID</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>env-001</td>
+  <td>node-01</td>
+  <td>laoliu</td>
+  <td style="text-align:right">1001</td>
+</tr>
+<tr>
+  <td>env-002</td>
+  <td>node-02</td>
+  <td>laoliu</td>
+  <td style="text-align:right">1001</td>
+</tr>
+<tr>
+  <td>env-003</td>
+  <td>node-03</td>
+  <td>xiaowang</td>
+  <td style="text-align:right">1001</td>
+</tr>
+</tbody>
+</table>
+<p>三个环境彼此独立。</p>
+<p>建议现有运行环境ID保持全局唯一，内部通过 <code>nodeId + linuxUid</code> 定位实际 Worker。</p>
+<h2>3.2 改造 Gateway 与 Worker 的通信层</h2>
+<p>这是本次多机适配最核心的改动。</p>
+<p>不要修改 Worker 内部各项业务逻辑，而是在 Gateway 访问 Worker 的地方增加一层传输适配器。</p>
+<pre><code class="language-typescript">interface WorkerTransport {
+    request(
+        environmentId: string,
+        method: string,
+        params: unknown
+    ): Promise&lt;unknown&gt;;
+}
+</code></pre>
+<p>提供两种实现：</p>
+<table>
+<thead>
+<tr>
+  <th>适配器</th>
+  <th>职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><code>LocalWorkerTransport</code></td>
+  <td>沿用现有本地Unix Socket</td>
+</tr>
+<tr>
+  <td><code>RemoteWorkerTransport</code></td>
+  <td>通过远程Node Agent访问Worker</td>
+</tr>
+</tbody>
+</table>
+<p><img src="assets/03-worker-transport.svg" alt="WorkerTransport 通信适配层" /></p>
+<p>如此一来，现有 Gateway 的大部分业务接口不需要知道 Worker 究竟运行在哪台机器。</p>
+<h2>3.3 Node Agent 的职责</h2>
+<p>Node Agent 是每台新增服务器上的常驻程序。</p>
+<table>
+<thead>
+<tr>
+  <th>功能</th>
+  <th>是否需要</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>向中心Gateway注册</td>
+  <td>是</td>
+</tr>
+<tr>
+  <td>节点心跳及状态上报</td>
+  <td>是</td>
+</tr>
+<tr>
+  <td>转发Worker业务请求</td>
+  <td>是</td>
+</tr>
+<tr>
+  <td>转发Codex实时回显事件</td>
+  <td>是</td>
+</tr>
+<tr>
+  <td>转发文件上传下载数据流</td>
+  <td>是</td>
+</tr>
+<tr>
+  <td>查询本机受管Linux用户</td>
+  <td>是</td>
+</tr>
+<tr>
+  <td>查询本机Worker状态</td>
+  <td>是</td>
+</tr>
+<tr>
+  <td>上报CPU、内存、磁盘使用情况</td>
+  <td>建议</td>
+</tr>
+<tr>
+  <td>Web客户账号认证</td>
+  <td>否</td>
+</tr>
+<tr>
+  <td>独立奶粉计费</td>
+  <td>否</td>
+</tr>
+<tr>
+  <td>独立后台管理页面</td>
+  <td>否</td>
+</tr>
+<tr>
+  <td>独立前台Web页面</td>
+  <td>否</td>
+</tr>
+<tr>
+  <td>自动迁移运行环境</td>
+  <td>否</td>
+</tr>
+</tbody>
+</table>
+<p>Node Agent 本身不应该实现 Codex 相关业务，只负责节点管理、请求转发和事件传输。</p>
+<p>如果后台现有 Linux 用户创建、删除和服务启停功能依赖受限管理辅助程序，则需要把相应辅助程序部署到各节点，但不能因此赋予 Node Agent 任意 root 命令执行权限。</p>
+<h1>四、服务器之间如何通信</h1>
+<p>考虑到你的服务器以后可能部署在不同机房、不同国家，甚至部分机器没有公网IP，建议优先采用节点主动连接中心服务器的方式。</p>
+<table>
+<thead>
+<tr>
+  <th>通信方式</th>
+  <th>推荐程度</th>
+  <th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>HTTPS REST</td>
+  <td>高</td>
+  <td>普通请求和文件数据传输</td>
+</tr>
+<tr>
+  <td>WebSocket长连接</td>
+  <td>高</td>
+  <td>实时事件、双向消息、节点状态</td>
+</tr>
+<tr>
+  <td>WireGuard组网</td>
+  <td>高</td>
+  <td>建立安全的服务器内部网络</td>
+</tr>
+<tr>
+  <td>SSH隧道</td>
+  <td>中</td>
+  <td>适合早期验证</td>
+</tr>
+<tr>
+  <td>gRPC</td>
+  <td>中</td>
+  <td>性能较好，但增加适配成本</td>
+</tr>
+<tr>
+  <td>直接暴露Worker端口</td>
+  <td>不采用</td>
+  <td>安全风险较大</td>
+</tr>
+</tbody>
+</table>
+<p>我比较倾向于使用 <strong>WireGuard 内网 + HTTPS/WebSocket</strong>，复用现有的网络开发技术栈。</p>
+<p>每个 Node Agent 主动与中心 Gateway 建立持久连接，连接断开后自动重连。</p>
+<p>对于存在 NAT、没有公网地址的节点，也可以在内部网络或反向连接上实现通信，不要求每台运行节点对公网开放业务端口。</p>
+<h1>五、数据库不需要分布式化</h1>
+<p>SQLite 可以继续保留在中心服务器。</p>
+<h2>数据存储位置</h2>
+<table>
+<thead>
+<tr>
+  <th>数据</th>
+  <th style="text-align:center">中心服务器</th>
+  <th style="text-align:center">运行节点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Web客户账号</td>
+  <td style="text-align:center">✓</td>
+  <td style="text-align:center"></td>
+</tr>
+<tr>
+  <td>登录状态</td>
+  <td style="text-align:center">✓</td>
+  <td style="text-align:center"></td>
+</tr>
+<tr>
+  <td>管理员账号</td>
+  <td style="text-align:center">✓</td>
+  <td style="text-align:center"></td>
+</tr>
+<tr>
+  <td>套餐及有效期</td>
+  <td style="text-align:center">✓</td>
+  <td style="text-align:center"></td>
+</tr>
+<tr>
+  <td>奶粉钱包</td>
+  <td style="text-align:center">✓</td>
+  <td style="text-align:center"></td>
+</tr>
+<tr>
+  <td>奶粉代扣池</td>
+  <td style="text-align:center">✓</td>
+  <td style="text-align:center"></td>
+</tr>
+<tr>
+  <td>奶粉消费流水</td>
+  <td style="text-align:center">✓</td>
+  <td style="text-align:center"></td>
+</tr>
+<tr>
+  <td>节点注册信息</td>
+  <td style="text-align:center">✓</td>
+  <td style="text-align:center"></td>
+</tr>
+<tr>
+  <td>运行环境绑定关系</td>
+  <td style="text-align:center">✓</td>
+  <td style="text-align:center"></td>
+</tr>
+<tr>
+  <td>运行环境槽位</td>
+  <td style="text-align:center">✓</td>
+  <td style="text-align:center"></td>
+</tr>
+<tr>
+  <td>Linux用户</td>
+  <td style="text-align:center"></td>
+  <td style="text-align:center">✓</td>
+</tr>
+<tr>
+  <td>Codex登录状态</td>
+  <td style="text-align:center"></td>
+  <td style="text-align:center">✓</td>
+</tr>
+<tr>
+  <td>Codex原生会话</td>
+  <td style="text-align:center"></td>
+  <td style="text-align:center">✓</td>
+</tr>
+<tr>
+  <td>Rollout日志</td>
+  <td style="text-align:center"></td>
+  <td style="text-align:center">✓</td>
+</tr>
+<tr>
+  <td>用户规则文件及JSON</td>
+  <td style="text-align:center"></td>
+  <td style="text-align:center">✓</td>
+</tr>
+<tr>
+  <td>Skills</td>
+  <td style="text-align:center"></td>
+  <td style="text-align:center">✓</td>
+</tr>
+<tr>
+  <td>网盘文件</td>
+  <td style="text-align:center"></td>
+  <td style="text-align:center">✓</td>
+</tr>
+<tr>
+  <td>工作目录及生成文件</td>
+  <td style="text-align:center"></td>
+  <td style="text-align:center">✓</td>
+</tr>
+<tr>
+  <td>Worker本地运行状态</td>
+  <td style="text-align:center"></td>
+  <td style="text-align:center">✓</td>
+</tr>
+</tbody>
+</table>
+<p>中心数据库新增节点注册表，并为现有运行环境记录增加节点归属字段即可。</p>
+<p>不在各机器之间复制中心 SQLite 文件，也不通过 NFS 等网络文件系统共享 SQLite 数据库。</p>
+<p>这样能避免奶粉重复扣费、账号状态不一致等分布式数据问题。</p>
+<h1>六、后台增加服务器节点管理</h1>
+<figure class="prototype"><iframe src="assets/04-node-management.html" title="交互原型" height="710" loading="eager"></iframe><figcaption><a href="assets/04-node-management.html">独立打开交互原型</a></figcaption></figure>
+<p>后台主要新增以下管理能力：</p>
+<ul>
+<li>添加、删除、启用、停用服务器节点。</li>
+<li>查看服务器在线状态、版本及资源使用情况。</li>
+<li>查看各节点承载的运行环境。</li>
+<li>在指定节点创建Linux运行环境。</li>
+<li>配置节点可容纳的运行环境数量。</li>
+<li>设置节点是否接受新增客户。</li>
+</ul>
+<p>第一阶段不需要实现自动负载调度，由你在后台创建运行环境时手动选择服务器即可。</p>
+<h2>客户运行环境绑定界面</h2>
+<figure class="prototype"><iframe src="assets/05-environment-binding.html" title="交互原型" height="490" loading="eager"></iframe><figcaption><a href="assets/05-environment-binding.html">独立打开交互原型</a></figcaption></figure>
+<h1>七、前台Web及桌面客户端基本不需要调整</h1>
+<p>这是该方案的一个重要优势。</p>
+<p>对于客户而言，不必知道自己的运行环境在哪台服务器，也不必分别登录不同的服务器。</p>
+<figure class="prototype"><iframe src="assets/06-environment-switch.html" title="交互原型" height="320" loading="eager"></iframe><figcaption><a href="assets/06-environment-switch.html">独立打开交互原型</a></figcaption></figure>
+<p>现有运行环境切换机制即可继续使用。</p>
+<p>包括最近讨论的规则安装功能，<code>~/mydir/codex/rules/</code> 仍然位于对应运行环境所在服务器，不需要额外同步。</p>
+<h1>八、文件传输需要特别考虑</h1>
+<p>多机部署之后，文件上传下载存在两种实现方式。</p>
+<p><img src="assets/07-file-transfer.svg" alt="中心服务器中转与客户端直连节点" /></p>
+<table>
+<thead>
+<tr>
+  <th>对比项</th>
+  <th>中心中转</th>
+  <th>客户端直连节点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>改动量</td>
+  <td>小</td>
+  <td>较大</td>
+</tr>
+<tr>
+  <td>前台API兼容性</td>
+  <td>高</td>
+  <td>需要适配</td>
+</tr>
+<tr>
+  <td>中心服务器带宽压力</td>
+  <td>大</td>
+  <td>小</td>
+</tr>
+<tr>
+  <td>奶粉流量计费</td>
+  <td>简单</td>
+  <td>较复杂</td>
+</tr>
+<tr>
+  <td>节点需要客户可达地址</td>
+  <td>否</td>
+  <td>是</td>
+</tr>
+<tr>
+  <td>安全控制复杂度</td>
+  <td>低</td>
+  <td>较高</td>
+</tr>
+</tbody>
+</table>
+<p>第一阶段采用中心中转即可，但必须使用流式传输及背压机制，不能将大文件完整读入 Gateway 内存，也不应在中心服务器额外保存一份临时文件。</p>
+<p>另外，用户上传100MB文件时，虽然数据经过客户端、中心服务器和远程节点两个传输链路，但奶粉流量费用只按用户实际业务传输量100MB计算，不重复扣费。</p>
+<h1>九、奶粉计费如何适配多机</h1>
+<p>刚刚设计的奶粉计费体系非常适合继续集中管理。</p>
+<p>所有节点共用中心 Gateway 的奶粉计费服务，不允许 Node Agent 或 Worker 自行维护独立钱包。</p>
+<table>
+<thead>
+<tr>
+  <th>操作</th>
+  <th>处理位置</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>奶粉余额检查</td>
+  <td>中心Gateway</td>
+</tr>
+<tr>
+  <td>15g发送消息门槛检查</td>
+  <td>中心Gateway</td>
+</tr>
+<tr>
+  <td>代扣池冻结</td>
+  <td>中心Gateway</td>
+</tr>
+<tr>
+  <td>Codex任务执行</td>
+  <td>运行节点</td>
+</tr>
+<tr>
+  <td>阶段性回复事件产生</td>
+  <td>运行节点</td>
+</tr>
+<tr>
+  <td>正式扣费</td>
+  <td>中心Gateway</td>
+</tr>
+<tr>
+  <td>文件流量计量</td>
+  <td>服务端传输链路</td>
+</tr>
+<tr>
+  <td>失败后释放代扣</td>
+  <td>中心Gateway</td>
+</tr>
+<tr>
+  <td>人工充值</td>
+  <td>中心Gateway</td>
+</tr>
+<tr>
+  <td>实时余额推送</td>
+  <td>中心Gateway</td>
+</tr>
+</tbody>
+</table>
+<p>如果远程节点断线，应保留尚未确认完成的业务代扣记录，待节点重连、核实实际任务状态后再结算或释放。</p>
+<p>节点事件需要具有唯一标识，支持断线补传及幂等处理，避免重复扣费。</p>
+<p>对于文件传输等需要持续消耗奶粉的操作，还需保证节点断线后不会无限制地产生未授权费用。</p>
+<h1>十、部署方式如何调整</h1>
+<p>建议仍然使用同一个代码仓库、同一套安装包，通过部署模式配置决定启动哪些组件。</p>
+<pre><code class="language-yaml"># 服务器 A
+deployment:
+  mode: controller
+  nodeId: node-01
+  localWorkerEnabled: true
+</code></pre>
+<pre><code class="language-yaml"># 服务器 B
+deployment:
+  mode: worker-node
+  nodeId: node-02
+  controllerUrl: https://10.10.0.1:9443
+</code></pre>
+<pre><code class="language-yaml"># 服务器 C
+deployment:
+  mode: worker-node
+  nodeId: node-03
+  controllerUrl: https://10.10.0.1:9443
+</code></pre>
+<p>以上配置仅为设计示例。</p>
+<table>
+<thead>
+<tr>
+  <th>系统组件</th>
+  <th style="text-align:center">中心节点</th>
+  <th style="text-align:center">普通运行节点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Gateway</td>
+  <td style="text-align:center">✓</td>
+  <td style="text-align:center"></td>
+</tr>
+<tr>
+  <td>前台Web</td>
+  <td style="text-align:center">✓</td>
+  <td style="text-align:center"></td>
+</tr>
+<tr>
+  <td>后台Web</td>
+  <td style="text-align:center">✓</td>
+  <td style="text-align:center"></td>
+</tr>
+<tr>
+  <td>SQLite</td>
+  <td style="text-align:center">✓</td>
+  <td style="text-align:center"></td>
+</tr>
+<tr>
+  <td>Node Agent</td>
+  <td style="text-align:center">可选</td>
+  <td style="text-align:center">✓</td>
+</tr>
+<tr>
+  <td>Worker</td>
+  <td style="text-align:center">可选</td>
+  <td style="text-align:center">✓</td>
+</tr>
+<tr>
+  <td>Codex CLI</td>
+  <td style="text-align:center">可选</td>
+  <td style="text-align:center">✓</td>
+</tr>
+<tr>
+  <td>Codex App Server</td>
+  <td style="text-align:center">可选</td>
+  <td style="text-align:center">✓</td>
+</tr>
+<tr>
+  <td>Linux环境管理辅助程序</td>
+  <td style="text-align:center">按需</td>
+  <td style="text-align:center">✓</td>
+</tr>
+</tbody>
+</table>
+<p>继续使用 systemd 管理进程，不必引入容器编排系统。</p>
+<h1>十一、节点断线及故障处理</h1>
+<table>
+<thead>
+<tr>
+  <th>故障场景</th>
+  <th>系统行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>服务器B离线</td>
+  <td>仅B上的运行环境不可访问</td>
+</tr>
+<tr>
+  <td>服务器C离线</td>
+  <td>不影响A和B</td>
+</tr>
+<tr>
+  <td>Node Agent重启</td>
+  <td>重新连接，不主动终止Codex任务</td>
+</tr>
+<tr>
+  <td>Gateway重启</td>
+  <td>各节点重新注册连接</td>
+</tr>
+<tr>
+  <td>客户浏览器断线</td>
+  <td>已运行任务继续执行</td>
+</tr>
+<tr>
+  <td>节点恢复在线</td>
+  <td>恢复会话访问及事件补传</td>
+</tr>
+<tr>
+  <td>中心SQLite故障</td>
+  <td>暂停新的业务受理及计费</td>
+</tr>
+<tr>
+  <td>节点永久损坏</td>
+  <td>依赖该节点的数据备份恢复</td>
+</tr>
+</tbody>
+</table>
+<p>需要明确：<strong>这是一套横向扩容架构，不是一套高可用集群架构。</strong></p>
+<p>中心 Gateway 仍然存在单点故障，运行环境也不会在机器故障时自动迁移到其他服务器。</p>
+<p>但是，对于目前的客户规模和开发成本来说，这个取舍是合理的。</p>
+<h1>十二、整体改动量评估</h1>
+<p><img src="assets/08-change-complexity.svg" alt="整体改动量评估" /></p>
+<h1>十三、建议第一阶段实施范围</h1>
+<table>
+<thead>
+<tr>
+  <th>功能</th>
+  <th>实施决定</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>中心Gateway</td>
+  <td>保留</td>
+</tr>
+<tr>
+  <td>SQLite中心数据库</td>
+  <td>保留</td>
+</tr>
+<tr>
+  <td>多服务器节点管理</td>
+  <td>新增</td>
+</tr>
+<tr>
+  <td>Node Agent</td>
+  <td>新增</td>
+</tr>
+<tr>
+  <td>Worker通信适配层</td>
+  <td>新增</td>
+</tr>
+<tr>
+  <td>运行环境归属节点</td>
+  <td>新增</td>
+</tr>
+<tr>
+  <td>手动选择部署服务器</td>
+  <td>支持</td>
+</tr>
+<tr>
+  <td>节点心跳与资源监控</td>
+  <td>支持</td>
+</tr>
+<tr>
+  <td>跨节点实时事件转发</td>
+  <td>支持</td>
+</tr>
+<tr>
+  <td>统一奶粉计费</td>
+  <td>支持</td>
+</tr>
+<tr>
+  <td>现有单机部署兼容</td>
+  <td>必须支持</td>
+</tr>
+<tr>
+  <td>自动负载均衡</td>
+  <td>不做</td>
+</tr>
+<tr>
+  <td>自动运行环境迁移</td>
+  <td>不做</td>
+</tr>
+<tr>
+  <td>跨机器文件共享</td>
+  <td>不做</td>
+</tr>
+<tr>
+  <td>跨机器文件同步</td>
+  <td>不做</td>
+</tr>
+<tr>
+  <td>分布式数据库</td>
+  <td>不做</td>
+</tr>
+<tr>
+  <td>分布式文件系统</td>
+  <td>不做</td>
+</tr>
+<tr>
+  <td>CPU及内存资源配额</td>
+  <td>不做</td>
+</tr>
+<tr>
+  <td>Kubernetes</td>
+  <td>不引入</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<p><strong>最关键的设计思想，是不把整个系统分布式化，而仅仅把 Worker 及其负责的运行环境分布到多台机器。</strong></p>
+<p>中心 Gateway 仍然是一个完整的单体应用，只是它所管理的 Worker 从原来的本机 Worker 扩展为本机和远程 Worker。</p>
+<p>这样，你以后服务器资源不足时，只需要增加一台机器、安装 Node Agent 和现有 Worker 运行组件，再通过后台将新客户的运行环境部署到该节点即可。</p>
+<p>现阶段甚至可以先抽象出 <code>WorkerTransport</code> 通信层，并在运行环境数据结构中预留 <code>nodeId</code>，默认所有环境归属于 <code>local</code> 节点。暂时不部署第二台服务器，也能为后续扩容做好准备。</p>
+<p>本次分析依据<a href="https://github.com/Ltre/codex-cli-helper/blob/dev/2612-s2/README.md">项目README</a>及<a href="https://github.com/Ltre/codex-cli-helper/blob/dev/2612-s2/prompt/idea/master/%E7%B3%BB%E7%BB%9F%E5%AE%8C%E6%95%B4%E9%9C%80%E6%B1%82%E4%B8%8E%E6%8A%80%E6%9C%AF%E8%A7%84%E8%8C%83-v1.0.md">系统完整需求与技术规范</a>，尚未逐一审查最新业务代码中所有本地文件访问、进程管理和 IPC 调用位置，因此具体改动量仍需进一步核实。</p>
+<p><strong>没有修改仓库，没有执行任何Git写入操作。</strong></p>
+</main></body></html>

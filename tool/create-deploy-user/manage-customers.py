@@ -77,7 +77,7 @@ def process_info(pid, uid):
     fields = (proc/'stat').read_text().rsplit(')', 1)[1].split()
     name = (proc/'comm').read_text(errors='replace').strip()[:80]
     cgroups = [line.split(':', 2)[-1] for line in (proc/'cgroup').read_text().splitlines()]
-    worker = any(re.fullmatch(rf'/system\.slice/codex-web-worker@{uid}\.service(?:/.*)?', group) for group in cgroups)
+    worker = any(re.fullmatch(rf'/system\.slice/(?:system-codex(?:\\x2d|-)web(?:\\x2d|-)worker\.slice/)?codex-web-worker@{uid}\.service(?:/.*)?', group) for group in cgroups)
     session = any(re.fullmatch(rf'/user\.slice/user-{uid}\.slice/session-[a-zA-Z0-9]+\.scope(?:/.*)?', group) for group in cgroups)
     privileged = credentials != [uid]*4 or any(int(status.get(capability, '0'), 16) for capability in ('CapPrm', 'CapEff', 'CapAmb'))
     zombie = fields[0] == 'Z'

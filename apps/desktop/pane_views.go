@@ -289,9 +289,6 @@ func (ui *desktopUI) fileInputHandlers(panel *unison.Panel, pane *filePane, acco
 	var press geom.Point
 	var sourceDirectory string
 	var pressed bool
-	if account != nil && entry.Directory && !entry.Unsupported {
-		ui.installUploadDrop(panel, pane, account, env, entry.Path)
-	}
 	panel.MouseDownCallback = func(where geom.Point, mouse, clicks int, modifiers mod.Modifiers) bool {
 		if pane.loading || entry.Unsupported {
 			return false
@@ -492,12 +489,14 @@ func (iconGridLayout) PerformLayout(panel *unison.Panel) {
 }
 
 func (ui *desktopUI) drawGrid(pane *filePane, account *accountView, env environment) {
-	pane.rows.SetLayout(iconGridLayout{})
-	for _, entry := range pane.entries {
+	if pane.entryViews == nil || !pane.renderedGrid {
+		pane.rows.SetLayout(iconGridLayout{})
+	}
+	pane.drawEntries(true, nil, func(entry fileInfo, selected, _ bool) *unison.Panel {
 		tile := row(1)
 		tile.SetLayout(&unison.FlexLayout{Columns: 1, VSpacing: 3})
 		tile.SetBorder(unison.NewEmptyBorder(geom.Insets{Top: 7, Left: 3, Right: 3}))
-		if pane.marked[entry.Path] {
+		if selected {
 			mark := graphic(iconDone, "#0861ff", 14)
 			tile.DrawOverCallback = func(canvas *unison.Canvas, _ geom.Rect) {
 				mark.DrawInRect(canvas, geom.NewRect(8, 7, 13, 13), nil, nil)
@@ -528,8 +527,12 @@ func (ui *desktopUI) drawGrid(pane *filePane, account *accountView, env environm
 		fill(name, false)
 		tile.AddChild(name)
 		ui.fileInputHandlers(tile, pane, account, env, entry)
-		pane.rows.AddChild(tile)
-	}
+		if account != nil && entry.Directory && !entry.Unsupported {
+			ui.installUploadDrop(icon.AsPanel(), pane, account, env, entry.Path)
+			ui.installUploadDrop(name.AsPanel(), pane, account, env, entry.Path)
+		}
+		return tile
+	})
 }
 
 func paneLocation(account *accountView, directory string) string {

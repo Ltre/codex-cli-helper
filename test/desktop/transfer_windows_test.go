@@ -119,6 +119,25 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 			{transferTask: transferTask{client: bob, upload: true, entry: fileInfo{Name: "dist.zip"}, local: `C:\Projects\my-app`, remote: "aaa/bbb/ccc"}, progress: transferProgress{files: 1, totalFiles: 1, bytes: 168300000, totalBytes: 397600000}, state: "传输中", started: time.Now().Add(-13 * time.Second)},
 		}
 		ui.drawPane(ui.local, nil, environment{})
+		for _, grid := range []bool{false, true} {
+			ui.local.grid = grid
+			ui.drawPane(ui.local, nil, environment{})
+			before := ui.local.entryViews["public"].panel
+			newEntries := append([]fileInfo(nil), ui.local.entries...)
+			for i := range newEntries {
+				if newEntries[i].Path == "README.md" {
+					newEntries[i].Size++
+				}
+			}
+			ui.local.updateEntries(newEntries)
+			ui.drawPane(ui.local, nil, environment{})
+			if ui.local.entryViews["public"].panel != before {
+				failure = fmt.Errorf("directory refresh replaced an unchanged tile or row in grid=%t", grid)
+				return
+			}
+		}
+		ui.local.grid = false
+		ui.drawPane(ui.local, nil, environment{})
 		ui.clearSelection(ui.local, nil, environment{})
 		ui.selectFile(ui.local, nil, environment{}, ui.local.entries[0], false)
 		ui.selectFile(ui.local, nil, environment{}, ui.local.entries[2], true)
@@ -183,6 +202,15 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 	screen.Do(func() { ui.setQueueCollapsed(false) })
 	screen.Do(func() { ui.signingIn = true; ui.display() })
 	save("UI-3-add-account")
+	screen.Do(func() {
+		ui.accountToggle.ClickCallback()
+		ui.contents.ValidateLayout()
+		if ui.accountToggle.Parent() != ui.loginAccount || ui.accountPopup == nil ||
+			ui.accountPopup.FrameRect().Width < 200 || ui.accountPopup.Window() != ui.window {
+			failure = fmt.Errorf("additional account login did not reuse the modern account menu")
+		}
+	})
+	save("UI-3-account-menu")
 	screen.Do(func() {
 		ui.signingIn = false
 		ui.tasks = []*queuedTask{
@@ -287,6 +315,23 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 		task := ui.tasks[len(ui.tasks)-1]
 		if !task.upload || task.remote != "aaa/bbb/ccc/dist" || len(task.selection) != 2 || task.state != "排队" {
 			failure = fmt.Errorf("drop did not queue both items for the selected remote folder")
+		}
+	})
+	screen.Do(func() {
+		ui.setQueueCollapsed(true)
+		ui.contents.ValidateLayout()
+		viewport := ui.remotePane(ui.current).viewport
+		point := geom.NewPoint(180, viewport.ContentRect(false).Bottom()-12)
+		at = viewport.PointToRoot(point).Add(ui.window.ContentRect().Point)
+	})
+	blank := screen.BeginExternalDrag(at, drag.Copy, drag.Data{Type: uti.FileURL, Data: []byte(droppedFile)}).Drop()
+	if !blank.Handled {
+		t.Fatal("remote blank area did not accept a drop")
+	}
+	screen.Do(func() {
+		ui.dialog.KeyDownCallback(unison.KeyReturn, mod.None, false)
+		if task := ui.tasks[len(ui.tasks)-1]; task.remote != "aaa/bbb/ccc" || len(task.selection) != 1 {
+			failure = fmt.Errorf("dropping in the blank area did not target the current folder")
 		}
 	})
 	screen.Do(func() {

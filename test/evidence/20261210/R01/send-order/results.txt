@@ -1,0 +1,8 @@
+Chrome 390 × 900: waiting=true firstCleared=true secondCleared=true noOverlap=true noDuplicates=true rejectedPreservesDraft=true
+Chrome 1280 × 900: waiting=true firstCleared=true secondCleared=true noOverlap=true noDuplicates=true rejectedPreservesDraft=true
+TypeScript: PASS
+Node.js tests: 59 total, 57 passed, 2 skipped, 0 failed
+Production build: PASS
+VPS release: 4811d941b72a40c2a23ab05081f5e4ef
+VPS verification: client 200, admin 200, gateway active, 6 production files matched local SHA-256
+Verified served assets: /assets/index-2DpA2W7q.js, /assets/index-Bm2rTMfV.css
