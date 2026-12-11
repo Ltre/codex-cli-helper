@@ -10,8 +10,29 @@ import FileReferencePage from './FileReferencePage.vue';
 import { cancelled, remember, remembered, sessionAborted } from './browser-state';
 import QRCode from 'qrcode';
 import { totpUriWithName } from './totp-label';
+import saverOne from '../../../prompt/resource/托儿索/1.svg?url';
+import saverTwo from '../../../prompt/resource/托儿索/2.svg?url';
+import saverThree from '../../../prompt/resource/托儿索/3.svg?url';
+import saverFour from '../../../prompt/resource/托儿索/4.svg?url';
+const screensavers = [saverOne, saverTwo, saverThree, saverFour];
+const screensaver = ref('');
+let blankClicks = 0, lastBlankClick = 0;
+function headerClick(event: MouseEvent) {
+  if (surface.value !== 'client' || !screensavers.length || event.target !== event.currentTarget || event.button !== 0) {
+    blankClicks = 0;
+    return;
+  }
+  const now = performance.now();
+  blankClicks = now - lastBlankClick <= 440 ? blankClicks + 1 : 1;
+  lastBlankClick = now;
+  if (blankClicks === 5) {
+    screensaver.value = screensavers[Math.floor(Math.random() * screensavers.length)];
+    blankClicks = 0;
+  }
+}
 const account = ref<any>(), csrf = ref(''), error = ref(''), busy = ref(false), bootstrap = ref(false);
 const username = ref(''), password = ref('');
+const loginChallenge = ref(''), loginCode = ref(''), loginCodeError = ref('');
 const desktopPage = typeof window !== 'undefined' && window.location.pathname === '/desktop-download';
 const referencePage = typeof window !== 'undefined' && window.location.pathname === '/file-reference';
 const separatePage = desktopPage || referencePage;
@@ -90,12 +111,20 @@ function acceptIdentity(result: any) {
 async function login() {
   if (busy.value) return;
   busy.value = true;
-  await run(async () => {
-    const r = await api('/login', 'POST', surface.value === 'admin' ? { totp: totp.value } : { username: username.value, password: password.value });
+  error.value = loginCodeError.value = '';
+  try {
+    const r = await api('/login', 'POST', surface.value === 'admin' ? { totp: totp.value }
+      : loginChallenge.value ? { challenge: loginChallenge.value, totp: loginCode.value } : { username: username.value, password: password.value });
+    if (r.totpRequired) { loginChallenge.value = r.challenge; password.value = ''; return; }
+    loginChallenge.value = loginCode.value = '';
     password.value = ''; totp.value = ''; totpSecret.value = ''; totpUri.value = ''; totpQr.value = ''; acceptIdentity(r); await start();
-  });
-  busy.value = false;
+  } catch (reason: any) {
+    if (cancelled(reason)) return;
+    if (loginChallenge.value && reason.status !== 401) loginCodeError.value = reason.message;
+    else { cancelClientTotp(); error.value = reason.message || '登录失败'; }
+  } finally { busy.value = false; }
 }
+function cancelClientTotp() { loginChallenge.value = loginCode.value = loginCodeError.value = ''; }
 async function beginTotp() { await run(async () => { const r = await api('/admin/totp/start', 'POST'); account.value = r.account; csrf.value = r.csrf; totpSecret.value = r.secret; totpUri.value = r.uri; }); }
 async function confirmTotp() { if (!totpQr.value) return; await run(async () => { const r = await api('/admin/totp/confirm', 'POST', { totp: totp.value }); account.value = r.account; csrf.value = r.csrf; bootstrap.value = false; totp.value = ''; totpSecret.value = ''; totpUri.value = ''; totpQr.value = ''; await start(); }); }
 
@@ -164,9 +193,9 @@ onUnmounted(() => clearInterval(statusTimer));
 </script>
 
 <template>
-  <header class="app-header" :class="{ 'client-header': surface !== 'admin' }">
+  <header class="app-header" :class="{ 'client-header': surface !== 'admin' }" @click="headerClick">
     <a v-if="surface !== 'admin'" class="brand brand-home" href="/" @click="brandHome"><img class="client-brand-icon" src="/favicon.png" alt="" width="36" height="36"><strong>Codex 托儿所</strong></a>
-    <div v-else class="brand"><span class="brand-mark" aria-hidden="true">&gt;_</span><div><strong>Codex 辅助工作台</strong><small>管理后台</small></div></div>
+    <a v-else class="brand brand-home" href="/"><span class="brand-mark" aria-hidden="true">&gt;_</span><div><strong>Codex 辅助工作台</strong><small>管理后台</small></div></a>
     <div v-if="account" class="header-user">
     <el-button v-if="!account.admin && account.enabled" circle text aria-label="设置" title="设置" @click="settings = !settings">
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 3h4l.6 2.5 2 .9 2.3-1.2 2 3.5-1.8 1.8.2 2.3 2 1.6-2 3.5-2.5-.8-2 1-.8 2.6h-4l-.6-2.5-2-.9-2.3 1.2-2-3.5L5 13.5l-.2-2.3-2-1.6 2-3.5 2.5.8 2-1z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -205,7 +234,7 @@ onUnmounted(() => clearInterval(statusTimer));
   <main v-else-if="!account.enabled" class="login"><h1>账号无效</h1><p>{{ account.reason }}</p></main>
   <DesktopDownload v-else-if="desktopPage" />
   <FileReferencePage v-else-if="referencePage" :request="api" />
-  <ClientSettings v-if="!separatePage && account && !account.admin && account.enabled && settings" :request="api" :environment="activeEnvironment"
+  <ClientSettings v-if="!separatePage && account && !account.admin && account.enabled && settings" :request="api" :environment="activeEnvironment" :totp-enabled="account.totpEnabled"
     @close="settings = false" @identity="acceptIdentity" @codex-logout="codexLoggedOut" />
   <main v-if="!separatePage && account && !account.admin && account.enabled && !settings && !activeEnvironment" class="login"><h1>环境尚未绑定</h1><p>请管理员准备运行环境并绑定。</p><el-button @click="run(refreshEnvironments)">检查绑定</el-button></main>
   <div v-if="!separatePage && account && !account.admin && account.enabled" :inert="settings || undefined">
@@ -214,4 +243,21 @@ onUnmounted(() => clearInterval(statusTimer));
         :environment-label="environments.find(item => item.id === activeEnvironment)?.label" :auth-revision="codexAuthRevision[activeEnvironment] || 0" />
     </KeepAlive>
   </div>
+  <button v-if="screensaver" type="button" class="client-screensaver" aria-label="退出屏保" @click="screensaver = ''" @keydown.esc="screensaver = ''">
+    <img :src="screensaver" alt="">
+  </button>
+  <el-dialog :model-value="!!loginChallenge" title="TOTP 两步验证" align-center width="min(400px, 92vw)" @close="cancelClientTotp">
+    <el-form @submit.prevent="login">
+      <p>填写身份验证器生成的 6 位动态验证码。</p>
+      <el-alert v-if="loginCodeError" :title="loginCodeError" type="error" />
+      <el-input v-model="loginCode" aria-label="动态验证码" maxlength="6" inputmode="numeric" autocomplete="one-time-code" />
+      <el-button text @click="cancelClientTotp">取消登录</el-button>
+      <el-button type="primary" native-type="submit" :loading="busy" :disabled="!/^\d{6}$/.test(loginCode)">验证</el-button>
+    </el-form>
+  </el-dialog>
 </template>
+
+<style scoped>
+.client-screensaver { position: fixed; inset: 0; z-index: 8000; width: 100%; height: 100%; display: block; border: 0; padding: 0; background: #0c1020; cursor: pointer; }
+.client-screensaver img { display: block; width: 100%; height: 100%; object-fit: fill; }
+</style>

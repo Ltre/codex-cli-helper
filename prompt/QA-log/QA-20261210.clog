@@ -985,3 +985,116 @@ feat: 支持手机工作台跟手横滑切换标签
 | `test/e2e/totp-page-fixture.mjs` | +1 | -1 | 本次改动前 |
 | `test/evidence/20261210/R01/mobile-swipe/results.txt` | +11 | -0 | 本次新增 |
 
+
+
+────────────────────────────────────────
+Q-261210｜R01 接续、计费确认和 VPS 发布
+用户原始发送时间未提供。开始于 2026-12-10 22:56 +08:00 左右；正式答复记录于 2026-12-10 23:46:34 +0800。
+分支 dev/2612-s2-SERVERTRY，起始 9c0c036543be88897d919abdd9a7e9d587b1875a，起始工作区和索引为空。工作区源码未暂存、提交或推送。
+
+[用户问题原文]
+【旧】及有效【新】版完整原文已存于 prompt/prompt-261201.md:10563 起，其中【新】版从 10722 行起。关联问答顺序如下。
+1. 用户答复：“网盘配额按账号共享并且不合计，即各自用满自己的配额；发送消息算1g，文件按5MB；网盘扩容采用累计价格，你要理解付费时补差价”
+2. 用户随后修正：“你说的MB是10进制啊？我要以2进制算的。那就改成文件传输流量  1g/5MiB”
+用户补充原始发送时间未提供，按对话顺序记录。有效口径为每 5,242,880 字节收费 1g，覆盖上一条对计量单位的表述。
+
+[AI思考输出／可见分析摘要]
+独立账本技术上可与核心逻辑分离。账本、边界计价和账户配置可以验证，实时结算、重传、欠费及跨月规则仍需完成确认和集成。工作区目前按量各自统计，账号声明统一上限。更新辅助程序前实际 VPS 只读复扫，查看普通 Worker 归类与 HOME 清单阻塞。按正常发布通道部署 Web 和 EXE，root 辅助程序另放待安装位置。
+
+[操作与测试记录]
+Node 22 全量 62 通过、2 跳过，Windows 原生 7 通过。Chrome 390／1280 及历史去重、320／390 横滑均通过，类型检查、构建、npm 依赖审计和 VPS 回环入口验证通过。发布记录与失败尝试见 doc/dev-log/dev-20261210.md，38 项验收见 doc/acceptance/20261210-R01-auto-Q-261210-三十八项复验.md。
+
+[AI正式回答原文]
+是。**MB 按十进制，MiB 按二进制。** 现在文件传输流量按 **1g／5 MiB（5,242,880 字节）**，代码、测试和计费文档已统一。消息按 1g／条。同一客户名下各环境使用相同的网盘上限，各自独立统计用量。扩容按累计档位补差价，例如 1 GB 升到 1.5 GB 补 1,200g。
+
+### 发布与验收
+
+Web 前台、后台和新版 Windows EXE 已发布到 VPS，发行号为 `3e783b24a847426592bf425aab7a36c8`。两个入口均返回 HTTP 200，200 个静态文件、服务端入口和 EXE 摘要与本地构建一致。Node 22 测试 62 项通过、2 项跳过，Windows 原生测试 7 项通过，Chrome 窄屏和宽屏回归通过。
+
+38 项已逐条核对。**正式自动扣费、付费备用槽位和自助扩容还未上线**。客户级网络归因、两条反代链路的历史读取故障、真实账号的 Skill 检查及指定旧会话仍待验证。[38 项验收记录](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261210-R01-auto-Q-261210-三十八项复验.md>)
+
+### VPS 的 root 一次性操作
+
+第 15 项的新辅助程序已上传并校验。启用新版残留扫描和 Worker 停止流程，需用 root 执行一次安装。安装命令只替换辅助程序，`codex-user-test` 仍保留。[root 安装命令](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261210-R01-manual-Q-261210-现场反馈与辅助程序升级.md>)
+
+**Git title**
+
+```text
+完善 Q-261210 Web 文件预览、客户 TOTP 与桌面交互
+```
+
+**Git description**
+
+```text
+- 增加客户 TOTP、文件在线编辑、批量操作及子代理只读会话。
+- 增加系统概况与独立计费账本，明确流量按 1g/5 MiB。
+- 修复桌面账号菜单及网络提示，已构建并发布 Web 和 Windows EXE。
+- 自动扣费未启用，root 辅助程序待安装。源码未暂存、提交或推送。
+```
+
+[本次已修改文件与增删行数]
+| 文件 | 新增 | 删除 | 基准 |
+| --- | ---: | ---: | --- |
+| `apps/desktop/interaction.go` | +5 | -1 | HEAD |
+| `apps/desktop/main.go` | +51 | -6 | HEAD |
+| `apps/desktop/pane_refresh.go` | +28 | -2 | HEAD |
+| `apps/desktop/transport.go` | +37 | -1 | HEAD |
+| `apps/desktop/workspace_layout.go` | +17 | -1 | HEAD |
+| `apps/server/accounts.ts` | +40 | -9 | HEAD |
+| `apps/server/codex-account.ts` | +1 | -1 | HEAD |
+| `apps/server/conversations.ts` | +43 | -10 | HEAD |
+| `apps/server/files.ts` | +130 | -11 | HEAD |
+| `apps/server/gateway.ts` | +49 | -7 | HEAD |
+| `apps/server/milk-billing.ts` | +99 | -0 | 本轮新增 |
+| `apps/server/rollouts.ts` | +15 | -3 | HEAD |
+| `apps/server/skills.ts` | +20 | -6 | HEAD |
+| `apps/server/storage-quota.ts` | +2 | -1 | HEAD |
+| `apps/server/system-metrics.ts` | +76 | -0 | 本轮新增 |
+| `apps/server/worker.ts` | +41 | -6 | HEAD |
+| `apps/web/src/AdminConsole.vue` | +28 | -3 | HEAD |
+| `apps/web/src/AdminSystem.vue` | +75 | -0 | 本轮新增 |
+| `apps/web/src/App.vue` | +53 | -7 | HEAD |
+| `apps/web/src/BatchFileDialog.vue` | +87 | -0 | 本轮新增 |
+| `apps/web/src/ClientSettings.vue` | +77 | -10 | HEAD |
+| `apps/web/src/ClientTotp.vue` | +53 | -0 | 本轮新增 |
+| `apps/web/src/ClientWorkspace.vue` | +170 | -18 | HEAD |
+| `apps/web/src/CodexSignIn.vue` | +15 | -2 | HEAD |
+| `apps/web/src/QuotaBadge.vue` | +2 | -1 | HEAD |
+| `apps/web/src/QuotaWindows.vue` | +23 | -0 | 本轮新增 |
+| `apps/web/src/RuleLibrary.vue` | +36 | -5 | HEAD |
+| `apps/web/src/UploadFilePreview.vue` | +120 | -0 | 本轮新增 |
+| `apps/web/src/theme/layout.css` | +29 | -1 | HEAD |
+| `doc/acceptance/20261210-R01-auto-Q-261210-三十八项复验.md` | +57 | -0 | 本轮新增 |
+| `doc/acceptance/20261210-R01-manual-Q-261210-现场反馈与辅助程序升级.md` | +37 | -0 | 本轮新增 |
+| `doc/dev-log/dev-20261210.md` | +91 | -0 | HEAD |
+| `doc/dev-progress/R01.md` | +6 | -0 | HEAD |
+| `doc/dev-progress/acceptance-snapshot/acceptance-20261210-232308.md` | +318 | -0 | 本轮新增 |
+| `doc/dev-progress/acceptance.md` | +2 | -0 | HEAD |
+| `doc/dev-progress/status-snapshot/status-20261210-232308.md` | +197 | -0 | 本轮新增 |
+| `doc/dev-progress/status.md` | +12 | -6 | HEAD |
+| `doc/tickets/202612/[处理中]0003-R01主体交互与客户管理复验.md` | +6 | -0 | HEAD |
+| `package-lock.json` | +2052 | -131 | HEAD |
+| `package.json` | +4 | -0 | HEAD |
+| `prompt/QA-log/QA-20261210.clog` | +113 | -0 | HEAD |
+| `prompt/idea/奶粉计费-261209/奶粉计费体系-需求及技术要点.md` | +27 | -27 | HEAD |
+| `prompt/routemap/change-requests/20261210-Q-261210-Web桌面与独立计费.md` | +14 | -0 | 本轮新增 |
+| `test/desktop/transfer_windows_test.go` | +8 | -2 | HEAD |
+| `test/e2e/chrome-viewport.mjs` | +67 | -0 | HEAD |
+| `test/e2e/mobile-composer-browser.mjs` | +4 | -1 | HEAD |
+| `test/e2e/totp-page-fixture.mjs` | +10 | -0 | HEAD |
+| `test/evidence/20261210/R01/q261210/results.txt` | +17 | -0 | 本轮新增 |
+| `test/q-261210.test.ts` | +109 | -0 | 本轮新增 |
+| `tool/create-deploy-user/manage-customers.py` | +21 | -7 | HEAD |
+
+[可复制Git title]
+```text
+完善 Q-261210 Web 文件预览、客户 TOTP 与桌面交互
+```
+
+[可复制Git description]
+```text
+- 增加客户 TOTP、文件在线编辑、批量操作及子代理只读会话。
+- 增加系统概况与独立计费账本，明确流量按 1g/5 MiB。
+- 修复桌面账号菜单及网络提示，已构建并发布 Web 和 Windows EXE。
+- 自动扣费未启用，root 辅助程序待安装。源码未暂存、提交或推送。
+```

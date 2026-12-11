@@ -3,38 +3,64 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import { cancelled } from './browser-state';
 import { displayTime } from './display-time';
+import QuotaWindows from './QuotaWindows.vue';
+import RuleLibrary from './RuleLibrary.vue';
+import ClientTotp from './ClientTotp.vue';
 
-const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; environment: string }>();
+const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; environment: string; totpEnabled?: boolean }>();
 const emit = defineEmits<{ close: []; identity: [result: any]; codexLogout: [environment: string] }>();
 type Card = { id: string | null; title: string | null; expiresAt: number | null };
 const cards = ref<{ count: number; cards: Card[] | null }>();
+const identity = ref<{ email?: string; name?: string; workspaceName?: string; type: string }>();
+const signedIn = ref(false), quota = ref<any>();
+const sessions = ref<{ id: string; title: string }[]>([]);
 const loading = ref(false), using = ref(false), quotaError = ref(''), quotaResult = ref('');
 const saving = ref(false), passwordError = ref(''), passwordResult = ref('');
 const oldPassword = ref(''), password = ref(''), repeat = ref('');
 const closeButton = ref<{ ref?: HTMLElement }>();
 const skill = ref(''), skillBusy = ref(false), skillResult = ref(''), skillError = ref('');
 const logoutBusy = ref(false), logoutError = ref(''), logoutResult = ref('');
+const milkWallet = ref<{ balance: number; frozen: number; available: number; quota: number; storage: { bytes: number; amount: number }[]; entries: any[] }>();
+const milkError = ref(''), milkHistoryOpen = ref(false);
+async function loadWallet() {
+  try { milkWallet.value = await props.request('/account/milk'); }
+  catch (error: any) { if (!cancelled(error)) milkError.value = '奶粉或配额暂时无法读取。'; }
+}
 let epoch = 0;
 const attempts = new Map<string, string>();
 
 function scoped(url: string, environment: string) {
-  return url + '?' + new URLSearchParams({ environment });
+  return url + (url.includes('?') ? '&' : '?') + new URLSearchParams({ environment });
 }
+const ruleRequest = (url: string, method?: string, body?: any) => props.request(scoped(url, props.environment), method, body);
 async function loadCards() {
   const environment = props.environment, operation = ++epoch;
   cards.value = undefined; quotaError.value = ''; loading.value = !!environment;
   if (!environment) return;
   try {
+    const state = await props.request(scoped('/codex/account', environment));
+    if (epoch !== operation) return;
+    signedIn.value = state.status === 'ready';
+    identity.value = state.account;
+    if (!signedIn.value) return;
     const result = await props.request(scoped('/quota', environment));
-    if (epoch === operation) cards.value = result.resetCredits ?? undefined;
+    if (epoch === operation) { quota.value = result; cards.value = result.resetCredits ?? undefined; }
   } catch (error: any) { if (epoch === operation && !cancelled(error)) quotaError.value = error.message; }
   finally { if (epoch === operation) loading.value = false; }
 }
 watch(() => props.environment, () => {
+  signedIn.value = false; identity.value = undefined; quota.value = undefined; sessions.value = [];
   quotaResult.value = skill.value = skillResult.value = skillError.value = logoutError.value = logoutResult.value = '';
   void loadCards();
 }, { immediate: true });
-onMounted(() => closeButton.value?.ref?.focus());
+async function rulesOpening() {
+  const environment = props.environment;
+  try {
+    const result = await props.request(scoped('/sessions', environment));
+    if (environment === props.environment) sessions.value = result.sessions;
+  } catch { /* Rules for the environment are still available. */ }
+}
+onMounted(() => { closeButton.value?.ref?.focus(); void loadWallet(); });
 onBeforeUnmount(() => { epoch++; });
 async function readSkill(event: Event) {
   const input = event.target as HTMLInputElement, file = input.files?.[0];
@@ -70,7 +96,10 @@ async function signOutCodex() {
     if (environment !== props.environment) return;
     await props.request(scoped('/codex/logout', environment), 'POST', {});
     emit('codexLogout', environment);
-    if (environment === props.environment) { logoutResult.value = '已退出 Codex。返回工作台后可登录另一个 OpenAI 账号。'; cards.value = undefined; }
+    if (environment === props.environment) {
+      ++epoch; loading.value = false; signedIn.value = false; identity.value = undefined; quota.value = undefined; cards.value = undefined;
+      logoutResult.value = '已退出 Codex。返回工作台后可登录另一个 OpenAI 账号。';
+    }
   } catch (error: any) { if (environment === props.environment && !cancelled(error)) logoutError.value = error.message; }
   finally { logoutBusy.value = false; }
 }
@@ -115,14 +144,24 @@ async function submitPassword() {
 </script>
 
 <template>
-  <div class="settings-overlay" role="dialog" aria-modal="true" aria-label="设置" @keydown.esc="emit('close')">
+  <div class="settings-overlay" role="dialog" aria-modal="true" aria-label="设置" @keydown.esc.self="emit('close')">
   <section class="client-settings">
     <header class="panel-heading"><h1>设置</h1><el-button ref="closeButton" @click="emit('close')">返回工作台</el-button></header>
-    <section v-if="environment" class="settings-card">
+    <el-alert v-if="logoutResult" :title="logoutResult" type="success" :closable="false" />
+    <el-alert v-if="quotaError && !signedIn" :title="quotaError" type="error" show-icon />
+    <section v-if="signedIn" class="settings-card">
       <div class="panel-heading"><h2>Codex 账号</h2><el-button :loading="logoutBusy" @click="signOutCodex">退出 Codex 账号</el-button></div>
-      <el-alert v-if="logoutError || logoutResult" :title="logoutError || logoutResult" :type="logoutError ? 'error' : 'success'" :closable="false" />
+      <p v-if="identity?.workspaceName">工作区 · {{ identity.workspaceName }}</p>
+      <p v-else-if="identity?.name">{{ identity.name }}</p>
+      <p v-if="identity?.email">{{ identity.email }}</p>
+      <p v-else-if="identity?.type === 'apiKey'">API Key</p>
+      <el-alert v-if="logoutError" :title="logoutError" type="error" :closable="false" />
     </section>
-    <section class="settings-card">
+    <section v-if="signedIn" class="settings-card">
+      <h2>Codex 额度</h2>
+      <QuotaWindows :windows="quota?.windows" />
+    </section>
+    <section v-if="signedIn" class="settings-card">
       <div class="panel-heading"><h2>额度重置卡<span v-if="cards"> · {{ cards.count }} 张</span></h2><el-button v-if="environment" text :loading="loading" :disabled="using" @click="loadCards">刷新</el-button></div>
       <p v-if="!environment">绑定运行环境后可查看重置卡。</p>
       <p v-else-if="!loading && !cards && !quotaError">当前账号未返回重置卡信息。</p>
@@ -135,6 +174,10 @@ async function submitPassword() {
       <el-alert v-if="quotaError || quotaResult" :title="quotaError || quotaResult" :type="quotaError ? 'error' : 'info'" :closable="false" show-icon />
     </section>
     <section v-if="environment" class="settings-card">
+      <h2>规则</h2>
+      <RuleLibrary :environment="environment" :sessions="sessions" session="" label="规则管理" :request="ruleRequest" @opened="rulesOpening" />
+    </section>
+    <section v-if="environment" class="settings-card">
       <h2>安装技能</h2>
       <p>选择 SKILL.md 或粘贴正文。当前运行环境的 Codex 会先检查风险。</p>
       <el-form label-position="top" @submit.prevent="submitSkill">
@@ -145,7 +188,7 @@ async function submitPassword() {
       </el-form>
     </section>
     <section class="settings-card">
-      <h2>修改密码</h2>
+      <h2>修改客户密码</h2>
       <el-form label-position="top" @submit.prevent="submitPassword">
         <el-form-item label="旧密码"><el-input v-model="oldPassword" type="password" autocomplete="current-password" required /></el-form-item>
         <el-form-item label="新密码"><el-input v-model="password" type="password" autocomplete="new-password" required placeholder="至少 9 个字符，包含字母和数字" /></el-form-item>
@@ -154,6 +197,30 @@ async function submitPassword() {
         <el-button type="primary" native-type="submit" :loading="saving">提交</el-button>
       </el-form>
     </section>
+    <section class="settings-card">
+      <h2>登录验证</h2>
+      <ClientTotp :request="request" :enabled="totpEnabled" @bound="emit('identity', $event)" />
+    </section>
+    <section class="settings-card">
+      <div class="panel-heading"><h2>网盘管理</h2><el-button v-if="milkWallet" text @click="milkHistoryOpen = true">奶粉流水</el-button></div>
+      <p v-if="milkWallet">每个运行环境的容量 {{ milkWallet.quota / 1_000_000 }} MB · 可用 {{ milkWallet.available }}g 奶粉</p>
+      <p v-if="milkWallet">自助扩容尚未开通。</p>
+      <ul v-if="milkWallet"><li v-for="tier in milkWallet.storage.filter(tier => tier.bytes >= 1_000_000_000)" :key="tier.bytes">
+        扩容至 {{ tier.bytes / 1_000_000_000 }} GB<span v-if="tier.bytes > milkWallet.quota && milkWallet.storage.some(price => price.bytes === milkWallet?.quota)">
+          · 补差 {{ tier.amount - (milkWallet.storage.find(price => price.bytes === milkWallet?.quota)?.amount ?? 0) }}g
+        </span>
+      </li></ul>
+      <el-alert v-if="milkError" :title="milkError" type="error" />
+    </section>
+    <el-dialog v-model="milkHistoryOpen" append-to-body fullscreen title="奶粉流水">
+      <p v-if="milkWallet">账面 {{ milkWallet.balance }}g · 冻结 {{ milkWallet.frozen }}g · 可用 {{ milkWallet.available }}g</p>
+      <el-table :data="milkWallet?.entries || []" empty-text="暂无自动扣费记录">
+        <el-table-column prop="purpose" label="活动" />
+        <el-table-column prop="amount" label="结算克数" />
+        <el-table-column prop="balance" label="结算后余额" />
+        <el-table-column label="时间"><template #default="{ row }">{{ displayTime(row.occurred) }}</template></el-table-column>
+      </el-table>
+    </el-dialog>
     <section class="settings-card settings-download">
       <img src="/favicon.png" width="44" height="44" alt="">
       <div><h2>桌面客户端下载</h2><p>Windows · 本地与服务器文件传输</p></div>

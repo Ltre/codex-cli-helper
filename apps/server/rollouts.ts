@@ -82,15 +82,27 @@ export class Rollouts {
     found.sort((a, b) => b.modified.localeCompare(a.modified));
     this.files = new Map(found.map(s => [s.id, s.file]));
     return Promise.all(found.slice(0, 500).map(async ({ id, modified, size, file }) => {
-      let nativeId: string | undefined;
+      let nativeId: string | undefined, parentNativeId: string | undefined, agentName: string | undefined, child = false;
       const handle = await this.guard!.read(file);
       try {
         const buffer = Buffer.alloc(32 * 1024), { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
         for (const line of buffer.subarray(0, bytesRead).toString('utf8').split('\n').slice(0, 4)) {
-          try { const meta = JSON.parse(line); if (meta.type === 'session_meta' && typeof meta.payload?.id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(meta.payload.id)) nativeId = meta.payload.id; } catch { /* no raw metadata leaves the adapter */ }
+          try {
+            const meta = JSON.parse(line);
+            if (meta.type !== 'session_meta' || typeof meta.payload?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(meta.payload.id)) continue;
+            nativeId = meta.payload.id;
+            const source = meta.payload.source?.subagent ?? meta.payload.source?.subAgent;
+            const spawn = source?.thread_spawn ?? source?.threadSpawn;
+            const parent = spawn?.parent_thread_id ?? spawn?.parentThreadId;
+            child = source !== undefined;
+            if (typeof parent === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(parent) && parent !== nativeId) parentNativeId = parent;
+            const name = spawn?.agent_nickname || meta.payload.agent_nickname || spawn?.agent_role || meta.payload.agent_role;
+            if (typeof name === 'string') agentName = name.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, 96) || undefined;
+            break;
+          } catch { /* no raw metadata leaves the adapter */ }
         }
       } finally { await handle.close(); }
-      return { id, modified, size, title: path.basename(file), nativeId };
+      return { id, modified, size, title: path.basename(file), nativeId, ...(child && { child, parentNativeId, agentName }) };
     }));
   }
   async events(id: string, cursor = 0, expectedGeneration?: string, includeOperations = false) {

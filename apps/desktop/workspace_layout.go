@@ -40,13 +40,29 @@ func (ui *desktopUI) layoutAccountPopup(area geom.Rect, headerHeight float32) {
 		return
 	}
 	_, size, _ := ui.accountPopup.Sizes(geom.NewSize(234, 0))
-	anchor := ui.accountToggle.RectToRoot(ui.accountToggle.ContentRect(false))
+	button := ui.activeAccountButton()
+	anchor := geom.Rect{}
+	if button != nil {
+		anchor = button.RectToRoot(button.ContentRect(false))
+	}
 	x, y := max(0, min(anchor.Right()-234, area.Width-238)), headerHeight+3
 	if ui.popupAnchor != nil {
 		x = max(0, min(ui.popupAnchor.X, area.Width-238))
 		y = max(0, min(ui.popupAnchor.Y, area.Height-size.Height-4))
 	}
 	ui.accountPopup.SetFrameRect(geom.NewRect(x, y, 234, size.Height))
+}
+
+func (ui *desktopUI) activeAccountButton() *unison.Button {
+	if ui.signingIn {
+		return ui.loginAccountToggle
+	}
+	return ui.accountToggle
+}
+
+func (ui *desktopUI) accountButtonContains(where geom.Point) bool {
+	button := ui.activeAccountButton()
+	return button != nil && where.In(button.RectToRoot(button.ContentRect(false)))
 }
 
 func (ui *desktopUI) closeAccountPopup() {

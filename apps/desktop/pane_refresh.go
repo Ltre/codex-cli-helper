@@ -131,8 +131,11 @@ func (ui *desktopUI) refreshVisiblePane(pane *filePane, account *accountView, en
 			pane.refreshing = false
 			if err != nil || !ui.window.IsValid() || ui.current == nil || ui.signingIn || ui.showingQueue ||
 				ui.overlay != nil || ui.accountPopup != nil || pane.navigationVersion != version || pane.loading ||
-				(account != nil && (ui.current != account || account.selected.ID != env.ID)) ||
-				equalPaneEntries(pane.entries, files) {
+				(account != nil && (ui.current != account || account.selected.ID != env.ID)) {
+				return
+			}
+			ui.clearDirectoryNetworkError(pane)
+			if equalPaneEntries(pane.entries, files) {
 				return
 			}
 			h, v := pane.viewport.Position()
@@ -142,4 +145,27 @@ func (ui *desktopUI) refreshVisiblePane(pane *filePane, account *accountView, en
 			pane.viewport.SetPosition(h, v)
 		})
 	}()
+}
+
+func (ui *desktopUI) showDirectoryNetworkError(pane *filePane, err error) {
+	ui.directoryNoticeVersion++
+	version := ui.directoryNoticeVersion
+	ui.directoryNotice = pane
+	ui.directoryNoticeText = err.Error()
+	ui.notice.SetTitle(ui.directoryNoticeText)
+	unison.InvokeTaskAfter(func() {
+		if ui.window.IsValid() && ui.directoryNoticeVersion == version {
+			ui.clearDirectoryNetworkError(pane)
+		}
+	}, time.Minute)
+}
+
+func (ui *desktopUI) clearDirectoryNetworkError(pane *filePane) {
+	if ui.directoryNotice != pane {
+		return
+	}
+	if ui.notice.String() == ui.directoryNoticeText {
+		ui.notice.SetTitle("")
+	}
+	ui.directoryNotice = nil
 }

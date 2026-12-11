@@ -1,4 +1,4 @@
-import { mkdir, readdir, lstat, rename, rmdir, unlink, statfs, readFile } from 'node:fs/promises';
+import { mkdir, readdir, lstat, rename, rmdir, unlink, statfs, readFile, link, open, rm } from 'node:fs/promises';
 import { constants, createReadStream } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Stats } from 'node:fs';
@@ -20,7 +20,15 @@ const videoTypes = new Set(['mkv', 'webm', 'mp4', 'mov', 'm4v', 'avi', 'mpg', 'm
 const audioTypes = new Set(['mp3', 'wav', 'flac', 'm4a', 'aac', 'opus', 'ogg']);
 const allowed = new Set([...textTypes, ...imageTypes, ...videoTypes, ...audioTypes, 'pdf', 'zip', 'docx', 'xlsx', 'pptx']);
 export const webUploadLimit = 50_000_000;
+export const previewLimit = 10_000_000;
+const sourceTypes = new Set([...textTypes, 'markdown', 'mmd', 'mermaid', 'py', 'js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'go', 'rs', 'c', 'h', 'cpp', 'hpp', 'java', 'kt', 'cs', 'rb', 'php', 'swift', 'sql', 'vue', 'html', 'htm', 'css', 'scss', 'sh', 'ps1', 'lua', 'pl', 'xml', 'svg', 'conf', 'cfg', 'gradle']);
 function extension(name: string) { return path.posix.extname(name).slice(1).toLowerCase(); }
+export function editableFile(name: string) { return sourceTypes.has(extension(name)) || /^(?:Dockerfile|Makefile)$/i.test(name); }
+export function textContent(bytes: Buffer) {
+  requireValue(!bytes.includes(0), '仅支持 UTF-8 文本', 415);
+  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch { throw new AppError(415, '仅支持 UTF-8 文本'); }
+}
 export function safeName(name: string) {
   requireValue(typeof name === 'string' && name.length <= 180, '文件名无效');
   requireValue(name !== '.' && name !== '..' && !/[\\/\x00-\x1f\x7f]/.test(name), '文件名包含路径或控制字符');
@@ -127,6 +135,124 @@ export class Files {
   async mkdir(relative: string) {
     return this.upload.parent(relative, async file => { await mkdir(file, { mode: 0o700 }); return { ok: true }; });
   }
+  async readText(relative: string) {
+    const names = parts(relative);
+    requireValue(names.every(name => !name.startsWith('.')), '隐藏文件不可预览', 403);
+    const handle = await this.upload.read(relative);
+    try {
+      const info = await handle.stat();
+      requireValue(info.size < previewLimit, '文件达到 10 MB，无法在线预览', 413);
+      const buffer = Buffer.alloc(info.size);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      requireValue(bytesRead === buffer.length && fileVersion(await handle.stat()) === fileVersion(info), '文件已变化，请重新打开', 409);
+      const name = names.at(-1)!;
+      return { name, text: textContent(buffer), version: fileVersion(info), editable: editableFile(name) };
+    } finally { await handle.close(); }
+  }
+  async writeText(relative: string, content: unknown, expected: unknown, quota: number) {
+    const names = parts(relative);
+    requireValue(names.every(name => !name.startsWith('.')) && editableFile(names.at(-1)!), '该文件不支持在线编辑', 415);
+    requireValue(typeof content === 'string' && Buffer.byteLength(content) < previewLimit && !content.includes('\0'), '编辑内容须为小于 10 MB 的文本', 413);
+    requireValue(typeof expected === 'string' && expected, '缺少文件版本', 409);
+    return this.upload.parent(relative, file => this.quota.run(async () => {
+      const current = await lstat(file);
+      requireValue(current.isFile(), '只允许编辑普通文件', 415);
+      checkVersion(current, expected);
+      await this.quota.requireRoom(Math.max(0, Buffer.byteLength(content) - current.size), quota);
+      const stage = path.join(path.dirname(file), '.upload-' + randomUUID());
+      const handle = await open(stage, 'wx', 0o600);
+      try {
+        try { await handle.writeFile(content, 'utf8'); await handle.sync(); } finally { await handle.close(); }
+        checkVersion(await lstat(file), expected);
+        await rename(stage, file);
+        return { version: fileVersion(await lstat(file)) };
+      } finally { await unlink(stage).catch(() => {}); }
+    }));
+  }
+  async batch(operation: unknown, items: unknown, target: unknown, quota: number) {
+    requireValue(operation === 'trash' || operation === 'copy' || operation === 'move', '未知文件操作');
+    requireValue(Array.isArray(items) && items.length > 0 && items.length <= 100, '请选择 1～100 个文件或目录');
+    const selection = items.map(item => {
+      const source = parts(item?.path).join('/');
+      requireValue(typeof item.version === 'string' && !!item.version, '缺少文件版本');
+      return { source, expected: item.version as string };
+    });
+    const sources = new Set(selection.map(item => item.source));
+    requireValue(sources.size === selection.length && selection.every(({ source }) => !source.split('/').slice(0, -1).some((_, i, parts) => sources.has(parts.slice(0, i + 1).join('/')))), '选择包含重复或相互嵌套的项目');
+    const folder = operation === 'trash' ? '' : parts(target, true).join('/');
+    const results = [];
+    for (const { source, expected } of selection) {
+      try {
+        if (operation === 'trash') await this.remove(source, expected);
+        else {
+          requireValue(folder !== source && !folder.startsWith(source + '/'), '不能把目录放入自身或子目录', 409);
+          const destination = [folder, path.posix.basename(source)].filter(Boolean).join('/');
+          requireValue(source !== destination, '项目已在该目录', 409);
+          if (operation === 'copy') await this.copyEntry(source, destination, expected, quota);
+          else await this.rename(source, destination, expected, true);
+        }
+        results.push({ path: source, ok: true });
+      } catch (error: any) { results.push({ path: source, ok: false, error: error instanceof AppError ? error.message :
+        error.code === 'EEXIST' ? '目标已存在' : '文件操作未完成，请刷新核对' }); }
+    }
+    return { results };
+  }
+  private async copyEntry(source: string, destination: string, expected: string, quota: number) {
+    return this.upload.parent(destination, target => this.quota.run(async () => {
+      const stage = path.join(path.dirname(target), '.upload-' + randomUUID());
+      let entries = 0, bytes = 0;
+      const copy = async (relative: string, output: string, depth: number): Promise<void> => {
+        requireValue(++entries <= 2000 && depth <= 32, '目录过大，请使用桌面客户端', 413);
+        await this.upload.parent(relative, async file => {
+          const stat = await lstat(file);
+          if (!depth) checkVersion(stat, expected);
+          if (stat.isDirectory()) {
+            await mkdir(output, { mode: 0o700 });
+            const dir = await open(file, constants.O_RDONLY | (constants.O_DIRECTORY || 0) | (constants.O_NOFOLLOW || 0));
+            try {
+              const children = await readdir(process.platform === 'linux' ? '/proc/self/fd/' + dir.fd : file);
+              for (const name of children) if (!name.startsWith('.upload-')) await copy(relative + '/' + name, path.join(output, name), depth + 1);
+            } finally { await dir.close(); }
+            return;
+          }
+          requireValue(stat.isFile(), '目录包含链接或特殊文件', 415);
+          bytes += stat.size;
+          requireValue(bytes <= 100 * 1024 ** 2, '复制内容过大，请使用桌面客户端', 413);
+          const handle = await this.upload.read(relative);
+          try {
+            requireValue(fileVersion(await handle.stat()) === fileVersion(stat), '源文件已变化', 409);
+            const dest = await open(output, 'wx', 0o600);
+            try {
+              if (stat.size) for await (const chunk of handle.createReadStream({ end: stat.size - 1, autoClose: false })) {
+                await dest.writeFile(chunk);
+              }
+              await dest.sync();
+            }
+            finally { await dest.close(); }
+            requireValue(fileVersion(await handle.stat()) === fileVersion(stat), '源文件已变化', 409);
+          } finally { await handle.close(); }
+        });
+      };
+      try {
+        await copy(source, stage, 0);
+        await this.quota.requireRoom(bytes, quota);
+        if ((await lstat(stage)).isDirectory()) {
+          requireValue(process.platform === 'linux', '当前系统不支持目录复制', 501);
+          await this.publishDirectory(stage, target);
+        } else await link(stage, target);
+      } finally { await rm(stage, { recursive: true, force: true }); }
+    }));
+  }
+  private async publishDirectory(from: string, to: string) {
+    await mkdir(to, { mode: 0o700 });
+    const reserved = await lstat(to);
+    try { await rename(from, to); }
+    catch (error) {
+      const current = await lstat(to).catch(() => undefined);
+      if (current?.ino === reserved.ino && current.dev === reserved.dev) await rmdir(to).catch(() => {});
+      throw error;
+    }
+  }
   async save(stream: Readable & { truncated?: boolean }, original: string, mime: string, limit = 100 * 1024 ** 2, destination?: string, generated?: { id: string; path: string }, quota = defaultStorageQuota) {
     const name = checkUploadName(original);
     const space = await statfs(this.config.uploadDir);
@@ -196,21 +322,14 @@ export class Files {
     const names = parts(destination);
     return this.save(stream, names.at(-1)!, 'application/octet-stream', undefined, names.join('/'), undefined, quota);
   }
-  async rename(source: string, destination: string, expected?: unknown) {
+  async rename(source: string, destination: string, expected?: unknown, allowMove = false) {
     parts(source); parts(destination);
     return this.upload.parent(source, async from => this.upload.parent(destination, async to => {
       const stat = await lstat(from);
       checkVersion(stat, expected);
       if (stat.isDirectory()) {
-        requireValue(process.platform === 'linux' && path.posix.dirname(source) === path.posix.dirname(destination), '目录只允许在同一位置改名', 501);
-        await mkdir(to, { mode: 0o700 });
-        const reserved = await lstat(to);
-        try { await rename(from, to); }
-        catch (error) {
-          const current = await lstat(to).catch(() => undefined);
-          if (current?.ino === reserved.ino && current.dev === reserved.dev) await rmdir(to).catch(() => {});
-          throw error;
-        }
+        requireValue(process.platform === 'linux' && (allowMove || path.posix.dirname(source) === path.posix.dirname(destination)), '当前系统不支持该目录操作', 501);
+        await this.publishDirectory(from, to);
         return { ok: true };
       }
       requireValue(stat.isFile(), '只支持普通文件与目录重命名');

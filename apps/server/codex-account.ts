@@ -76,7 +76,7 @@ export class CodexAccount {
           account: {
             type: account.type,
             ...(account.type === 'chatgpt' && typeof account.email === 'string' && { email: account.email }),
-            ...(account.type === 'chatgpt' && typeof account.workspaceName === 'string' && { name: account.workspaceName }),
+            ...(account.type === 'chatgpt' && typeof account.workspaceName === 'string' && { name: account.workspaceName, workspaceName: account.workspaceName }),
           },
         }) };
       }

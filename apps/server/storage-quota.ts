@@ -15,7 +15,8 @@ export class StorageQuota {
       const stat = await lstat(directory);
       if (!stat.isDirectory() || stat.isSymbolicLink()) return;
       for await (const item of await opendir(directory)) {
-        if (item.isFile() && !/^\.upload-[0-9a-f-]{36}$/.test(item.name)) {
+        if (/^\.upload-[0-9a-f-]{36}$/.test(item.name)) continue;
+        if (item.isFile()) {
           const entry = await lstat(path.join(directory, item.name)).catch(error => {
             if (error.code === 'ENOENT') return;
             throw error;

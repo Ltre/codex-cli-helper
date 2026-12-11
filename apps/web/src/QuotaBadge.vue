@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { displayTime } from './display-time';
+import QuotaWindows from './QuotaWindows.vue';
 const props = defineProps<{ value?: any; error?: string; identity?: { type: string; name?: string; email?: string } }>();
 defineEmits<{ refresh: [] }>();
 const expanded = ref(false);
@@ -27,7 +28,7 @@ const windows = computed(() => [300, 10080].map(minutes => props.value?.windows?
     </template>
     <div v-if="expanded" ref="panel" class="quota-detail" @keydown.esc.stop="expanded = false">
       <p v-if="error" role="alert">{{ error }}</p><p v-else-if="!value?.available">当前账号暂未返回额度数据。</p>
-      <p v-for="(w, i) in windows" :key="i"><strong>{{ i === 0 ? '5 小时' : '每周' }}</strong> {{ w ? w.remaining.toFixed(0) + '% 剩余' : '暂无数据' }}<small v-if="w?.resetsAt">重置 {{ displayTime(w.resetsAt * 1000) }}</small></p>
+      <QuotaWindows :windows="value?.windows" />
       <template v-if="value?.resetCredits">
         <p><strong>未使用重置卡 · {{ value.resetCredits.count }}</strong></p>
         <p v-for="(card, index) in value.resetCredits.cards || []" :key="index">{{ card.title || '额度重置卡' }}<small>{{ card.expiresAt == null ? '无使用期限' : '最迟使用 ' + displayTime(card.expiresAt * 1000) }}</small></p>

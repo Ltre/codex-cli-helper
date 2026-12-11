@@ -3,7 +3,7 @@ import path from 'node:path';
 import { readlink, readdir, stat } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { server } from './http.js';
-import { checkVersion, Files, webUploadLimit } from './files.js';
+import { checkVersion, Files, previewLimit, textContent, webUploadLimit } from './files.js';
 import { ChunkUploads } from './chunk-uploads.js';
 import { Rollouts } from './rollouts.js';
 import { AppError, requireValue, type WorkerConfig } from './common.js';
@@ -122,6 +122,30 @@ export async function worker(config: WorkerConfig) {
   app.post('/files/folder', async request => files.mkdir((request.body as any)?.path));
   app.post('/files/rename', async request => files.rename((request.body as any)?.source, (request.body as any)?.destination, (request.body as any)?.expected));
   app.post('/files/trash', async request => files.remove((request.body as any)?.path, (request.body as any)?.expected));
+  app.post('/files/batch', async request => {
+    const { operation, items, target } = (request.body ?? {}) as any;
+    return files.batch(operation, items, target, storageLimit(request));
+  });
+  app.get('/files/text', async request => files.readText((request.query as any).path));
+  app.put('/files/text', { bodyLimit: 20 * 1024 * 1024 }, async request => {
+    const { text, version } = (request.body ?? {}) as any;
+    return files.writeText((request.query as any).path, text, version, storageLimit(request));
+  });
+  app.get('/files/media', async (request, reply) => {
+    const names = parts((request.query as any).path);
+    requireValue(names.every(name => !name.startsWith('.')), '隐藏文件不可预览', 403);
+    const handle = await files.upload.read(names.join('/'));
+    try {
+      const size = (await handle.stat()).size;
+      requireValue(size > 0 && size < previewLimit, '文件大小超出预览范围', 413);
+      const header = Buffer.alloc(Math.min(size, 4100));
+      const { bytesRead } = await handle.read(header, 0, header.length, 0);
+      const format = await fileTypeFromBuffer(header.subarray(0, bytesRead));
+      requireValue(format?.mime.match(/^(?:image\/(?:jpeg|png|gif|webp|avif|bmp)|audio\/[a-z\d.+-]+|video\/[a-z\d.+-]+)$/i), '该媒体格式无法预览', 415);
+      reply.type(format!.mime).header('X-Content-Type-Options', 'nosniff').header('Content-Security-Policy', "sandbox; default-src 'none'");
+      return reply.send(handle.createReadStream({ start: 0, end: size - 1, autoClose: true }));
+    } catch (error) { await handle.close(); throw error; }
+  });
   app.get('/trash', async () => ({ entries: files.deleted() }));
   app.post('/trash/restore', async request => files.restore((request.body as any)?.id, storageLimit(request)));
   app.post('/uploads', async request => {
@@ -139,6 +163,15 @@ export async function worker(config: WorkerConfig) {
     return result;
   });
   app.post('/internal/uploads/cleanup', async () => { await chunks.cleanExpired(); return { ok: true }; });
+  let storageSample: Promise<number> | undefined;
+  let storageSampleAt = 0;
+  app.get('/internal/storage-usage', async () => {
+    if (!storageSample || Date.now() > storageSampleAt + 60_000) {
+      storageSampleAt = Date.now();
+      storageSample = files.quota.usage().catch(error => { storageSample = undefined; throw error; });
+    }
+    return { bytes: await storageSample };
+  });
   app.put('/files/content', async request => {
     requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
     return files.saveAt(request.body as Readable, (request.query as any).path, storageLimit(request));
@@ -177,11 +210,7 @@ export async function worker(config: WorkerConfig) {
       requireValue(size <= 2 * 1024 ** 2, '文件太大，无法预览', 413);
       const buffer = Buffer.alloc(size);
       const { bytesRead } = await handle.read(buffer, 0, size, 0);
-      const bytes = buffer.subarray(0, bytesRead);
-      requireValue(!bytes.includes(0), '仅支持文本文件预览', 415);
-      let text: string;
-      try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-      catch { throw new AppError(415, '仅支持 UTF-8 文本文件预览'); }
+      const text = textContent(buffer.subarray(0, bytesRead));
       const lines = text.split(/\r?\n/);
       requireValue(line <= lines.length, '文件已变化，行号超出范围', 416);
       const first = Math.max(1, line - 35), last = Math.min(lines.length, line + 220);
@@ -217,6 +246,12 @@ export async function worker(config: WorkerConfig) {
     } catch (error) { await handle.close(); throw error; }
   });
   app.get('/sessions', async () => ({ sessions: await conversations.list(), adapter: 'G0_NOT_VERIFIED' }));
+  app.get('/sessions/:id/subagents', async request => {
+    const { child, before, generation } = request.query as { child?: string; before?: string; generation?: string };
+    requireValue(child === undefined || typeof child === 'string' && /^[a-f0-9]{64}$/.test(child), '子代理标识无效');
+    requireValue(before === undefined || !!child && /^\d+$/.test(before) && /^\d+:\d+$/.test(generation ?? ''), '子代理历史游标无效');
+    return conversations.subagents((request.params as any).id, child, before === undefined ? undefined : Number(before), generation);
+  });
   app.post('/sessions', async () => conversations.create());
   app.delete('/sessions/:id', async request => conversations.remove((request.params as any).id));
   app.post('/sessions/:id/hide', async request => conversations.hide((request.params as any).id));

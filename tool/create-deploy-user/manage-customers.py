@@ -81,9 +81,9 @@ def process_info(pid, uid):
     session = any(re.fullmatch(rf'/user\.slice/user-{uid}\.slice/session-[a-zA-Z0-9]+\.scope(?:/.*)?', group) for group in cgroups)
     privileged = credentials != [uid]*4 or any(int(status.get(capability, '0'), 16) for capability in ('CapPrm', 'CapEff', 'CapAmb'))
     zombie = fields[0] == 'Z'
-    can_stop = session and not worker and not privileged and not zombie and hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal')
+    can_stop = (session or worker) and not privileged and not zombie and hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal')
     if worker:
-        description = '本项目 Worker 或其子进程；由正常 Worker 停止流程处理。'
+        description = '本项目 Worker 或其子进程。将停止该客户的 Worker 和监听 Socket，避免立即重启。该环境的任务和传输可能中断。'
     elif zombie:
         description = '已退出的僵尸进程；需要由父进程回收。'
     elif can_stop:
@@ -102,7 +102,15 @@ def stop_process(uid, reference):
     try:
         record = process_info(pid, uid)
         require(record and record['started'] == ticks and record['canStop'], '进程已变化或不在允许停止的客户会话内')
-        signal.pidfd_send_signal(fd, signal.SIGTERM)
+        if record['worker']:
+            require(not bound(uid), '请先解除该 Linux 环境的 Web 绑定')
+            unit = f'codex-web-worker@{uid}.service'
+            cgroup = command(['/usr/bin/systemctl', 'show', '-p', 'ControlGroup', '--value', unit]).decode().strip()
+            current = (pathlib.Path('/proc')/str(pid)/'cgroup').read_text().splitlines()
+            require(cgroup.endswith('/' + unit) and any(line.split(':', 2)[-1].startswith(cgroup + '/') or line.split(':', 2)[-1] == cgroup for line in current), 'Worker控制组已改变，请重新扫描')
+            command(['/usr/bin/systemctl', 'stop', f'codex-web-worker@{uid}.socket', unit], accepted=(0, 5))
+        else:
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
         wait = select.poll()
         wait.register(fd, select.POLLIN)
         stopped = bool(wait.poll(3000))
@@ -143,8 +151,9 @@ def inspect(uid):
     home_entries.sort()
     owned = sorted(set(owned))
     outside = [p for p in owned if p != str(home) and not p.startswith(str(home) + '/')]
-    if len(home_entries) > 2000:
-        blockers.append('HOME残留超过2000项，请管理员分批核对后再清理；当前预览已截断')
+    oversized = len(json.dumps(home_entries, ensure_ascii=True).encode()) > 1024 * 1024
+    if oversized:
+        blockers.append('HOME清单超过1 MiB，无法完整显示。请先核对大型目录后重新扫描。')
     if outside:
         blockers.append('HOME之外仍有该UID文件；本工具不会猜测删除归属，请管理员先处理后重新扫描')
     if any(p != str(home) and p.startswith(str(home) + '/') for p in mounted):
@@ -186,7 +195,10 @@ def inspect(uid):
     for p in [f'/var/mail/{a.pw_name}', f'/var/spool/mail/{a.pw_name}', f'/var/spool/cron/crontabs/{a.pw_name}', f'/var/spool/cron/{a.pw_name}', f'/var/lib/systemd/linger/{a.pw_name}', f'/run/user/{uid}']:
         if os.path.lexists(p):
             blockers.append('存在额外账号残留，需管理员先处理：' + p)
-    return a, {'home': str(home), 'homeEntries': home_entries[:2000], 'ownedEntries': len(owned), 'outsideHome': outside[:200], 'workerFiles': known, 'workerSocket': f'/run/codex-web-monitor/worker-{uid}.sock', 'processes': processes, 'scannedMounts': mounted, 'unscannedMounts': unknown}, blockers
+    return a, {'home': str(home), 'homeEntries': home_entries[:2000] if oversized else home_entries,
+               'homeEntryCount': len(home_entries), 'ownedEntries': len(owned), 'outsideHome': outside[:200], 'workerFiles': known,
+               'workerSocket': f'/run/codex-web-monitor/worker-{uid}.sock', 'processes': processes, 'scannedMounts': mounted,
+               'unscannedMounts': unknown}, blockers
 
 def main():
     require(os.geteuid() == 0 and len(sys.argv) in (3, 4), '仅供root固定服务入口调用')
@@ -224,7 +236,9 @@ def main():
     command(['/usr/bin/systemctl', 'disable', f'codex-web-worker@{uid}.socket'], accepted=(0, 1, 5))
     progress('rescan')
     a2, residuals2, blockers2 = inspect(uid)
-    require(not blockers2 and not residuals2['processes'] and a2.pw_name == a.pw_name, '停止Worker后状态改变，未删除账号，请重新扫描')
+    require(not blockers2 and not residuals2['processes'] and a2.pw_name == a.pw_name and
+            residuals2['homeEntries'] == residuals['homeEntries'] and residuals2['workerFiles'] == residuals['workerFiles'],
+            '停止Worker后状态改变，未删除账号，请重新扫描')
     progress('remove-worker')
     for p in residuals2['workerFiles']:
         pathlib.Path(p).unlink()

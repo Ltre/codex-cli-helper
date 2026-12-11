@@ -93,6 +93,10 @@ func (ui *desktopUI) closeDialog() {
 }
 
 func (ui *desktopUI) openDialog(title, message string, input unison.Paneler, confirm string, done func()) {
+	ui.openDialogWithCancel(title, message, input, confirm, "取消", done)
+}
+
+func (ui *desktopUI) openDialogWithCancel(title, message string, input unison.Paneler, confirm, cancel string, done func()) {
 	ui.closeAccountPopup()
 	ui.closeDialog()
 	ui.overlay = unison.NewPanel()
@@ -117,7 +121,7 @@ func (ui *desktopUI) openDialog(title, message string, input unison.Paneler, con
 	fill(spacer, false)
 	actions.AddChild(spacer)
 	if done != nil {
-		actions.AddChild(button("取消", ui.closeDialog))
+		actions.AddChild(button(cancel, ui.closeDialog))
 	}
 	commit := func() {
 		ui.closeDialog()

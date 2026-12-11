@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import { cancelled } from './browser-state';
 
@@ -12,13 +12,17 @@ const props = defineProps<{
   environment: string;
   sessions: { id: string; title: string }[];
   session: string;
+  label?: string;
 }>();
-const emit = defineEmits<{ 'new-session': [] }>();
+const emit = defineEmits<{ 'new-session': []; opened: [] }>();
 const open = ref(false), selected = ref(''), search = ref(''), pending = ref(false), error = ref('');
 const listing = ref<{ files: string[]; user: Saved; session?: Saved; effective: Effective[] | { error: string }; changedRules?: string[] }>();
 const editor = ref<{ file: string; text: string; previous?: string; viewing?: boolean }>();
 const dismissedChanges = ref('');
 let epoch = 0;
+const historyKey = crypto.randomUUID();
+let confirming = false;
+const dirty = computed(() => !!editor.value && !editor.value.viewing && editor.value.text !== editor.value.previous);
 const scopes: Scope[] = ['user', 'session'];
 const files = computed(() => (listing.value?.files || []).filter(file => file.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())));
 const labels = { user: '用户级', session: '本会话', both: '用户级和本会话' };
@@ -29,11 +33,38 @@ function route(session: string, file?: string) {
   return '/rules?' + new URLSearchParams({ ...(session && { session }), ...(file && { file }) });
 }
 function openLibrary() {
+  if (open.value) return;
   selected.value = props.session;
   search.value = '';
   editor.value = undefined;
   open.value = true;
+  history.pushState({ ...history.state, codexRules: historyKey }, '');
+  window.addEventListener('popstate', onBack);
+  emit('opened');
 }
+async function closeLibrary(fromBack = false) {
+  if (!open.value || confirming) return;
+  if (fromBack && history.state?.codexRules !== historyKey) history.pushState({ ...history.state, codexRules: historyKey }, '');
+  if (pending.value) return;
+  if (dirty.value) {
+    confirming = true;
+    try {
+      await ElMessageBox.confirm('规则有尚未保存的修改。', '退出规则管理', {
+        confirmButtonText: '放弃编辑', cancelButtonText: '继续编辑', type: 'warning',
+      });
+    } catch { return; }
+    finally { confirming = false; }
+  }
+  editor.value = undefined;
+  open.value = false;
+  cleanHistory();
+}
+function onBack() { void closeLibrary(true); }
+function cleanHistory() {
+  window.removeEventListener('popstate', onBack);
+  if (history.state?.codexRules === historyKey) history.back();
+}
+onBeforeUnmount(cleanHistory);
 defineExpose({ show: openLibrary });
 async function load() {
   const version = ++epoch;
@@ -122,8 +153,8 @@ async function remove(file: string) {
 </script>
 
 <template>
-  <el-button class="composer-prompts" @click="openLibrary">规则</el-button>
-  <el-dialog v-model="open" title="规则管理" fullscreen append-to-body destroy-on-close>
+  <el-button class="composer-prompts" @click="openLibrary">{{ label || '规则' }}</el-button>
+  <el-dialog :model-value="open" title="规则管理" fullscreen append-to-body destroy-on-close :before-close="() => closeLibrary()">
     <div class="rules-page">
       <div class="rules-tools">
         <span>当前运行环境 · {{ environment || '已选环境' }}</span>
@@ -147,7 +178,7 @@ async function remove(file: string) {
           <strong>规则配置已变更</strong>
           <span>{{ listing.changedRules?.join('、') }} 的旧版本可能仍留在会话上下文中。</span>
           <el-button text @click="dismissedChanges = contextNotice">继续当前会话</el-button>
-          <el-button text type="primary" @click="open = false; emit('new-session')">新建会话</el-button>
+          <el-button text type="primary" @click="async () => { await closeLibrary(); if (!open) emit('new-session'); }">新建会话</el-button>
         </div>
         <div class="rules-tools">
           <label v-for="scope in scopes" :key="scope"><input type="checkbox" :checked="listing[scope]?.value.enabled"

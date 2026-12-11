@@ -13,6 +13,8 @@ import { deployEnrollment } from './enrollment.js';
 import { linuxUsers, managedCustomer, type LinuxUser } from './linux-users.js';
 import { BusinessAudit } from './business-audit.js';
 import { ClientActivity, type ActivityCursor, type ActivityKind } from './client-activity.js';
+import { systemMetrics } from './system-metrics.js';
+import { storagePrices } from './milk-billing.js';
 
 // A tunnel preserves a literal loopback Host. Reverse proxies must not qualify for enrollment.
 export function directLoopback(request: any) {
@@ -25,17 +27,18 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const app = server(true), accounts = new Accounts(path.join(config.stateDir, 'accounts.sqlite'));
   const audit = new BusinessAudit(accounts.db);
   const activity = new ClientActivity(accounts.db);
+  const milkBilling = accounts.milkBilling;
   await app.register(cookie);
   const cookieName = audience === 'admin' ? 'admin_session' : 'session';
   const canEnroll = async (request: any) => audience === 'admin' && directLoopback(request) && await enrollmentAccess(request);
   const publicAccount = (a: Account) => {
     const reason = a.admin ? '' : unavailableReason(a);
     return { id: a.id, username: a.admin ? '管理员' : a.username, admin: !!a.admin, enabled: !reason, reason,
-      ...(reason || a.admin ? {} : { milk: a.milk }),
+      ...(reason || a.admin ? {} : { milk: a.milk, totpEnabled: !!a.totp_secret }),
       environments: a.admin || reason ? [] : accounts.environments(a.id).map((item, index) => ({ id: item.id, label: item.label || `运行环境 ${index + 1}` })),
       totpSetupRequired: !!a.admin && !a.totp_secret };
   };
-  const setSession = (request: any, reply: any, result: Awaited<ReturnType<Accounts['login']>>) => {
+  const setSession = (request: any, reply: any, result: ReturnType<Accounts['loginClientTotp']>) => {
     reply.setCookie(cookieName, result.token, { path: '/', httpOnly: true, secure: !directLoopback(request) && config.secureCookie !== false, sameSite: 'strict', maxAge: result.maxAge });
     return { account: publicAccount(result.account), csrf: result.csrf };
   };
@@ -51,7 +54,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       const origin = request.headers.origin;
       requireValue((config.allowedOrigins ?? [(directLoopback(request) ? 'http://' : 'https://') + request.headers.host]).includes(origin), '请求来源不允许', 403);
     }
-    if (request.method === 'POST' && ['/api/login', '/api/bootstrap', '/api/admin/totp/start', '/api/admin/totp/confirm'].includes(route)) {
+    if (request.method === 'POST' && (['/api/login', '/api/bootstrap'].includes(route) || route.includes('/totp/'))) {
       const now = Date.now(), key = request.ip, prior = buckets.get(key), b = !prior || prior.until < now ? { n: 0, until: now + 60_000 } : prior;
       requireValue(++b.n <= 10, '尝试过于频繁，请稍后重试', 429); buckets.set(key, b);
       if (buckets.size > 5000) for (const [k, v] of buckets) if (v.until < now) buckets.delete(k);
@@ -138,7 +141,9 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.get('/api/bootstrap', async request => ({ required: audience === 'admin' && !accounts.adminConfigured(), surface: audience, enrollmentAllowed: await canEnroll(request) }));
   app.post('/api/login', async (request, reply) => {
     const body = request.body as any; requireValue(body, '请求无效');
-    const result = audience === 'admin' ? accounts.loginAdmin(body.totp) : await accounts.login(body.username, body.password);
+    const result = audience === 'admin' ? accounts.loginAdmin(body.totp)
+      : body.challenge !== undefined ? accounts.loginClientTotp(body.challenge, body.totp) : await accounts.login(body.username, body.password, true);
+    if ('challenge' in result) return { totpRequired: true, challenge: result.challenge };
     if (audience === 'client') activity.record(String(result.account.id), 'web_login', '');
     return setSession(request, reply, result);
   });
@@ -147,6 +152,16 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (!a.admin) activity.touch(String(a.id));
     return { account: publicAccount(a), csrf: a.csrf };
   });
+  app.get('/api/account/milk', async request => {
+    const a = auth(request);
+    return { ...milkBilling.wallet(a.id), entries: milkBilling.history(a.id), quota: a.storage_quota,
+      storage: [...storagePrices.entries()].map(([bytes, amount]) => ({ bytes, amount })) };
+  });
+  app.get('/api/admin/quota/reserve-slots', async request => { auth(request, true); return milkBilling.reserveSlotCap(); });
+  app.put('/api/admin/quota/reserve-slots', async request => {
+    const actor = auth(request, true);
+    return audit.start(actor.id, '任务槽配额', {}).run('更新公共备用槽位数量', async () => milkBilling.setReserveSlotCap((request.body as any)?.override));
+  });
   app.post('/api/logout', async (request, reply) => { auth(request, false, true, true); accounts.logout(request.cookies[cookieName]!); reply.clearCookie(cookieName, { path: '/' }); return { ok: true }; });
   app.post('/api/account/password', async (request, reply) => {
     const a = auth(request), body = request.body as any;
@@ -154,6 +169,14 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const result = await accounts.changePassword(a.id, request.cookies[cookieName]!, body.oldPassword, body.password);
     activity.record(String(a.id), 'change_password', '');
     return setSession(request, reply, result);
+  });
+  app.post('/api/account/totp/start', async request => {
+    const a = auth(request);
+    return accounts.beginTotp(a.id, request.cookies[cookieName]!, true);
+  });
+  app.post('/api/account/totp/confirm', async (request, reply) => {
+    const a = auth(request);
+    return setSession(request, reply, accounts.confirmTotp(a.id, request.cookies[cookieName]!, (request.body as any)?.totp, true));
   });
   app.get('/api/prompts', async request => ({ prompts: accounts.snippets(auth(request).id) }));
   app.post('/api/prompts', async request => accounts.saveSnippet(auth(request).id, (request.body as any)?.text));
@@ -180,6 +203,21 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       });
       return { ...a, unavailableReason: unavailableReason(a as Account), worker_uid: user?.uid ?? null, linuxUser: user?.username ?? null, legacyBinding: a.worker_uid !== null && !user, environments, lastAccess: activity.last(String(a.id)) };
     }) };
+  });
+  let systemSample: ReturnType<typeof systemMetrics> | undefined, systemSampleTime = 0;
+  app.get('/api/admin/system', async request => {
+    auth(request, true);
+    if (!systemSample || Date.now() - systemSampleTime > 3000) {
+      systemSampleTime = Date.now();
+      systemSample = identities().then(users => systemMetrics(config, users.filter(managedCustomer), async uid => {
+        try {
+          const w = await registered(uid);
+          const result = await jsonUpstream(w.socket, 'GET', '/internal/storage-usage');
+          return Number.isSafeInteger(result.bytes) && result.bytes >= 0 ? result.bytes : null;
+        } catch { return null; }
+      })).catch(error => { systemSample = undefined; throw error; });
+    }
+    return systemSample;
   });
   app.get('/api/admin/audit', async request => {
     auth(request, true);
@@ -466,9 +504,12 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['POST', '/api/uploads/chunks/:transfer/finish', '/uploads/chunks/:transfer/finish'],
     ['GET', '/api/files/preview', '/files/preview'], ['GET', '/api/files/folder-download', '/files/folder-download'],
     ['GET', '/api/files/reference', '/files/reference'],
+    ['GET', '/api/files/text', '/files/text'], ['PUT', '/api/files/text', '/files/text'],
+    ['GET', '/api/files/media', '/files/media'], ['POST', '/api/files/batch', '/files/batch'],
     ['PUT', '/api/files/content', '/files/content'],
     ['GET', '/api/trash', '/trash'], ['POST', '/api/trash/restore', '/trash/restore'], ['GET', '/api/sessions', '/sessions'],
     ['GET', '/api/sessions/:id/events', '/sessions/:id/events'],
+    ['GET', '/api/sessions/:id/subagents', '/sessions/:id/subagents'],
     ['GET', '/api/sessions/:id/log', '/sessions/:id/log'],
     ['POST', '/api/sessions/:id/hide', '/sessions/:id/hide'],
     ['POST', '/api/sessions', '/sessions'], ['DELETE', '/api/sessions/:id', '/sessions/:id'], ['PUT', '/api/sessions/:id/pin', '/sessions/:id/pin'],
@@ -485,7 +526,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['GET', '/api/sessions/:id/preferences', '/sessions/:id/preferences'], ['PUT', '/api/sessions/:id/preferences', '/sessions/:id/preferences'],
     ['POST', '/api/sessions/:id/approvals', '/sessions/:id/approvals'],
   ];
-  for (const [method, url, target] of mappings) app.route({ method: method as any, url, handler: async (request, reply) => {
+  for (const [method, url, target] of mappings) app.route({ method: method as any, url,
+    ...(method === 'PUT' && target === '/files/text' && { bodyLimit: 20 * 1024 * 1024 }), handler: async (request, reply) => {
     const a = auth(request), environment = clientEnvironment(a.id, (request.query as any).environment);
     requireValue(environment, '账号尚未绑定可用运行环境', 409);
     const w = await registered(environment.uid);
@@ -494,7 +536,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (target.includes(':id')) { const id = (request.params as any).id; requireValue(/^[a-f0-9]{64}$/.test(id), '会话ID无效'); route = target.replace(':id', id); }
     if (target.includes(':transfer')) { const id = (request.params as any).transfer; requireValue(/^[a-f0-9-]{36}$/.test(id), '上传标识无效'); route = target.replace(':transfer', id); }
     const qs = new URLSearchParams(); const query = request.query as any;
-    for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail', 'line', 'session', 'file']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
+    for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail', 'line', 'session', 'file', 'child']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
     if (qs.size) route += '?' + qs;
     const binaryUpload = method === 'PUT' && ['/desktop/file', '/files/content', '/uploads/chunks/:transfer'].includes(target);
     const uploading = target === '/uploads' || binaryUpload;
@@ -592,7 +634,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (name === 'index.html') reply.header('Cache-Control', 'no-store');
     const handle = await web.read(name);
     const ext = path.extname(name), types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
-    reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
+    reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self'; connect-src 'self' wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
     reply.type(types[ext] || 'application/octet-stream'); return reply.send(handle.createReadStream());
   });
   app.addHook('onClose', async () => { closing = true; clearInterval(uploadCleanup); clearInterval(expireTerminals); io.disconnectSockets(true); io.removeAllListeners(); accounts.close(); await web?.close(); });

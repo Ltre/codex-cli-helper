@@ -16,13 +16,14 @@ async function check(width, variant, height = 900) {
   const args = ['test/e2e/totp-page-fixture.mjs', variant === 'admin-touch' ? '--admin-view' : '--client-view', '--q209-2'];
   if (variant === 'idle') args.push('--idle-composer');
   if (variant === 'send-order') args.push('--send-order');
+  if (variant === 'q210') args.push('--q210');
   const fixture = spawn(process.execPath, args, { windowsHide: true });
   const lines = createInterface({ input: fixture.stdout });
   const startup = setTimeout(() => fixture.kill(), 10_000);
   try {
     const [line] = await Promise.race([once(lines, 'line'), once(fixture, 'close').then(() => { throw Error('Fixture startup failed'); })]);
     clearTimeout(startup);
-    const checkFlag = ['send-order', 'swipe'].includes(variant) ? '--check-' + variant : '--check-composer=' + variant;
+    const checkFlag = ['send-order', 'swipe', 'q210'].includes(variant) ? '--check-' + variant : '--check-composer=' + variant;
     const viewer = spawn(process.execPath, ['test/e2e/chrome-viewport.mjs', chrome, profile, JSON.parse(line).url + '/',
       String(width), String(height), screenshot, checkFlag], { windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] });
     let results = '';
@@ -42,6 +43,8 @@ const results = await Promise.allSettled(process.argv.includes('--send-order') ?
   check(390, 'send-order'), check(1280, 'send-order'),
 ] : process.argv.includes('--swipe') ? [
   check(320, 'swipe', 568), check(390, 'swipe'),
+] : process.argv.includes('--q210') ? [
+  check(390, 'q210'), check(1280, 'q210'),
 ] : [
   check(320, 'idle', 568), check(280, 'busy-menu'), check(320, 'busy-menu'), check(390, 'busy-inline'),
   check(390, 'admin-touch'), check(1280, 'desktop'),

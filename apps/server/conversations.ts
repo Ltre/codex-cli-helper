@@ -20,11 +20,12 @@ type Live = {
   nativeUserItems?: true;
 };
 type MessageAttachment = { path: string; image: boolean };
-type QueuedMessage = { id: string; owner: string; body: { text: string; model?: string; effort?: string; policy?: string; messageText?: string; references?: string[] }; images: string[]; rules?: RuleSnapshot };
+type QueuedMessage = { id: string; owner: string; body: { text: string; model?: string; effort?: string; policy?: string; messageText?: string; references?: string[]; fast?: boolean }; images: string[]; rules?: RuleSnapshot };
 export class Conversations {
   private db: DatabaseSync;
   private jobs = new Map<string, { owner: string; policy: string; live: Live; cli: Codex; timer: NodeJS.Timeout; approvals: Approvals; listeners: Set<() => void>; nextOrder: () => number; steers: Map<string, SteerReceipt> }>();
   private index = new Map<string, Thread>();
+  private childThreads: Awaited<ReturnType<Rollouts['list']>> = [];
   private queued = new Map<string, QueuedMessage[]>();
   private draining = new Set<string>();
   private deleting = new Set<string>();
@@ -53,7 +54,7 @@ export class Conversations {
   private checkCapacity() {
     requireValue(!this.accountChanging, '当前运行环境正在切换 Codex 账号，请稍后重试', 409);
     const active = [...this.jobs.values()].filter(job => job.live.busy).length + this.auxiliaryJobs;
-    requireValue(active < this.slotLimit, `当前运行环境的 ${this.slotLimit} 个任务槽位均在使用，请稍后重试`, 429);
+    if (active >= this.slotLimit) throw new AppError(429, `当前运行环境的 ${this.slotLimit} 个任务槽位均在使用，请稍后重试`, 'TASK_SLOTS_FULL');
   }
   async runAuxiliary<T>(action: () => Promise<T>) {
     this.checkCapacity();
@@ -70,12 +71,15 @@ export class Conversations {
     finally { this.accountChanging = false; }
   }
   async list() {
-    const rows: any[] = await this.rollouts.list(), saved = this.db.prepare('SELECT * FROM web_threads').all() as any[];
+    const native = await this.rollouts.list(), saved = this.db.prepare('SELECT * FROM web_threads').all() as any[];
+    this.childThreads = native.filter(row => row.child);
+    const childIds = new Set(this.childThreads.map(row => row.nativeId));
+    const rows: any[] = native.filter(row => !row.child);
     for (const row of rows) {
       const stored = saved.find(s => s.native_id === row.nativeId);
       if (stored) Object.assign(row, { id: stored.id, title: stored.title, rolloutId: row.id });
     }
-    for (const s of saved) if (!rows.some(r => r.nativeId === s.native_id)) rows.push({ id: s.id, nativeId: s.native_id, title: s.title, modified: s.modified, webOnly: true, pendingFirstTurn: s.pending_first_turn });
+    for (const s of saved) if (!childIds.has(s.native_id) && !rows.some(r => r.nativeId === s.native_id)) rows.push({ id: s.id, nativeId: s.native_id, title: s.title, modified: s.modified, webOnly: true, pendingFirstTurn: s.pending_first_turn });
     const hidden = this.db.prepare('SELECT id,native_id FROM hidden_threads').all();
     const hiddenIds = new Set(hidden.map(row => row.id)), hiddenNative = new Set(hidden.map(row => row.native_id).filter(Boolean));
     const visible = rows.filter(row => !hiddenIds.has(row.id) && !hiddenNative.has(row.nativeId));
@@ -83,11 +87,28 @@ export class Conversations {
     for (const r of visible) {
       r.pinned = !!(this.db.prepare('SELECT pinned FROM pins WHERE id=?').get(r.id) as any)?.pinned;
       r.title = titles.get(r.id) ?? r.title;
+      r.busy = this.jobs.get(r.id)?.live.busy === true;
+      r.hasSubagents = this.childThreads.some(child => child.parentNativeId === r.nativeId && !!r.nativeId);
     }
     this.index = new Map(visible.map(r => [r.id, r]));
     return visible.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified.localeCompare(a.modified));
   }
-  private async thread(id: string) { await this.list(); const t = this.index.get(id); requireValue(t, '会话不存在', 404); return t as Thread & { rolloutId?: string; webOnly?: boolean }; }
+  private async thread(id: string) {
+    await this.list();
+    if (this.childThreads.some(row => row.id === id)) throw new AppError(409, '子代理会话仅供查看，请从所属主会话打开。', 'SUBAGENT_READ_ONLY');
+    const t = this.index.get(id); requireValue(t, '会话不存在', 404);
+    return t as Thread & { rolloutId?: string; webOnly?: boolean };
+  }
+  async subagents(id: string, childId?: string, before?: number, generation?: string) {
+    const parent = await this.thread(id);
+    const children = this.childThreads.filter(row => row.parentNativeId === parent.nativeId && !!parent.nativeId);
+    if (childId !== undefined) {
+      requireValue(children.some(row => row.id === childId), '未找到该会话的子代理', 404);
+      const page = await this.rollouts.recent(childId, 25, before, generation);
+      return { messages: page.events.map(({ id, role, text, time }) => ({ id, role, text, time })), before: page.older, generation: page.generation };
+    }
+    return { children: children.map((row, index) => ({ id: row.id, title: row.agentName || '子代理 ' + (index + 1), modified: row.modified })) };
+  }
   async ruleSession(id: unknown) {
     if (id === undefined || id === '') return;
     requireValue(typeof id === 'string' && /^[a-f0-9]{64}$/.test(id), '会话标识无效');
@@ -317,6 +338,7 @@ export class Conversations {
     requireValue(typeof body?.text === 'string' && body.text.length <= 32_000 && (body.text.trim() || images.length), '请输入消息或选择图片');
     requireValue(body.mode === undefined || body.mode === 'queue' || body.mode === 'steer', '消息发送方式无效');
     const policy = body.policy ?? 'request';
+    requireValue(body.fast === undefined || typeof body.fast === 'boolean', '推理速度无效');
     requireValue(['request', 'auto', 'readonly'].includes(policy), '审批策略无效');
     const prepared = snapshot ?? await this.rules?.snapshot(id);
     const inputs = (metadata?: RuleMessage) => [
@@ -353,7 +375,7 @@ export class Conversations {
       requireValue(running.owner === owner, '该会话正在由其它连接处理', 409);
       const pending = this.queued.get(id) ?? [];
       requireValue(pending.length < 8, '最多可以排队 8 条消息', 409);
-      pending.push({ id: randomUUID(), owner, body: { text: body.text, messageText: body.messageText, references: body.references, model: body.model, effort: body.effort, policy }, images, rules: prepared });
+      pending.push({ id: randomUUID(), owner, body: { text: body.text, messageText: body.messageText, references: body.references, model: body.model, effort: body.effort, policy, fast: body.fast }, images, rules: prepared });
       this.queued.set(id, pending);
       this.update(running);
       return { accepted: true, queued: true, state: this.live(id, owner) };
@@ -396,7 +418,7 @@ export class Conversations {
       }
     };
     const previous = this.jobs.get(id); if (previous) clearTimeout(previous.timer);
-    const finish = (error?: string) => {
+    const finish = (error?: string, drain = true) => {
       if (!live.busy) return;
       live.busy = false; live.status = error ? '未完成' : '已完成'; live.error = error;
       for (const step of live.progress) {
@@ -408,7 +430,7 @@ export class Conversations {
         this.db.prepare('INSERT OR REPLACE INTO web_turns VALUES (?,?,?,?,?)').run(id, owner, live.turnId, live.startedAt!, JSON.stringify(live));
         this.db.prepare('DELETE FROM web_turns WHERE thread_id=? AND owner=? AND turn_id NOT IN (SELECT turn_id FROM web_turns WHERE thread_id=? AND owner=? ORDER BY started DESC LIMIT 32)').run(id, owner, id, owner);
       } catch { live.error ??= '回复已处理，操作进度未能保存。'; }
-      if (!error) setImmediate(() => { void this.drain(id); });
+      if (!error && drain) setImmediate(() => { void this.drain(id); });
     };
     const job = { owner, policy, live, cli, approvals: new Approvals(), listeners: new Set<() => void>(), nextOrder: () => ++order,
       steers: new Map<string, SteerReceipt>(),
@@ -492,14 +514,25 @@ export class Conversations {
       const result = await cli.request('turn/start', { threadId: nativeId, input: inputs(metadata), approvalPolicy: policy === 'request' ? 'on-request' : 'never',
         sandboxPolicy: policy === 'readonly' ? { type: 'readOnly', networkAccess: false } : { type: 'externalSandbox', networkAccess: 'enabled' },
         ...(metadata && { clientUserMessageId: metadata.messageId }),
-        ...(modelId ? { model: modelId } : {}), ...(effort ? { effort } : {}) });
+        ...(modelId ? { model: modelId } : {}), ...(effort ? { effort } : {}),
+        ...(body.fast === undefined ? {} : { serviceTierForTurn: body.fast ? 'fast' : 'default' }) });
       live.turnId = result.turn?.id || live.turnId;
       this.settleRule(metadata, live.turnId);
       confirmUserMessage();
       this.update(job);
       this.db.prepare('UPDATE web_threads SET title=CASE WHEN title=? THEN ? ELSE title END,modified=?,pending_first_turn=0 WHERE id=?').run('新会话', body.text.trim().slice(0, 70) || '图片会话', new Date().toISOString(), id);
       return { accepted: true, state: this.live(id, owner) };
-    } catch (error) { this.settleRule(metadata, undefined, false); finish(cliError(error).message); throw cliError(error); }
+    } catch (error) {
+      this.settleRule(metadata, undefined, false);
+      const failure = cliError(error);
+      const started = !!live.turnId;
+      finish(started ? failure.message : undefined, false);
+      if (!started) {
+        if (previous) this.jobs.set(id, previous);
+        else this.jobs.delete(id);
+      }
+      throw failure;
+    }
   }
   private async drain(id: string) {
     const pending = this.queued.get(id), next = pending?.[0];

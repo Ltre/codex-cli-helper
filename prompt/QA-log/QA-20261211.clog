@@ -1,0 +1,148 @@
+Q-261210 第 15 项｜安装回执与复验／非新开发轮次
+用户发送时间未提供。首次独立核对 2026-12-11 03:05:41 +08:00，复扫 03:06:18 +08:00，时间来自 VPS。
+项目分支 dev/2612-s2-SERVERTRY，HEAD 9c0c036543be88897d919abdd9a7e9d587b1875a。关联 doc/dev-log/dev-20261211.md 与 doc/dev-progress/status.md。
+
+[用户问题原文]
+root@localhost:~# (
+set -eu
+source=/opt/codex-web-monitor/.review/q-261210/manage-customers.py
+target=/opt/codex-web-provision/manage-customers
+test "$(id -u)" = 0
+test -f "$target"
+test ! -L "$target"
+test "$(stat -c '%u:%g:%a' "$target")" = 0:0:700
+stage=$(mktemp /opt/codex-web-provision/.manage-customers.XXXXXX)
+trap 'rm -f -- "$stage"' EXIT
+install -o root -g root -m 0700 -- "$source" "$stage"
+printf '%s  %s\n' 8f0262d2aa2498c756504448680e89ee48253437c8362c2dfdb7d7e08748eb9d "$stage" | sha256sum -c -
+/usr/bin/python3 -I -c 'import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))' "$stage"
+mv -f -T -- "$stage" "$target"
+)
+/opt/codex-web-provision/.manage-customers.ZRg6Kz: OK
+
+[AI思考输出／可见分析摘要]
+用户已完成 root 替换安装。采用现有受限管理连接确认新版实际响应，检查 2,000 条上限是否消失，仅对已知测试客户复扫。
+
+[操作与测试记录]
+固定入口扫描首次退出 1，未取得详情。补充错误和阶段采集后重试，退出 0。新版返回完整 8,012 条清单，1 个 Worker，0 个其他进程，0 条阻塞。详见 doc/acceptance/20261211-R01-manual-Q-261210-root安装与残留复扫.md。
+
+[AI正式回答原文]
+新版 root 辅助程序已在 VPS 生效，无需再安装。复扫 `codex-user-test` 时，完整返回了 **8,012 条 HOME 清单**，识别到 1 个 Worker 进程，未发现其他进程或删除前置阻塞。
+
+首次扫描返回错误，复扫成功。首次失败原因尚未确认。账号仍保留，Worker 未被停止，删除流程未执行。[复验记录](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261211-R01-manual-Q-261210-root安装与残留复扫.md>)
+
+**Git title**
+
+```text
+记录 root 辅助程序安装与残留复扫，保留删除待验
+```
+
+**Git description**
+
+```text
+- 记录用户安装回执和 VPS 实际复扫结果，确认完整返回 8,012 条 HOME 清单。
+- 本次只更新验收、工单和进度记录。源码未修改，未暂存、提交或推送。
+```
+
+[本次已修改文件与增删行数]
+| 文件 | 新增 | 删除 | 基准 |
+| --- | ---: | ---: | --- |
+| `doc/acceptance/20261211-R01-manual-Q-261210-root安装与残留复扫.md` | +25 | -0 | 本次新增 |
+| `doc/dev-log/dev-20261211.md` | +36 | -0 | 本次新增 |
+| `doc/dev-progress/R01.md` | +2 | -0 | 本次起始工作区 |
+| `doc/dev-progress/acceptance-snapshot/acceptance-20261211-030655.md` | +320 | -0 | 本次新增 |
+| `doc/dev-progress/acceptance.md` | +2 | -0 | 本次起始工作区 |
+| `doc/dev-progress/status-snapshot/status-20261211-030655.md` | +203 | -0 | 本次新增 |
+| `doc/dev-progress/status.md` | +4 | -0 | 本次起始工作区 |
+| `doc/tickets/202612/[处理中]0003-R01主体交互与客户管理复验.md` | +6 | -0 | 本次起始工作区 |
+| `prompt/QA-log/QA-20261211.clog` | +58 | -0 | 本次新增 |
+
+────────────────────────────────────────
+Q-261210 第 15 项｜是否要先手动停止 Worker／非开发轮次
+用户原始发送时刻未提供。VPS 核对时间 2026-12-11 03:40:41 +08:00。
+分支 dev/2612-s2-SERVERTRY，HEAD 9c0c036543be88897d919abdd9a7e9d587b1875a。关联 doc/dev-log/dev-20261211.md。
+
+[用户问题原文]
+现在我删除codex-user-test 需要先点击停止进程吗？
+如果我不点击停止，那后面的`删除账号及确认的残留`点击后，会不会自动停止PID=491800的进程
+附图为后台扫描界面，显示 codex-user-test / UID 1006 的 node PID 491800。
+
+[AI思考输出／可见分析摘要]
+区分手动停止单个进程与删除流程自动停止 Worker 服务。只核对 PID 和服务控制组，保留用户本人的扫描和确认状态。
+
+[操作与测试记录]
+python .local/r01/ssh.py runfile .local/r01/q261210-check-pid-491800.py 退出 0。491800 的进程属主与 UID 1006 匹配，位于对应 systemd 控制组，且为 MainPID。实际停止及删除未执行。
+
+[AI正式回答原文]
+**不用先点「停止」。** 我刚在 VPS 确认，PID `491800` 是 `codex-user-test`（UID 1006）的 Worker 主进程。
+
+扫描仍有效、页面没有阻塞项时，核对清单并输入 `codex-user-test`，点击「删除账号及确认的残留」即可。系统会先停止该用户的 Worker 服务和监听 Socket，PID `491800` 如果仍在运行，会随服务一同停止。随后系统会复扫，通过后才删除账号及确认的残留。扫描确认有效期为 10 分钟，超时需重新扫描。[删除流程代码](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/manage-customers.py:229)
+
+**Git title**
+
+```text
+记录删除账号会自动停止其 Worker
+```
+
+**Git description**
+
+```text
+- 核对 VPS 上 PID 491800 的归属及删除流程，仅追加问答和核对记录。
+```
+
+[本次已修改文件与增删行数]
+| 文件 | 新增 | 删除 | 基准 |
+| --- | ---: | ---: | --- |
+| `doc/dev-log/dev-20261211.md` | +25 | -0 | 本次起始工作区 |
+| `prompt/QA-log/QA-20261211.clog` | +39 | -0 | 本次起始工作区 |
+
+────────────────────────────────────────
+Q-261210 第 15 项｜删除后只读核对／生产复验
+用户发送时刻未提供。独立核对时间 2026-12-11 03:49:03 +08:00，取自 VPS 时钟。
+分支 dev/2612-s2-SERVERTRY，HEAD 9c0c036543be88897d919abdd9a7e9d587b1875a。关联 doc/dev-log/dev-20261211.md。
+
+[用户问题原文]
+我点完「删除账号及确认的残留」了，你去 VPS 核对一下 codex-user-test 的账号、HOME、Worker 和监听 Socket 是不是都清理干净了。只检查，别再执行删除。
+
+[AI思考输出／可见分析摘要]
+使用已获授权的现有 SSH 查询系统账号、文件路径、systemd 和内核状态，区分 Socket 已停止监听与文件路径独立确认。
+
+[操作与测试记录]
+python .local/r01/ssh.py runfile .local/r01/q261210-verify-deleted-customer.py 退出 0。四类运行状态通过。Socket 文件路径因 SSH 身份权限不足未独立复核。详见 doc/acceptance/20261211-R01-manual-Q-261210-客户删除后核对.md。
+
+[AI正式回答原文]
+已在 VPS 只读核对。**账号、HOME 和 Worker 已清理，监听 Socket 已停止。**
+
+| 检查项 | 结果 |
+|---|---|
+| 账号 | `codex-user-test`、UID `1006` 和同名私有组均已移除。 |
+| HOME | `/home/codex-user-test` 已不存在。 |
+| Worker | 原 PID `491800` 已退出，UID `1006` 没有剩余进程。Worker 实例已停止，注册文件和专用配置均已移除。 |
+| Socket | 单元已停止并禁用，内核中没有该监听。已确认配置为停止时自动移除文件。SSH 账号无权直接核对 Socket 文件路径。 |
+
+本次只做了检查，未执行删除或停止操作。[复验记录](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261211-R01-manual-Q-261210-客户删除后核对.md>)
+
+**Git title**
+
+```text
+记录 codex-user-test 删除后的 VPS 核对结果
+```
+
+**Git description**
+
+```text
+- 记录账号、HOME、Worker 和监听状态的现场核对结果，以及 Socket 文件路径的权限限制。
+```
+
+[本次已修改文件与增删行数]
+| 文件 | 新增 | 删除 | 基准 |
+| --- | ---: | ---: | --- |
+| `doc/acceptance/20261211-R01-manual-Q-261210-客户删除后核对.md` | +15 | -0 | 本次新增 |
+| `doc/dev-log/dev-20261211.md` | +34 | -0 | 本次起始工作区 |
+| `doc/dev-progress/R01.md` | +2 | -0 | 本次起始工作区 |
+| `doc/dev-progress/acceptance-snapshot/acceptance-20261211-034917.md` | +322 | -0 | 本次新增 |
+| `doc/dev-progress/acceptance.md` | +4 | -0 | 本次起始工作区 |
+| `doc/dev-progress/status-snapshot/status-20261211-034917.md` | +207 | -0 | 本次新增 |
+| `doc/dev-progress/status.md` | +8 | -0 | 本次起始工作区 |
+| `doc/tickets/202612/[处理中]0003-R01主体交互与客户管理复验.md` | +6 | -0 | 本次起始工作区 |
+| `prompt/QA-log/QA-20261211.clog` | +51 | -0 | 本次起始工作区 |

@@ -1,0 +1,17 @@
+Q-261210 | 2026-12-10 Asia/Singapore
+Branch dev/2612-s2-SERVERTRY
+Starting HEAD 9c0c036543be88897d919abdd9a7e9d587b1875a, clean worktree and index
+Node 22: 64 tests, 62 pass, 0 fail, 2 Linux-only skips
+Windows Go/Unison: 7 pass, including the actual additional-account button and its menu
+Chrome 390 and 1280: account, quotas, logout, fast toggle, CodeMirror, clipboard, rules, TOTP QR, screensaver pass
+Chrome 390 and 1280: send acknowledgement, draft and history reconciliation pass
+Chrome 320 and 390: follow-under-finger, cancellation, rebound, draft and scroll preservation pass
+Typecheck, Node 22 release build, diff whitespace check and Python AST validation pass
+npm audit: 0 vulnerabilities reported at time of verification
+VPS release 3e783b24a847426592bf425aab7a36c8
+VPS 127.0.0.1:3210 and :3211 HTTP 200; 200 static files and six anonymous route boundaries verified
+Web entry assets index-BG5x6Kp7.js, index-1PrKJt_w.css
+Server SHA-256 96d168b0bbbd4963a4e87832d6a433d86d4bf3371333e1f5ce102f9d77d9b490
+EXE SHA-256 4e13d06704f8a198289c86788666fbbffb9649cfda388214c391876386abc210
+Staged root helper SHA-256 8f0262d2aa2498c756504448680e89ee48253437c8362c2dfdb7d7e08748eb9d
+ROOT installation, destructive customer removal, authenticated public-proxy history reproduction: not run

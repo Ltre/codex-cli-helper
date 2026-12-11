@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path"
@@ -93,7 +94,10 @@ type desktopUI struct {
 	fileTab, taskTab, settingsTab                                                               *unison.Button
 	loginHeader, loginAccount, accountBar, loginUserRow, loginPassRow                           *unison.Panel
 	passwordToggle                                                                              *unison.Button
-	accountToggle, queueCaption                                                                 *unison.Button
+	accountToggle, loginAccountToggle, queueCaption                                             *unison.Button
+	directoryNotice                                                                             *filePane
+	directoryNoticeText                                                                         string
+	directoryNoticeVersion                                                                      uint64
 	accountPopup, queueToolbar, compactToolbar                                                  *unison.Panel
 }
 
@@ -241,6 +245,10 @@ func startUI(address string) (*desktopUI, error) {
 	ui.enableTitleDrag(loginHeaderSpacer)
 	ui.loginHeader.AddChild(loginHeaderSpacer)
 	ui.loginAccount = row(1)
+	ui.loginAccountToggle = button("正在登录其它账号", ui.openAccountPopup)
+	ui.loginAccountToggle.Drawable = graphic(iconUser, "#111827", 17)
+	ui.loginAccountToggle.CornerRadius = geom.NewUniformSize(9)
+	setDropdownTitle(ui.loginAccountToggle, "正在登录其它账号")
 	ui.loginHeader.AddChild(ui.loginAccount)
 	ui.loginHeader.AddChild(flatButton("", iconGear, ui.showSettings))
 	ui.loginHeader.AddChild(flatButton("", iconHelp, ui.showHelp))
@@ -252,7 +260,7 @@ func startUI(address string) (*desktopUI, error) {
 	ui.contents.DrawOverCallback = drawWindowEdge
 	window.MouseDownCallback = func(where geom.Point, _, _ int, _ mod.Modifiers) bool {
 		if ui.accountPopup != nil && !where.In(ui.accountPopup.RectToRoot(ui.accountPopup.ContentRect(false))) &&
-			!where.In(ui.accountToggle.RectToRoot(ui.accountToggle.ContentRect(false))) {
+			!ui.accountButtonContains(where) {
 			ui.closeAccountPopup()
 		}
 		return false
@@ -474,8 +482,8 @@ func (ui *desktopUI) display() {
 		if ui.loginHeader.Parent() == nil {
 			ui.contents.AddChildAtIndex(ui.loginHeader, 0)
 		}
-		if ui.current != nil && ui.signingIn && ui.accountToggle.Parent() != ui.loginAccount {
-			ui.loginAccount.AddChild(ui.accountToggle)
+		if ui.current != nil && ui.signingIn && ui.loginAccountToggle.Parent() != ui.loginAccount {
+			ui.loginAccount.AddChild(ui.loginAccountToggle)
 		}
 		ui.applyLoginDesign()
 		swapBody(ui.loginForm)
@@ -590,10 +598,14 @@ func (ui *desktopUI) login() {
 	ui.password.SetText("")
 	ui.loginButton.SetEnabled(false)
 	ui.loginNote.SetTitle("正在登录…")
+	ui.completeLogin(func(ctx context.Context) (*webClient, error) { return loginWeb(ctx, ui.address, username, password) })
+}
+
+func (ui *desktopUI) completeLogin(request func(context.Context) (*webClient, error)) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		client, err := loginWeb(ctx, ui.address, username, password)
+		client, err := request(ctx)
 		unison.InvokeTask(func() {
 			if !ui.window.IsValid() {
 				return
@@ -601,6 +613,16 @@ func (ui *desktopUI) login() {
 			ui.updating = false
 			ui.loginButton.SetEnabled(true)
 			if err != nil {
+				var retry *retryTotp
+				if errors.As(err, &retry) {
+					ui.promptLoginTotp(retry.totpChallenge, retry.message)
+					return
+				}
+				var challenge *totpChallenge
+				if errors.As(err, &challenge) {
+					ui.promptLoginTotp(challenge, "")
+					return
+				}
 				ui.loginNote.SetTitle(err.Error())
 				return
 			}
@@ -612,6 +634,23 @@ func (ui *desktopUI) login() {
 			ui.display()
 		})
 	}()
+}
+
+func (ui *desktopUI) promptLoginTotp(challenge *totpChallenge, previousError string) {
+	code := unison.NewField()
+	code.Watermark = "6 位动态验证码"
+	code.ObscurementRune = '•'
+	ui.loginNote.SetTitle("请输入身份验证器生成的动态验证码。")
+	ui.openDialogWithCancel("TOTP 两步验证", strings.TrimSpace("请填写当前的 6 位动态验证码。\n"+previousError), code, "验证", "取消登录", func() {
+		value := strings.TrimSpace(code.Text())
+		if len(value) != 6 || strings.Trim(value, "0123456789") != "" {
+			ui.promptLoginTotp(challenge, "动态验证码须为 6 位数字。")
+			return
+		}
+		ui.updating = true
+		ui.loginButton.SetEnabled(false)
+		ui.completeLogin(func(ctx context.Context) (*webClient, error) { return challenge.verify(ctx, value) })
+	})
 }
 
 func (ui *desktopUI) persistSessions() {
@@ -838,9 +877,15 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 				return
 			}
 			if err != nil {
-				ui.notice.SetTitle(err.Error())
+				var networkError net.Error
+				if account != nil && errors.As(err, &networkError) {
+					ui.showDirectoryNetworkError(pane, err)
+				} else {
+					ui.notice.SetTitle(err.Error())
+				}
 				return
 			}
+			ui.clearDirectoryNetworkError(pane)
 			if directory == pane.directory && pane.loaded && equalPaneEntries(pane.entries, entries) {
 				return
 			}

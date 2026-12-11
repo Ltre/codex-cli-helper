@@ -203,9 +203,15 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 	screen.Do(func() { ui.signingIn = true; ui.display() })
 	save("UI-3-add-account")
 	screen.Do(func() {
-		ui.accountToggle.ClickCallback()
 		ui.contents.ValidateLayout()
-		if ui.accountToggle.Parent() != ui.loginAccount || ui.accountPopup == nil ||
+		toggle := ui.activeAccountButton()
+		if toggle == nil || toggle.Parent() != ui.loginAccount || toggle.Window() != ui.window || toggle.FrameRect().Width < 80 {
+			failure = fmt.Errorf("additional account login did not display the account switcher")
+			return
+		}
+		toggle.ClickCallback()
+		ui.contents.ValidateLayout()
+		if ui.accountPopup == nil ||
 			ui.accountPopup.FrameRect().Width < 200 || ui.accountPopup.Window() != ui.window {
 			failure = fmt.Errorf("additional account login did not reuse the modern account menu")
 		}

@@ -61,6 +61,29 @@ type accountKey struct {
 	origin string
 	id     int
 }
+type totpChallenge struct {
+	client *webClient
+	token  string
+}
+
+func (c *totpChallenge) Error() string { return "需要 TOTP 两步验证" }
+func (c *totpChallenge) verify(ctx context.Context, code string) (*webClient, error) {
+	if err := c.client.identity(ctx, http.MethodPost, "/api/login", map[string]string{"challenge": c.token, "totp": code}); err != nil {
+		var response *webResponseError
+		if errors.As(err, &response) && response.code == http.StatusUnprocessableEntity {
+			return nil, &retryTotp{totpChallenge: c, message: err.Error()}
+		}
+		return nil, err
+	}
+	return c.client, nil
+}
+
+type retryTotp struct {
+	*totpChallenge
+	message string
+}
+
+func (e *retryTotp) Error() string { return e.message }
 
 func (client *webClient) key() accountKey {
 	return accountKey{origin: client.origin.String(), id: client.account.ID}
@@ -117,9 +140,22 @@ func loginWeb(ctx context.Context, base, username, password string) (*webClient,
 	if err != nil {
 		return nil, err
 	}
-	if err = client.identity(ctx, http.MethodPost, "/api/login", map[string]string{"username": username, "password": password}); err != nil {
+	var out struct {
+		CSRF         string   `json:"csrf"`
+		Account      customer `json:"account"`
+		TotpRequired bool     `json:"totpRequired"`
+		Challenge    string   `json:"challenge"`
+	}
+	if err = client.json(ctx, http.MethodPost, "/api/login", nil, map[string]string{"username": username, "password": password}, &out); err != nil {
 		return nil, err
 	}
+	if out.TotpRequired && out.Challenge != "" {
+		return nil, &totpChallenge{client: client, token: out.Challenge}
+	}
+	if out.Account.ID <= 0 || out.Account.Admin || out.CSRF == "" {
+		return nil, errors.New("该地址未返回前台客户会话")
+	}
+	client.csrf, client.account = out.CSRF, out.Account
 	if client.account.Username == "" {
 		client.account.Username = username
 	}

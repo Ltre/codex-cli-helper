@@ -3,6 +3,7 @@ import { defineAsyncComponent, onMounted, reactive, ref } from 'vue';
 import { ElMessageBox, ElNotification } from 'element-plus';
 import { displayTime } from './display-time';
 import { cancelled } from './browser-state';
+import AdminSystem from './AdminSystem.vue';
 const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any> }>();
 const accounts = ref<any[]>([]), workers = ref<any[]>([]), users = ref<any[]>([]), audit = ref<any[]>([]), tab = ref('accounts');
 const name = ref(''), password = ref(''), linuxName = ref(''), linuxPassword = ref(''), forAccount = ref<number>();
@@ -12,6 +13,14 @@ const terminalUser = ref<{uid: number; username: string}>(), terminalOpen = ref(
 const terminalMinimized = ref(false), terminalFullscreen = ref(false);
 const codexStates = reactive<Record<number, string>>({});
 const clientAudit = reactive({ page: 1, size: 150, total: 0, records: [] as any[] });
+const reserveSlots = ref<{ override: number | null; automatic: number }>();
+const manualSlots = ref(false), slotCap = ref(0);
+async function reserveConfig(save = false) {
+  await action('reserve-slots', async () => {
+    const result = await props.request('/admin/quota/reserve-slots', save ? 'PUT' : 'GET', save ? { override: manualSlots.value ? slotCap.value : null } : undefined);
+    reserveSlots.value = result; manualSlots.value = result.override !== null; slotCap.value = result.override ?? result.automatic;
+  });
+}
 const milkRecords = reactive({ page: 1, size: 150, total: 0, records: [] as any[] });
 const activityKinds: Record<string, string> = { question: '提问', upload: '上传文件', download: '下载文件', codex_login: '登录 OpenAI 账号', web_login: '登录 Web 账号', create_session: '创建会话', create_folder: '新建目录', rename_file: '移动或重命名', trash_file: '移入回收站', restore_file: '从回收站恢复', rename_session: '修改会话标题', delete_session: '删除会话', change_password: '修改 Web 密码', consume_reset_card: '使用额度重置卡' };
 const formatTime = (value: number | null) => value ? displayTime(value) : '暂无记录';
@@ -82,7 +91,10 @@ async function readPage(kind: keyof typeof pageVersions, reset = false) {
     const query = new URLSearchParams({ page: String(table.page), size: String(table.size) });
     const result = await props.request((kind === 'activity' ? '/admin/client-activity' : '/admin/milk') + '?' + query);
     if (version === pageVersions[kind]) { table.total = result.total; table.records = result.records; }
-  } catch (error: any) { if (!cancelled(error) && version === pageVersions[kind]) notice(kind, error.message, 'error'); }
+  } catch (error: any) {
+    if (!cancelled(error) && version === pageVersions[kind]) notice(kind,
+      table.records.length ? '刷新失败，当前显示上次加载的记录。' : '无法加载记录，请重试。', 'error');
+  }
   finally { if (version === pageVersions[kind]) pending[kind] = false; }
 }
 function editAccount(account: any) {
@@ -265,7 +277,7 @@ onMounted(() => action('accounts', refresh));
 <template>
   <main class="admin">
     <div v-show="!accountOpen" class="page-heading"><div><span class="eyebrow">管理控制台</span><h1>账号与环境<span class="heading-dot">.</span></h1><p>客户、独立环境与操作轨迹。</p></div><div class="page-meta"><span><b>{{ accounts.length }}</b> 客户账号</span><span><b>{{ accounts.filter(hasBinding).length }}</b> 已绑定</span></div></div>
-    <el-tabs v-show="!accountOpen" v-model="tab" @tab-change="(value: string | number) => value === 'audit' ? readAudit() : value === 'users' ? refreshCodexStates() : value === 'activity' || value === 'milk' ? readPage(value) : undefined">
+    <el-tabs v-show="!accountOpen" v-model="tab" @tab-change="(value: string | number) => value === 'audit' ? readAudit() : value === 'users' ? refreshCodexStates() : value === 'activity' || value === 'milk' ? readPage(value) : value === 'reserve' ? reserveConfig() : undefined">
       <el-tab-pane label="客户账号" name="accounts">
         <section class="admin-panel">
           <div class="section-heading"><span class="section-index">01</span><div><h2>Web 账号</h2><p>创建客户的前台登录账号。</p></div></div>
@@ -361,7 +373,7 @@ onMounted(() => action('accounts', refresh));
         <section class="admin-panel">
           <div class="table-heading"><span>Web 客户审计</span><el-button text :loading="pending.activity" @click="readPage('activity')">刷新</el-button></div>
           <el-alert v-if="notices.activity" :title="notices.activity.text" type="error" show-icon :closable="false" />
-          <el-table :data="clientAudit.records" v-loading="pending.activity" row-key="id" empty-text="暂无客户活动记录">
+          <el-table class="audit-table" :data="clientAudit.records" v-loading="pending.activity && !clientAudit.records.length" row-key="id" empty-text="暂无客户活动记录">
             <el-table-column prop="username" label="Web 账号" min-width="150" />
             <el-table-column label="运行环境" min-width="140"><template #default="s">{{ s.row.label || '—' }}</template></el-table-column>
             <el-table-column label="活动" min-width="150"><template #default="s">{{ activityKinds[s.row.kind] ?? s.row.kind }}</template></el-table-column>
@@ -382,6 +394,19 @@ onMounted(() => action('accounts', refresh));
             <el-table-column label="时间" min-width="185"><template #default="s">{{ formatTime(s.row.occurred) }}</template></el-table-column>
           </el-table>
           <el-pagination v-model:current-page="milkRecords.page" v-model:page-size="milkRecords.size" :page-sizes="[25, 50, 100, 150, 250, 500]" :total="milkRecords.total" layout="total, sizes, prev, pager, next" @current-change="readPage('milk')" @size-change="readPage('milk', true)" />
+        </section>
+      </el-tab-pane>
+      <el-tab-pane label="系统" name="system"><AdminSystem v-if="tab === 'system'" :request="request" /></el-tab-pane>
+      <el-tab-pane label="配额管理" name="reserve">
+        <section class="admin-panel">
+          <h2>公共备用并行任务槽位 <el-tooltip content="默认取客户数模 10 加 1，最多 5。管理员可设置任意非负整数。预约与付费调度尚未启用。"><button type="button" class="process-info" aria-label="公共备用槽位说明">ⓘ</button></el-tooltip></h2>
+          <template v-if="reserveSlots">
+            <p>当前自动值 {{ reserveSlots.automatic }}</p>
+            <el-switch v-model="manualSlots" active-text="手动覆盖" />
+            <el-input-number v-if="manualSlots" v-model="slotCap" :min="0" :precision="0" />
+            <el-button :loading="pending['reserve-slots']" @click="reserveConfig(true)">保存</el-button>
+          </template>
+          <el-alert v-if="notices['reserve-slots']" :title="notices['reserve-slots'].text" :type="notices['reserve-slots'].type" />
         </section>
       </el-tab-pane>
     </el-tabs>

@@ -13,6 +13,8 @@ const chatRegression = process.argv.includes('--chat-regression');
 const expandedRound = process.argv.includes('--q208-2');
 const fileViewReview = process.argv.includes('--q209-1');
 const settingsReview = process.argv.includes('--q209-2');
+const q210Review = process.argv.includes('--q210');
+let q210Codex = true, q210Text = '# 预览样本';
 const sendOrder = process.argv.includes('--send-order');
 let releaseSend, deliveredEarly = false, firstTurn, secondTurn;
 const idleTurn = { busy: false, status: '', userText: '', messages: [], progress: [], revision: 0 };
@@ -80,6 +82,13 @@ const app = http.createServer(async (request, response) => {
   if (url.pathname === '/api/admin/totp/start') { loggedIn = true; return json({ account: account(), csrf: 'fixture-only', secret: key, uri: 'otpauth://totp/UI%20fixture?secret=' + key + '&issuer=UI%20fixture&digits=6&period=30' }); }
   if (url.pathname === '/api/admin/totp/confirm') { bound = true; return json({ account: account(), csrf: 'fixture-only' }); }
   if (url.pathname === '/api/fixture-state') return json({ accountPosts, workbenchRequests, delayed, usedCards });
+  if (q210Review && url.pathname === '/api/codex/logout') { q210Codex = false; return json({ ok: true }); }
+  if (q210Review && url.pathname === '/api/account/totp/start') return json({ uri: 'otpauth://totp/Codex%3Aalice?secret=' + key });
+  if (q210Review && url.pathname === '/api/account/milk') return json({ balance: 450, frozen: 0, available: 450, quota: 512_000_000, storage: [], entries: [] });
+  if (q210Review && url.pathname === '/api/files/text') {
+    if (request.method === 'PUT') { q210Text = (await read()).text; return json({ version: 'edit-2' }); }
+    return json({ name: 'README.md', text: q210Text, editable: true, version: 'edit-1' });
+  }
   if (settingsReview && url.pathname === '/api/rules') {
     const id = url.searchParams.get('session');
     if (request.method === 'POST') {
@@ -159,6 +168,7 @@ const app = http.createServer(async (request, response) => {
   if (url.pathname === '/api/admin/audit') return json({ records: [{ id: 1, actorId: 1, started: '2026-12-05T00:00:00Z', groupName: '创建客户 Linux 环境', target: { username: 'alice', linuxUser: 'codex-user-alice', uid: 1000 }, steps: [{ action: '创建 Linux 用户', outcome: 'succeeded' }, { action: '绑定 Web 客户与 Linux 用户', outcome: 'skipped' }] }], nextBefore: null });
   if (url.pathname === '/api/models') return json({ models: [{model:'fixture-model',label:'Fixture model',efforts:['medium','high'],defaultEffort:'medium'}] });
   if (url.pathname === '/api/codex/account') {
+    if (q210Review) return json(q210Codex ? { status: 'ready', account: { name: '账号样本', email: 'fixture@example.test', type: 'chatgpt' } } : { status: 'required' });
     if (!process.argv.includes('--codex-auth')) return json({ status: 'ready' });
     return json(pendingLogin ? { status: 'pending', mode: 'device', code: 'FIXTURE-ONLY', url: 'https://auth.openai.com/codex/device' } : { status: 'required' });
   }

@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { AppError, requireValue, secret } from './common.js';
 import { matchTotp, newTotpSecret } from './totp.js';
 import { defaultStorageQuota } from './storage-quota.js';
+import { MilkBilling } from './milk-billing.js';
 const derive = promisify(scrypt);
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export const ADMIN_SESSION_SECONDS = 15 * 24 * 60 * 60;
@@ -17,6 +18,7 @@ export function unavailableReason(a: Account) {
 export interface Environment { id: string; uid: number; label: string | null }
 export class Accounts {
   db: DatabaseSync;
+  readonly milkBilling: MilkBilling;
   constructor(file: string) {
     this.db = new DatabaseSync(file);
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
@@ -28,6 +30,7 @@ export class Accounts {
     }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS environment_labels(uid INTEGER PRIMARY KEY, label TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS client_login_challenges(token TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, password_hash TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS environment_limits(uid INTEGER PRIMARY KEY, task_slots INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS environment_bindings(
         id TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -45,6 +48,7 @@ export class Accounts {
         id INTEGER PRIMARY KEY, username TEXT NOT NULL, delta INTEGER NOT NULL, note TEXT NOT NULL, occurred INTEGER NOT NULL
       );
     `);
+    this.milkBilling = new MilkBilling(this.db);
   }
   count() { return Number((this.db.prepare('SELECT count(*) AS n FROM accounts').get() as any).n); }
   list() {
@@ -93,13 +97,37 @@ export class Accounts {
     const [salt, expected] = stored.split(':');
     return timingSafeEqual(await derive(password, salt, 64) as Buffer, Buffer.from(expected, 'hex'));
   }
-  async login(username: string, password: string) {
+  async login(username: string, password: string): Promise<ReturnType<Accounts['issue']>>;
+  async login(username: string, password: string, allowChallenge: true): Promise<ReturnType<Accounts['issue']> | { challenge: string }>;
+  async login(username: string, password: string, allowChallenge = false) {
     requireValue(typeof username === 'string' && typeof password === 'string' && password.length <= 256, '账号或密码错误', 401);
     const a = this.db.prepare('SELECT * FROM accounts WHERE username=?').get(username) as unknown as Account | undefined;
     const valid = await this.matches(password, a && !a.admin && a.hash ? a.hash : '0'.repeat(32) + ':' + '0'.repeat(128));
     const current = a && this.get(a.id);
     requireValue(valid && current && !current.admin && current.hash === a?.hash && current.username === username, '账号或密码错误', 401);
-    return this.issue(current, 'client', true);
+    if (!current.totp_secret) return this.issue(current, 'client', true);
+    requireValue(allowChallenge, '需要 TOTP 两步验证', 401);
+    const challenge = secret();
+    this.db.prepare('DELETE FROM client_login_challenges WHERE expires<=? OR account_id=?').run(Date.now(), current.id);
+    this.db.prepare('INSERT INTO client_login_challenges VALUES(?,?,?,?)').run(digest(challenge), current.id, current.hash, Date.now() + 180_000);
+    return { challenge };
+  }
+  loginClientTotp(challenge: unknown, code: unknown) {
+    requireValue(typeof challenge === 'string' && /^[A-Za-z0-9_-]{40,120}$/.test(challenge), '登录验证已失效，请重新输入账号和密码', 401);
+    const token = digest(challenge);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const a = this.db.prepare('SELECT a.* FROM client_login_challenges c JOIN accounts a ON c.account_id=a.id WHERE c.token=? AND c.expires>? AND c.password_hash=a.hash AND a.admin=0')
+        .get(token, Date.now()) as unknown as Account | undefined;
+      requireValue(a?.totp_secret, '登录验证已失效，请重新输入账号和密码', 401);
+      const step = matchTotp(a.totp_secret, code);
+      requireValue(step >= 0 && step > a.totp_last_step, 'TOTP无效、已使用或已过期', 422);
+      this.db.prepare('UPDATE accounts SET totp_last_step=? WHERE id=?').run(step, a.id);
+      this.db.prepare('DELETE FROM client_login_challenges WHERE token=?').run(token);
+      const result = this.issue(a, 'client', true);
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   loginAdmin(code: unknown) {
     const a = this.admin();
@@ -115,19 +143,21 @@ export class Accounts {
     this.db.prepare('INSERT INTO sessions(token,account_id,csrf,expires,audience,mfa) VALUES(?,?,?,?,?,?)').run(digest(token), a.id, csrf, Date.now() + maxAge * 1000, audience, mfa ? 1 : 0);
     return { token, csrf, account: a, maxAge };
   }
-  beginTotp(id: number, token: string) {
-    const a = this.get(id); requireValue(a?.admin && !a.totp_secret, 'TOTP已绑定或账号无效', 409);
+  beginTotp(id: number, token: string, customer = false) {
+    const a = this.get(id); requireValue(a && !!a.admin !== customer && !a.totp_secret, 'TOTP已绑定或账号无效', 409);
     const key = newTotpSecret();
     this.db.prepare('UPDATE accounts SET totp_pending=?,totp_pending_session=?,totp_pending_expires=? WHERE id=? AND totp_secret IS NULL').run(key, digest(token), Date.now() + 10 * 60_000, id);
-    return { secret: key, uri: 'otpauth://totp/' + encodeURIComponent('Codex Web:管理员') + '?secret=' + key + '&issuer=Codex%20Web&algorithm=SHA1&digits=6&period=30' };
+    const issuer = customer ? 'Codex托儿索' : 'Codex Web';
+    return { secret: key, uri: 'otpauth://totp/' + encodeURIComponent(issuer + ':' + (customer ? a.username : '管理员')) +
+      '?secret=' + key + '&issuer=' + encodeURIComponent(issuer) + '&algorithm=SHA1&digits=6&period=30' };
   }
-  confirmTotp(id: number, token: string, code: unknown) {
+  confirmTotp(id: number, token: string, code: unknown, customer = false) {
     const a = this.db.prepare('SELECT * FROM accounts WHERE id=?').get(id) as any;
-    requireValue(a?.admin && !a.totp_secret && a.totp_pending && a.totp_pending_session === digest(token) && a.totp_pending_expires > Date.now(), '绑定请求无效或已过期', 409);
-    const step = matchTotp(a.totp_pending, code); requireValue(step >= 0, 'TOTP验证码无效', 401);
+    requireValue(a && !!a.admin !== customer && !a.totp_secret && a.totp_pending && a.totp_pending_session === digest(token) && a.totp_pending_expires > Date.now(), '绑定请求无效或已过期', 409);
+    const step = matchTotp(a.totp_pending, code); requireValue(step >= 0, 'TOTP验证码无效', customer ? 422 : 401);
     const result = this.db.prepare('UPDATE accounts SET totp_secret=totp_pending,totp_last_step=?,totp_pending=NULL,totp_pending_session=NULL,totp_pending_expires=NULL WHERE id=? AND totp_secret IS NULL AND totp_pending_session=?').run(step, id, digest(token));
     requireValue(result.changes === 1, '绑定状态已改变', 409);
-    this.revoke(id); return this.issue(this.get(id)!, 'admin', true);
+    this.revoke(id); return this.issue(this.get(id)!, customer ? 'client' : 'admin', true);
   }
   session(token?: string) {
     if (!token || token.length > 128) return;
@@ -191,6 +221,7 @@ export class Accounts {
       requireValue(a && !a.admin, '客户账号不存在', 404);
       const milk = a.milk + delta;
       requireValue(milk >= 0 && milk <= 1_000_000_000, '调整后余额须在 0～10 亿克之间');
+      requireValue(milk >= this.milkBilling.wallet(id).frozen, '调整后的余额不得低于冻结奶粉', 409);
       this.db.prepare('UPDATE accounts SET milk=? WHERE id=?').run(milk, id);
       this.db.prepare('INSERT INTO milk_entries(username,delta,note,occurred) VALUES(?,?,?,?)').run(a.username, delta, note.trim(), Date.now());
       this.db.exec('COMMIT');

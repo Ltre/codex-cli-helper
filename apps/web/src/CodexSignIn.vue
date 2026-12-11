@@ -54,9 +54,12 @@ defineExpose({ retry });
 </script>
 
 <template>
-  <section v-if="state?.status !== 'ready'" class="codex-signin" aria-label="登录 Codex">
+  <div v-if="!state && !error" class="runtime-check" role="status">
+    <img src="/favicon.png" alt=""><strong>正在检查此运行环境的登录状态…</strong>
+    <span aria-hidden="true" class="runtime-dots"><i></i><i></i><i></i></span>
+  </div>
+  <section v-else-if="state?.status !== 'ready'" class="codex-signin" aria-label="登录 Codex">
     <h2>登录 Codex</h2>
-    <p v-if="!state && !error" role="status">正在检查此运行环境的登录状态…</p>
     <el-alert v-if="error || state?.message" :title="error || state?.message" type="error" :closable="false" show-icon />
     <el-button v-if="!state && error" text @click="retry">重试</el-button>
     <template v-else-if="state?.status === 'pending'">
@@ -87,3 +90,13 @@ defineExpose({ retry });
     </template>
   </section>
 </template>
+
+<style scoped>
+.runtime-check { display: flex; align-items: center; justify-content: center; width: min(100%, 650px); gap: clamp(12px, 3vw, 26px); margin: 10vh 0 0; padding: clamp(10px, 3vw, 18px) clamp(12px, 4vw, 30px); border: 2px solid #d6e0ff; border-radius: clamp(15px, 3vw, 24px); color: #101828; background: #fcfdff; box-shadow: 0 8px 28px #3b68e765; }
+.runtime-check img { width: clamp(44px, 10vw, 92px); height: auto; object-fit: contain; }
+.runtime-check strong { border-left: 1px solid #a9bbed; padding: 8px 0 8px clamp(12px, 3vw, 26px); font-size: clamp(13px, 2.8vw, 23px); }
+.runtime-dots { display: flex; gap: 4px; }
+.runtime-dots i { width: clamp(4px, 1.4vw, 9px); aspect-ratio: 1; border-radius: 50%; background: #056eff; }
+.runtime-dots i:nth-child(2) { opacity: .68; }
+.runtime-dots i:nth-child(3) { opacity: .35; }
+</style>

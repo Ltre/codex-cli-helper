@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue';
 import MarkdownIt from 'markdown-it';
 import DOMPurify from 'dompurify';
 import { io, type Socket } from 'socket.io-client';
@@ -9,6 +9,8 @@ import CodexSignIn from './CodexSignIn.vue';
 import PromptLibrary from './PromptLibrary.vue';
 import ComposerGlow from './ComposerGlow.vue';
 import RuleLibrary from './RuleLibrary.vue';
+import BatchFileDialog from './BatchFileDialog.vue';
+const UploadFilePreview = defineAsyncComponent(() => import('./UploadFilePreview.vue'));
 import { filePrompt, filePromptOptions, type PromptItem } from './prompts';
 import { displayTime } from './display-time';
 import { cancelled, remember, remembered, sessionAborted } from './browser-state';
@@ -44,6 +46,20 @@ function openComposerMenu(command: 'prompts' | 'rules' | 'file') {
   else fileInput.value?.click();
 }
 const files = ref<any[]>([]), directory = ref(''), sessions = ref<any[]>([]), selected = ref('');
+const previewFile = ref<{ path: string; name: string }>();
+const batchFile = ref<{ items: any[]; operation: 'copy' | 'move' | 'trash' }>();
+function beginBatch(operation: 'copy' | 'move' | 'trash') {
+  const items = files.value.filter(file => checked.value.includes(file.path) && !file.unsupported);
+  if (items.length) batchFile.value = { items, operation };
+}
+function batchFinished(paths: string[]) {
+  if (!paths.length) return;
+  void run(refreshFiles);
+}
+function openFile(file: any) {
+  if (file.directory) void run(async () => { directory.value = file.path; await refreshFiles(); });
+  else if (file.size < 10_000_000) previewFile.value = file;
+}
 const events = ref<ConversationMessage[]>([]), cursor = ref(0), generation = ref(''), uploadRoot = ref('');
 type UploadRow = { id: string; file?: File; name: string; progress: number; state: 'waiting' | 'sending' | 'done' | 'failed'; result?: UploadedFile; error?: string; draft?: string; order: number };
 type Attachment = { path: string; name: string; image: boolean; order: number };
@@ -62,6 +78,7 @@ function saveDraft(session: string) {
 const draft = computed({ get: () => draftFor(selected.value).text, set: text => { draftFor(selected.value).text = text; saveDraft(selected.value); } });
 const attachments = computed(() => draftFor(selected.value).attachments);
 const sending = ref(false), composerError = ref(''), sessionNotice = ref(''), modelList = ref<any[]>([]), model = ref(''), effort = ref(''), modelError = ref('');
+const fastTurn = ref(false);
 const policy = ref(remembered<'request' | 'auto' | 'readonly'>(storageKey + ':policy', 'request'));
 watch(policy, value => remember(storageKey + ':policy', value));
 const quota = ref<any>(), quotaError = ref(''), live = ref<LiveTurn>();
@@ -96,6 +113,7 @@ async function sendMessage(steer = false) {
   if (!available.value || loadingPreferences.value || savingPreferences.value || sending.value || pendingAttachments.value || (!draft.value.trim() && !attachments.value.length)) return;
   const expectedTurnId = live.value?.turnId;
   if (steer && (!live.value?.busy || !expectedTurnId)) return;
+  const useFast = fastTurn.value;
   sending.value = true; composerError.value = '';
   let id = selected.value;
   pendingSubmission.value = { session: id, rows: transcript.value, live: live.value };
@@ -116,7 +134,7 @@ async function sendMessage(steer = false) {
       }
       void run(refreshSessions);
     }
-    const result: { accepted?: boolean; state?: LiveTurn } = await api('/sessions/' + id + '/messages', 'POST', { text, images: currentAttachments.filter(i => i.image).map(i => i.path), files: currentAttachments.filter(i => !i.image).map(i => i.path), policy: strategy,
+    const result: { accepted?: boolean; state?: LiveTurn } = await api('/sessions/' + id + '/messages', 'POST', { text, images: currentAttachments.filter(i => i.image).map(i => i.path), files: currentAttachments.filter(i => !i.image).map(i => i.path), policy: strategy, fast: useFast,
       mode: steer ? 'steer' : 'queue', ...(steer ? { expectedTurnId } : {}),
       ...(modelId ? { model: modelId } : {}), ...(intensity ? { effort: intensity } : {}) });
     if (!result.accepted) throw new Error('未收到发送确认，请核对会话后重试');
@@ -152,11 +170,31 @@ const mobileTabs = [
   { id: 'files', label: '文件', icon: 'M3.5 7h6l2 2h9v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7Z' },
 ] as const;
 const mobileTab = ref<(typeof mobileTabs)[number]['id']>('sessions'), checked = ref<string[]>([]);
+const currentTitle = computed(() => sessions.value.find(s => s.id === selected.value)?.title || '选择会话');
+const titleBox = ref<HTMLElement>(), titleText = ref<HTMLElement>(), titleOverflow = ref(false);
+watch([titleBox, titleText, currentTitle], ([box, text], _, cleanup) => {
+  if (!box || !text) return;
+  const measure = () => { titleOverflow.value = text.offsetWidth > box.clientWidth; };
+  const observer = new ResizeObserver(measure);
+  observer.observe(box); observer.observe(text); measure();
+  cleanup(() => observer.disconnect());
+}, { flush: 'post' });
+const scrolling = ref({ sessions: false, files: false });
+const scrollTimers: Partial<Record<'sessions' | 'files', ReturnType<typeof setTimeout>>> = {};
+function showScrollThumb(panel: 'sessions' | 'files') {
+  if (!narrow.value || mobileTab.value !== panel) return;
+  scrolling.value[panel] = true;
+  clearTimeout(scrollTimers[panel]);
+  scrollTimers[panel] = setTimeout(() => { scrolling.value[panel] = false; }, 1000);
+}
 const { viewport, track, narrow, pageOffset, showTab, startSwipe, moveSwipe, endSwipe, suppressSwipeClick } =
   useMobileTabSwipe(mobileTabs.map(tab => tab.id), mobileTab);
 const crumbs = computed(() => directory.value.split('/').filter(Boolean).map((name, i, all) => ({ name, path: all.slice(0, i + 1).join('/') })));
-const fileOrder = ref<'time' | 'name'>('time'), fileAscending = ref(false);
-const filePriority = ref(0);
+const sortProfile = remembered(storageKey + ':file-sort', { order: 'time', ascending: false, priority: 0 });
+const fileOrder = ref<'time' | 'name'>(sortProfile?.order === 'name' ? 'name' : 'time'), fileAscending = ref(sortProfile?.ascending === true);
+const filePriority = ref([1, 2].includes(sortProfile?.priority) ? sortProfile.priority : 0);
+watch([fileOrder, fileAscending, filePriority], ([order, ascending, priority]) =>
+  remember(storageKey + ':file-sort', { order, ascending, priority }));
 const priorityLabels = ['取消优先排列', '目录优先', '文件优先'];
 const fileCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 const sortedFiles = computed(() => files.value.slice().sort((a, b) => {
@@ -172,6 +210,41 @@ let liveController: AbortController | undefined, liveTimer: ReturnType<typeof se
 let liveSession = '';
 const historyWarning = ref('');
 const historyLoaded = ref(false);
+let transientHistoryFailures = 0;
+function transientHistory(error: any) {
+  return error instanceof TypeError || error?.name === 'TimeoutError' || [502, 503, 504].includes(error?.status);
+}
+const panelMode = ref<'files' | 'subagents'>('files');
+const hasSubagents = computed(() => sessions.value.some(session => session.id === selected.value && session.hasSubagents));
+const subagents = ref<{ id: string; title: string; modified: string }[]>([]);
+const subagentMessages = ref<ConversationMessage[]>([]);
+const currentAgent = ref('');
+const agentBefore = ref<number | null>(null), agentGeneration = ref('');
+const agentError = ref(''), agentPending = ref(false);
+let agentRevision = 0;
+watch([selected, hasSubagents], () => {
+  ++agentRevision;
+  panelMode.value = 'files';
+  subagents.value = []; subagentMessages.value = []; currentAgent.value = ''; agentError.value = ''; agentPending.value = false;
+});
+async function openSubagents(child?: string, older = false) {
+  panelMode.value = 'subagents';
+  const id = selected.value, version = ++agentRevision;
+  agentPending.value = true; agentError.value = '';
+  if (child && !older) { currentAgent.value = child; subagentMessages.value = []; agentBefore.value = null; }
+  try {
+    const query = new URLSearchParams(child ? { child } : {});
+    if (older && agentBefore.value !== null) { query.set('before', String(agentBefore.value)); query.set('generation', agentGeneration.value); }
+    const result = await api('/sessions/' + id + '/subagents?' + query);
+    if (version !== agentRevision) return;
+    if (child) {
+      subagentMessages.value = older ? [...result.messages, ...subagentMessages.value] : result.messages;
+      agentBefore.value = result.before; agentGeneration.value = result.generation;
+    }
+    else subagents.value = result.children;
+  } catch (error: any) { if (!cancelled(error) && version === agentRevision) agentError.value = error.message; }
+  finally { if (version === agentRevision) agentPending.value = false; }
+}
 const logOpen = ref(false), logLoading = ref(false), logText = ref(''), logError = ref(''), logTruncated = ref(false);
 const dismissedHistory = new Set<string>();
 function dismissHistory() {
@@ -185,12 +258,17 @@ for (const rule of ['fence', 'code_block'] as const) {
     '<button type="button" data-code-action="wrap" title="自动换行" aria-label="自动换行" aria-pressed="false">↵</button>' +
     '<button type="button" data-code-action="copy" title="复制代码" aria-label="复制代码">⧉</button></div>' + render(...args) + '</div>';
 }
+const copiedButtons = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>();
 function messageAction(event: MouseEvent) {
+  const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
+  if (link && /^\/(?:file-reference\?|api\/files\/)/.test(link.getAttribute('href') ?? '')) {
+    link.target = '_blank'; link.rel = 'noopener noreferrer';
+  }
   const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-code-action]') : null;
   const block = button?.closest('.message-code');
   if (!button || !block) return;
   if (button.dataset.codeAction === 'wrap') button.setAttribute('aria-pressed', String(block.classList.toggle('wrap-code')));
-  else void copy(block.querySelector('code')?.textContent ?? '');
+  else void copyConfirmed(button, block.querySelector('code')?.textContent ?? '');
 }
 const download = (href: string) => uploadDownloadLink(href, uploadRoot.value, props.environment);
 const reference = (href: string) => localReferenceLink(href, uploadRoot.value, props.environment, location.origin);
@@ -201,6 +279,8 @@ md.renderer.rules.link_open = (tokens, index, options, _env, self) => {
   const url = reference(href) || download(href);
   if (url) {
     tokens[index].attrSet('href', url.replace(/^\/api\/files\/reference(?=\?)/, '/file-reference'));
+  }
+  if (url || /^\/(?:file-reference\?|api\/files\/)/.test(href) || /^https?:\/\/[^\s]+\.(?:png|jpe?g|gif|webp|avif|bmp|svg|mp[34]|webm|mkv|wav|pdf|txt|md|zip)(?:[?#]|$)/i.test(href)) {
     tokens[index].attrSet('target', '_blank');
     tokens[index].attrSet('rel', 'noopener noreferrer');
   }
@@ -246,7 +326,7 @@ const messages = computed(() => renderedTranscript.value.map(message => {
     if (relative && raster(relative)) previews.add(imagePreviewLink(relative, 'upload', props.environment));
   }
   const rendered = md.renderer.render(blocks, md.options, { previews });
-  return { ...message, html: DOMPurify.sanitize(rendered), previews: [...previews] };
+  return { ...message, html: DOMPurify.sanitize(rendered, { ADD_ATTR: ['target'] }), previews: [...previews] };
 }));
 function raster(path: string) { return /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(path); }
 const failedImages = ref(new Set<string>());
@@ -304,12 +384,20 @@ async function readHistory(immediate = false) {
         finishedTurns.value = [...snapshots.values()].sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? '')).slice(-32);
       }
       cursor.value = page.cursor; generation.value = page.generation;
-      historyLoaded.value = true; historyWarning.value = '';
+      historyLoaded.value = true; historyWarning.value = ''; transientHistoryFailures = 0;
       await nextTick();
       if (!page.more || page.cursor <= offset && version === page.generation) break;
     }
   } catch (e: any) {
-    if (!cancelled(e) && !controller.signal.aborted && id === selected.value && !dismissedHistory.has(id + ':' + e.message)) historyWarning.value = e.message;
+    if (!cancelled(e) && !controller.signal.aborted && id === selected.value) {
+      const temporary = transientHistory(e);
+      if (temporary && ++transientHistoryFailures < 3) {
+        lastHistoryRead = 0;
+        return;
+      }
+      const description = temporary ? '连接暂时中断，页面将自动重试。' : e.message;
+      if (!dismissedHistory.has(id + ':' + description)) historyWarning.value = description;
+    }
   } finally { if (historyController === controller) historyController = undefined; }
 }
 
@@ -340,7 +428,9 @@ async function loadOlder() {
 
 function setLive(result: LiveTurn) {
   if (live.value?.revision && result.revision < live.value.revision && result.revision !== 0) return;
+  const becameIdle = live.value?.busy && !result.busy;
   live.value = result;
+  if (becameIdle && !socket?.connected) void refreshSessions().catch(() => {});
   if (result.busy || !result.turnId) return;
   if (!finishedTurns.value.some(turn => turn.turnId === result.turnId)) {
     finishedTurns.value = [...finishedTurns.value.slice(-31), result];
@@ -403,7 +493,7 @@ async function choose(id: string) {
   following.value = true;
   const epoch = ++preferenceEpoch;
   historyLimit.value = 10; olderCursor.value = null; composerError.value = '';
-  lastHistoryRead = 0; selected.value = id; cursor.value = 0; generation.value = '';
+  lastHistoryRead = 0; transientHistoryFailures = 0; selected.value = id; cursor.value = 0; generation.value = '';
   events.value = []; finishedTurns.value = []; live.value = undefined; historyWarning.value = ''; historyLoaded.value = false;
   void readHistory(true);
   imageDialog.value = '';
@@ -507,6 +597,31 @@ async function remove(file: any) { if (!confirm('将“' + file.name + '”移�
 async function showTrash() { await run(async () => { trash.value = (await api('/trash')).entries; showingTrash.value = true; showingUploads.value = false; }); }
 async function restore(id: string) { await run(async () => { await api('/trash/restore', 'POST', { id }); await showTrash(); await refreshFiles(); }); }
 async function copy(value: string) { await run(async () => { await navigator.clipboard.writeText(value); }); }
+async function copyConfirmed(button: HTMLButtonElement, value: string) {
+  await run(async () => {
+    await navigator.clipboard.writeText(value);
+    if (!button.isConnected) return;
+    const label = button.dataset.copyLabel ?? button.textContent ?? '';
+    button.dataset.copyLabel = label;
+    button.textContent = '✓';
+    button.classList.add('copy-confirmed');
+    clearTimeout(copiedButtons.get(button));
+    copiedButtons.set(button, setTimeout(() => {
+      button.textContent = label;
+      button.classList.remove('copy-confirmed');
+      copiedButtons.delete(button);
+    }, 2000));
+  });
+}
+function dragComposerFiles(event: DragEvent) {
+  if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
+}
+function dropComposerFiles(event: DragEvent) {
+  const files = event.dataTransfer?.files;
+  if (!files?.length) return;
+  event.preventDefault();
+  sendFiles(files, true);
+}
 const promptItem = ref<PromptItem>();
 const showingPrompts = ref(false);
 const copiedPrompt = ref<number>();
@@ -617,6 +732,8 @@ function suspend() {
 onDeactivated(suspend);
 onUnmounted(() => {
   alive = false; uploadAbort.abort(); suspend();
+  for (const timer of copiedButtons.values()) clearTimeout(timer);
+  for (const timer of Object.values(scrollTimers)) clearTimeout(timer);
   document.removeEventListener('paste', paste);
   document.removeEventListener('visibilitychange', resumeUpdates);
   window.removeEventListener('online', resumeUpdates);
@@ -635,10 +752,10 @@ onUnmounted(() => {
       <div class="panel-heading"><h2>Codex 会话</h2><el-button text @click="run(refreshSessions)">刷新</el-button></div>
       <el-button class="new-session" type="primary" plain @click="newSession">＋ 新建会话</el-button>
       <p v-if="sessionNotice" class="row-result success" role="status">{{ sessionNotice }}</p>
-      <div class="side-scroll">
+      <div class="side-scroll" :class="{ 'scroll-thumb-active': scrolling.sessions }" @scroll.passive="showScrollThumb('sessions')">
         <p v-if="!sessions.length" class="empty-sessions">还没有会话。新建后即可开始，也可在原终端运行 Codex。</p>
         <div v-for="s in sessions" :key="s.id" class="session-wrap">
-          <button class="session" :class="{ active: selected === s.id }" @click="choose(s.id)"><strong>{{ s.pinned ? '⌃ ' : '' }}{{ s.title }}</strong><small>{{ displayTime(s.modified) }}</small></button>
+          <button class="session" :class="{ active: selected === s.id }" @click="choose(s.id)"><strong><span v-if="s.busy || selected === s.id && live?.busy" class="session-running" aria-label="执行中"></span>{{ s.pinned ? '⌃ ' : '' }}{{ s.title }}</strong><small>{{ displayTime(s.modified) }}</small></button>
           <div class="session-actions"><el-button text aria-label="修改会话标题" title="修改会话标题" @click="renameSession(s)">✎</el-button><el-button text @click="pinSession(s)">{{ s.pinned ? '取消置顶' : '置顶' }}</el-button><el-button text type="danger" @click="deleteSession(s)">删除</el-button></div>
         </div>
       </div>
@@ -646,7 +763,10 @@ onUnmounted(() => {
     </section>
     <section class="panel conversation" :inert="narrow && mobileTab !== 'conversation' || undefined">
       <div class="panel-heading">
-        <h2>会话内容</h2>
+        <h2 class="wide-conversation-title">会话内容</h2>
+        <h2 ref="titleBox" class="mobile-conversation-title" :class="{ 'title-overflow': titleOverflow }" :title="currentTitle">
+          <span class="title-marquee"><span ref="titleText">{{ currentTitle }}</span><span v-if="titleOverflow" aria-hidden="true">{{ currentTitle }}</span></span>
+        </h2>
         <small v-if="live?.busy" role="status">{{ live.status }}</small>
         <el-button v-if="selected" class="conversation-log-button" text size="small" @click="openLog">log</el-button>
       </div>
@@ -687,7 +807,7 @@ onUnmounted(() => {
             <footer class="message-actions">
               <button v-if="m.ruleMessage?.appliedRules.length" type="button" @click="rulePreview = { mode: 'rules', message: m.ruleMessage }">查看附加规则</button>
               <button v-if="m.ruleMessage" type="button" @click="rulePreview = { mode: 'prompt', message: m.ruleMessage }">查看完整提示词</button>
-              <button type="button" title="复制消息" @click="copy(m.text)">⧉ 复制</button>
+              <button type="button" title="复制消息" aria-label="复制消息" @click="copyConfirmed($event.currentTarget as HTMLButtonElement, m.text)">⧉ 复制</button>
             </footer>
             <small v-if="m.ruleMessage?.changed">已通知 Codex 当前规则有变化。旧规则可能仍在历史上下文中，可新建会话独立开始。</small>
           </article>
@@ -707,7 +827,7 @@ onUnmounted(() => {
           <el-button text :disabled="queueChanging" @click="controlQueue('clear')">清空等待消息</el-button>
         </details>
         <p v-if="live?.busy" class="conversation-working" role="status"><span class="operation-dot working" aria-hidden="true"></span>{{ live.status }}</p>
-        <el-alert v-if="live?.error" :title="live.error" type="error" :closable="false" show-icon />
+        <el-alert v-if="live?.error && live.turnId" :key="live.turnId + ':' + live.error" :title="live.error" type="error" show-icon />
       </div>
       <button v-if="selected && !following" type="button" class="conversation-follow" @click="following = true; toLatest()">↓ 回到最新消息</button>
       <el-dialog :model-value="!!imageDialog" title="图片预览" width="min(900px, 94vw)" align-center append-to-body @close="imageDialog = ''">
@@ -737,7 +857,10 @@ onUnmounted(() => {
           <p v-else>这段会话没有可补查的操作日志。</p>
         </template>
       </el-dialog>
-      <form v-if="available" class="composer" @submit.prevent="sendMessage()">
+      <form v-if="available" class="composer" @submit.prevent="sendMessage()" @dragover="dragComposerFiles" @drop.stop="dropComposerFiles">
+        <button type="button" class="composer-speed" :aria-pressed="fastTurn" :title="fastTurn ? '加速推理' : '普通推理速度'" :aria-label="fastTurn ? '切换为普通推理速度' : '切换为加速推理'" @click="fastTurn = !fastTurn">
+          <svg viewBox="0 0 24 24" :fill="fastTurn ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M13.4 2.5 5.5 13h5.3l-1 8.5L18.5 11H13z" /></svg>
+        </button>
         <ComposerGlow :active="!!submissionHere" />
         <el-alert v-if="composerError" :title="composerError" type="error" show-icon @close="composerError = ''" />
         <div v-if="attachments.length" class="composer-attachments">
@@ -784,6 +907,26 @@ onUnmounted(() => {
     </section>
     <section class="panel files" :inert="narrow && mobileTab !== 'files' || undefined"
       @dragover.prevent @drop.prevent="sendFiles(Array.from($event.dataTransfer?.files || []))">
+      <div v-if="hasSubagents" class="file-main-tabs" aria-label="右栏视图">
+        <button type="button" :aria-pressed="panelMode === 'files'" @click="panelMode = 'files'">我的文件</button>
+        <button type="button" :aria-pressed="panelMode === 'subagents'" @click="openSubagents()">子代理</button>
+      </div>
+      <template v-if="panelMode === 'subagents'">
+        <h2>子代理</h2>
+        <div class="toolbar">
+          <el-button v-for="agent in subagents" :key="agent.id" :type="currentAgent === agent.id ? 'primary' : 'default'" plain @click="openSubagents(agent.id)">{{ agent.title }}</el-button>
+        </div>
+        <p v-if="agentPending" role="status">正在读取…</p>
+        <el-alert v-if="agentError" :title="agentError" type="error" />
+        <div class="side-scroll">
+          <el-button v-if="currentAgent && agentBefore !== null" :loading="agentPending" text @click="openSubagents(currentAgent, true)">加载更早消息</el-button>
+          <article v-for="item in subagentMessages" :key="item.id" class="message" :class="item.role">
+            <small>{{ item.role === 'user' ? '委派任务' : '子代理' }}{{ item.time ? ' · ' + displayTime(item.time) : '' }}</small>
+            <div v-html="DOMPurify.sanitize(md.render(item.text), { ADD_ATTR: ['target'] })" @click="messageAction"></div>
+          </article>
+        </div>
+      </template>
+      <template v-else>
       <h2><button type="button" class="file-home" @click="showingUploads = false; showingTrash = false; run(refreshFiles)">我的文件</button></h2>
       <el-alert v-if="fileNotice" :title="fileNotice" :type="fileNotice.includes('失败') ? 'error' : 'success'" show-icon @close="fileNotice = ''" />
       <el-alert v-if="uploadError" :title="uploadError" type="error" show-icon @close="uploadError = ''" />
@@ -805,7 +948,7 @@ onUnmounted(() => {
           <button type="button" :aria-label="fileAscending ? '升序，切换为降序' : '降序，切换为升序'" :title="fileAscending ? '升序' : '降序'" @click="fileAscending = !fileAscending">{{ fileAscending ? '↑' : '↓' }}</button>
         </div>
       </nav>
-      <div class="side-scroll">
+      <div class="side-scroll" :class="{ 'scroll-thumb-active': scrolling.files }" @scroll.passive="showScrollThumb('files')">
       <button v-if="!showingUploads && uploads.some(row => row.state === 'sending')" type="button" class="file-home" @click="showingUploads = true">正在上传 {{ uploads.find(row => row.state === 'sending')?.progress }}% · 查看进度</button>
       <div v-if="showingUploads" class="recent-uploads" aria-label="最近上传">
         <p v-if="!uploads.length">暂无最近上传。</p>
@@ -823,12 +966,17 @@ onUnmounted(() => {
         </article>
       </div>
       <template v-else>
-        <el-button v-if="checked.length" @click="copyPrompt(files.filter(f => checked.includes(f.path)))">复制所选提示词（{{ checked.length }}）</el-button>
+        <template v-if="checked.length">
+          <el-button @click="copyPrompt(files.filter(f => checked.includes(f.path)))">复制所选提示词（{{ checked.length }}）</el-button>
+          <el-button @click="beginBatch('copy')">复制到</el-button>
+          <el-button @click="beginBatch('move')">移动到</el-button>
+          <el-button type="danger" plain @click="beginBatch('trash')">批量删</el-button>
+        </template>
         <small v-if="files.length >= 2000">当前只显示前2000项，请进入子目录查看。</small>
         <div v-for="f in sortedFiles" :key="f.path" class="file">
           <div class="file-head">
             <input v-if="!f.unsupported" v-model="checked" type="checkbox" :value="f.path" :aria-label="'选择' + f.name" />
-            <button class="file-name" :disabled="f.unsupported" @click="f.directory ? run(async () => { directory = f.path; await refreshFiles(); }) : undefined">
+            <button class="file-name" :disabled="f.unsupported || (!f.directory && f.size >= 10_000_000)" @click="openFile(f)">
               <img v-if="!f.unsupported && !f.directory && raster(f.name) && !failedImages.has(f.path)" class="file-thumbnail" :src="imagePreviewLink(f.path, 'upload', environment) + '&thumbnail=1'" loading="lazy" alt="" @error="markBroken(f.path)" />
               <svg v-else-if="f.directory" class="file-folder-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M1.5 5.5a2 2 0 0 1 2-2H9l2.2 2h9.3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-17a2 2 0 0 1-2-2Z"/><path d="M1.5 9h21v9a2 2 0 0 1-2 2h-17a2 2 0 0 1-2-2Z"/></svg>
               <svg v-else viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.5h7l3 3v12H5z M12 2.5v4h3" /></svg>
@@ -846,6 +994,7 @@ onUnmounted(() => {
         </div>
       </template>
       </div>
+      </template>
     </section>
   </main>
   </div>
@@ -855,6 +1004,9 @@ onUnmounted(() => {
       <span>{{ tab.label }}</span>
     </button>
   </nav>
+  <BatchFileDialog v-if="batchFile" v-bind="batchFile" :request="api" @close="batchFile = undefined" @done="batchFinished" />
+  <UploadFilePreview v-if="previewFile" :key="previewFile.path" :file="previewFile" :environment="environment" :request="api"
+    @close="previewFile = undefined" @saved="run(refreshFiles)" />
   <el-dialog v-model="showingPrompts" :title="promptItem?.directory ? '目录提示词' : '文件提示词'" width="min(680px, 94vw)">
     <p class="path">{{ promptItem?.realPath }}</p>
     <el-alert v-if="promptCopyError" :title="promptCopyError" type="error" show-icon :closable="false" />

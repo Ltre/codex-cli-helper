@@ -198,6 +198,73 @@ try {
     if (!touch.result.value || !Object.values(featureChecks).every(Boolean)) throw Error('Touch check: ' + JSON.stringify({ featureChecks, before, after }));
     if (!client) await send('Emulation.resetPageScaleFactor');
   }
+  if (process.argv.includes('--check-q210')) {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      const q = selector => document.querySelector(selector);
+      const button = (selector, text) => [...document.querySelectorAll(selector)].find(node => node.textContent.trim() === text);
+      const until = async (check, description) => {
+        for (let i = 0; i < 120; i++) {
+          const value = check();
+          if (value) return value;
+          await new Promise(resolve => setTimeout(resolve, 35));
+        }
+        throw Error(description);
+      };
+      await until(() => q('.session.active') && q('.composer-speed'), 'selected conversation and fast mode');
+      const narrow = innerWidth <= 900;
+      const title = q('.mobile-conversation-title');
+      const correctTitle = narrow ? title.innerText.includes(q('.session.active strong').innerText) &&
+        getComputedStyle(q('.wide-conversation-title')).display === 'none' : getComputedStyle(title).display === 'none';
+      const speed = q('.composer-speed');
+      speed.click();
+      await until(() => speed.getAttribute('aria-pressed') === 'true', 'fast toggle');
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } });
+      const copy = q('[data-code-action=copy]');
+      copy.click();
+      await until(() => copy.textContent === '✓', 'clipboard confirmation');
+      await until(() => copy.textContent === '⧉', 'clipboard restore');
+      const fileTab = q('[data-tab=files]');
+      if (narrow) fileTab.click();
+      const file = await until(() => button('.file-name', 'README.md'), 'file entry');
+      file.click();
+      await until(() => q('.upload-file-preview .preview-text')?.textContent.includes('预览样本'), 'shared file preview');
+      button('.upload-file-preview button', '编辑').click();
+      await until(() => q('.file-code-editor .cm-editor'), 'CodeMirror editor mounted');
+      button('.upload-file-preview button', '深色主题').click();
+      await until(() => button('.upload-file-preview button', '浅色主题'), 'theme toggled');
+      q('.upload-file-preview .el-dialog__headerbtn').click();
+      await until(() => !q('.upload-file-preview'), 'file preview closed');
+      q('button[aria-label=设置]').click();
+      await until(() => q('.client-settings')?.textContent.includes('fixture@example.test'), 'account identity rendered');
+      const progress = await until(() => {
+        const values = [...document.querySelectorAll('.client-settings progress')].map(bar => bar.value);
+        return values.length === 2 && values;
+      }, 'both quota windows loaded');
+      button('.client-settings button', 'TOTP 两步验证码绑定').click();
+      await until(() => q('img[alt="TOTP 绑定二维码"]')?.getAttribute('src')?.startsWith('data:image/png'), 'TOTP QR generated');
+      const totp = q('img[alt="TOTP 绑定二维码"]').closest('.el-dialog');
+      totp.querySelector('.el-dialog__headerbtn').click();
+      await until(() => !q('img[alt="TOTP 绑定二维码"]'), 'TOTP dialog closed');
+      button('.client-settings button', '规则管理').click();
+      await until(() => q('.rules-page'), 'existing rule library shown');
+      q('.rules-page').closest('.el-dialog').querySelector('.el-dialog__headerbtn').click();
+      await until(() => !q('.rules-page'), 'rule library closed');
+      button('.client-settings button', '退出 Codex 账号').click();
+      await until(() => button('.el-message-box button', '退出 Codex'), 'logout confirmation');
+      button('.el-message-box button', '退出 Codex').click();
+      await until(() => q('.client-settings')?.textContent.includes('已退出 Codex'), 'logged out Codex');
+      const hiddenAfterLogout = ![...document.querySelectorAll('.client-settings h2')].some(node => ['Codex 账号', 'Codex 额度', '额度重置卡'].some(title => node.innerText.startsWith(title)));
+      const header = q('.app-header');
+      for (let i = 0; i < 5; i++) header.click();
+      await until(() => q('.client-screensaver img'), 'screensaver opened');
+      q('.client-screensaver').click();
+      await until(() => !q('.client-screensaver'), 'screensaver closed');
+      return { correctTitle, fastToggle: true, copyRestored: true, editorOpened: true, quota: progress.join(',') === '68,81', totpQR: true,
+        hiddenAfterLogout, rulesReused: true, screensaverClosed: true };
+    })()` });
+    featureChecks = result.result.value;
+    if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Q-261210: ' + JSON.stringify(featureChecks ?? result.exceptionDetails));
+  }
   if (process.argv.includes('--check-swipe')) {
     const evaluate = async expression => {
       const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
