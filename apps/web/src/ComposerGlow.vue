@@ -24,6 +24,7 @@ onBeforeUnmount(() => animation?.cancel());
 
 <style scoped>
 .composer-glow { position: absolute; inset: -1px; border-radius: inherit; box-shadow: inset 0 0 12px rgb(146 156 167 / var(--halo)); opacity: 0; pointer-events: none; }
+.composer-glow.tracing { opacity: 1; }
 .composer-glow svg { width: 100%; height: 100%; overflow: visible; }
 .composer-glow rect { x: 1px; y: 1px; width: calc(100% - 2px); height: calc(100% - 2px); rx: 10px; fill: none; stroke: #929ca7; stroke-width: 2; stroke-linecap: round; stroke-dasharray: var(--trail) calc(100 - var(--trail)); filter: drop-shadow(0 0 3px #929ca7); }
 .tracing rect { animation: trace var(--cycle) linear infinite; }

@@ -46,7 +46,7 @@ test('milk holds are atomic, scoped and settle once per operation', async () => 
     assert.equal(storageQuote(defaultStorageQuota, 1_000_000_000), 1800);
     assert.equal(storageQuote(1_000_000_000, 1_500_000_000), 1200);
     assert.throws(() => storageQuote(999_000_000, 1_500_000_000));
-    assert.deepEqual(ledger.setReserveSlotCap(12), { override: 12, automatic: 2 });
+    assert.deepEqual(ledger.setReserveSlotCap(12), { override: 12, automatic: 1 });
     assert.equal(ledger.hold(id, request, 'storage', 1800), 'open');
     assert.deepEqual(ledger.wallet(id), { balance: 4000, frozen: 1800, available: 2200 });
     assert.throws(() => ledger.hold(id, randomUUID(), 'storage', 2400), /余额不足/);

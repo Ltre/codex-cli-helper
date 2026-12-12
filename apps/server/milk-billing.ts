@@ -31,6 +31,14 @@ export class MilkBilling {
       );
       CREATE TABLE IF NOT EXISTS milk_billing_settings(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
     `);
+    for (const [table, changes] of Object.entries({
+      milk_entries: { account_id: 'INTEGER', balance: 'INTEGER' },
+      milk_billing_ledger: { username: 'TEXT' },
+    })) {
+      const columns = new Set(db.prepare('PRAGMA table_info(' + table + ')').all().map(column => column.name));
+      for (const [column, type] of Object.entries(changes)) if (!columns.has(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS milk_entries_customer ON milk_entries(account_id, occurred); CREATE INDEX IF NOT EXISTS milk_billing_customer ON milk_billing_ledger(account_id, occurred)');
   }
   private atomically<T>(operation: () => T) {
     this.db.exec('BEGIN IMMEDIATE');
@@ -46,7 +54,7 @@ export class MilkBilling {
   reserveSlotCap() {
     const configured = this.db.prepare("SELECT value FROM milk_billing_settings WHERE key='reserve_slots'").get();
     const customers = Number(this.db.prepare('SELECT count(*) AS total FROM accounts WHERE admin=0').get()?.total ?? 0);
-    return { override: configured ? Number(configured.value) : null, automatic: Math.min(5, customers % 10 + 1) };
+    return { override: configured ? Number(configured.value) : null, automatic: Math.min(5, Math.ceil(customers / 10)) };
   }
   setReserveSlotCap(value: unknown) {
     requireValue(value === null || typeof value === 'number' && Number.isSafeInteger(value) && value >= 0, '请填写非负整数，或使用自动计算');
@@ -83,8 +91,8 @@ export class MilkBilling {
       requireValue(changed.changes === 1, '账户余额已变化，待核对', 409);
       this.db.prepare("UPDATE milk_holds SET state='settled',amount_settled=?,updated=? WHERE id=?").run(amount, now, id);
       const balance = this.wallet(account);
-      this.db.prepare('INSERT INTO milk_billing_ledger(account_id,operation_id,purpose,amount,balance,occurred) VALUES(?,?,?,?,?,?)')
-        .run(account, id, row.purpose, amount, balance.balance, now);
+      this.db.prepare(`INSERT INTO milk_billing_ledger(account_id,username,operation_id,purpose,amount,balance,occurred)
+        SELECT id,username,?,?,?,?,? FROM accounts WHERE id=?`).run(id, row.purpose, amount, balance.balance, now, account);
       return balance;
     });
   }
@@ -94,6 +102,26 @@ export class MilkBilling {
   history(account: number, before?: number) {
     return this.db.prepare('SELECT sequence,operation_id,purpose,amount,balance,occurred FROM milk_billing_ledger WHERE account_id=? AND sequence<? ORDER BY sequence DESC LIMIT 100')
       .all(account, before ?? Number.MAX_SAFE_INTEGER);
+  }
+  recordAdjustment(account: number, username: string, delta: number, note: string, balance: number) {
+    this.db.prepare('INSERT INTO milk_entries(account_id,username,delta,note,balance,occurred) VALUES(?,?,?,?,?,?)')
+      .run(account, username, delta, note, balance, Date.now());
+  }
+  statement(account: number) {
+    return this.db.prepare(`
+      SELECT 'manual:' || id AS id, '人工调整' AS purpose, delta, balance, occurred FROM milk_entries WHERE account_id=?
+      UNION ALL
+      SELECT 'billing:' || sequence, purpose, -amount, balance, occurred FROM milk_billing_ledger WHERE account_id=? AND username IS NOT NULL
+      ORDER BY occurred DESC, id DESC LIMIT 100`).all(account, account);
+  }
+  adminHistory(page: number, size: number) {
+    const total = this.db.prepare('SELECT (SELECT count(*) FROM milk_entries)+(SELECT count(*) FROM milk_billing_ledger) AS total').get()!.total;
+    const records = this.db.prepare(`
+      SELECT 'manual:' || id AS id, username, delta, note, occurred, balance, id AS record_order FROM milk_entries
+      UNION ALL
+      SELECT 'billing:' || sequence, COALESCE(username, '客户 #' || account_id), -amount, purpose, occurred, balance, sequence FROM milk_billing_ledger
+      ORDER BY occurred DESC, record_order DESC, id DESC LIMIT ? OFFSET ?`).all(size, (page - 1) * size);
+    return { total, records };
   }
   private getHold(id: string) { return this.db.prepare('SELECT * FROM milk_holds WHERE id=?').get(id) as Hold | undefined; }
 }

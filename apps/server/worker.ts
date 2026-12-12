@@ -62,7 +62,8 @@ export async function worker(config: WorkerConfig) {
     requireValue((await codexAccount.status(owner(request))).status === 'ready', '请先在当前运行环境登录 Codex', 409);
     return installSkill(config.homeDir, (request.body as any)?.text);
   }));
-  app.get('/codex/inspect', async () => ({ status: await codexAccount.inspect(() => hasUidCodex(config.uid)) }));
+  app.get('/codex/inspect', async () => ({ status: await codexAccount.inspect(() => hasUidCodex(config.uid), conversations.activeClient()) }));
+  app.get('/codex/binding', async request => codexAccount.bindingStatus(owner(request)));
   app.get('/activity/logins', async request => {
     const environment = owner(request), query = request.query as { occurred?: string; id?: string };
     requireValue(/^[a-f0-9]{32}$/.test(environment), '运行环境无效');
@@ -165,13 +166,15 @@ export async function worker(config: WorkerConfig) {
   app.post('/internal/uploads/cleanup', async () => { await chunks.cleanExpired(); return { ok: true }; });
   let storageSample: Promise<number> | undefined;
   let storageSampleAt = 0;
-  app.get('/internal/storage-usage', async () => {
+  async function sampledStorage() {
     if (!storageSample || Date.now() > storageSampleAt + 60_000) {
       storageSampleAt = Date.now();
       storageSample = files.quota.usage().catch(error => { storageSample = undefined; throw error; });
     }
-    return { bytes: await storageSample };
-  });
+    return await storageSample;
+  }
+  app.get('/internal/storage-usage', async () => ({ bytes: await sampledStorage() }));
+  app.get('/files/capacity', async request => ({ used: await sampledStorage(), total: storageLimit(request) }));
   app.put('/files/content', async request => {
     requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
     return files.saveAt(request.body as Readable, (request.query as any).path, storageLimit(request));
@@ -199,12 +202,13 @@ export async function worker(config: WorkerConfig) {
   });
   app.get('/files/reference', async request => {
     const query = request.query as { path?: string; source?: string; line?: string };
-    requireValue(query.source === 'upload' || query.source === 'workspace', '文件来源无效');
+    requireValue(['upload', 'workspace', 'home'].includes(query.source ?? ''), '文件来源无效');
     const names = parts(query.path);
     requireValue(names.every(name => !name.startsWith('.')), '隐藏文件不可预览', 403);
     const line = Number(query.line ?? 1);
     requireValue(Number.isSafeInteger(line) && line > 0, '行号无效');
-    const handle = query.source === 'upload' ? await files.upload.read(names.join('/')) : await homeFiles.read('mydir/codex/workspace/' + names.join('/'));
+    const handle = query.source === 'upload' ? await files.upload.read(names.join('/'))
+      : await homeFiles.read((query.source === 'workspace' ? 'mydir/codex/workspace/' : '') + names.join('/'));
     try {
       const size = (await handle.stat()).size;
       requireValue(size <= 2 * 1024 ** 2, '文件太大，无法预览', 413);
@@ -278,6 +282,7 @@ export async function worker(config: WorkerConfig) {
   app.get('/sessions/:id/preferences', async request => conversations.getPreferences((request.params as any).id));
   app.put('/sessions/:id/preferences', async request => conversations.savePreferences((request.params as any).id, request.body));
   app.post('/sessions/:id/approvals', async request => conversations.answerApproval((request.params as any).id, request.body, owner(request)));
+  app.post('/sessions/:id/questions', async request => conversations.answerQuestion((request.params as any).id, request.body, owner(request)));
   app.post('/sessions/:id/stop', async request => conversations.stop((request.params as any).id, owner(request)));
   app.post('/sessions/:id/queue', async request => {
     const body = request.body as any;

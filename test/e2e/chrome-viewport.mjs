@@ -218,6 +218,13 @@ try {
       const speed = q('.composer-speed');
       speed.click();
       await until(() => speed.getAttribute('aria-pressed') === 'true', 'fast toggle');
+      await until(() => q('.message.user') && /查看附件|会话进度样本/.test(q('.message.user').textContent), 'history loaded');
+      const editor = q('.composer-editor textarea');
+      editor.focus();
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+      await until(() => /^(查看附件|会话进度样本)$/.test(editor.value), 'recall sent input');
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      await until(() => !editor.value, 'leave recall');
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } });
       const copy = q('[data-code-action=copy]');
       copy.click();
@@ -228,14 +235,28 @@ try {
       const file = await until(() => button('.file-name', 'README.md'), 'file entry');
       file.click();
       await until(() => q('.upload-file-preview .preview-text')?.textContent.includes('预览样本'), 'shared file preview');
+      const neighboring = q('.upload-file-preview button[aria-label="上一个文件"]')?.disabled ? 'ArrowRight' : 'ArrowLeft';
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: neighboring }));
+      await until(() => q('.upload-file-preview .preview-text')?.textContent.includes('相邻文件'), 'keyboard preview navigation');
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: neighboring === 'ArrowRight' ? 'ArrowLeft' : 'ArrowRight' }));
+      await until(() => q('.upload-file-preview .preview-text')?.textContent.includes('预览样本'), 'preview navigation returns');
       button('.upload-file-preview button', '编辑').click();
       await until(() => q('.file-code-editor .cm-editor'), 'CodeMirror editor mounted');
       button('.upload-file-preview button', '深色主题').click();
       await until(() => button('.upload-file-preview button', '浅色主题'), 'theme toggled');
       q('.upload-file-preview .el-dialog__headerbtn').click();
       await until(() => !q('.upload-file-preview'), 'file preview closed');
+      button('.file-main-tabs button', '回收站').click();
+      await until(() => button('.file-main-tabs button[aria-pressed=true]', '回收站'), 'recycle bin inline tab');
+      button('.file-main-tabs button', '子代理').click();
+      const child = await until(() => button('button.agent-tab', '✦Araq') || q('button.agent-tab'), 'child agent listed');
+      child.click();
+      const operation = await until(() => q('.files .codex-progress summary'), 'child created file step');
+      operation.click();
+      await until(() => operation.parentElement.open && operation.parentElement.textContent.includes('notes.md'), 'expand native file details');
       q('button[aria-label=设置]').click();
       await until(() => q('.client-settings')?.textContent.includes('fixture@example.test'), 'account identity rendered');
+      await until(() => q('.client-settings')?.textContent.includes('2.5 MB / 总容量 512 MB'), 'per-environment used and total capacity');
       const progress = await until(() => {
         const values = [...document.querySelectorAll('.client-settings progress')].map(bar => bar.value);
         return values.length === 2 && values;
@@ -249,10 +270,10 @@ try {
       await until(() => q('.rules-page'), 'existing rule library shown');
       q('.rules-page').closest('.el-dialog').querySelector('.el-dialog__headerbtn').click();
       await until(() => !q('.rules-page'), 'rule library closed');
-      button('.client-settings button', '退出 Codex 账号').click();
-      await until(() => button('.el-message-box button', '退出 Codex'), 'logout confirmation');
-      button('.el-message-box button', '退出 Codex').click();
-      await until(() => q('.client-settings')?.textContent.includes('已退出 Codex'), 'logged out Codex');
+      button('.client-settings button', '解绑Codex账号').click();
+      await until(() => button('.el-message-box button', '解绑 Codex'), 'logout confirmation');
+      button('.el-message-box button', '解绑 Codex').click();
+      await until(() => q('.client-settings')?.textContent.includes('已解绑 Codex'), 'logged out Codex');
       const hiddenAfterLogout = ![...document.querySelectorAll('.client-settings h2')].some(node => ['Codex 账号', 'Codex 额度', '额度重置卡'].some(title => node.innerText.startsWith(title)));
       const header = q('.app-header');
       for (let i = 0; i < 5; i++) header.click();
@@ -260,10 +281,11 @@ try {
       q('.client-screensaver').click();
       await until(() => !q('.client-screensaver'), 'screensaver closed');
       return { correctTitle, fastToggle: true, copyRestored: true, editorOpened: true, quota: progress.join(',') === '68,81', totpQR: true,
-        hiddenAfterLogout, rulesReused: true, screensaverClosed: true };
+        hiddenAfterLogout, rulesReused: true, screensaverClosed: true, recalledInput: true, previewKeys: true, inlineTrash: true, childOperations: true, storageCapacity: true };
     })()` });
     featureChecks = result.result.value;
-    if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Q-261210: ' + JSON.stringify(featureChecks ?? result.exceptionDetails));
+    if (result.exceptionDetails || Object.keys(featureChecks ?? {}).length !== 14 || !Object.values(featureChecks).every(Boolean))
+      throw Error('Q-261210/11 browser checks: ' + (result.exceptionDetails?.exception?.description ?? JSON.stringify(featureChecks)));
   }
   if (process.argv.includes('--check-swipe')) {
     const evaluate = async expression => {

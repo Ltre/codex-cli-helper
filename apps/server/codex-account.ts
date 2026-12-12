@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Codex, cliError } from './codex.js';
 import { AppError, requireValue } from './common.js';
 
@@ -33,10 +34,13 @@ export class CodexAccount {
   private attempt?: Attempt;
   private failure?: LoginView;
   private signingOut = false;
+  private bound?: boolean;
+  private bindingGeneration = randomUUID();
+  private checkingBinding?: Promise<boolean>;
   constructor(private open: () => Codex, private onLogin: (owner: string) => void = () => {}) {}
 
-  async inspect(externalRunning: () => Promise<boolean>) {
-    const current = this.client && !this.client.closed ? this.client : undefined;
+  async inspect(externalRunning: () => Promise<boolean>, activeTurn?: Codex) {
+    const current = activeTurn ?? (this.client && !this.client.closed ? this.client : undefined);
     if (!current && !await externalRunning()) return 'stopped';
     if (this.attempt) return 'signed_out';
     const cli = current ?? this.open();
@@ -47,6 +51,16 @@ export class CodexAccount {
     } finally {
       if (!current) cli.close();
     }
+  }
+  async bindingStatus(owner = '') {
+    if (this.bound === undefined && !this.attempt && !this.signingOut) {
+      this.checkingBinding ??= this.status(owner).then(state => state.status === 'ready').finally(() => { this.checkingBinding = undefined; });
+      await this.checkingBinding;
+    }
+    return { bound: this.bound === true && !this.signingOut, generation: this.bindingGeneration };
+  }
+  private setBinding(bound: boolean) {
+    if (this.bound !== bound) { this.bound = bound; this.bindingGeneration = randomUUID(); }
   }
 
   private getClient() {
@@ -64,13 +78,16 @@ export class CodexAccount {
   async status(owner = ''): Promise<LoginView> {
     if (this.attempt) return this.attempt.owner === owner ? this.attempt.view : { status: 'required' };
     if (this.signingOut) return { status: 'required' };
-    const cli = this.open();
+    const cli = this.open(), generation = this.bindingGeneration;
     try {
       await this.ready(cli);
       const result = await cli.request('account/read', { refreshToken: false });
       const attempt = this.attempt as Attempt | undefined;
       if (attempt) return attempt.owner === owner ? attempt.view : { status: 'required' };
-      if (result.account || result.requiresOpenaiAuth === false) {
+      if (this.signingOut || generation !== this.bindingGeneration && this.bound === false) return { status: 'required' };
+      const bound = !!result.account || result.requiresOpenaiAuth === false;
+      this.setBinding(bound);
+      if (bound) {
         const account = result.account;
         return { status: 'ready', ...(account && (account.type === 'apiKey' || typeof account.email === 'string' || typeof account.workspaceName === 'string') && {
           account: {
@@ -159,7 +176,7 @@ export class CodexAccount {
     this.cleanup?.();
     this.cleanup = undefined;
     this.failure = success ? undefined : { status: 'failed', message };
-    if (success) this.onLogin(attempt.owner);
+    if (success) { this.setBinding(true); this.onLogin(attempt.owner); }
   }
 
   async submitCallback(value: unknown, owner = '') {
@@ -200,6 +217,7 @@ export class CodexAccount {
       cli.close();
       this.client = undefined;
       this.failure = undefined;
+      this.setBinding(false);
       return { status: 'required' };
     } catch (error) { throw cliError(error); }
     finally { this.signingOut = false; }

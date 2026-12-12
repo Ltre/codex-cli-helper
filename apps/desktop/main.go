@@ -485,6 +485,9 @@ func (ui *desktopUI) display() {
 		if ui.current != nil && ui.signingIn && ui.loginAccountToggle.Parent() != ui.loginAccount {
 			ui.loginAccount.AddChild(ui.loginAccountToggle)
 		}
+		if ui.current != nil && ui.signingIn {
+			setDropdownTitle(ui.loginAccountToggle, ui.current.client.account.Username)
+		}
 		ui.applyLoginDesign()
 		swapBody(ui.loginForm)
 		ui.contents.MarkForLayoutAndRedraw()
@@ -598,7 +601,10 @@ func (ui *desktopUI) login() {
 	ui.password.SetText("")
 	ui.loginButton.SetEnabled(false)
 	ui.loginNote.SetTitle("正在登录…")
-	ui.completeLogin(func(ctx context.Context) (*webClient, error) { return loginWeb(ctx, ui.address, username, password) })
+	address, config := ui.address, ui.config
+	ui.completeLogin(func(ctx context.Context) (*webClient, error) {
+		return loginWebWithDevice(ctx, address, username, password, deviceFor(config, address, username))
+	})
 }
 
 func (ui *desktopUI) completeLogin(request func(context.Context) (*webClient, error)) {
@@ -630,6 +636,9 @@ func (ui *desktopUI) completeLogin(request func(context.Context) (*webClient, er
 			ui.addAccount(client)
 			ui.signingIn = false
 			ui.showingQueue = false
+			if err := saveDevice(ui.config, client); err != nil {
+				ui.notice.SetTitle("登录成功，但无法保存本设备的 TOTP 免验凭据。")
+			}
 			ui.persistSessions()
 			ui.display()
 		})
@@ -637,7 +646,7 @@ func (ui *desktopUI) completeLogin(request func(context.Context) (*webClient, er
 }
 
 func (ui *desktopUI) promptLoginTotp(challenge *totpChallenge, previousError string) {
-	code := unison.NewField()
+	code := field()
 	code.Watermark = "6 位动态验证码"
 	code.ObscurementRune = '•'
 	ui.loginNote.SetTitle("请输入身份验证器生成的动态验证码。")

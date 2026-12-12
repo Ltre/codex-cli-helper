@@ -1,16 +1,19 @@
-export type ConversationStep = { id: string; label: string; text?: string; output?: string; status?: string; done?: boolean;
+export type ConversationStep = { id: string; label: string; text?: string; output?: string; status?: string; done?: boolean; agent?: { id: string; name: string; state: string };
   order?: number; image?: string; imageSource?: 'upload' | 'generated'; imageState?: 'running' | 'completed' | 'failed' };
 export type MessageAttachment = { path: string; image: boolean };
 export type RuleMessage = { messageId: string; originalPrompt: string; composedPrompt: string; changed: boolean;
   appliedRules: { filename: string; path: string; scope: 'user' | 'session' | 'both'; injectContent: boolean }[] };
 export type ConversationMessage = { id: string; role: 'user' | 'assistant' | 'operation'; text: string;
   time?: string; turnId?: string; itemId?: string; step?: ConversationStep; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage };
+export type InputPrompt = { id: string; blocking: boolean; questions: { id: string; header: string; question: string; isOther: boolean; isSecret: boolean;
+  options: { label: string; description: string }[] }[] };
 
 export type LiveTurn = {
   busy: boolean; userText: string; userItemId?: string; turnId?: string; status: string; revision: number; startedAt?: string;
   messages: { id: string; text: string; done: boolean; order?: number }[];
   progress: ConversationStep[];
   approvals: { id: string; title: string; details?: string; canAccept: boolean; canAcceptForSession?: boolean }[];
+  questions?: InputPrompt[];
   error?: string;
   queued?: string[];
   queueEntries?: { id: string; text: string }[];
@@ -115,7 +118,7 @@ export function replyImages(rows: ConversationMessage[], activeTurn?: string) {
   for (const row of rows) {
     if (!row.turnId || row.turnId === activeTurn) continue;
     if (row.role === 'assistant') replies.set(row.turnId, row.id);
-    if (row.step?.image && row.step.imageSource) {
+    if (row.step?.imageState === 'completed' && row.step.image && row.step.imageSource) {
       const group = images.get(row.turnId) ?? [];
       if (!group.some(step => step.image === row.step!.image && step.imageSource === row.step!.imageSource)) group.push(row.step);
       images.set(row.turnId, group);
@@ -157,7 +160,7 @@ export function localReferenceLink(href: string, uploadRoot: string, environment
   const target = match ? candidate.slice(0, match.index) : candidate;
   const home = uploadRoot.endsWith('/mydir/codex/upload') ? uploadRoot.slice(0, -'/mydir/codex/upload'.length) : '';
   const roots = { workspace: [home && home + '/mydir/codex/workspace/', '~/mydir/codex/workspace/'],
-    upload: [uploadRoot && uploadRoot + '/', '~/mydir/codex/upload/'] };
+    upload: [uploadRoot && uploadRoot + '/', '~/mydir/codex/upload/'], home: ['~/'] };
   for (const [source, prefixes] of Object.entries(roots)) {
     const prefix = prefixes.find(prefix => prefix && target.startsWith(prefix));
     if (!prefix) continue;

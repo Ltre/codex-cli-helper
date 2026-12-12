@@ -200,7 +200,21 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 		t.Fatal(failure)
 	}
 	screen.Do(func() { ui.setQueueCollapsed(false) })
-	screen.Do(func() { ui.signingIn = true; ui.display() })
+	screen.Do(func() {
+		ui.activeAccountButton().ClickCallback()
+		if ui.accountPopup != nil {
+			menu := ui.accountPopup.Children()
+			if control, ok := menu[len(menu)-1].Self.(*unison.Button); ok {
+				control.ClickCallback()
+			}
+		}
+		if !ui.signingIn {
+			failure = fmt.Errorf("the workspace menu did not open additional account login")
+		}
+	})
+	if failure != nil {
+		t.Fatal(failure)
+	}
 	save("UI-3-add-account")
 	screen.Do(func() {
 		ui.contents.ValidateLayout()
@@ -218,6 +232,24 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 	})
 	save("UI-3-account-menu")
 	screen.Do(func() {
+		ui.promptLoginTotp(&totpChallenge{}, "")
+		ui.contents.ValidateLayout()
+		width := float32(0)
+		for _, panel := range ui.dialog.Children() {
+			if _, ok := panel.Self.(*unison.Field); ok {
+				width = panel.FrameRect().Width
+			}
+		}
+		if width < 240 || width < ui.dialog.ContentRect(false).Width*.8 {
+			failure = fmt.Errorf("TOTP field width %.0f is too narrow in its dialog", width)
+		}
+	})
+	save("UI-3-totp")
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	screen.Do(func() {
+		ui.closeDialog()
 		ui.signingIn = false
 		ui.tasks = []*queuedTask{
 			{transferTask: transferTask{client: bob, upload: true, entry: fileInfo{Name: "src", Directory: true}, local: `C:\Projects\my-app`, remote: "aaa/bbb/ccc"}, progress: transferProgress{files: 428, totalFiles: 632, directories: 12, totalDirectories: 18, bytes: 168300000, totalBytes: 245700000}, state: "传输中"},

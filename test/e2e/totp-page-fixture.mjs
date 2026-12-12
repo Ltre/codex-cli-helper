@@ -83,11 +83,19 @@ const app = http.createServer(async (request, response) => {
   if (url.pathname === '/api/admin/totp/confirm') { bound = true; return json({ account: account(), csrf: 'fixture-only' }); }
   if (url.pathname === '/api/fixture-state') return json({ accountPosts, workbenchRequests, delayed, usedCards });
   if (q210Review && url.pathname === '/api/codex/logout') { q210Codex = false; return json({ ok: true }); }
+  if (url.pathname === '/api/codex/binding') return json({ bound: !q210Review || q210Codex, generation: q210Codex ? 'bound' : 'unbound' });
+  if (url.pathname === '/api/files/capacity') return json({ used: 2_500_000, total: 512_000_000 });
   if (q210Review && url.pathname === '/api/account/totp/start') return json({ uri: 'otpauth://totp/Codex%3Aalice?secret=' + key });
   if (q210Review && url.pathname === '/api/account/milk') return json({ balance: 450, frozen: 0, available: 450, quota: 512_000_000, storage: [], entries: [] });
+  if (q210Review && url.pathname.endsWith('/subagents')) return json(url.searchParams.has('child') ? {
+    messages: [{ id: 'child-latest', role: 'operation', text: '', step: { id: 'changed', label: '已创建', text: 'notes.md', done: true } }],
+    generation: '2:1', before: null,
+  } : { children: [{ id: 'child', nativeId: 'agent-child', title: 'Araq', marker: 'child-latest' }] });
+  if (q210Review && url.pathname === '/api/trash') return json({ entries: [] });
   if (q210Review && url.pathname === '/api/files/text') {
     if (request.method === 'PUT') { q210Text = (await read()).text; return json({ version: 'edit-2' }); }
-    return json({ name: 'README.md', text: q210Text, editable: true, version: 'edit-1' });
+    const name = url.searchParams.get('path');
+    return json({ name, text: name === 'README.md' ? q210Text : '相邻文件', editable: true, version: 'edit-1' });
   }
   if (settingsReview && url.pathname === '/api/rules') {
     const id = url.searchParams.get('session');
@@ -256,7 +264,7 @@ const app = http.createServer(async (request, response) => {
     return response.end(JSON.stringify({ error: '旧会话缺少原生 ID。可以从 Web 列表移除，原始记录会保留。' }));
   }
   if (q2 && url.pathname === '/api/sessions/demo-older/hide' && request.method === 'POST') { hiddenOlder = true; return json({ ok: true }); }
-  if (clientWorkspace && url.pathname === '/api/sessions') return json({ sessions: alternate ? [{ id: 'alternate-thread', title: '复核环境专用会话', modified: '今天 11:00' }] : [{ id: 'demo-session', title: '完善项目登录与页面布局', modified: '今天 10:30' }, ...(!hiddenOlder ? [{ id: 'demo-older', title: '检查文件上传与目录权限', modified: '昨天 18:20' }] : [])] });
+  if (clientWorkspace && url.pathname === '/api/sessions') return json({ sessions: alternate ? [{ id: 'alternate-thread', title: '复核环境专用会话', modified: '今天 11:00' }] : [{ id: 'demo-session', title: '完善项目登录与页面布局', modified: '今天 10:30', hasSubagents: q210Review }, ...(!hiddenOlder ? [{ id: 'demo-older', title: '检查文件上传与目录权限', modified: '昨天 18:20' }] : [])] });
   if (q2 && url.pathname.endsWith('/events')) {
     response.writeHead(413, { 'content-type': 'application/json' });
     return response.end(JSON.stringify({ error: '测试历史读取错误' }));

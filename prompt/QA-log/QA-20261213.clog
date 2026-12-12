@@ -1,0 +1,154 @@
+# 2026-12-13 日常问答
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+XFS 配额部署｜讨论／非开发轮次
+原始提问及补充时间未提供。首次记录以 2026-12-13 05:45:58 +08:00 的本机时钟为依据。正式回答记录于 2026-12-13T05:50:14+08:00。
+分支 dev/2612-s2-SERVERTRY，HEAD 0c21e88，工作区原有改动保留，暂存区为空。关联当日开发日志和进度检查点。
+
+[用户提问原文]
+XFS 硬配额如果需要我用 root 一次性处理，就把具体命令和影响说清楚。
+（本次不要改代码，先讨论）
+
+[用户补充原文]
+每台VPS情况都不同，你再想出几个经典的情况，别光只解决一种情况
+
+[AI 可见分析摘要]
+先只读确认现有 VPS 使用的文件系统、真实挂载点和引导方式。启用根分区 XFS 配额需要由 GRUB 在初次挂载时传入参数。当前部署需要维护窗口重启。目录绑定、上传回收兼容及 Codex 权限验证属于后续实施。另核对其它经典环境的决策条件。
+
+[操作与测试记录]
+通过现有 SSH 入口以 Deploy 身份只读检查。Ubuntu 24.04.5、grub-pc、xfsprogs 可用。`findmnt -T /home` 显示 `/dev/vda2` 挂载到 `/`、XFS、`noquota`，当前内核启动命令行没有 rootflags。Ubuntu 的 GRUB 生成器读取 drop-in，`xfs_quota help state` 和 `help report` 确认参数。Bash -n 检查通过。没有执行拟定的 GRUB 修改、重启或生产配额验证。
+
+[AI 正式回答原文]
+**这台 VPS 启用 XFS 项目配额，要用 root 配置一次 GRUB，再重启一次。现在不用执行。** 我只读确认了 Ubuntu 24.04 使用 GRUB，`/home` 和 `/` 同在 `/dev/vda2`，文件系统是 XFS，当前挂载为 `noquota`。`xfsprogs` 已安装。
+
+## 这台 VPS 的 root 步骤
+
+上线时，先确认能用云厂商控制台进入 GRUB，再用 root 执行下列命令。它会备份当前 GRUB 配置，为正常启动项追加 `rootflags=prjquota`，然后检查生成结果。现有 `/etc/fstab` 可以保留。XFS 根分区的配额统计要在初次挂载时打开，在线 remount 无法完成这一步。 [Ubuntu XFS 手册](https://manpages.ubuntu.com/manpages/noble/man8/xfs_quota.8.html#QUOTA_ADMINISTRATION) · [Ubuntu update-grub 手册](https://manpages.ubuntu.com/manpages/noble/man8/update-grub.8.html)
+
+```bash
+(
+  set -eu
+  test "$(id -u)" -eq 0
+  test "$(findmnt -n -T /home -o TARGET)" = /
+  test "$(findmnt -n -T /home -o FSTYPE)" = xfs
+  if grep -Eq '(^|[[:space:]])rootflags=' /proc/cmdline; then
+    echo '已有 rootflags，请先核对并合并原有参数。' >&2
+    exit 1
+  fi
+
+  cfg=/etc/default/grub.d/99-codex-xfs-prjquota.cfg
+  test ! -e "$cfg" && test ! -L "$cfg" || exit 1
+  backup=$(mktemp /root/grub.cfg.before-xfs.XXXXXX)
+  cp -a -- /boot/grub/grub.cfg "$backup"
+  printf 'GRUB 备份：%s\n' "$backup"
+
+  cat >"$cfg" <<'EOF'
+GRUB_CMDLINE_LINUX_DEFAULT="${GRUB_CMDLINE_LINUX_DEFAULT:+${GRUB_CMDLINE_LINUX_DEFAULT} }rootflags=prjquota"
+EOF
+  update-grub
+  grub-script-check /boot/grub/grub.cfg
+  grep -n 'rootflags=prjquota' /boot/grub/grub.cfg
+)
+```
+
+**影响。** 上面的命令只准备下次启动。检查通过后，在维护窗口单独执行 `systemctl reboot`。这会中断整台 VPS 上的 SSH、Xray、Nginx、Web 和正在运行的 Codex 任务。首次启用时 XFS 会统计已有磁盘用量，启动可能比平时慢。此步骤不会清理客户文件，也不会设置客户容量上限。 [Ubuntu XFS 手册](https://manpages.ubuntu.com/manpages/noble/man8/xfs_quota.8.html#QUOTA_ADMINISTRATION)
+
+重启后用 root 验证，预期项目配额显示 `Accounting: ON` 和 `Enforcement: ON`。同时检查报告里是否有预存的项目限额。
+
+```bash
+findmnt -n -T /home -o TARGET,SOURCE,FSTYPE,OPTIONS
+xfs_quota -x -c 'state -p' -c 'report -ph' /
+```
+
+**回退。** 移除 `/etc/default/grub.d/99-codex-xfs-prjquota.cfg`，再执行 `update-grub` 并重启。若正常启动出问题，可从云厂商控制台在 GRUB 临时去掉 `rootflags=prjquota`，启动后再做永久回退。
+
+## 换一台 VPS 时怎么选
+
+先对**真实网盘目录**执行 `findmnt -T "$upload_dir" -o TARGET,SOURCE,FSTYPE,OPTIONS`，再用 `systemd-detect-virt` 判断是否为容器。以网盘目录实际所在的挂载为准。
+
+| 常见情况 | root 操作和影响 |
+| --- | --- |
+| **XFS 项目配额已经开启** | 对实际挂载点执行 `xfs_quota -x -c 'state -p' "$mountpoint"`。统计和强制均为 ON 时，跳过启动配置和重启。 [XFS 手册](https://man7.org/linux/man-pages/man8/xfs_quota.8.html) |
+| **网盘在独立 XFS 数据盘** | 在该挂载的 `/etc/fstab` 选项增加 `prjquota`，维护窗口停掉占用该卷的服务，再卸载并重新挂载该卷。通常只需中断使用这个卷的服务。 [Red Hat XFS 部署说明](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/managing_file_systems/assembly_limiting-storage-space-usage-on-xfs-with-quotas_managing-file-systems) |
+| **XFS 根分区，RHEL 系统使用 grubby** | 通过 `grubby` 更新启动项。如果已有 `rootflags`，把 `prjquota` 合并到现有值，再安排整机重启。 [Red Hat 内核参数说明](https://docs.redhat.com/en-us/documentation/red_hat_enterprise_linux/9/epub/managing_monitoring_and_updating_the_kernel/signing-kernel-modules-with-the-private-key_signing-a-kernel-and-modules-with-secure-boot) |
+| **ext4** | 用 `tune2fs -l` 检查实际设备是否具备项目和配额特性。已有特性可用 ext4 项目配额。缺特性时按该盘安排卸载维护，根盘通常需要救援环境。 [Red Hat ext4 配额说明](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/managing_file_systems/limiting-storage-space-usage-on-ext4-with-quotas_managing-file-systems) |
+| **Btrfs 或 ZFS** | Btrfs 用独立子卷和 qgroup。ZFS 用独立 dataset 和 `quota` 或 `refquota`，两者按是否要计入快照和子 dataset 选择。现有普通目录迁入时需要验证文件操作和用量口径。 [Btrfs qgroup](https://btrfs.readthedocs.io/en/latest/btrfs-qgroup.html) · [OpenZFS 配额](https://openzfs.github.io/openzfs-docs/Basic%20Concepts/Datasets/Quotas%20and%20Reservations.html) |
+| **容器型 VPS 或托管网络盘** | 由宿主机或存储服务提供卷或目录配额。单个容器的总容量上限只能限制整个实例。要给每个客户环境单独限额，需要提供对应的独立卷或目录配额能力。 [LXD 存储卷配置](https://documentation.ubuntu.com/lxd/latest/reference/storage_drivers/) |
+
+## 和本项目的关系
+
+账户配置同一个上限，各运行环境各自用满。启用文件系统配额只是第一步。**正式接入前还要处理两件事**。一是回收站、恢复和上传临时文件跨配额目录时，现有重命名或硬链接操作可能失败。二是内核对文件属主修改项目属性有自己的权限规则，必须验证当前 Codex 和终端的执行边界，才能把项目配额当成可靠的强制上限。验收通过后，逐环境设限和扩容可由受限管理入口处理，日常调整无需重启。 [当前回收与恢复实现](E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/files.ts:340) · [Linux 6.8 文件属性权限检查](https://github.com/torvalds/linux/blob/v6.8/fs/ioctl.c#L569-L642) · [XFS 跨项目操作检查](https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux.git/+/bae28a1b11f422d0214654800d9425e042295c71/fs/xfs/xfs_inode.c)
+
+本次只读核对 VPS，产品代码和服务器配置均未改动。
+
+**Title**
+
+```text
+docs: 记录 VPS 网盘硬配额部署条件
+```
+
+**Description**
+
+```text
+记录现有 VPS 的 XFS 配额准备、验证及回退步骤，补充常见 VPS 存储场景。
+```
+
+[本次已修改文件与增删行数]
+
+| 文件 | +新增 | -删除 | 基准 |
+| --- | ---: | ---: | --- |
+| `doc/dev-log/dev-20261213.md` | +32 | -0 | 本次新增 |
+| `doc/dev-progress/status-snapshot/status-20261213-054929.md` | +224 | -0 | 本次新增 |
+| `doc/dev-progress/status.md` | +5 | -0 | 本次讨论前快照 |
+| `prompt/QA-log/QA-20261213.clog` | +103 | -0 | 本次新增 |
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+网盘上传配额口径调整｜需求维护／非开发轮次
+原始提问时间未提供。首次核对时刻为 2026-12-13 06:10:24 +08:00，正式记录于 2026-12-13T06:12:45+08:00。
+分支 dev/2612-s2-SERVERTRY，HEAD 0c21e88。原工作区变更保留，暂存区为空。关联当日日志和状态检查点。
+
+[用户提问原文]
+算了，太麻烦了，还要重启系统，还改那么多东西。弃用你这种改动系统设置的方案。
+
+不用实现 在codex写硬盘时占用容量超限拦截机制 了。
+即便web客户向codex下达指令下载大文件到 其linux普通用户的HOME目录内任何层级位置，只要客户在下一次进行文件上传时，系统通过检测 HOME目录内所有文件占用（例如命令`du -sh $HOME`）超过网盘配额时，直接禁止操作就行了。
+也就是当前几乎不用做什么，只要在桌面客户端和网页两种文件上传渠道做好 linux普通用户 HOME 目录内所有文件占用容量的检测拦截就行了
+
+（本次不要改代码）
+
+[AI 可见分析摘要]
+现行用量只计算上传目录。网页分片与 Windows 文件上传有各自的服务端入口，后续均由服务端使用已绑定环境的 HOME 检查。旧 XFS、GRUB 和重启方案撤销。
+
+[操作与测试记录]
+只读检查了上传入口、配额统计和有效计费需求。更新变更说明、有效定义及接续记录。产品构建、运行测试和 VPS 操作未开始。
+
+[AI 正式回答原文]
+已废弃 XFS 硬配额方案。**不用改 VPS 系统设置，也不用重启。**
+
+以后网页或桌面客户端发起文件上传时，由服务端统计当前运行环境对应的 Linux 用户整个 `HOME` 的实际磁盘占用。Codex 下载到任意子目录的文件和隐藏文件都会计入。**占用超过该环境的网盘配额，就拒绝本次上传。** Codex 直接写盘时照常运行。
+
+我核对了现有实现，配额统计目前只遍历上传目录。后续让网页和桌面的上传入口共用一次 HOME 检查即可。本次只更新需求记录，产品代码与服务器配置均未改动。 [需求变更](E:/Workspaces/github/Ltre/codex-cli-helper/prompt/routemap/change-requests/20261213-上传前按HOME实际占用检查配额.md)
+
+**Title**
+
+```text
+docs: 将网盘配额改为上传前检查 HOME 占用
+```
+
+**Description**
+
+```text
+撤销系统硬配额方案，明确 Web 和桌面文件上传统一按绑定环境的 HOME 实际占用拦截超额。
+```
+
+[本次已修改文件与增删行数]
+
+| 文件 | +新增 | -删除 | 基准 |
+| --- | ---: | ---: | --- |
+| `doc/dev-log/dev-20261213.md` | +19 | -0 | 本次操作前文件 |
+| `doc/dev-progress/status-snapshot/status-20261213-061202.md` | +229 | -0 | 本次新增 |
+| `doc/dev-progress/status.md` | +5 | -1 | 本次操作前快照 |
+| `prompt/idea/奶粉计费-261209/奶粉计费体系-需求及技术要点.md` | +6 | -1 | 本次开始的 HEAD 版本 |
+| `prompt/QA-log/QA-20261213.clog` | +51 | -0 | 本次操作前文件 |
+| `prompt/routemap/change-requests/20261213-上传前按HOME实际占用检查配额.md` | +19 | -0 | 本次新增 |

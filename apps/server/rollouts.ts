@@ -54,14 +54,22 @@ function historyEvent(row: any, id: string, includeOperations: boolean): Message
 export class Rollouts {
   private guard?: FileGuard;
   private files = new Map<string, string>();
+  private listing?: ReturnType<Rollouts['scan']>;
+  private metadata = new Map<string, { generation: string; nativeId: string;
+    child: boolean; parentNativeId?: string; agentName?: string }>();
+  private latest = new Map<string, { revision: string; marker: string }>();
   constructor(public root: string) {}
   async ready() {
     if (!this.guard) this.guard = await new FileGuard(this.root).init();
     return this.guard;
   }
   async list() {
+    this.listing ??= this.scan().finally(() => { this.listing = undefined; });
+    return this.listing;
+  }
+  private async scan() {
     try { await this.ready(); } catch (error: any) { if (error.code === 'ENOENT') return []; throw error; }
-    const found: { id: string; file: string; modified: string; size: number }[] = [];
+    const found: { id: string; file: string; modified: string; size: number; generation: string }[] = [];
     const walk = async (relative: string, depth: number) => {
       if (depth > 8 || found.length >= 2000) return;
       await this.guard!.parent(relative, async directory => {
@@ -72,7 +80,7 @@ export class Rollouts {
           else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
             const s = await lstat(path.join(directory, entry.name));
             const id = createHash('sha256').update(child).digest('hex');
-            found.push({ id, file: child, modified: s.mtime.toISOString(), size: s.size });
+            found.push({ id, file: child, modified: s.mtime.toISOString(), size: s.size, generation: s.dev + ':' + s.ino + ':' + s.birthtimeMs });
           }
           if (found.length >= 2000) break;
         }
@@ -81,9 +89,15 @@ export class Rollouts {
     await walk('', 0);
     found.sort((a, b) => b.modified.localeCompare(a.modified));
     this.files = new Map(found.map(s => [s.id, s.file]));
-    return Promise.all(found.slice(0, 500).map(async ({ id, modified, size, file }) => {
+    for (const id of this.metadata.keys()) if (!this.files.has(id)) this.metadata.delete(id);
+    for (const id of this.latest.keys()) if (!this.files.has(id)) this.latest.delete(id);
+    return Promise.all(found.slice(0, 500).map(async ({ id, modified, size, file, generation }) => {
+      const current = this.metadata.get(id);
+      const base = { id, modified, size, generation, title: path.basename(file) };
+      if (current?.generation === generation) return { ...base, ...current };
       let nativeId: string | undefined, parentNativeId: string | undefined, agentName: string | undefined, child = false;
-      const handle = await this.guard!.read(file);
+      const handle = await this.guard!.read(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
+      if (!handle) return { ...base, nativeId, child, parentNativeId, agentName };
       try {
         const buffer = Buffer.alloc(32 * 1024), { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
         for (const line of buffer.subarray(0, bytesRead).toString('utf8').split('\n').slice(0, 4)) {
@@ -102,14 +116,24 @@ export class Rollouts {
           } catch { /* no raw metadata leaves the adapter */ }
         }
       } finally { await handle.close(); }
-      return { id, modified, size, title: path.basename(file), nativeId, ...(child && { child, parentNativeId, agentName }) };
+      const parsed = { generation, nativeId, child, parentNativeId, agentName };
+      if (nativeId) this.metadata.set(id, { ...parsed, nativeId });
+      return { ...base, ...parsed };
     }));
+  }
+  async latestPublic(id: string, revision: string) {
+    const saved = this.latest.get(id);
+    if (saved?.revision === revision) return saved.marker;
+    const page = await this.recent(id, 1, undefined, undefined, true, true);
+    const marker = page.events[0]?.id ?? '';
+    this.latest.set(id, { revision, marker });
+    return marker;
   }
   async events(id: string, cursor = 0, expectedGeneration?: string, includeOperations = false) {
     const { log: _log, ...page } = await this.read(id, cursor, expectedGeneration, false, includeOperations);
     return page;
   }
-  async recent(id: string, count: number, before?: number, expectedGeneration?: string, includeOperations = false) {
+  async recent(id: string, count: number, before?: number, expectedGeneration?: string, includeOperations = false, stopAtOperation = false) {
     requireValue(/^[a-f0-9]{64}$/.test(id) && Number.isInteger(count) && count >= 1 && count <= 25 &&
       (before === undefined || Number.isSafeInteger(before) && before >= 0), '历史分页位置无效');
     if (!this.files.has(id)) await this.list();
@@ -134,7 +158,7 @@ export class Rollouts {
             const event = historyEvent(JSON.parse(Buffer.concat(fragments.reverse(), length).toString('utf8')),
               id + ':' + generation + ':' + start, includeOperations);
             if (event) {
-              if (event.role !== 'operation') messages++;
+              if (stopAtOperation || event.role !== 'operation') messages++;
               resultBytes += Buffer.byteLength(JSON.stringify(event));
               events.push(event);
             }

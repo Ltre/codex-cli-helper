@@ -46,6 +46,23 @@ function auditTarget(target: { username?: string; accountId?: number; linuxUser?
 }
 const fieldErrors = reactive({ name: '', password: '', linuxName: '', linuxPassword: '', forAccount: '' });
 const scan = ref<any>(), scanOpen = ref(false), confirmation = ref('');
+const customerTotp = ref<{ id: number; username: string; info?: { enabled: boolean; boundAt: number | null }; error?: string }>();
+async function openCustomerTotp(account: { id: number; username: string }) {
+  customerTotp.value = { id: account.id, username: account.username };
+  const view = customerTotp.value;
+  try { const info = await props.request(`/admin/accounts/${account.id}/totp`); if (customerTotp.value === view) view.info = info; }
+  catch (error: any) { if (customerTotp.value === view) view.error = error.message; }
+}
+async function removeCustomerTotp() {
+  const view = customerTotp.value;
+  if (!view?.info?.enabled) return;
+  try { await ElMessageBox.confirm(`解绑 ${view.username} 的 TOTP？此客户的登录及免验凭据会失效。`, '解绑客户 TOTP', { type: 'warning' }); }
+  catch { return; }
+  await action('customer-totp', async () => {
+    const info = await props.request(`/admin/accounts/${view.id}/totp/unbind`, 'POST', {});
+    if (customerTotp.value === view) { view.info = info; view.error = undefined; }
+  });
+}
 const scanStages = ref<string[]>([]), scanRunning = ref(false), scanProblem = ref('');
 const scanLabels: Record<string, string> = {
   started: '管理进程已接收请求', mounts: '检查挂载和账号归属', home: '核对 HOME 文件',
@@ -327,7 +344,7 @@ onMounted(() => action('accounts', refresh));
       <el-tab-pane label="受管 Linux 客户" name="users">
         <section class="admin-panel"><div class="section-heading"><span class="section-index">03</span><div><h2>受管 Linux 客户</h2><p>仅列出本系统标记的普通客户。先解绑，再扫描残留；核对确认后才能删除。</p></div></div>
           <el-alert v-if="notices.users" :title="notices.users.text" :type="notices.users.type" show-icon :closable="false" />
-          <div class="table-heading"><el-button text :loading="pending['codex-states']" @click="refreshCodexStates">刷新 Codex 状态</el-button></div>
+          <div class="table-heading"><span>Linux 用户列表</span><el-button text :loading="pending.users || pending['codex-states']" @click="action('users', refresh)">刷新</el-button></div>
           <el-table :data="users" empty-text="暂无本系统创建的普通 Linux 客户。">
             <el-table-column prop="username" label="Linux 用户名" min-width="190" />
             <el-table-column prop="uid" label="UID" width="90" />
@@ -399,7 +416,7 @@ onMounted(() => action('accounts', refresh));
       <el-tab-pane label="系统" name="system"><AdminSystem v-if="tab === 'system'" :request="request" /></el-tab-pane>
       <el-tab-pane label="配额管理" name="reserve">
         <section class="admin-panel">
-          <h2>公共备用并行任务槽位 <el-tooltip content="默认取客户数模 10 加 1，最多 5。管理员可设置任意非负整数。预约与付费调度尚未启用。"><button type="button" class="process-info" aria-label="公共备用槽位说明">ⓘ</button></el-tooltip></h2>
+          <h2>公共备用并行任务槽位 <el-tooltip content="按注册客户数每 10 人分配 1 个，不足 10 人向上取整，自动值最多 5。管理员可手动设置非负整数，超过 5 也有效。"><button type="button" class="process-info" aria-label="公共备用槽位说明">ⓘ</button></el-tooltip></h2>
           <template v-if="reserveSlots">
             <p>当前自动值 {{ reserveSlots.automatic }}</p>
             <el-switch v-model="manualSlots" active-text="手动覆盖" />
@@ -417,7 +434,7 @@ onMounted(() => action('accounts', refresh));
     </el-dialog>
     <section v-if="accountOpen && editingAccount" class="admin-panel">
       <div class="page-heading"><div><h1>{{ editingAccount.username }}</h1><p>客户详情 · 最后访问 {{ formatTime(editingAccount.lastAccess) }}</p></div><el-button @click="accountOpen = false">返回客户列表</el-button></div>
-      <div class="binding-row"><el-button @click="editMilk(editingAccount)">调整奶粉</el-button><el-button @click="reset(editingAccount)">修改 Web 密码</el-button></div>
+      <div class="binding-row"><el-button @click="editMilk(editingAccount)">调整奶粉</el-button><el-button @click="reset(editingAccount)">修改 Web 密码</el-button><el-button @click="openCustomerTotp(editingAccount)">管理TOTP密钥</el-button></div>
       <el-form label-position="top" @submit.prevent="saveAccount">
         <el-form-item label="有效状态"><el-switch v-model="accountForm.enabled" active-text="有效" inactive-text="无效" /></el-form-item>
         <el-form-item label="无效理由" v-if="!accountForm.enabled">
@@ -440,6 +457,13 @@ onMounted(() => action('accounts', refresh));
         <small v-if="notices['slots-' + env.id]" role="status">{{ notices['slots-' + env.id].text }}</small>
       </div>
     </section>
+    <el-dialog :model-value="!!customerTotp" :title="(customerTotp?.username || '') + ' · 管理 TOTP 密钥'" width="min(420px, 94vw)" @close="customerTotp = undefined">
+      <p v-if="customerTotp?.info">{{ customerTotp.info.enabled ? '已绑定 TOTP' : '还没有绑定TOTP密钥' }}</p>
+      <p v-if="customerTotp?.info?.enabled">绑定时间 {{ customerTotp.info.boundAt ? formatTime(customerTotp.info.boundAt) : '早期绑定，时间未记录' }}</p>
+      <p v-if="customerTotp && !customerTotp.info && !customerTotp.error">正在读取…</p>
+      <el-alert v-if="customerTotp?.error || notices['customer-totp']?.text" type="error" :title="customerTotp?.error || notices['customer-totp']?.text" />
+      <el-button v-if="customerTotp?.info?.enabled" type="danger" :loading="pending['customer-totp']" @click="removeCustomerTotp">解绑TOTP</el-button>
+    </el-dialog>
     <el-dialog v-model="milkOpen" :title="(adjustingAccount?.username || '') + ' · 调整奶粉'" width="min(480px, 94vw)">
       <el-form label-position="top" @submit.prevent="saveMilk">
         <el-form-item label="方向"><el-radio-group v-model="milkForm.direction"><el-radio :value="1">增加</el-radio><el-radio :value="-1">减少</el-radio></el-radio-group></el-form-item>

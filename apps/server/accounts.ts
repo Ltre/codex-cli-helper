@@ -10,7 +10,8 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 export const ADMIN_SESSION_SECONDS = 15 * 24 * 60 * 60;
 const CLIENT_SESSION_SECONDS = 8 * 60 * 60;
 const ENROLLMENT_SECONDS = 10 * 60;
-export interface Account { id: number; username: string; admin: number; enabled: number; worker_uid: number | null; hash: string; totp_secret: string | null; totp_last_step: number; disabled_reason: string; expires_at: number | null; note: string; milk: number; storage_quota: number }
+export interface Account { id: number; username: string; admin: number; enabled: number; worker_uid: number | null; hash: string; totp_secret: string | null; totp_last_step: number; totp_bound_at: number | null; disabled_reason: string; expires_at: number | null; note: string; milk: number; storage_quota: number }
+export const clientDeviceCookie = (username: string) => 'codex_totp_' + digest(username).slice(0, 16);
 export function unavailableReason(a: Account) {
   if (a.expires_at !== null && a.expires_at <= Date.now()) return '该账号已到期';
   return a.enabled ? '' : a.disabled_reason || '该账号不可用';
@@ -24,13 +25,15 @@ export class Accounts {
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
     this.db.exec('CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY,username TEXT UNIQUE NOT NULL,hash TEXT NOT NULL,admin INTEGER NOT NULL DEFAULT 0,enabled INTEGER NOT NULL DEFAULT 1,worker_uid INTEGER UNIQUE); CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,csrf TEXT NOT NULL,expires INTEGER NOT NULL);');
     // Existing databases gain columns without losing accounts; old admin sessions remain MFA-incomplete.
-    for (const [table, columns] of Object.entries({ accounts: { totp_secret: 'TEXT', totp_last_step: 'INTEGER NOT NULL DEFAULT -1', totp_pending: 'TEXT', totp_pending_session: 'TEXT', totp_pending_expires: 'INTEGER', disabled_reason: "TEXT NOT NULL DEFAULT ''", expires_at: 'INTEGER', note: "TEXT NOT NULL DEFAULT ''", milk: 'INTEGER NOT NULL DEFAULT 0', storage_quota: 'INTEGER NOT NULL DEFAULT ' + defaultStorageQuota }, sessions: { audience: "TEXT NOT NULL DEFAULT 'client'", mfa: 'INTEGER NOT NULL DEFAULT 0' } })) {
+    for (const [table, columns] of Object.entries({ accounts: { totp_secret: 'TEXT', totp_last_step: 'INTEGER NOT NULL DEFAULT -1', totp_bound_at: 'INTEGER', totp_pending: 'TEXT', totp_pending_session: 'TEXT', totp_pending_expires: 'INTEGER', disabled_reason: "TEXT NOT NULL DEFAULT ''", expires_at: 'INTEGER', note: "TEXT NOT NULL DEFAULT ''", milk: 'INTEGER NOT NULL DEFAULT 0', storage_quota: 'INTEGER NOT NULL DEFAULT ' + defaultStorageQuota }, sessions: { audience: "TEXT NOT NULL DEFAULT 'client'", mfa: 'INTEGER NOT NULL DEFAULT 0' } })) {
       const existing = new Set((this.db.prepare('PRAGMA table_info(' + table + ')').all() as any[]).map(c => c.name));
       for (const [column, definition] of Object.entries(columns)) if (!existing.has(column)) this.db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + definition);
     }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS environment_labels(uid INTEGER PRIMARY KEY, label TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS client_login_challenges(token TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, password_hash TEXT NOT NULL, expires INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS client_totp_devices(token TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS client_totp_devices_account ON client_totp_devices(account_id);
       CREATE TABLE IF NOT EXISTS environment_limits(uid INTEGER PRIMARY KEY, task_slots INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS environment_bindings(
         id TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -49,6 +52,12 @@ export class Accounts {
       );
     `);
     this.milkBilling = new MilkBilling(this.db);
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS account_id_sequence(singleton INTEGER PRIMARY KEY CHECK(singleton=1), latest INTEGER NOT NULL);
+      INSERT OR IGNORE INTO account_id_sequence VALUES(1, max(
+        COALESCE((SELECT max(id) FROM accounts),0), COALESCE((SELECT max(account_id) FROM milk_billing_ledger),0),
+        COALESCE((SELECT max(account_id) FROM milk_entries),0)));
+    `);
   }
   count() { return Number((this.db.prepare('SELECT count(*) AS n FROM accounts').get() as any).n); }
   list() {
@@ -59,8 +68,14 @@ export class Accounts {
   async create(username: string, password: string) {
     requireValue(/^[a-zA-Z0-9_.-]{3,48}$/.test(username), '账号名为3～48个字母、数字或_.-');
     const hash = await this.hash(password);
-    try { return Number(this.db.prepare('INSERT INTO accounts(username,hash,admin) VALUES(?,?,0)').run(username, hash).lastInsertRowid); }
+    try { return this.insertAccount(username, hash, false); }
     catch (error: any) { if (error.code?.includes('CONSTRAINT') || error.message?.includes('UNIQUE')) throw new AppError(409, '账号名已存在，请更换账号名'); throw error; }
+  }
+  private insertAccount(username: string, hash: string, admin: boolean) {
+    // Old INTEGER PRIMARY KEY databases can reuse a deleted customer's ID, including ownership in retained records.
+    const id = Number(this.db.prepare('UPDATE account_id_sequence SET latest=max(latest, COALESCE((SELECT max(id) FROM accounts),0))+1 WHERE singleton=1 RETURNING latest').get()!.latest);
+    this.db.prepare('INSERT INTO accounts(id,username,hash,admin) VALUES(?,?,?,?)').run(id, username, hash, Number(admin));
+    return id;
   }
   private admin() {
     const rows = this.db.prepare('SELECT * FROM accounts WHERE admin=1 LIMIT 2').all() as unknown as Account[];
@@ -75,7 +90,7 @@ export class Accounts {
       requireValue(!a?.totp_secret, 'TOTP已绑定，请使用动态码登录', 409);
       if (!a) {
         // 仅保留会话关联所需的内部身份，不创建可用的账号密码登录凭证。
-        const id = Number(this.db.prepare('INSERT INTO accounts(username,hash,admin) VALUES(?,?,1)').run('__admin_' + secret().slice(0, 16), '').lastInsertRowid);
+        const id = this.insertAccount('__admin_' + secret().slice(0, 16), '', true);
         a = this.get(id)!;
       }
       requireValue(a.enabled, '后台身份已停用，未修改原状态', 403);
@@ -98,17 +113,19 @@ export class Accounts {
     return timingSafeEqual(await derive(password, salt, 64) as Buffer, Buffer.from(expected, 'hex'));
   }
   async login(username: string, password: string): Promise<ReturnType<Accounts['issue']>>;
-  async login(username: string, password: string, allowChallenge: true): Promise<ReturnType<Accounts['issue']> | { challenge: string }>;
-  async login(username: string, password: string, allowChallenge = false) {
+  async login(username: string, password: string, allowChallenge: true, device?: string): Promise<ReturnType<Accounts['issue']> | { challenge: string }>;
+  async login(username: string, password: string, allowChallenge = false, device?: string) {
     requireValue(typeof username === 'string' && typeof password === 'string' && password.length <= 256, '账号或密码错误', 401);
     const a = this.db.prepare('SELECT * FROM accounts WHERE username=?').get(username) as unknown as Account | undefined;
     const valid = await this.matches(password, a && !a.admin && a.hash ? a.hash : '0'.repeat(32) + ':' + '0'.repeat(128));
     const current = a && this.get(a.id);
     requireValue(valid && current && !current.admin && current.hash === a?.hash && current.username === username, '账号或密码错误', 401);
     if (!current.totp_secret) return this.issue(current, 'client', true);
+    if (device && /^[A-Za-z0-9_-]{40,120}$/.test(device) && this.db.prepare('SELECT 1 FROM client_totp_devices WHERE token=? AND account_id=? AND expires>?')
+      .get(digest(device), current.id, Date.now())) return this.issue(current, 'client', true);
     requireValue(allowChallenge, '需要 TOTP 两步验证', 401);
     const challenge = secret();
-    this.db.prepare('DELETE FROM client_login_challenges WHERE expires<=? OR account_id=?').run(Date.now(), current.id);
+    this.db.prepare('DELETE FROM client_login_challenges WHERE expires<=?').run(Date.now());
     this.db.prepare('INSERT INTO client_login_challenges VALUES(?,?,?,?)').run(digest(challenge), current.id, current.hash, Date.now() + 180_000);
     return { challenge };
   }
@@ -125,8 +142,11 @@ export class Accounts {
       this.db.prepare('UPDATE accounts SET totp_last_step=? WHERE id=?').run(step, a.id);
       this.db.prepare('DELETE FROM client_login_challenges WHERE token=?').run(token);
       const result = this.issue(a, 'client', true);
+      const device = secret();
+      this.db.prepare('DELETE FROM client_totp_devices WHERE expires<=?').run(Date.now());
+      this.db.prepare('INSERT INTO client_totp_devices VALUES(?,?,?)').run(digest(device), a.id, Date.now() + result.maxAge * 1000);
       this.db.exec('COMMIT');
-      return result;
+      return { ...result, device };
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   loginAdmin(code: unknown) {
@@ -152,12 +172,44 @@ export class Accounts {
       '?secret=' + key + '&issuer=' + encodeURIComponent(issuer) + '&algorithm=SHA1&digits=6&period=30' };
   }
   confirmTotp(id: number, token: string, code: unknown, customer = false) {
-    const a = this.db.prepare('SELECT * FROM accounts WHERE id=?').get(id) as any;
-    requireValue(a && !!a.admin !== customer && !a.totp_secret && a.totp_pending && a.totp_pending_session === digest(token) && a.totp_pending_expires > Date.now(), '绑定请求无效或已过期', 409);
-    const step = matchTotp(a.totp_pending, code); requireValue(step >= 0, 'TOTP验证码无效', customer ? 422 : 401);
-    const result = this.db.prepare('UPDATE accounts SET totp_secret=totp_pending,totp_last_step=?,totp_pending=NULL,totp_pending_session=NULL,totp_pending_expires=NULL WHERE id=? AND totp_secret IS NULL AND totp_pending_session=?').run(step, id, digest(token));
-    requireValue(result.changes === 1, '绑定状态已改变', 409);
-    this.revoke(id); return this.issue(this.get(id)!, customer ? 'client' : 'admin', true);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const a = this.db.prepare('SELECT * FROM accounts WHERE id=?').get(id) as any;
+      requireValue(a && !!a.admin !== customer && !a.totp_secret && a.totp_pending && a.totp_pending_session === digest(token) && a.totp_pending_expires > Date.now(), '绑定请求无效或已过期', 409);
+      const step = matchTotp(a.totp_pending, code); requireValue(step >= 0, 'TOTP验证码无效', customer ? 422 : 401);
+      const result = this.db.prepare('UPDATE accounts SET totp_secret=totp_pending,totp_last_step=?,totp_bound_at=?,totp_pending=NULL,totp_pending_session=NULL,totp_pending_expires=NULL WHERE id=? AND totp_secret IS NULL AND totp_pending_session=?').run(step, Date.now(), id, digest(token));
+      requireValue(result.changes === 1, '绑定状态已改变', 409);
+      this.revoke(id); this.revokeClientDevices(id);
+      const session = this.issue(this.get(id)!, customer ? 'client' : 'admin', true);
+      this.db.exec('COMMIT');
+      return session;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  totpInfo(id: number) {
+    const a = this.get(id);
+    requireValue(a && !a.admin, '客户账号不存在', 404);
+    return { enabled: !!a.totp_secret, boundAt: a.totp_bound_at };
+  }
+  unbindTotp(id: number, code?: unknown, administrator = false) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const a = this.get(id);
+      requireValue(a && !a.admin && a.totp_secret, '客户账号未绑定 TOTP', 409);
+      if (!administrator) {
+        const step = matchTotp(a.totp_secret, code);
+        requireValue(step >= 0 && step > a.totp_last_step, 'TOTP无效、已使用或已过期', 422);
+      }
+      this.db.prepare('UPDATE accounts SET totp_secret=NULL,totp_last_step=-1,totp_bound_at=NULL,totp_pending=NULL,totp_pending_session=NULL,totp_pending_expires=NULL WHERE id=?').run(id);
+      this.revokeClientDevices(id);
+      this.revoke(id);
+      const result = administrator ? undefined : this.issue(this.get(id)!, 'client', true);
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  private revokeClientDevices(id: number) {
+    this.db.prepare('DELETE FROM client_totp_devices WHERE account_id=?').run(id);
+    this.db.prepare('DELETE FROM client_login_challenges WHERE account_id=?').run(id);
   }
   session(token?: string) {
     if (!token || token.length > 128) return;
@@ -169,8 +221,13 @@ export class Accounts {
     const a = this.get(id); requireValue(a, '账号不存在', 404);
     requireValue(!a.admin, '此接口仅管理客户账号，不修改后台TOTP身份');
     if (password !== undefined) {
-      this.db.prepare('UPDATE accounts SET hash=? WHERE id=?').run(await this.hash(password), id);
-      this.revoke(id);
+      const hash = await this.hash(password);
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.db.prepare('UPDATE accounts SET hash=? WHERE id=?').run(hash, id);
+        this.revoke(id); this.revokeClientDevices(id);
+        this.db.exec('COMMIT');
+      } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     }
     if (enabled !== undefined) this.configure(id, { enabled });
   }
@@ -207,6 +264,7 @@ export class Accounts {
     try {
       requireValue(this.db.prepare('UPDATE accounts SET hash=? WHERE id=? AND hash=?').run(hash, id, a.hash).changes === 1, '密码已改变，请重新登录', 409);
       this.revoke(id);
+      this.revokeClientDevices(id);
       const result = this.issue(this.get(id)!, 'client', true);
       this.db.exec('COMMIT');
       return result;
@@ -223,14 +281,13 @@ export class Accounts {
       requireValue(milk >= 0 && milk <= 1_000_000_000, '调整后余额须在 0～10 亿克之间');
       requireValue(milk >= this.milkBilling.wallet(id).frozen, '调整后的余额不得低于冻结奶粉', 409);
       this.db.prepare('UPDATE accounts SET milk=? WHERE id=?').run(milk, id);
-      this.db.prepare('INSERT INTO milk_entries(username,delta,note,occurred) VALUES(?,?,?,?)').run(a.username, delta, note.trim(), Date.now());
+      this.milkBilling.recordAdjustment(id, a.username, delta, note.trim(), milk);
       this.db.exec('COMMIT');
       return { milk };
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   milkEntries(page: number, size: number) {
-    const total = this.db.prepare('SELECT count(*) AS n FROM milk_entries').get()!.n;
-    return { total, records: this.db.prepare('SELECT * FROM milk_entries ORDER BY id DESC LIMIT ? OFFSET ?').all(size, (page - 1) * size) };
+    return this.milkBilling.adminHistory(page, size);
   }
   environments(id: number) {
     return this.db.prepare(`SELECT b.id,b.uid,l.label FROM environment_bindings b

@@ -112,7 +112,7 @@ export class Codex extends EventEmitter {
         line = ''; dropping = false; offset = newline + 1;
       }
     });
-    await this.request('initialize', { clientInfo: { name: 'codex_web_monitor', version: '0.1.0' }, capabilities: {} }); this.write({ method: 'initialized' });
+    await this.request('initialize', { clientInfo: { name: 'codex_web_monitor', version: '0.1.0' }, capabilities: { experimentalApi: true } }); this.write({ method: 'initialized' });
   }
   private write(message: unknown) { if (!this.closed) this.child?.stdin.write(JSON.stringify(message) + '\n'); }
   resolveServerRequest(id: ServerRequest['id'], result: unknown) { this.write({ id, result }); }

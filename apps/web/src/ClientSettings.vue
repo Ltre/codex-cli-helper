@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import { cancelled } from './browser-state';
 import { displayTime } from './display-time';
@@ -7,11 +7,13 @@ import QuotaWindows from './QuotaWindows.vue';
 import RuleLibrary from './RuleLibrary.vue';
 import ClientTotp from './ClientTotp.vue';
 
-const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; environment: string; totpEnabled?: boolean }>();
+const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; environment: string; totpEnabled?: boolean; active: boolean }>();
 const emit = defineEmits<{ close: []; identity: [result: any]; codexLogout: [environment: string] }>();
 type Card = { id: string | null; title: string | null; expiresAt: number | null };
 const cards = ref<{ count: number; cards: Card[] | null }>();
 const identity = ref<{ email?: string; name?: string; workspaceName?: string; type: string }>();
+const capacity = ref<{ used: number; total: number }>();
+const formatMB = (bytes: number) => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(bytes / 1_000_000) + ' MB';
 const signedIn = ref(false), quota = ref<any>();
 const sessions = ref<{ id: string; title: string }[]>([]);
 const loading = ref(false), using = ref(false), quotaError = ref(''), quotaResult = ref('');
@@ -27,32 +29,65 @@ async function loadWallet() {
   catch (error: any) { if (!cancelled(error)) milkError.value = '奶粉或配额暂时无法读取。'; }
 }
 let epoch = 0;
+const bindingCache = new Map<string, { generation: string; bound: boolean; identity: typeof identity.value; quota: any }>();
+let bindingInFlight = false;
 const attempts = new Map<string, string>();
 
 function scoped(url: string, environment: string) {
   return url + (url.includes('?') ? '&' : '?') + new URLSearchParams({ environment });
 }
 const ruleRequest = (url: string, method?: string, body?: any) => props.request(scoped(url, props.environment), method, body);
-async function loadCards() {
-  const environment = props.environment, operation = ++epoch;
-  cards.value = undefined; quotaError.value = ''; loading.value = !!environment;
-  if (!environment) return;
+async function loadCards(refreshQuota = true) {
+  const environment = props.environment, operation = epoch;
+  if (!environment || bindingInFlight || !props.active) return;
+  bindingInFlight = true;
+  if (refreshQuota) { loading.value = true; quotaError.value = ''; }
   try {
-    const state = await props.request(scoped('/codex/account', environment));
+    const state = await props.request(scoped('/codex/binding', environment));
     if (epoch !== operation) return;
-    signedIn.value = state.status === 'ready';
-    identity.value = state.account;
-    if (!signedIn.value) return;
-    const result = await props.request(scoped('/quota', environment));
-    if (epoch === operation) { quota.value = result; cards.value = result.resetCredits ?? undefined; }
+    const cached = bindingCache.get(environment);
+    signedIn.value = state.bound === true;
+    if (!signedIn.value) {
+      if (cached?.bound) emit('codexLogout', environment);
+      bindingCache.delete(environment); identity.value = undefined; quota.value = undefined; cards.value = undefined;
+      return;
+    }
+    const changed = !cached?.bound || cached.generation !== state.generation;
+    const active = changed ? { generation: state.generation, bound: true, identity: undefined as typeof identity.value, quota: undefined as any } : cached;
+    if (changed) {
+      const account = await props.request(scoped('/codex/account', environment));
+      if (epoch !== operation || !signedIn.value) return;
+      if (account.status !== 'ready') { signedIn.value = false; identity.value = undefined; quota.value = undefined; cards.value = undefined; bindingCache.delete(environment); return; }
+      identity.value = active.identity = account.account;
+      bindingCache.set(environment, active);
+    }
+    if (refreshQuota || changed) {
+      const result = await props.request(scoped('/quota', environment));
+      if (epoch === operation && signedIn.value) { active.quota = quota.value = result; cards.value = result.resetCredits ?? undefined; }
+    }
   } catch (error: any) { if (epoch === operation && !cancelled(error)) quotaError.value = error.message; }
-  finally { if (epoch === operation) loading.value = false; }
+  finally {
+    bindingInFlight = false;
+    if (epoch === operation) loading.value = false;
+    else if (props.active) void loadCards();
+  }
 }
 watch(() => props.environment, () => {
-  signedIn.value = false; identity.value = undefined; quota.value = undefined; sessions.value = [];
+  epoch++;
+  const cached = bindingCache.get(props.environment);
+  signedIn.value = cached?.bound ?? false; identity.value = cached?.identity; quota.value = cached?.quota;
+  cards.value = cached?.quota?.resetCredits ?? undefined; sessions.value = []; capacity.value = undefined;
   quotaResult.value = skill.value = skillResult.value = skillError.value = logoutError.value = logoutResult.value = '';
-  void loadCards();
+});
+watch([() => props.active, () => props.environment], ([active, environment]) => {
+  if (!active) return;
+  void nextTick(() => closeButton.value?.ref?.focus());
+  void loadCards(); void loadWallet();
+  if (environment) void props.request(scoped('/files/capacity', environment)).then(data => {
+    if (props.environment === environment) capacity.value = data;
+  }).catch(() => {});
 }, { immediate: true });
+const bindingTimer = setInterval(() => { if (!document.hidden) void loadCards(false); }, 8000);
 async function rulesOpening() {
   const environment = props.environment;
   try {
@@ -60,8 +95,7 @@ async function rulesOpening() {
     if (environment === props.environment) sessions.value = result.sessions;
   } catch { /* Rules for the environment are still available. */ }
 }
-onMounted(() => { closeButton.value?.ref?.focus(); void loadWallet(); });
-onBeforeUnmount(() => { epoch++; });
+onBeforeUnmount(() => { epoch++; clearInterval(bindingTimer); });
 async function readSkill(event: Event) {
   const input = event.target as HTMLInputElement, file = input.files?.[0];
   input.value = '';
@@ -91,14 +125,15 @@ async function signOutCodex() {
   const environment = props.environment;
   logoutBusy.value = true; logoutError.value = logoutResult.value = '';
   try {
-    try { await ElMessageBox.confirm('退出当前运行环境的 Codex 账号？会话、文件与技能仍会保留。', '退出 Codex 账号', { confirmButtonText: '退出 Codex', cancelButtonText: '取消' }); }
+    try { await ElMessageBox.confirm('解绑当前运行环境的 Codex 账号？会话、文件与技能仍会保留。', '解绑 Codex 账号', { confirmButtonText: '解绑 Codex', cancelButtonText: '取消' }); }
     catch { return; }
     if (environment !== props.environment) return;
     await props.request(scoped('/codex/logout', environment), 'POST', {});
+    bindingCache.delete(environment);
     emit('codexLogout', environment);
     if (environment === props.environment) {
       ++epoch; loading.value = false; signedIn.value = false; identity.value = undefined; quota.value = undefined; cards.value = undefined;
-      logoutResult.value = '已退出 Codex。返回工作台后可登录另一个 OpenAI 账号。';
+      logoutResult.value = '已解绑 Codex。返回工作台后可登录另一个 OpenAI 账号。';
     }
   } catch (error: any) { if (environment === props.environment && !cancelled(error)) logoutError.value = error.message; }
   finally { logoutBusy.value = false; }
@@ -150,7 +185,7 @@ async function submitPassword() {
     <el-alert v-if="logoutResult" :title="logoutResult" type="success" :closable="false" />
     <el-alert v-if="quotaError && !signedIn" :title="quotaError" type="error" show-icon />
     <section v-if="signedIn" class="settings-card">
-      <div class="panel-heading"><h2>Codex 账号</h2><el-button :loading="logoutBusy" @click="signOutCodex">退出 Codex 账号</el-button></div>
+      <div class="panel-heading"><h2>Codex 账号</h2><el-button color="#bd4e28" plain :loading="logoutBusy" @click="signOutCodex">解绑Codex账号</el-button></div>
       <p v-if="identity?.workspaceName">工作区 · {{ identity.workspaceName }}</p>
       <p v-else-if="identity?.name">{{ identity.name }}</p>
       <p v-if="identity?.email">{{ identity.email }}</p>
@@ -162,7 +197,7 @@ async function submitPassword() {
       <QuotaWindows :windows="quota?.windows" />
     </section>
     <section v-if="signedIn" class="settings-card">
-      <div class="panel-heading"><h2>额度重置卡<span v-if="cards"> · {{ cards.count }} 张</span></h2><el-button v-if="environment" text :loading="loading" :disabled="using" @click="loadCards">刷新</el-button></div>
+      <div class="panel-heading"><h2>额度重置卡<span v-if="cards"> · {{ cards.count }} 张</span></h2><el-button v-if="environment" text :loading="loading" :disabled="using" @click="loadCards()">刷新</el-button></div>
       <p v-if="!environment">绑定运行环境后可查看重置卡。</p>
       <p v-else-if="!loading && !cards && !quotaError">当前账号未返回重置卡信息。</p>
       <p v-else-if="cards?.count === 0">没有尚未使用的重置卡。</p>
@@ -203,7 +238,9 @@ async function submitPassword() {
     </section>
     <section class="settings-card">
       <div class="panel-heading"><h2>网盘管理</h2><el-button v-if="milkWallet" text @click="milkHistoryOpen = true">奶粉流水</el-button></div>
-      <p v-if="milkWallet">每个运行环境的容量 {{ milkWallet.quota / 1_000_000 }} MB · 可用 {{ milkWallet.available }}g 奶粉</p>
+      <p v-if="capacity">当前环境已用 {{ formatMB(capacity.used) }} / 总容量 {{ formatMB(capacity.total) }}</p>
+      <p v-else-if="milkWallet">当前环境已用容量暂不可用 / 总容量 {{ formatMB(milkWallet.quota) }}</p>
+      <p v-if="milkWallet">可用 {{ milkWallet.available }}g 奶粉</p>
       <p v-if="milkWallet">自助扩容尚未开通。</p>
       <ul v-if="milkWallet"><li v-for="tier in milkWallet.storage.filter(tier => tier.bytes >= 1_000_000_000)" :key="tier.bytes">
         扩容至 {{ tier.bytes / 1_000_000_000 }} GB<span v-if="tier.bytes > milkWallet.quota && milkWallet.storage.some(price => price.bytes === milkWallet?.quota)">
@@ -214,10 +251,10 @@ async function submitPassword() {
     </section>
     <el-dialog v-model="milkHistoryOpen" append-to-body fullscreen title="奶粉流水">
       <p v-if="milkWallet">账面 {{ milkWallet.balance }}g · 冻结 {{ milkWallet.frozen }}g · 可用 {{ milkWallet.available }}g</p>
-      <el-table :data="milkWallet?.entries || []" empty-text="暂无自动扣费记录">
+      <el-table :data="milkWallet?.entries || []" empty-text="暂无奶粉流水">
         <el-table-column prop="purpose" label="活动" />
-        <el-table-column prop="amount" label="结算克数" />
-        <el-table-column prop="balance" label="结算后余额" />
+        <el-table-column label="变动"><template #default="{ row }">{{ row.delta > 0 ? '+' : '' }}{{ row.delta }}g</template></el-table-column>
+        <el-table-column label="变动后余额"><template #default="{ row }">{{ row.balance }}g</template></el-table-column>
         <el-table-column label="时间"><template #default="{ row }">{{ displayTime(row.occurred) }}</template></el-table-column>
       </el-table>
     </el-dialog>

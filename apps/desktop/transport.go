@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +53,7 @@ type webClient struct {
 	client  *http.Client
 	csrf    string
 	account customer
+	device  *http.Cookie
 }
 type webResponseError struct {
 	code    int
@@ -136,9 +138,21 @@ func (client *webClient) identity(ctx context.Context, method, route string, inp
 }
 
 func loginWeb(ctx context.Context, base, username, password string) (*webClient, error) {
+	return loginWebWithDevice(ctx, base, username, password, "")
+}
+
+func deviceCookieName(username string) string {
+	digest := sha256.Sum256([]byte(username))
+	return fmt.Sprintf("codex_totp_%x", digest[:8])
+}
+
+func loginWebWithDevice(ctx context.Context, base, username, password, device string) (*webClient, error) {
 	client, err := newWebClient(base)
 	if err != nil {
 		return nil, err
+	}
+	if device != "" {
+		client.client.Jar.SetCookies(client.origin, []*http.Cookie{{Name: deviceCookieName(username), Value: device, Path: "/api/login", HttpOnly: true, Secure: client.origin.Scheme == "https"}})
 	}
 	var out struct {
 		CSRF         string   `json:"csrf"`
@@ -182,6 +196,13 @@ func (c *webClient) request(ctx context.Context, method, path string, query url.
 		return nil, err
 	}
 	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		if path == "/api/login" {
+			for _, cookie := range res.Cookies() {
+				if strings.HasPrefix(cookie.Name, "codex_totp_") && cookie.MaxAge > 0 && cookie.Value != "" {
+					c.device = cookie
+				}
+			}
+		}
 		return res, nil
 	}
 	defer res.Body.Close()

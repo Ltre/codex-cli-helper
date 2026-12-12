@@ -22,5 +22,5 @@
 在需要向用户说明实际位置时，展示解析后的完整路径。若目标目录不存在，保存文件时可按需创建。
 ```
 
-以上这条规则，这条规则保存为 `~/mydir/codex/rules/path-base-on-CODEX_UPLOAD v2.md`，并在全局的AGENTS.md中以规则形式引用 `~/mydir/codex/rules/path-base-on-CODEX_UPLOAD v2.md`。
+以这条规则保存为 `~/mydir/codex/rules/path-base-on-CODEX_UPLOAD v2.md`，并在全局的 `~/.codex/AGENTS.md` 中以规则形式引用 `~/mydir/codex/rules/path-base-on-CODEX_UPLOAD v2.md`。
 如不存在全局AGENTS.md文件，请自行创建。

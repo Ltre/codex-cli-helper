@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { lstat, mkdtemp, mkdir, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parse } from 'yaml';
@@ -25,6 +25,7 @@ async function reviewSkill(home: string, text: string) {
   const { launcher, env } = codexInstallation(home);
   const scratch = await mkdtemp(path.join(tmpdir(), 'codex-skill-review-'));
   const schema = path.join(scratch, 'result-schema.json');
+  const output = path.join(scratch, 'result.json');
   try {
     await writeFile(schema, JSON.stringify({ type: 'object', additionalProperties: false, required: ['allowed', 'reason'],
       properties: { allowed: { type: 'boolean' }, reason: { type: 'string' } } }), { mode: 0o600 });
@@ -34,16 +35,12 @@ async function reviewSkill(home: string, text: string) {
         '-c', 'features.multi_agent_v2=false', '-c', 'agents.enabled=false', '-c', 'features.plugins=false',
         '-c', 'features.skip_host_skill_discovery=true', '-c', 'web_search="disabled"', '-c', 'project_doc_max_bytes=0',
         'exec', '--ignore-user-config', '--ignore-rules', '--ephemeral', '--skip-git-repo-check',
-        '--sandbox', 'read-only', '--output-schema', schema, '--json', '-'], { env, cwd: scratch, stdio: ['pipe', 'pipe', 'pipe'] });
-      let status = '', response = '', diagnostic = '', completed = false, blocked = false;
+        '--sandbox', 'read-only', '--output-schema', schema, '--output-last-message', output, '--json', '-'], { env, cwd: scratch, stdio: ['pipe', 'pipe', 'pipe'] });
+      let status = '', diagnostic = '', completed = false, blocked = false, attemptedTool = false;
       child.stderr.setEncoding('utf8').on('data', (chunk: string) => { diagnostic = (diagnostic + chunk).slice(-4096); });
       const timer = setTimeout(() => { child.kill('SIGTERM'); reject(new AppError(504, '技能风险检查超时，未安装')); }, 85_000);
       child.on('error', () => { clearTimeout(timer); reject(new AppError(503, '无法启动 Codex 技能风险检查')); });
-      child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-        status += chunk;
-        if (Buffer.byteLength(status) > 1_048_576) { blocked = true; child.kill(); return; }
-        const lines = status.split('\n');
-        status = lines.pop()!;
+      function readEvents(lines: string[]) {
         for (const line of lines) {
           let event: any;
           try { event = JSON.parse(line); } catch { continue; }
@@ -52,25 +49,38 @@ async function reviewSkill(home: string, text: string) {
             blocked = true;
             diagnostic = (diagnostic + ' ' + String(event.message ?? event.error?.message ?? '')).slice(-4096);
           }
-          if (event.type === 'item.started' || event.type === 'item.completed') {
+          if (event.type === 'item.started' || event.type === 'item.updated' || event.type === 'item.completed') {
             if (!['user_message', 'agent_message', 'reasoning'].includes(event.item?.type)) {
-              blocked = true;
+              blocked = true; attemptedTool = true;
               child.kill();
               return;
             }
-            if (event.type === 'item.completed' && event.item.type === 'agent_message') response = String(event.item.text ?? '').slice(0, 4096);
           }
         }
+      }
+      child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+        status += chunk;
+        const lines = status.split('\n');
+        status = lines.pop()!;
+        if (lines.some(line => Buffer.byteLength(line) > 1_048_576) || Buffer.byteLength(status) > 1_048_576) { blocked = true; child.kill(); return; }
+        readEvents(lines);
       });
-      child.once('close', code => {
+      child.once('close', async code => {
         clearTimeout(timer);
-        if (code === 0 && completed && response && !blocked) resolve(response);
-        else {
-          const reason = /authentication|unauthorized|invalid api key|not logged|\b401\b/i.test(diagnostic) ? '请核对 Codex 登录状态'
+        if (status) readEvents([status]);
+        if (code === 0 && completed && !blocked) {
+          let response: string;
+          try { response = await readFile(output, 'utf8'); }
+          catch { reject(new AppError(422, 'Codex 已完成审查，但未生成结构化结果文件，未安装技能')); return; }
+          if (Buffer.byteLength(response) <= 16_384 && response.trim()) { resolve(response); return; }
+          reject(new AppError(422, 'Codex 审查结果为空或超过大小上限，未安装技能'));
+        } else {
+          const reason = attemptedTool ? '审查过程中出现工具调用，已阻止'
+            : /authentication|unauthorized|invalid api key|not logged|\b401\b/i.test(diagnostic) ? '请核对 Codex 登录状态'
             : /namespace|landlock|bwrap|sandbox/i.test(diagnostic) ? '服务器无法建立只读沙箱'
               : /\b429\b|quota|usage.?limit/i.test(diagnostic) ? 'Codex 账号暂时没有可用额度'
                 : /unknown option|unrecognized|unexpected argument|invalid configuration/i.test(diagnostic) ? 'Codex 检查参数或版本不兼容'
-                  : 'Codex 未完成结构化审查';
+                  : code === 0 ? 'Codex 退出前未确认审查回合完成' : 'Codex 风险审查进程异常退出';
           reject(new AppError(422, reason + '，未安装技能'));
         }
       });
@@ -80,7 +90,7 @@ async function reviewSkill(home: string, text: string) {
         '有任何风险或无法核实就拒绝，说明具体原因。只返回 JSON 对象，包含布尔值 allowed 与中文字符串 reason。\n' +
         JSON.stringify({ skillMarkdown: text }));
     });
-  } finally { await unlink(schema).catch(() => {}); await rmdir(scratch).catch(() => {}); }
+  } finally { await Promise.all([unlink(schema).catch(() => {}), unlink(output).catch(() => {})]); await rmdir(scratch).catch(() => {}); }
 }
 
 export async function installSkill(home: string, text: unknown, review = reviewSkill) {

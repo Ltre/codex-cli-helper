@@ -6,6 +6,7 @@ import { Codex, CodexRpcError, cliError, quotaView, type ServerRequest } from '.
 import { AppError, requireValue, type WorkerConfig } from './common.js';
 import { Rollouts } from './rollouts.js';
 import { Approvals } from './approvals.js';
+import { UserInputs } from './user-input.js';
 import { applyProgress, type Progress } from './turn-progress.js';
 import { composeRules, Rules, type AppliedRule, type RuleMessage, type RuleSnapshot } from './rules.js';
 type Thread = { id: string; nativeId: string; title: string; modified: string; pinned: boolean; pendingFirstTurn?: number | null };
@@ -23,7 +24,8 @@ type MessageAttachment = { path: string; image: boolean };
 type QueuedMessage = { id: string; owner: string; body: { text: string; model?: string; effort?: string; policy?: string; messageText?: string; references?: string[]; fast?: boolean }; images: string[]; rules?: RuleSnapshot };
 export class Conversations {
   private db: DatabaseSync;
-  private jobs = new Map<string, { owner: string; policy: string; live: Live; cli: Codex; timer: NodeJS.Timeout; approvals: Approvals; listeners: Set<() => void>; nextOrder: () => number; steers: Map<string, SteerReceipt> }>();
+  private jobs = new Map<string, { owner: string; policy: string; live: Live; cli: Codex; timer: NodeJS.Timeout; approvals: Approvals; questions: UserInputs; listeners: Set<() => void>; nextOrder: () => number; steers: Map<string, SteerReceipt> }>();
+  activeClient() { return [...this.jobs.values()].find(job => job.live.busy && !job.cli.closed)?.cli; }
   private index = new Map<string, Thread>();
   private childThreads: Awaited<ReturnType<Rollouts['list']>> = [];
   private queued = new Map<string, QueuedMessage[]>();
@@ -39,6 +41,8 @@ export class Conversations {
     const columns = this.db.prepare('PRAGMA table_info(web_threads)').all();
     if (!columns.some(column => column.name === 'pending_first_turn')) this.db.exec('ALTER TABLE web_threads ADD COLUMN pending_first_turn INTEGER');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_model_preferences(id TEXT PRIMARY KEY, model TEXT NOT NULL, effort TEXT)');
+    if (!this.db.prepare('PRAGMA table_info(web_model_preferences)').all().some(column => column.name === 'fast'))
+      this.db.exec('ALTER TABLE web_model_preferences ADD COLUMN fast INTEGER NOT NULL DEFAULT 0');
     this.db.exec('CREATE TABLE IF NOT EXISTS hidden_threads(id TEXT PRIMARY KEY, native_id TEXT)');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_turns(thread_id TEXT NOT NULL, owner TEXT NOT NULL, turn_id TEXT NOT NULL, started TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(thread_id, owner, turn_id))');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_thread_titles(id TEXT PRIMARY KEY, title TEXT NOT NULL)');
@@ -74,7 +78,7 @@ export class Conversations {
     const native = await this.rollouts.list(), saved = this.db.prepare('SELECT * FROM web_threads').all() as any[];
     this.childThreads = native.filter(row => row.child);
     const childIds = new Set(this.childThreads.map(row => row.nativeId));
-    const rows: any[] = native.filter(row => !row.child);
+    const rows: any[] = native.filter(row => !row.child).map(row => ({ ...row }));
     for (const row of rows) {
       const stored = saved.find(s => s.native_id === row.nativeId);
       if (stored) Object.assign(row, { id: stored.id, title: stored.title, rolloutId: row.id });
@@ -104,10 +108,14 @@ export class Conversations {
     const children = this.childThreads.filter(row => row.parentNativeId === parent.nativeId && !!parent.nativeId);
     if (childId !== undefined) {
       requireValue(children.some(row => row.id === childId), '未找到该会话的子代理', 404);
-      const page = await this.rollouts.recent(childId, 25, before, generation);
-      return { messages: page.events.map(({ id, role, text, time }) => ({ id, role, text, time })), before: page.older, generation: page.generation };
+      const page = await this.rollouts.recent(childId, 25, before, generation, true);
+      for (const event of page.events) if (event.step) this.scopeImage(event.step);
+      return { messages: page.events.map(({ id, role, text, time, step, itemId, turnId }) => ({ id, role, text, time, step, itemId, turnId })), before: page.older, generation: page.generation };
     }
-    return { children: children.map((row, index) => ({ id: row.id, title: row.agentName || '子代理 ' + (index + 1), modified: row.modified })) };
+    return { children: await Promise.all(children.map(async row => ({
+      id: row.id, nativeId: row.nativeId, title: row.agentName || '子代理 ' + row.id.slice(0, 6),
+      marker: await this.rollouts.latestPublic(row.id, row.generation + ':' + row.size + ':' + row.modified),
+    }))) };
   }
   async ruleSession(id: unknown) {
     if (id === undefined || id === '') return;
@@ -203,14 +211,16 @@ export class Conversations {
     return { title: value.trim() };
   }
   private modelPreference(id: string) {
-    return this.db.prepare('SELECT model,effort FROM web_model_preferences WHERE id=?').get(id) as { model: string; effort: string | null } | undefined;
+    return this.db.prepare('SELECT model,effort,fast FROM web_model_preferences WHERE id=?').get(id) as { model: string; effort: string | null; fast: number } | undefined;
   }
   async getPreferences(id: string) { await this.thread(id); return this.modelPreference(id) ?? {}; }
   async savePreferences(id: string, body: any) {
     await this.thread(id);
-    requireValue(typeof body?.model === 'string' && /^[a-zA-Z0-9_.:/-]{1,128}$/.test(body.model), '模型标识无效');
+    requireValue(typeof body?.model === 'string' && (body.model === '' || /^[a-zA-Z0-9_.:/-]{1,128}$/.test(body.model)), '模型标识无效');
     requireValue(body.effort === undefined || typeof body.effort === 'string' && /^[a-z]{1,20}$/.test(body.effort), '推理强度无效');
-    this.db.prepare('INSERT INTO web_model_preferences(id,model,effort) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,effort=excluded.effort').run(id, body.model, body.effort ?? null);
+    requireValue(body.fast === undefined || typeof body.fast === 'boolean', '加速设置无效');
+    this.db.prepare('INSERT INTO web_model_preferences(id,model,effort,fast) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,effort=excluded.effort,fast=excluded.fast')
+      .run(id, body.model, body.effort ?? null, body.fast === undefined ? this.modelPreference(id)?.fast ?? 0 : Number(body.fast));
     return this.modelPreference(id);
   }
   private async startThread(cli: Codex, cwd: string) {
@@ -304,6 +314,7 @@ export class Conversations {
     const queue = this.queued.get(id)?.filter(entry => entry.owner === owner) ?? [];
     return job?.owner === owner
       ? { ...job.live, text: job.live.messages.at(-1)?.text ?? '', approvals: job.live.busy ? job.approvals.views() : [],
+          questions: job.live.busy ? job.questions.views() : [],
           queued: queue.map(entry => entry.body.messageText || entry.body.text || '［图片］'),
           queueEntries: queue.map(entry => ({ id: entry.id, text: entry.body.messageText || entry.body.text || '［图片］' })) }
       : { busy: false, text: '', userText: '', status: '', approvals: [], progress: [], messages: [], revision: 0 };
@@ -329,6 +340,14 @@ export class Conversations {
     requireValue(job?.live.busy && job.owner === owner, '审批已处理或已过期', 409);
     const answer = job.approvals.answer(body?.id, body?.decision);
     job.cli.resolveServerRequest(answer.id, answer.result);
+    this.update(job);
+    return { ok: true };
+  }
+  answerQuestion(id: string, body: any, owner = '') {
+    const job = this.jobs.get(id);
+    requireValue(job?.live.busy && job.owner === owner, '问题已回答或不再有效', 409);
+    const answer = job.questions.answer(body?.id, body?.values);
+    job.cli.resolveServerRequest(answer.id, { answers: answer.answers });
     this.update(job);
     return { ok: true };
   }
@@ -381,7 +400,7 @@ export class Conversations {
       return { accepted: true, queued: true, state: this.live(id, owner) };
     }
     requireValue(!this.jobs.get(id)?.live.busy, '该会话正在回复，请稍后或停止后再发送', 409);
-    const preference = this.modelPreference(id), modelId = preference?.model ?? body.model;
+    const preference = this.modelPreference(id), modelId = preference?.model || body.model || undefined;
     const effort = preference ? preference.effort ?? undefined : body.effort;
     const catalog = await this.models(), model = catalog.models.find(m => m.model === modelId);
     requireValue(modelId === undefined || model, '所选模型不可用，请重新选择模型');
@@ -432,14 +451,14 @@ export class Conversations {
       } catch { live.error ??= '回复已处理，操作进度未能保存。'; }
       if (!error && drain) setImmediate(() => { void this.drain(id); });
     };
-    const job = { owner, policy, live, cli, approvals: new Approvals(), listeners: new Set<() => void>(), nextOrder: () => ++order,
+    const job = { owner, policy, live, cli, approvals: new Approvals(), questions: new UserInputs(), listeners: new Set<() => void>(), nextOrder: () => ++order,
       steers: new Map<string, SteerReceipt>(),
       timer: setTimeout(() => finish('本次处理超过30分钟，已关闭交互进程，请核对会话后继续'), 30 * 60_000) };
     this.jobs.set(id, job);
     cli.on('notification', ({ method, params: p }) => {
       const turnId = p?.turnId ?? p?.turn?.id;
       if (!live.busy || p?.threadId !== nativeId || (live.turnId && turnId && turnId !== live.turnId)) return;
-      if (method === 'serverRequest/resolved') job.approvals.resolved(p.requestId);
+      if (method === 'serverRequest/resolved') { job.approvals.resolved(p.requestId); job.questions.resolved(p.requestId); }
       else if (method === 'turn/started') { live.status = '正在处理'; live.turnId = p.turn?.id; }
       else if (method === 'item/agentMessage/delta' && typeof p.delta === 'string') {
         live.status = '正在回复';
@@ -478,7 +497,7 @@ export class Conversations {
       else {
         const progress = applyProgress(live.progress, method, p, ++order);
         if (!progress) return;
-        if (p.item?.type === 'imageGeneration' && method === 'item/completed') {
+        if (p.item?.type === 'imageView' || p.item?.type === 'imageGeneration' && method === 'item/completed') {
           const step = live.progress.find(item => item.id === p.item.id);
           if (step) this.scopeImage(step);
         }
@@ -488,7 +507,7 @@ export class Conversations {
     });
     cli.on('serverRequest', (request: ServerRequest) => {
       const p = request.params;
-      if (!live.busy || p?.threadId !== nativeId || (live.turnId && p.turnId !== live.turnId) || !job.approvals.add(request)) {
+      if (!live.busy || p?.threadId !== nativeId || (live.turnId && p.turnId !== live.turnId) || !(job.questions.add(request) || job.approvals.add(request))) {
         cli.rejectServerRequest(request.id);
       } else this.update(job);
     });

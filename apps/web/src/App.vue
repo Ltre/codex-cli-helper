@@ -89,9 +89,10 @@ async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal
   });
   if (epoch !== identityEpoch || signingOut.value && url !== '/logout') throw sessionAborted();
   if (!response.ok) {
-    if (response.status === 401 && account.value && url !== '/login' && url !== '/logout') {
-      clearAccount();
-      throw sessionAborted();
+    if (response.status === 401 && value.code === 'WEB_SESSION_EXPIRED' && account.value && url !== '/login' && url !== '/logout') {
+      const loggedOut = url === '/me' || await confirmExpiredSession();
+      if (epoch !== identityEpoch || signingOut.value) throw sessionAborted();
+      if (loggedOut) { clearAccount(); throw sessionAborted(); }
     }
     if (value.code === 'ACCOUNT_UNAVAILABLE' && account.value && !account.value.admin) {
       account.value = { ...account.value, enabled: false, reason: value.error, environments: [] };
@@ -101,6 +102,12 @@ async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal
     throw Object.assign(new Error(value.error || '请求失败'), { status: response.status, code: value.code });
   }
   return value;
+}
+let expiryCheck: Promise<boolean> | undefined;
+function confirmExpiredSession() {
+  return expiryCheck ??= fetch('/api/me', { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(4000) })
+    .then(async response => response.status === 401 && (await response.json()).code === 'WEB_SESSION_EXPIRED')
+    .catch(() => false).finally(() => { expiryCheck = undefined; });
 }
 async function run(action: () => Promise<any>) { error.value = ''; try { return await action(); } catch (e: any) { if (cancelled(e)) return; error.value = e.message || '操作失败'; ElNotification({ title: '操作未完成', message: error.value, type: 'error', position: 'bottom-right', duration: 10000 }); } }
 function acceptIdentity(result: any) {
@@ -234,13 +241,13 @@ onUnmounted(() => clearInterval(statusTimer));
   <main v-else-if="!account.enabled" class="login"><h1>账号无效</h1><p>{{ account.reason }}</p></main>
   <DesktopDownload v-else-if="desktopPage" />
   <FileReferencePage v-else-if="referencePage" :request="api" />
-  <ClientSettings v-if="!separatePage && account && !account.admin && account.enabled && settings" :request="api" :environment="activeEnvironment" :totp-enabled="account.totpEnabled"
+  <ClientSettings v-if="!separatePage && account && !account.admin && account.enabled" v-show="settings" :key="account.id" :active="settings" :request="api" :environment="activeEnvironment" :totp-enabled="account.totpEnabled"
     @close="settings = false" @identity="acceptIdentity" @codex-logout="codexLoggedOut" />
   <main v-if="!separatePage && account && !account.admin && account.enabled && !settings && !activeEnvironment" class="login"><h1>环境尚未绑定</h1><p>请管理员准备运行环境并绑定。</p><el-button @click="run(refreshEnvironments)">检查绑定</el-button></main>
   <div v-if="!separatePage && account && !account.admin && account.enabled" :inert="settings || undefined">
     <KeepAlive :key="account.id" :max="8">
       <ClientWorkspace v-if="activeEnvironment" :key="account.id + ':' + activeEnvironment" :request="api" :csrf="csrf" :account-id="account.id" :environment="activeEnvironment"
-        :environment-label="environments.find(item => item.id === activeEnvironment)?.label" :auth-revision="codexAuthRevision[activeEnvironment] || 0" />
+        :environment-label="environments.find(item => item.id === activeEnvironment)?.label" :auth-revision="codexAuthRevision[activeEnvironment] || 0" :covered="settings || Boolean(screensaver)" />
     </KeepAlive>
   </div>
   <button v-if="screensaver" type="button" class="client-screensaver" aria-label="退出屏保" @click="screensaver = ''" @keydown.esc="screensaver = ''">

@@ -5,7 +5,7 @@ import type { Readable } from 'node:stream';
 import { readFile, readdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { Accounts, unavailableReason, type Account } from './accounts.js';
+import { Accounts, clientDeviceCookie, unavailableReason, type Account } from './accounts.js';
 import { AppError, equal, privateDirectory, requireValue, type GatewayConfig, type WorkerConfig } from './common.js';
 import { server } from './http.js';
 import { FileGuard } from './guard.js';
@@ -38,8 +38,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       environments: a.admin || reason ? [] : accounts.environments(a.id).map((item, index) => ({ id: item.id, label: item.label || `运行环境 ${index + 1}` })),
       totpSetupRequired: !!a.admin && !a.totp_secret };
   };
-  const setSession = (request: any, reply: any, result: ReturnType<Accounts['loginClientTotp']>) => {
-    reply.setCookie(cookieName, result.token, { path: '/', httpOnly: true, secure: !directLoopback(request) && config.secureCookie !== false, sameSite: 'strict', maxAge: result.maxAge });
+  const setSession = (request: any, reply: any, result: Omit<ReturnType<Accounts['loginClientTotp']>, 'device'> & { device?: string }) => {
+    const cookieOptions = { httpOnly: true, secure: !directLoopback(request) && config.secureCookie !== false, sameSite: 'strict' as const, maxAge: result.maxAge };
+    reply.setCookie(cookieName, result.token, { ...cookieOptions, path: '/' });
+    if (result.device) reply.setCookie(clientDeviceCookie(result.account.username), result.device, { ...cookieOptions, path: '/api/login' });
     return { account: publicAccount(result.account), csrf: result.csrf };
   };
   const buckets = new Map<string, { n: number; until: number }>();
@@ -61,7 +63,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     }
   });
   function auth(request: any, admin = false, allowSetup = false, allowUnavailable = false) {
-    const a = accounts.session(request.cookies[cookieName]); requireValue(a && a.audience === audience && !!a.admin === (audience === 'admin'), '请先登录', 401);
+    const a = accounts.session(request.cookies[cookieName]);
+    if (!a || a.audience !== audience || !!a.admin !== (audience === 'admin')) throw new AppError(401, '请先登录', 'WEB_SESSION_EXPIRED');
     requireValue(!a.admin || a.mfa || allowSetup, '请先通过SSH隧道完成TOTP绑定', 403);
     if (admin) requireValue(a.admin, '需要管理员权限', 403);
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) requireValue(typeof request.headers['x-csrf-token'] === 'string' && equal(request.headers['x-csrf-token'], a.csrf), '请求校验失败', 403);
@@ -142,7 +145,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.post('/api/login', async (request, reply) => {
     const body = request.body as any; requireValue(body, '请求无效');
     const result = audience === 'admin' ? accounts.loginAdmin(body.totp)
-      : body.challenge !== undefined ? accounts.loginClientTotp(body.challenge, body.totp) : await accounts.login(body.username, body.password, true);
+      : body.challenge !== undefined ? accounts.loginClientTotp(body.challenge, body.totp) : await accounts.login(body.username, body.password, true,
+        typeof body.username === 'string' ? request.cookies[clientDeviceCookie(body.username)] : undefined);
     if ('challenge' in result) return { totpRequired: true, challenge: result.challenge };
     if (audience === 'client') activity.record(String(result.account.id), 'web_login', '');
     return setSession(request, reply, result);
@@ -154,7 +158,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.get('/api/account/milk', async request => {
     const a = auth(request);
-    return { ...milkBilling.wallet(a.id), entries: milkBilling.history(a.id), quota: a.storage_quota,
+    return { ...milkBilling.wallet(a.id), entries: milkBilling.statement(a.id), quota: a.storage_quota,
       storage: [...storagePrices.entries()].map(([bytes, amount]) => ({ bytes, amount })) };
   });
   app.get('/api/admin/quota/reserve-slots', async request => { auth(request, true); return milkBilling.reserveSlotCap(); });
@@ -177,6 +181,24 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.post('/api/account/totp/confirm', async (request, reply) => {
     const a = auth(request);
     return setSession(request, reply, accounts.confirmTotp(a.id, request.cookies[cookieName]!, (request.body as any)?.totp, true));
+  });
+  app.post('/api/account/totp/unbind', async (request, reply) => {
+    const a = auth(request);
+    const result = accounts.unbindTotp(a.id, (request.body as any)?.totp);
+    requireValue(result, 'TOTP 解绑未完成', 500);
+    reply.clearCookie(clientDeviceCookie(a.username), { path: '/api/login' });
+    return setSession(request, reply, result);
+  });
+  app.get('/api/admin/accounts/:id/totp', async request => {
+    auth(request, true);
+    return accounts.totpInfo(Number((request.params as any).id));
+  });
+  app.post('/api/admin/accounts/:id/totp/unbind', async request => {
+    const a = auth(request, true), id = Number((request.params as any).id);
+    return audit.start(a.id, '客户登录验证', { accountId: id }).run('解绑客户 TOTP', async () => {
+      accounts.unbindTotp(id, undefined, true);
+      return accounts.totpInfo(id);
+    });
   });
   app.get('/api/prompts', async request => ({ prompts: accounts.snippets(auth(request).id) }));
   app.post('/api/prompts', async request => accounts.saveSnippet(auth(request).id, (request.body as any)?.text));
@@ -505,7 +527,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['GET', '/api/files/preview', '/files/preview'], ['GET', '/api/files/folder-download', '/files/folder-download'],
     ['GET', '/api/files/reference', '/files/reference'],
     ['GET', '/api/files/text', '/files/text'], ['PUT', '/api/files/text', '/files/text'],
-    ['GET', '/api/files/media', '/files/media'], ['POST', '/api/files/batch', '/files/batch'],
+    ['GET', '/api/files/media', '/files/media'], ['GET', '/api/files/capacity', '/files/capacity'], ['POST', '/api/files/batch', '/files/batch'],
     ['PUT', '/api/files/content', '/files/content'],
     ['GET', '/api/trash', '/trash'], ['POST', '/api/trash/restore', '/trash/restore'], ['GET', '/api/sessions', '/sessions'],
     ['GET', '/api/sessions/:id/events', '/sessions/:id/events'],
@@ -519,12 +541,13 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['GET', '/api/models', '/models'], ['GET', '/api/quota', '/quota'], ['POST', '/api/quota/reset-card', '/quota/reset-card'],
     ['GET', '/api/desktop/manifest', '/desktop/manifest'], ['PUT', '/api/desktop/directory', '/desktop/directory'],
     ['GET', '/api/desktop/file', '/desktop/file'], ['PUT', '/api/desktop/file', '/desktop/file'],
-    ['GET', '/api/codex/account', '/codex/account'], ['POST', '/api/codex/login', '/codex/login'],
+    ['GET', '/api/codex/account', '/codex/account'], ['GET', '/api/codex/binding', '/codex/binding'], ['POST', '/api/codex/login', '/codex/login'],
     ['POST', '/api/codex/logout', '/codex/logout'],
     ['POST', '/api/codex/skills', '/codex/skills'],
     ['DELETE', '/api/codex/login', '/codex/login'], ['POST', '/api/codex/callback', '/codex/callback'],
     ['GET', '/api/sessions/:id/preferences', '/sessions/:id/preferences'], ['PUT', '/api/sessions/:id/preferences', '/sessions/:id/preferences'],
     ['POST', '/api/sessions/:id/approvals', '/sessions/:id/approvals'],
+    ['POST', '/api/sessions/:id/questions', '/sessions/:id/questions'],
   ];
   for (const [method, url, target] of mappings) app.route({ method: method as any, url,
     ...(method === 'PUT' && target === '/files/text' && { bodyLimit: 20 * 1024 * 1024 }), handler: async (request, reply) => {

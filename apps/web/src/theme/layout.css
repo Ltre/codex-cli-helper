@@ -14,7 +14,7 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .app-header .el-button { color: var(--app-header-text); }
 .app-header .el-button.is-text:not(.is-disabled):hover { background: #ffffff14; }
 .client-header { --app-header-bg: #e2e9f7; --app-header-text: #17243a; --app-header-muted: #526581; }
-.client-header .brand-home { color: inherit; text-decoration: none; }
+.brand-home { color: inherit; text-decoration: none; }
 .client-header .brand strong { font-size: clamp(15px, 2.2vw, 22px); font-weight: 700; letter-spacing: -.025em; }
 .client-header .el-button.is-text:not(.is-disabled):hover { background: #344f7919; }
 .client-header .milk-balance { color: var(--app-header-muted); }
@@ -220,7 +220,12 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .composer-attachments-tools { display:flex; align-items:center; }
 .composer-attachments-tools .el-button { margin: 0; padding: 4px 5px; }
 .composer-attachments-tools, .composer-options, .composer-send-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-.composer-options { margin-left: auto; }
+.composer-options { flex-wrap: nowrap; margin: 0 0 5px; padding-inline-end: 28px; }
+.composer-options .el-select { min-width: 0; }
+.file-batch-actions { display: flex; gap: 3px; flex-wrap: nowrap; margin-bottom: 6px; }
+.file-batch-actions .el-button { margin: 0; padding-inline: clamp(4px, 1vw, 9px); }
+.agent-tab { position: relative; }
+.agent-avatar { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; margin-inline-end: 5px; background: hsl(var(--agent-hue) 58% 89%); color: hsl(var(--agent-hue) 44% 34%); }
 .composer-send-controls { justify-content: end; margin-left: auto; }
 .composer-send-controls .el-button { margin-left: 0; }
 .composer-turn-controls { display: contents; }
