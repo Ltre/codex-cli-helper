@@ -8,7 +8,7 @@ import { MilkBilling } from './milk-billing.js';
 const derive = promisify(scrypt);
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export const ADMIN_SESSION_SECONDS = 15 * 24 * 60 * 60;
-const CLIENT_SESSION_SECONDS = 8 * 60 * 60;
+const CLIENT_SESSION_SECONDS = 30 * 24 * 60 * 60;
 const ENROLLMENT_SECONDS = 10 * 60;
 export interface Account { id: number; username: string; admin: number; enabled: number; worker_uid: number | null; hash: string; totp_secret: string | null; totp_last_step: number; totp_bound_at: number | null; disabled_reason: string; expires_at: number | null; note: string; milk: number; storage_quota: number }
 export const clientDeviceCookie = (username: string) => 'codex_totp_' + digest(username).slice(0, 16);
@@ -278,8 +278,8 @@ export class Accounts {
       const a = this.get(id);
       requireValue(a && !a.admin, '客户账号不存在', 404);
       const milk = a.milk + delta;
-      requireValue(milk >= 0 && milk <= 1_000_000_000, '调整后余额须在 0～10 亿克之间');
-      requireValue(milk >= this.milkBilling.wallet(id).frozen, '调整后的余额不得低于冻结奶粉', 409);
+      requireValue(milk >= -50 && milk <= 1_000_000_000, '调整后余额超出范围');
+      requireValue(delta > 0 || milk >= this.milkBilling.wallet(id).frozen, '调整后的余额不得低于冻结奶粉', 409);
       this.db.prepare('UPDATE accounts SET milk=? WHERE id=?').run(milk, id);
       this.milkBilling.recordAdjustment(id, a.username, delta, note.trim(), milk);
       this.db.exec('COMMIT');

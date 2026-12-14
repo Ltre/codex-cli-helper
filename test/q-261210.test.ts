@@ -18,6 +18,7 @@ test('customer TOTP retains the full session age and cannot replay binding, chal
     const password = 'fixture only password 0123';
     await db.create('client-test', password);
     const before = await db.login('client-test', password);
+    assert.equal(before.maxAge, 30 * 24 * 60 * 60);
     const enrollment = db.beginTotp(before.account.id, before.token, true);
     const step = Math.floor(Date.now() / 30_000);
     assert.equal(new URL(enrollment.uri).searchParams.get('issuer'), 'Codex托儿索');

@@ -10,25 +10,44 @@ qrcode是前端构建依赖，浏览器本地生成二维码，不调用外部�
 
 完整本机一键发布见[构建与SSH部署脚本](../tool/deploy-via-ssh/README.md)：无参数完成构建、校验上传、生产依赖、发布、按实际需要准备服务定义，最后重启及HTTP检查；定义未变且准备条件齐全时不重写systemd。独立运维继续使用专门的服务管理脚本。
 
-## 一次准备与受限部署
+## 全新 VPS 首次部署清单
 
-新主机由root从可信目录运行tool/create-deploy-user/create-deploy-user.sh；同步整个目录，不能只复制主脚本留下旧manage-services.sh。创建器会在改账号前拒绝旧配套文件，仍不要求Gateway、Worker、Node或业务服务存在。完整权限分工见[部署权限说明](research/deployment-permissions.md)。
+1. **系统前置｜服务器管理员。** 准备由 systemd 管理的 Linux、SSH/SFTP、sudo、Bash、Python 3、OpenSSL、GNU 基础命令、`flock` 和解包工具。Linux x86_64 自动准备私有 Node 时还需 `curl`、`tar`、`xz` 和访问 Node/npm 下载源。其他架构先提供经核对的项目私有 Node 22 和 npm。确认回环端口 3210、3211 可用。公网 HTTPS 可在回环验收后接入。
+2. **root 一次性初始化｜VPS root。** 从同一已审核版本取得整个 `tool/create-deploy-user/` 目录，放入 root 控制的目录，例如 `/root/codex-web-bootstrap/`。进入该目录执行 `sh create-deploy-user.sh`。它准备 `codex-web-deploy`、发布目录、受限 sudo 规则和下表中的三个辅助程序。创建新 Deploy 账号时脚本会在终端提示设置本机密码。SSH 登录仍遵循服务器原有策略，使用密钥时另行配置 Deploy 的授权公钥，再实际测试 SSH 连接。如需核对权限，从 Deploy 可读取的已审核副本运行 `sh check-deploy-user.sh`。
+3. **SSH 发布｜Windows 工作站、远端 Deploy。** 先按项目的桌面线路约定运行 `.\tool\build-desktop\build.ps1`，确认 `dist/desktop/CodexDesktop.exe` 已生成。配置私有 SSH 连接和经核验的主机密钥，再在仓库根目录执行 `.\tool\deploy-via-ssh\deploy.ps1`。它会构建 Web/服务端、校验发布包、准备生产依赖、切换产物并检查前后台。已有本版本完整产物时可传 `-SkipBuild`。
+4. **服务准备（`prepare`）｜由 SSH 发布按需触发。** 首次发布就会调用已安装的受限入口，准备 `codex-web-gateway`、systemd 定义、Gateway 配置、状态目录及管理 Socket，然后启动并验证两路 Gateway。标准流程无需先单独运行 `create-gateway-user.sh`，也无需照搬旧 VPS 的任何 Worker UID。
+5. **管理员首次绑定与客户开通｜管理后台。** 用[本机 SSH 预览隧道](../tool/localtest-via-ssh-tunnel/README.md)访问后台并绑定管理员 TOTP。再建立 Web 客户，从后台创建并绑定其普通 Linux 运行环境。创建账号、准备 Worker、检查 Worker 就绪、绑定环境按此顺序进行。客户前台完成当前环境的 Codex 登录。复核前后台、真实会话及桌面上传和下载。准备未完成时保留原 UID 后续续办。
+6. **HTTPS 接入｜服务器管理员。** 将各自的反向代理转到对应 Gateway 回环入口。已有 Nginx、Xray 或其他代理的主机按其实际拓扑接入。需要项目的可选 Nginx 站点模板时，按[部署权限说明](research/deployment-permissions.md#5-初始化与日常发布)设置域名和证书。
 
-Root完整sudo政策查询须读取明确“该账号无授权”的结论，不能按返回0一律判断目标账号有权限。check的指定命令查询则在完整清单成功后，把退出1且无输出识别为政策拒绝；无需扩权或重建账号。
+## root 辅助程序及历史变更
 
-确认固定发布目录存在、非链接且Deploy可写，Node和构建就绪后：
+三份辅助程序统一由[初装入口](../tool/create-deploy-user/create-deploy-user.sh)安装至 `/opt/codex-web-provision/`，均为 `root:root 0700`。新机取同版完整目录，只执行该初始化入口一次。Deploy 的 SSH 发布通过已有白名单发请求。
+
+| 安装文件 | 当前来源 | 已归入初装的变更 |
+| --- | --- | --- |
+| `create-user` | [创建器内嵌的 CODEX_USER_HELPER](../tool/create-deploy-user/create-deploy-user.sh#L148) | 固定普通客户身份创建、受限标准输入、密码和目录校验、与服务／清理共用锁。 |
+| `manage-services` | [manage-services.sh](../tool/create-deploy-user/manage-services.sh) | sudo 无授权判读、显式 HOME 隔离、每 UID Worker 和 Socket、桌面 `desktopDir` 与 `noexec`、受限停止／扫描／删除请求。 |
+| `manage-customers` | [manage-customers.py](../tool/create-deploy-user/manage-customers.py) | NUL 分隔扫描、分段进度、实例 cgroup 归类、定向停止和解除绑定后的 Worker 停机、完整清单与有界预览。源码 SHA-256 与最后一次 root 安装回执的 `8f0262d2…` 完全一致。 |
+
+旧 VPS 如果需要更新受限辅助程序，由管理员从同版本的 root 私有副本重跑初始化入口。跟随[账号准备说明](../tool/create-deploy-user/README.md)核对旧状态。SSH 发布预检能核对存在、类型、属主、权限和受限 sudo 政策。若需要核对实际安装字节，由 root 在受保护目录中比较当前源码和安装文件。日常发布与历史临时补丁中的 `.review/` 上传路径属于不同环节，新机不依赖这些历史目录或当时的 PID/UID。
+
+从 root 初装源码目录只读比较安装内容时，可使用以下命令。对应文件完全一致时，`cmp` 返回 0。
 
 ```sh
-printf 'prepare\n' | sudo -n /opt/codex-web-provision/manage-services
-printf 'worker 1000\n' | sudo -n /opt/codex-web-provision/manage-services
-printf 'worker 1001\n' | sudo -n /opt/codex-web-provision/manage-services
-printf 'start\n' | sudo -n /opt/codex-web-provision/manage-services
-printf 'status\n' | sudo -n /opt/codex-web-provision/manage-services
+sed -n "/<<'CODEX_USER_HELPER'/,/^CODEX_USER_HELPER$/p" create-deploy-user.sh |
+  sed '1d;$d' | cmp - /opt/codex-web-provision/create-user
+cmp manage-services.sh /opt/codex-web-provision/manage-services
+cmp manage-customers.py /opt/codex-web-provision/manage-customers
 ```
 
-1000/1001是本次已核对客户UID，换机先核实际账号/HOME/组，不照搬。Gateway符合保留，缺失/确定偏差才处理。Socket监听不等于Worker实际运行/CLI兼容已通过。客户开通分为Linux身份创建、Worker准备、Gateway健康检查及绑定；失败保留UID和阶段结果，不自动重建/删除。已创建但未就绪的环境用固定worker UID入口重做准备，再刷新后台选择健康Worker绑定，不能重复点创建。
+## 核查与改动边界
 
-更新root-only helper是管理员维护，Deploy不得自行替换；新机首装同步完整修正版即可，不为更新程序扩大sudo。
+| 核查内容 | 只读核查 | 确认有缺口时的改动范围 |
+| --- | --- | --- |
+| 当前发布输入与入口 | 核对构建输出、EXE、锁文件、服务工具、Node/npm 和归档范围 | 修正仓库内发布预检和缺项提示。 |
+| root 一次性初始化 | 核对三份辅助程序的源码、历史补丁、目标元数据和 sudo 限定授权 | 本次确认历次必要变更已归入当前源码，保留现有 root 安装入口及授权。 |
+| 服务准备及开通顺序 | 对照 systemd 模板、`prepare`、管理员绑定、客户 Worker 与 HTTPS 接入 | 修正新机清单和文档入口。 |
+| 验证环境 | 本地静态检查、脚本语法、临时目录夹具 | 新机真实初始化、启动和跨 UID 验收单独记录。 |
 
 ## 手动工具入口
 
@@ -69,8 +88,6 @@ SSH 测试隧道建立在运行浏览器的个人电脑上。默认在个人电�
 
 单UID回归、合成JSONL、RFC向量及可加载页面不能替代真实双UID/CLI/G0验收。用户先完成扫码绑定、创建Web测试账号并选择健康Worker，再用原终端正常Codex会话核对历史/增量/刷新恢复和文件主链。目录重命名/恢复、完整预览缩略图及完整监听/工具事件等缺口仍在R01交接，不自动开启R02/R03。
 
-## 已部署服务器的客户清理辅助程序升级
+## 已部署服务器的受限辅助程序升级
 
-全新部署时，由 root 运行项目的 `tool/create-deploy-user/create-deploy-user.sh`，同目录的 `manage-customers.py` 会随部署账号和受限入口一起安装。Q-261209-2 修正了实例化 Worker 在 systemd 自动创建的实例切片下的进程归属。以后该切片内的进程和直属服务进程统一由 Worker 服务停止流程处理。
-
-对于已安装旧版辅助程序的服务器，普通应用发布仍通过 `codex-web-deploy`。受限的 sudo 入口不授予该身份替换 root 所有的 `manage-customers` 文件的权限。升级时由 root 使用可信发布源创建同目录临时副本，核对 SHA-256 和 Python 语法，再原子替换 `/opt/codex-web-provision/manage-customers`。该入口每次扫描重新执行文件，覆盖后即可重新扫描，无需重启 Gateway 或手工停止扫描列出的进程。
+日常应用更新仍走 SSH 发布。确需更新受限辅助程序时，管理员按[账号准备说明](../tool/create-deploy-user/README.md)用同版完整目录重跑 root 初始化入口。仅涉及 `manage-customers` 的改动在下一次使用受限入口时生效。涉及 Worker 定义或实例路径的变更，按需 `prepare` 或按实际 UID 刷新实例。历史现场补丁和 SHA-256 保存在[验收记录](acceptance/20261211-R01-manual-Q-261210-root安装与残留复扫.md)。

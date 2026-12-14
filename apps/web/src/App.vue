@@ -82,7 +82,7 @@ watch([totpUri, totpName, totpAccountName], async ([uri, name, accountName]) => 
 async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal) {
   const epoch = identityEpoch;
   if (signingOut.value && url !== '/logout') throw sessionAborted();
-  const response = await fetch('/api' + url, { method, signal, credentials: 'same-origin', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), 'x-csrf-token': csrf.value }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const response = await fetch('/api' + url, { method, signal, cache: 'no-store', credentials: 'same-origin', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), 'x-csrf-token': csrf.value }, body: body === undefined ? undefined : JSON.stringify(body) });
   const value = await response.json().catch(error => {
     if (cancelled(error) || response.ok) throw error;
     return { error: response.status >= 500 ? '服务暂不可用，请稍后重试' : '请求未完成' };
@@ -192,11 +192,17 @@ async function initialize() {
 }
 onMounted(initialize);
 onMounted(() => {
+  window.addEventListener('keydown', closeSettingsOnEscape);
   statusTimer = setInterval(() => {
     if (!document.hidden && account.value && !account.value.admin && !signingOut.value) void refreshEnvironments().catch(() => {});
   }, 60_000);
 });
-onUnmounted(() => clearInterval(statusTimer));
+function closeSettingsOnEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented || !settings.value ||
+      document.querySelector('.el-overlay:not([style*="display: none"]) [aria-modal="true"], .rules-overlay[aria-modal="true"]')) return;
+  settings.value = false;
+}
+onUnmounted(() => { clearInterval(statusTimer); window.removeEventListener('keydown', closeSettingsOnEscape); });
 </script>
 
 <template>

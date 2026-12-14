@@ -52,11 +52,11 @@ export class ChunkUploads {
       this.files.db.prepare('UPDATE chunk_uploads SET touched=? WHERE id=?').run(Date.now(), id);
       return { id, received: existing.received, chunkSize };
     }
-    await this.files.quota.requireRoom(size, quota);
+    await this.files.quota.requireUploadRoom(size, quota);
     await this.root();
     const free = await statfs(this.directory);
     requireValue(Number(free.bavail) * Number(free.bsize) > size * 2 + 1024 ** 2, '磁盘剩余空间不足', 507);
-    const target = await this.files.stagedDestination(id, name);
+    const target = await this.files.stagedDestination(id, name, body.directory);
     const count = this.files.db.prepare('SELECT count(*) AS n FROM chunk_uploads WHERE result IS NULL').get()!.n;
     requireValue(Number(count) < 32, '待完成上传已达上限，请完成已有上传或稍后重试', 429);
     this.files.db.prepare('INSERT OR IGNORE INTO chunk_uploads(id,owner,name,mime,size,touched,target) VALUES(?,?,?,?,?,?,?)').run(id, owner, name, mime, size, Date.now(), target);
@@ -107,8 +107,11 @@ export class ChunkUploads {
       const stream = handle?.createReadStream();
       const input = stream || Readable.from([]);
       try {
-        if (handle) requireValue((await handle.stat()).size === entry.size, '分片数据已改变，请重新上传', 409);
-        const value = await this.files.save(input, entry.name, entry.mime, entry.size, undefined, { id: entry.id, path: entry.target }, quota);
+        const staged = await handle?.stat();
+        if (staged) requireValue(staged.size === entry.size, '分片数据已改变，请重新上传', 409);
+        const duplicateBytes = staged ? (process.platform === 'linux' ? staged.blocks * 512 : staged.size) : 0;
+        const value = await this.files.save(input, entry.name, entry.mime, entry.size, undefined,
+          { id: entry.id, path: entry.target, duplicateBytes }, quota);
         this.files.db.prepare('UPDATE chunk_uploads SET result=?,touched=? WHERE id=?').run(JSON.stringify(value), Date.now(), entry.id);
         await root.parent(entry.id, file => unlink(file)).catch(() => {});
         return value;

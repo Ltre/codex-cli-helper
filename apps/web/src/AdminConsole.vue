@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { defineAsyncComponent, onMounted, reactive, ref } from 'vue';
+import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { ElMessageBox, ElNotification } from 'element-plus';
 import { displayTime } from './display-time';
 import { cancelled } from './browser-state';
 import AdminSystem from './AdminSystem.vue';
+import CustomerTaskBoard from './CustomerTaskBoard.vue';
 const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any> }>();
 const accounts = ref<any[]>([]), workers = ref<any[]>([]), users = ref<any[]>([]), audit = ref<any[]>([]), tab = ref('accounts');
 const name = ref(''), password = ref(''), linuxName = ref(''), linuxPassword = ref(''), forAccount = ref<number>();
@@ -29,8 +30,35 @@ const accountForm = reactive({ enabled: true, reason: '', expires: '', note: '',
 const slotEdits = reactive<Record<string, number>>({});
 const adjustingAccount = ref<any>(), milkOpen = ref(false);
 const milkForm = reactive({ direction: 1, amount: 1, note: '' });
+const paymentOpen = ref(false), paymentTarget = ref<any>(), paymentOptions = ref<any>();
+const paymentForm = reactive({ kind: 'recharge', yuan: 10, reference: '', end: '', slots: 1 });
+const paymentPrice = computed(() => paymentOptions.value?.[paymentForm.kind]?.find(([yuan]: number[]) => yuan === paymentForm.yuan)?.[1] ?? 0);
+async function showPayment(account: any) {
+  paymentTarget.value = account;
+  paymentForm.kind = 'recharge'; paymentForm.yuan = 10; paymentForm.reference = ''; paymentForm.end = '';
+  await action('payment', async () => {
+    paymentOptions.value = await props.request('/admin/accounts/' + account.id + '/payment');
+    paymentForm.slots = paymentOptions.value.slots || paymentOptions.value.bound;
+    paymentOpen.value = true;
+  });
+}
+async function saveEntitlement() {
+  await action('entitlement', async () => {
+    paymentOptions.value = await props.request('/admin/accounts/' + paymentTarget.value.id + '/payment', 'PUT', { slots: paymentForm.slots });
+  });
+}
+async function recordPayment() {
+  const endAt = paymentForm.end ? new Date(paymentForm.end).getTime() : undefined;
+  await action('payment', async () => {
+    await props.request('/admin/accounts/' + paymentTarget.value.id + '/payment', 'POST',
+      { kind: paymentForm.kind, yuan: paymentForm.yuan, reference: paymentForm.reference.trim(), endAt });
+    paymentOpen.value = false;
+    await refresh();
+  });
+}
 const accountSelections = reactive<Record<number, number | undefined>>({});
-const auditCursor = ref<number | null>(null);
+const auditPage = ref(1), auditTotal = ref(0);
+let auditRequest = 0;
 const outcomes: Record<string, { label: string; type: 'success' | 'danger' | 'warning' | 'info' }> = {
   succeeded: { label: '成功', type: 'success' },
   failed: { label: '失败', type: 'danger' },
@@ -229,14 +257,16 @@ async function provision() {
     } finally { linuxPassword.value = ''; }
   });
 }
-async function readAudit(older = false) {
-  if (older && auditCursor.value === null) return;
-  await action('audit', async () => {
-    const query = older ? '?before=' + auditCursor.value : '';
-    const result = await props.request('/admin/audit' + query);
-    audit.value = older ? [...audit.value, ...result.records] : result.records;
-    auditCursor.value = result.nextBefore;
-  });
+async function readAudit(page = auditPage.value) {
+  const operation = ++auditRequest;
+  pending.audit = true; delete notices.audit;
+  try {
+    const result = await props.request('/admin/audit?page=' + page);
+    if (operation !== auditRequest) return;
+    audit.value = result.records; auditTotal.value = result.total; auditPage.value = result.page;
+  } catch (error: any) {
+    if (operation === auditRequest && !cancelled(error)) notice('audit', error.message, 'error');
+  } finally { if (operation === auditRequest) pending.audit = false; }
 }
 async function trackLinuxOperation(url: string, settings: Record<string, unknown> = {}) {
   const progressId = crypto.randomUUID();
@@ -288,7 +318,15 @@ async function deleteLinux() {
   if (!scan.value || scanRunning.value || confirmation.value !== scan.value.username) return;
   await action('delete-linux', async () => { await trackLinuxOperation('/admin/linux-users/' + scan.value.uid + '/delete', { confirmation: scan.value.confirmation }); scanOpen.value = false; await refresh(); notice('users', '受管 Linux 用户及扫描确认的残留已删除。', 'success'); });
 }
-onMounted(() => action('accounts', refresh));
+let webStatesTimer: ReturnType<typeof setInterval>;
+onMounted(() => {
+  void action('accounts', refresh); void reserveConfig();
+  webStatesTimer = setInterval(() => {
+    if (tab.value === 'users' && !document.hidden && !pending.users)
+      void props.request('/admin/linux-users').then(result => { users.value = result.users; }).catch(() => {});
+  }, 5000);
+});
+onUnmounted(() => clearInterval(webStatesTimer));
 </script>
 
 <template>
@@ -353,6 +391,7 @@ onMounted(() => action('accounts', refresh));
               <template #default="s"><span class="environment-label"><span :title="s.row.label">{{ s.row.label || '<空>' }}</span><button class="environment-edit" type="button" title="编辑备注名" aria-label="编辑备注名" @click="renameEnvironment(s.row)">🖉</button></span></template>
             </el-table-column>
             <el-table-column label="Codex 状态" min-width="130"><template #default="s">{{ codexStates[s.row.uid] || '待查询' }}</template></el-table-column>
+            <el-table-column prop="webState" label="Web 状态" min-width="100" />
             <el-table-column label="管理" min-width="220">
               <template #default="s">
                 <el-button text title="打开客户终端" aria-label="打开客户终端" @click="openTerminal(s.row)">&gt;_</el-button>
@@ -368,7 +407,7 @@ onMounted(() => action('accounts', refresh));
         <section class="admin-panel">
           <div class="table-heading"><span>后台操作审计</span><el-button text :loading="pending.audit" @click="readAudit()">刷新</el-button></div>
           <el-alert v-if="notices.audit" :title="notices.audit.text" type="error" show-icon :closable="false" />
-          <el-table :data="audit" row-key="id" empty-text="暂无业务操作记录。">
+          <el-table :data="audit" v-loading="pending.audit && !audit.length" row-key="id" empty-text="暂无业务操作记录。">
             <el-table-column label="时间" min-width="165"><template #default="s">{{ new Date(s.row.started).toLocaleString('zh-CN') }}</template></el-table-column>
             <el-table-column label="身份" width="105"><template #default="s">管理员 #{{ s.row.actorId }}</template></el-table-column>
             <el-table-column prop="groupName" label="操作组名" min-width="160" />
@@ -383,7 +422,7 @@ onMounted(() => action('accounts', refresh));
               </template>
             </el-table-column>
           </el-table>
-          <el-button v-if="auditCursor !== null" class="load-audit" :loading="pending.audit" @click="readAudit(true)">加载更早记录</el-button>
+          <el-pagination :current-page="auditPage" :page-size="150" :total="auditTotal" layout="total, prev, pager, next" @current-change="readAudit" />
         </section>
       </el-tab-pane>
       <el-tab-pane label="Web 客户审计" name="activity">
@@ -414,19 +453,47 @@ onMounted(() => action('accounts', refresh));
         </section>
       </el-tab-pane>
       <el-tab-pane label="系统" name="system"><AdminSystem v-if="tab === 'system'" :request="request" /></el-tab-pane>
+      <el-tab-pane label="客户任务看板" name="tasks"><CustomerTaskBoard v-if="tab === 'tasks'" :request="request" /></el-tab-pane>
       <el-tab-pane label="配额管理" name="reserve">
         <section class="admin-panel">
           <h2>公共备用并行任务槽位 <el-tooltip content="按注册客户数每 10 人分配 1 个，不足 10 人向上取整，自动值最多 5。管理员可手动设置非负整数，超过 5 也有效。"><button type="button" class="process-info" aria-label="公共备用槽位说明">ⓘ</button></el-tooltip></h2>
-          <template v-if="reserveSlots">
-            <p>当前自动值 {{ reserveSlots.automatic }}</p>
-            <el-switch v-model="manualSlots" active-text="手动覆盖" />
-            <el-input-number v-if="manualSlots" v-model="slotCap" :min="0" :precision="0" />
-            <el-button :loading="pending['reserve-slots']" @click="reserveConfig(true)">保存</el-button>
-          </template>
+          <p>{{ reserveSlots ? '当前自动值 ' + reserveSlots.automatic : '正在读取自动值…' }}</p>
+          <el-switch v-model="manualSlots" active-text="手动覆盖" :disabled="!reserveSlots || pending['reserve-slots']" />
+          <el-input-number v-if="manualSlots" v-model="slotCap" :min="0" :precision="0" />
+          <el-button :loading="pending['reserve-slots']" :disabled="!reserveSlots" @click="reserveConfig(true)">保存</el-button>
           <el-alert v-if="notices['reserve-slots']" :title="notices['reserve-slots'].text" :type="notices['reserve-slots'].type" />
+        </section>
+        <section class="admin-panel">
+          <h2>钞能力长期任务槽位</h2>
+          <p>当前提供单次使用的临时任务槽位。包月、包季及永久槽位预留。</p>
         </section>
       </el-tab-pane>
     </el-tabs>
+    <el-dialog v-model="paymentOpen" :title="'登记收款 · ' + (paymentTarget?.username || '')" width="min(460px, 94vw)" append-to-body>
+      <el-form v-if="paymentOptions" label-position="top" @submit.prevent="recordPayment">
+        <el-form-item label="收款用途">
+          <el-select v-model="paymentForm.kind" @change="paymentForm.yuan = paymentOptions[paymentForm.kind][0][0]">
+            <el-option value="recharge" label="普通充值" /><el-option value="monthly" label="基础月费开通或续费" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="实收人民币">
+          <el-select v-model="paymentForm.yuan"><el-option v-for="[yuan] in paymentOptions[paymentForm.kind]" :key="yuan" :value="yuan" :label="yuan + ' 元'" /></el-select>
+        </el-form-item>
+        <el-form-item label="转账参考号"><el-input v-model="paymentForm.reference" maxlength="100" required /></el-form-item>
+        <template v-if="paymentForm.kind === 'monthly'">
+          <el-form-item label="本期服务有效至"><input v-model="paymentForm.end" type="datetime-local" required /></el-form-item>
+          <el-form-item label="客户持有的运行环境槽位">
+            <el-input-number v-model="paymentForm.slots" :min="1" :max="4" :precision="0" />
+            <el-button text :loading="pending.entitlement" @click="saveEntitlement">核对并保存</el-button>
+          </el-form-item>
+          <p v-if="paymentOptions.fee !== undefined">额外槽位月费 {{ paymentOptions.fee }}g · 净增加 {{ paymentPrice - paymentOptions.fee }}g</p>
+          <p v-else>请先核对并保存客户持有的槽位数量。</p>
+        </template>
+        <p v-else>到账 {{ paymentPrice }}g</p>
+        <el-alert v-if="notices.payment || notices.entitlement" :title="(notices.payment || notices.entitlement).text" type="error" />
+        <el-button native-type="submit" type="primary" :loading="pending.payment" :disabled="paymentForm.kind === 'monthly' && paymentOptions.fee === undefined">确认到账并结算</el-button>
+      </el-form>
+    </el-dialog>
     <button v-if="terminalOpen && terminalMinimized" class="terminal-restore" type="button" @click="terminalMinimized = false">{{ terminalUser?.username }} · 恢复终端</button>
     <el-dialog v-model="terminalOpen" :title="terminalUser ? terminalUser.username + ' · Linux 终端' : 'Linux 终端'" width="min(960px, 96vw)" :fullscreen="terminalFullscreen" :modal-class="terminalMinimized ? 'terminal-minimized' : ''" destroy-on-close :close-on-click-modal="false" :close-on-press-escape="!terminalMinimized" @closed="terminalFullscreen = terminalMinimized = false">
       <template #header="{ titleId }"><div class="terminal-header"><strong :id="titleId" class="el-dialog__title">{{ terminalUser?.username }} · Linux 终端</strong><div><el-button text @click="terminalMinimized = true">最小化</el-button><el-button text @click="terminalFullscreen = !terminalFullscreen">{{ terminalFullscreen ? '退出全屏' : '全屏' }}</el-button></div></div></template>
@@ -434,7 +501,7 @@ onMounted(() => action('accounts', refresh));
     </el-dialog>
     <section v-if="accountOpen && editingAccount" class="admin-panel">
       <div class="page-heading"><div><h1>{{ editingAccount.username }}</h1><p>客户详情 · 最后访问 {{ formatTime(editingAccount.lastAccess) }}</p></div><el-button @click="accountOpen = false">返回客户列表</el-button></div>
-      <div class="binding-row"><el-button @click="editMilk(editingAccount)">调整奶粉</el-button><el-button @click="reset(editingAccount)">修改 Web 密码</el-button><el-button @click="openCustomerTotp(editingAccount)">管理TOTP密钥</el-button></div>
+      <div class="binding-row"><el-button @click="editMilk(editingAccount)">调整奶粉</el-button><el-button @click="showPayment(editingAccount)">登记收款</el-button><el-button @click="reset(editingAccount)">修改 Web 密码</el-button><el-button @click="openCustomerTotp(editingAccount)">管理TOTP密钥</el-button></div>
       <el-form label-position="top" @submit.prevent="saveAccount">
         <el-form-item label="有效状态"><el-switch v-model="accountForm.enabled" active-text="有效" inactive-text="无效" /></el-form-item>
         <el-form-item label="无效理由" v-if="!accountForm.enabled">

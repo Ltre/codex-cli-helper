@@ -1,4 +1,5 @@
-export type Progress = { id: string; label: string; text?: string; output?: string; done?: boolean; status?: string; agent?: { id: string; name: string; state: string };
+export type AgentProgress = { id: string; name: string; state: string };
+export type Progress = { id: string; label: string; text?: string; output?: string; done?: boolean; status?: string; agent?: AgentProgress; agents?: AgentProgress[];
   order?: number; image?: string; imageSource?: 'upload' | 'generated'; imageState?: 'running' | 'completed' | 'failed' };
 const collaboration: Record<string, string> = { spawnAgent: '委派子代理', sendInput: '发送输入', resumeAgent: '恢复代理', wait: '等待代理',
   closeAgent: '结束代理', sendMessage: '通知其他代理', followupTask: '追问代理', interruptAgent: '中断代理', listAgents: '查看代理' };
@@ -98,6 +99,10 @@ export function applyProgress(progress: Progress[], method: string, params: any,
     if (item.type === 'subAgentActivity' && typeof item.agentThreadId === 'string') {
       row.agent = { id: item.agentThreadId, name: strings(item.agentPath), state: agentStatus[item.kind] || '状态更新' };
     }
+    if (item.type === 'collabAgentToolCall' && Array.isArray(item.receiverThreadIds)) {
+      row.agents = item.receiverThreadIds.filter((id: unknown) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)).slice(0, 32)
+        .map((id: string) => ({ id, name: '', state: agentStatus[item.agentsStates?.[id]?.status] || collaboration[item.tool] || '协作操作' }));
+    }
     if (item.type === 'imageGeneration') {
       row.imageState = !row.done ? 'running' : item.failure || item.status === 'failed' ? 'failed' : 'completed';
       if (row.imageState === 'completed' && typeof item.savedPath === 'string') row.image = item.savedPath;
@@ -172,6 +177,7 @@ export function completedProgress(payload: any): Progress | undefined {
   if (typeof raw?.type !== 'string' || !raw.type || typeof raw.id !== 'string') return;
   const type = raw.type[0].toLowerCase() + raw.type.slice(1);
   const item = { ...raw, type, savedPath: raw.savedPath ?? raw.saved_path, aggregatedOutput: raw.aggregatedOutput ?? raw.aggregated_output,
+    tool: type === 'collabAgentToolCall' && typeof raw.tool === 'string' ? raw.tool.replace(/_([a-z])/g, (_: string, letter: string) => letter.toUpperCase()) : raw.tool,
     agentThreadId: raw.agentThreadId ?? raw.agent_thread_id, agentPath: raw.agentPath ?? raw.agent_path,
     receiverThreadIds: raw.receiverThreadIds ?? raw.receiver_thread_ids, agentsStates: raw.agentsStates ?? raw.agents_states,
     contentItems: raw.contentItems ?? raw.content_items, reasoningEffort: raw.reasoningEffort ?? raw.reasoning_effort,

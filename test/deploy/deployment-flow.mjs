@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const release = fs.readFileSync(path.join(root, 'tool/deploy-via-ssh/deploy-release.sh'), 'utf8');
+const release = fs.readFileSync(path.join(root, 'tool/deploy-via-ssh/deploy-release.sh'), 'utf8').replace(/\r\n/g, '\n');
 const check = release.split("<<'CHECK_SERVICES'\n")[1].split('\nCHECK_SERVICES\n')[0];
 const helper = fs.readFileSync(path.join(root, 'tool/create-deploy-user/manage-services.sh'), 'utf8').replace(/\r\n/g, '\n');
 const definitions = [...helper.matchAll(/write_managed (?:"\$units\/([^"\n]+)"|(\/etc\/tmpfiles\.d\/codex-web-monitor\.conf)) <<'UNIT'\n([\s\S]*?)\nUNIT\n/g)];
@@ -76,4 +76,89 @@ test('模板提取失败时停止，不伪称无需prepare', () => {
     const result = fixture(({ directory }) => fs.writeFileSync(path.join(directory, 'helper.sh'), '# empty\n'));
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Incomplete service templates/);
+});
+
+const bash = process.env.CODEX_TEST_BASH || (process.platform === 'linux' ? '/bin/bash' : undefined);
+const releasePreflight = release.slice(release.indexOf('check_root_helpers() {'), release.indexOf('\numask 022'));
+const preflightCall = release.indexOf('\ncheck_root_helpers\ncheck_release_files\n');
+assert.ok(releasePreflight.includes('check_release_files() {'));
+assert.ok(preflightCall > 0 && preflightCall < release.indexOf('\nif [ ! -e "$project/runtime" ]'));
+
+function preflightFixture({ omitHelper, sudoDenial, omitTool, desktop, badMode }) {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-package-preflight-'));
+    const write = (target, content = 'fixture\n') => {
+        const file = path.join(directory, target);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, content);
+    };
+    try {
+        for (const entry of ['create-user', 'manage-services', 'manage-customers'])
+            if (entry !== omitHelper) write('helpers/' + entry);
+        for (const entry of ['dist/server/entry.js', 'dist/web/index.html', 'package.json', 'package-lock.json', 'tool/create-deploy-user/manage-services.sh'])
+            write('stage/' + entry);
+        for (const entry of ['manage-server.sh', 'upgrade-codex.sh', 'README.md'])
+            if (entry !== omitTool) write('stage/tool/manage-service/' + entry);
+        if (desktop === 'bundled') write('stage/dist/desktop/CodexDesktop.exe', 'new-binary');
+        if (desktop === 'existing') write('project/dist/desktop/CodexDesktop.exe', 'previous-binary');
+        // Exercise the actual shell functions with local fixtures and simulated root metadata and sudo policy.
+        const script = `set -eu
+stage=$1/stage
+project=$1/project
+helper_dir=$1/helpers
+fail() { printf '%s\\n' "$1" >&2; exit 1; }
+stat() {
+    case "$2" in
+        %u:%g) printf '0:0\\n' ;;
+        %a) printf '755\\n' ;;
+        %u:%g:%a)
+            case "$4" in
+                */"$BAD_MODE") printf '0:0:755\\n' ;;
+                *) printf '0:0:700\\n' ;;
+            esac ;;
+        *) exit 1 ;;
+    esac
+}
+sudo() {
+    [ "$1" = -n ] && [ "$2" = -l ] || return 1
+    case "$3" in */"$SUDO_DENIAL") return 1 ;; esac
+}
+${releasePreflight}
+check_root_helpers
+check_release_files
+`;
+        const result = spawnSync(bash, ['--noprofile', '--norc', '-s', '--', directory.replaceAll('\\', '/')], {
+            input: script, encoding: 'utf8', env: { ...process.env, SUDO_DENIAL: sudoDenial || '', BAD_MODE: badMode || '' },
+        });
+        const file = path.join(directory, 'stage/dist/desktop/CodexDesktop.exe');
+        return { ...result, executable: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined };
+    } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+}
+
+test('首次完整发布携带新 EXE，后续部署可沿用服务端 EXE', { skip: !bash }, () => {
+    for (const [desktop, executable] of [['bundled', 'new-binary'], ['existing', 'previous-binary']]) {
+        const result = preflightFixture({ desktop });
+        assert.equal(result.status, 0, result.error || result.stderr);
+        assert.equal(result.executable, executable);
+    }
+});
+
+test('发布预检提前报告辅助程序缺项、元数据错误及缺少受限授权', { skip: !bash }, () => {
+    for (const [change, message] of [
+        [{ omitHelper: 'manage-customers' }, /缺失或权限异常：manage-customers/],
+        [{ badMode: 'create-user' }, /缺失或权限异常：create-user/],
+        [{ sudoDenial: 'manage-services' }, /缺少受限 sudo 授权：manage-services/],
+    ]) {
+        const result = preflightFixture({ desktop: 'bundled', ...change });
+        assert.equal(result.status, 1, result.error || result.stderr);
+        assert.match(result.stderr, message);
+    }
+});
+
+test('缺少全新发布的 EXE 或任一服务工具时提前停止', { skip: !bash }, () => {
+    const noDesktop = preflightFixture({});
+    assert.equal(noDesktop.status, 1, noDesktop.error || noDesktop.stderr);
+    assert.match(noDesktop.stderr, /缺少桌面客户端 EXE/);
+    const noUpgrade = preflightFixture({ desktop: 'bundled', omitTool: 'upgrade-codex.sh' });
+    assert.equal(noUpgrade.status, 1, noUpgrade.error || noUpgrade.stderr);
+    assert.match(noUpgrade.stderr, /发布包缺少服务工具：upgrade-codex.sh/);
 });

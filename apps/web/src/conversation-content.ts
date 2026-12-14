@@ -1,4 +1,5 @@
 export type ConversationStep = { id: string; label: string; text?: string; output?: string; status?: string; done?: boolean; agent?: { id: string; name: string; state: string };
+  agents?: { id: string; name: string; state: string }[];
   order?: number; image?: string; imageSource?: 'upload' | 'generated'; imageState?: 'running' | 'completed' | 'failed' };
 export type MessageAttachment = { path: string; image: boolean };
 export type RuleMessage = { messageId: string; originalPrompt: string; composedPrompt: string; changed: boolean;

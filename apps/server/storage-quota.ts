@@ -1,15 +1,39 @@
 import { lstat, opendir } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { AppError, requireValue } from './common.js';
 import type { FileGuard } from './guard.js';
 
 export const defaultStorageQuota = 512_000_000;
+const runFile = promisify(execFile);
 
 export class StorageQuota {
   private pending = Promise.resolve();
-  constructor(private upload: FileGuard) {}
+  constructor(private upload: FileGuard, private home: string) {}
 
   async usage() {
+    if (process.platform === 'linux') {
+      try {
+        const { stdout } = await runFile('/usr/bin/du', ['-s', '-B1', '--', this.home], { timeout: 20_000, maxBuffer: 32_768 });
+        const bytes = Number(/^([0-9]+)\t/.exec(stdout)?.[1]);
+        if (Number.isSafeInteger(bytes) && bytes >= 0) return bytes;
+      } catch { /* Refuse the upload if the complete HOME scan failed. */ }
+      throw new AppError(503, '暂时无法核对运行环境的网盘用量，请稍后重试', 'STORAGE_USAGE_UNAVAILABLE');
+    }
+    const count = async (directory: string): Promise<number> => {
+      let bytes = 0;
+      for await (const item of await opendir(directory)) {
+        const file = path.join(directory, item.name);
+        const entry = await lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
+        if (entry) bytes += entry.isDirectory() && !entry.isSymbolicLink() ? await count(file) : entry.size;
+      }
+      return bytes;
+    };
+    return count(this.home);
+  }
+
+  private async uploadUsage() {
     let total = 0;
     const walk = async (relative: string) => this.upload.parent(relative, async directory => {
       const stat = await lstat(directory);
@@ -35,8 +59,15 @@ export class StorageQuota {
 
   async requireRoom(bytes: number, limit: number) {
     requireValue(Number.isSafeInteger(limit) && limit > 0, '网盘配额无效', 500);
-    if (bytes > 0 && await this.usage() + bytes > limit) {
+    if (bytes > 0 && await this.uploadUsage() + bytes > limit) {
       throw new AppError(413, '运行环境的网盘配额不足，请释放空间或联系管理员加量', 'STORAGE_QUOTA');
+    }
+  }
+
+  async requireUploadRoom(bytes: number, limit: number, duplicateBytes = 0) {
+    requireValue(Number.isSafeInteger(limit) && limit > 0, '网盘配额无效', 500);
+    if (await this.usage() - duplicateBytes + bytes > limit) {
+      throw new AppError(413, '网盘配额超限，请释放空间或扩容后再上传', 'STORAGE_QUOTA');
     }
   }
 

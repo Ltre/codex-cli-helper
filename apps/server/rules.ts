@@ -46,6 +46,7 @@ export class Rules {
   constructor(home: string, private uid: number) {
     this.directory = path.join(home, 'mydir', 'codex', 'rules');
   }
+  async initializeGuide() { await this.init(); }
   private async init() {
     if (!this.guard) {
       await privateDirectory(this.directory);
@@ -53,9 +54,13 @@ export class Rules {
       requireValue(!process.getuid || owner.uid === this.uid && (owner.mode & 0o077) === 0, '规则目录的属主或权限不符', 403);
       this.guard = await new FileGuard(this.directory).init();
     }
-    const guide = await this.read('AGENTS.md', true);
-    if (guide === undefined) await this.write('AGENTS.md', ruleDirectoryGuide, true);
-    else requireValue(guide === ruleDirectoryGuide, '规则目录的系统 AGENTS.md 已变化，请核对后继续', 409);
+    const exists = await this.guard.parent('AGENTS.md', async target => {
+      return lstat(target).then(() => true, error => {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      });
+    });
+    if (!exists) await this.write('AGENTS.md', ruleDirectoryGuide, true, 0o400);
   }
   private async read(name: string, optional = false) {
     const handle = await this.guard!.read(name).catch(error => {
@@ -72,11 +77,11 @@ export class Rules {
       catch { throw new AppError(415, '规则文件必须为 UTF-8'); }
     } finally { await handle.close(); }
   }
-  private write(name: string, value: string, create = false) {
+  private write(name: string, value: string, create = false, mode = 0o600) {
     requireValue(Buffer.byteLength(value) <= maxFileBytes, '规则或配置超过 64 KiB', 413);
     return this.guard!.parent(name, async target => {
       const tmp = path.join(path.dirname(target), '.rules-temp-' + randomUUID());
-      await writeFile(tmp, value, { flag: 'wx', mode: 0o600, flush: true });
+      await writeFile(tmp, value, { flag: 'wx', mode, flush: true });
       try { if (create) await link(tmp, target); else await rename(tmp, target); }
       finally { await unlink(tmp).catch(() => {}); }
     });

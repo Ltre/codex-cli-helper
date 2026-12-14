@@ -54,9 +54,6 @@ func (ui *desktopUI) layoutAccountPopup(area geom.Rect, headerHeight float32) {
 }
 
 func (ui *desktopUI) activeAccountButton() *unison.Button {
-	if ui.signingIn {
-		return ui.loginAccountToggle
-	}
 	return ui.accountToggle
 }
 

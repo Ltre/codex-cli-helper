@@ -105,13 +105,15 @@ export class DesktopFiles {
       return { size, stream: handle.createReadStream({ autoClose: true }) };
     } catch (error) { await handle.close(); throw error; }
   }
-  async upload(relative: unknown, expected: unknown, sha256: unknown, input: Readable) {
+  async upload(relative: unknown, expected: unknown, sha256: unknown, input: Readable,
+    quota?: import('./storage-quota.js').StorageQuota, quotaLimit = 0, expectedBytes = 0) {
     const names = desktopPath(relative), key = names.join('/');
     requireValue(names.length >= 2 && typeof sha256 === 'string' && digestPattern.test(sha256) &&
       typeof expected === 'string' && (expected === 'missing' || digestPattern.test(expected)), '文件版本无效');
     requireValue(!this.uploads.has(key) && this.uploads.size < 4, '文件正在传输，请稍后重试', 409);
     this.uploads.add(key);
     try {
+      if (quota) await quota.requireUploadRoom(expectedBytes, quotaLimit);
       const guard = await this.ready();
       return await guard.parent(key, async finalPath => {
         const temporary = path.join(path.dirname(finalPath), temporaryPrefix + randomUUID());
@@ -135,6 +137,8 @@ export class DesktopFiles {
             await handle.sync();
           } finally { await handle.close(); }
           requireValue(hash.digest('hex') === sha256, '文件传输校验失败，请重试', 409);
+          const publish = async () => {
+          if (quota) await quota.requireUploadRoom(0, quotaLimit);
           if (expected === 'missing') {
             try { await link(temporary, finalPath); }
             catch (error) {
@@ -151,6 +155,9 @@ export class DesktopFiles {
             finally { await unlink(stagedPrevious).catch(() => {}); }
             await rename(temporary, finalPath);
           }
+          };
+          if (quota) await quota.run(publish);
+          else await publish();
           return { size, sha256 };
         } finally { await unlink(temporary).catch(() => {}); }
       });

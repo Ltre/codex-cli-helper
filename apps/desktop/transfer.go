@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -189,7 +190,7 @@ func receiveFile(root *os.Root, name string, size int64, reader io.Reader) error
 	return root.Link(temporary, name)
 }
 
-func (task transferTask) run(ctx context.Context, update func(transferProgress)) error {
+func (task transferTask) run(ctx context.Context, update func(transferProgress)) (transferError error) {
 	root, err := os.OpenRoot(task.local)
 	if err != nil {
 		return err
@@ -215,6 +216,36 @@ func (task transferTask) run(ctx context.Context, update func(transferProgress))
 		}
 	}
 	update(progress)
+	billing := ""
+	if progress.totalFiles > 0 {
+		var token [16]byte
+		if _, err := rand.Read(token[:]); err != nil {
+			return err
+		}
+		raw := hex.EncodeToString(token[:])
+		billing = raw[:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:]
+		direction := "down"
+		if task.upload {
+			direction = "up"
+		}
+		err := task.client.fileAction(ctx, task.environment, "/api/transfers", map[string]any{"id": billing, "direction": direction, "expected": progress.totalFiles})
+		if err != nil {
+			var response *webResponseError
+			if !errors.As(err, &response) || response.code != 404 {
+				return err
+			}
+			billing = ""
+		}
+	}
+	if billing != "" {
+		defer func() {
+			if transferError != nil {
+				finish, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = task.client.fileAction(finish, task.environment, "/api/transfers/"+billing+"/end", nil)
+			}
+		}()
+	}
 	var last time.Time
 	for _, item := range plan {
 		if err := task.gate.wait(ctx); err != nil {
@@ -257,13 +288,13 @@ func (task transferTask) run(ctx context.Context, update func(transferProgress))
 				var file *os.File
 				file, err = root.Open(local)
 				if err == nil {
-					err = task.client.uploadFile(ctx, task.environment, remote, item.Size, reader(file))
+					err = task.client.uploadFile(ctx, task.environment, remote, item.Size, reader(file), billing)
 					file.Close()
 				}
 			}
 		} else {
 			var body io.ReadCloser
-			body, err = task.client.downloadFile(ctx, task.environment, remote, item.Version)
+			body, err = task.client.downloadFile(ctx, task.environment, remote, item.Version, billing)
 			if err == nil {
 				err = receiveFile(root, local, item.Size, reader(body))
 				body.Close()

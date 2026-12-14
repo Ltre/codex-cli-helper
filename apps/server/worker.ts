@@ -1,6 +1,6 @@
 import multipart from '@fastify/multipart';
 import path from 'node:path';
-import { readlink, readdir, stat } from 'node:fs/promises';
+import { readlink, readdir, stat, statfs } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { server } from './http.js';
 import { checkVersion, Files, previewLimit, textContent, webUploadLimit } from './files.js';
@@ -21,6 +21,9 @@ import type { Readable } from 'node:stream';
 import { defaultStorageQuota } from './storage-quota.js';
 import { Rules } from './rules.js';
 import { installSkill } from './skills.js';
+import { PaidTurns } from './paid-turns.js';
+import { isPaidOperation, paidMessageOperation } from './paid-slots.js';
+import { WorkMeter } from './work-meter.js';
 async function hasUidCodex(uid: number) {
   if (process.platform !== 'linux') return false;
   for (const pid of await readdir('/proc')) {
@@ -38,8 +41,12 @@ export async function worker(config: WorkerConfig) {
   const app = server(), files = await Files.create(config), rollouts = new Rollouts(config.sessionsDir);
   const chunks = new ChunkUploads(files);
   const rules = new Rules(config.homeDir, config.uid);
-  const conversations = new Conversations(config, rollouts, undefined, rules);
+  await rules.initializeGuide().catch(() => { app.log.warn('Rule directory could not be initialized'); });
   const loginDb = new DatabaseSync(path.join(config.stateDir, 'client-activity.sqlite'));
+  const meter = new WorkMeter(loginDb);
+  meter.recover();
+  const conversations = new Conversations(config, rollouts, undefined, rules, meter);
+  const paidTurns = new PaidTurns(loginDb);
   const activity = new ClientActivity(loginDb);
   const codexAccount = new CodexAccount(() => new Codex(config.homeDir, config.homeDir), owner => {
     if (/^[a-f0-9]{32}$/.test(owner)) activity.record(owner, 'codex_login', owner);
@@ -52,6 +59,7 @@ export async function worker(config: WorkerConfig) {
   app.get('/health', async () => ({ ok: true, uid: config.uid }));
   const owner = (request: { headers: Record<string, string | string[] | undefined> }) => String(request.headers['x-codex-environment'] ?? '');
   const storageLimit = (request: { headers: Record<string, string | string[] | undefined> }) => Number(request.headers['x-codex-storage-quota'] ?? defaultStorageQuota);
+  const contentBytes = (value: unknown) => typeof value === 'string' && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0;
   app.addHook('preHandler', async request => {
     const value = request.headers['x-codex-task-slots'];
     if (value !== undefined) conversations.setSlotLimit(Number(value));
@@ -94,10 +102,12 @@ export async function worker(config: WorkerConfig) {
     return reply.type('application/octet-stream').header('Content-Length', file.size)
       .header('Content-Disposition', 'attachment').header('Content-Security-Policy', "sandbox; default-src 'none'").send(file.stream);
   });
-  app.put('/desktop/file', async request => {
+  app.put('/desktop/file', async (request, reply) => {
     const { path, expected, sha256 } = request.query as any;
     requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
-    return desktop.upload(path, expected, sha256, request.body as Readable);
+    const result = await desktop.upload(path, expected, sha256, request.body as Readable, files.quota, storageLimit(request), contentBytes(request.headers['content-length']));
+    reply.header('X-Codex-File-Bytes', result.size);
+    return result;
   });
   app.get('/files', async request => {
     const query = request.query as { path?: string; offset?: string };
@@ -149,9 +159,11 @@ export async function worker(config: WorkerConfig) {
   });
   app.get('/trash', async () => ({ entries: files.deleted() }));
   app.post('/trash/restore', async request => files.restore((request.body as any)?.id, storageLimit(request)));
-  app.post('/uploads', async request => {
+  app.post('/uploads', async (request, reply) => {
     const item = await request.file(); requireValue(item, '请选择文件');
-    return files.save(item.file, item.filename, item.mimetype, webUploadLimit, undefined, undefined, storageLimit(request));
+    const result = await files.save(item.file, item.filename, item.mimetype, webUploadLimit, undefined, undefined, storageLimit(request));
+    reply.header('X-Codex-File-Bytes', result.size);
+    return result;
   });
   app.post('/uploads/chunks', async request => chunks.start(owner(request), request.body, storageLimit(request)));
   app.put('/uploads/chunks/:transfer', async request => {
@@ -161,6 +173,7 @@ export async function worker(config: WorkerConfig) {
   app.post('/uploads/chunks/:transfer/finish', async (request, reply) => {
     const result = await chunks.finish(owner(request), (request.params as any).transfer, storageLimit(request));
     if (result.replayed) reply.header('X-Codex-Upload-Replayed', '1');
+    reply.header('X-Codex-File-Bytes', result.size);
     return result;
   });
   app.post('/internal/uploads/cleanup', async () => { await chunks.cleanExpired(); return { ok: true }; });
@@ -174,10 +187,16 @@ export async function worker(config: WorkerConfig) {
     return await storageSample;
   }
   app.get('/internal/storage-usage', async () => ({ bytes: await sampledStorage() }));
+  app.get('/internal/storage-room', async () => {
+    const space = await statfs(config.homeDir);
+    return { free: space.bavail * space.bsize };
+  });
   app.get('/files/capacity', async request => ({ used: await sampledStorage(), total: storageLimit(request) }));
-  app.put('/files/content', async request => {
+  app.put('/files/content', async (request, reply) => {
     requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
-    return files.saveAt(request.body as Readable, (request.query as any).path, storageLimit(request));
+    const result = await files.saveAt(request.body as Readable, (request.query as any).path, storageLimit(request), contentBytes(request.headers['content-length']));
+    reply.header('X-Codex-File-Bytes', result.size);
+    return result;
   });
   app.get('/files/download', async (request, reply) => {
     const handle = await files.upload.read((request.query as any).path);
@@ -249,14 +268,14 @@ export async function worker(config: WorkerConfig) {
       return reply.type(type.mime).send(handle.createReadStream({ start: 0, autoClose: true }));
     } catch (error) { await handle.close(); throw error; }
   });
-  app.get('/sessions', async () => ({ sessions: await conversations.list(), adapter: 'G0_NOT_VERIFIED' }));
+  app.get('/sessions', async request => ({ sessions: await conversations.list((request.query as any)?.names === '1'), adapter: 'G0_NOT_VERIFIED' }));
   app.get('/sessions/:id/subagents', async request => {
     const { child, before, generation } = request.query as { child?: string; before?: string; generation?: string };
     requireValue(child === undefined || typeof child === 'string' && /^[a-f0-9]{64}$/.test(child), '子代理标识无效');
     requireValue(before === undefined || !!child && /^\d+$/.test(before) && /^\d+:\d+$/.test(generation ?? ''), '子代理历史游标无效');
     return conversations.subagents((request.params as any).id, child, before === undefined ? undefined : Number(before), generation);
   });
-  app.post('/sessions', async () => conversations.create());
+  app.post('/sessions', async request => conversations.create((request.body as any)?.preferences));
   app.delete('/sessions/:id', async request => conversations.remove((request.params as any).id));
   app.post('/sessions/:id/hide', async request => conversations.hide((request.params as any).id));
   app.put('/sessions/:id/pin', async request => { requireValue(typeof (request.body as any)?.pinned === 'boolean', '置顶状态无效'); return conversations.pin((request.params as any).id, (request.body as any).pinned); });
@@ -288,8 +307,8 @@ export async function worker(config: WorkerConfig) {
     const body = request.body as any;
     return conversations.controlQueue((request.params as any).id, body?.operation, owner(request), body?.entryId, body?.expectedTurnId);
   });
-  app.post('/sessions/:id/messages', async request => {
-    const b = request.body as any; requireValue(b && (b.images === undefined || Array.isArray(b.images) && b.images.length <= 8 && b.images.every((i: unknown) => typeof i === 'string')), '图片附件无效');
+  async function sendMessage(id: string, b: any, environment: string, paid = false) {
+    requireValue(b && (b.images === undefined || Array.isArray(b.images) && b.images.length <= 8 && b.images.every((i: unknown) => typeof i === 'string')), '图片附件无效');
     const images = [];
     for (const image of b.images || []) {
       const handle = await files.upload.read(image);
@@ -303,7 +322,34 @@ export async function worker(config: WorkerConfig) {
       references.push(path.join(config.uploadDir, reference));
     }
     const text = references.length && typeof b.text === 'string' ? b.text + '\n\n引用文件（按选择顺序）：\n' + references.map(item => JSON.stringify(item)).join('\n') : b.text;
-    return conversations.send((request.params as any).id, { ...b, text, messageText: b.text, references }, images, owner(request));
+    return conversations.send(id, { ...b, text, messageText: b.text, references }, images, environment, undefined, paid);
+  }
+  app.post('/sessions/:id/messages', async request => {
+    const operation = request.headers['x-codex-billing-operation'];
+    requireValue(operation === undefined || isPaidOperation(operation), '消息计费标识无效');
+    return sendMessage((request.params as any).id, { ...(request.body as any), operation }, owner(request));
+  });
+  app.get('/internal/work-events', async request => {
+    const after = Number((request.query as any)?.after ?? 0);
+    requireValue(Number.isSafeInteger(after) && after >= 0, '事件位置无效');
+    return { records: meter.list(owner(request), after) };
+  });
+  app.put('/internal/paid-turns/:id', async request => {
+    const id = (request.params as any).id, body = request.body as any;
+    requireValue(isPaidOperation(id) && typeof body?.session === 'string' && /^[a-f0-9]{64}$/.test(body.session) &&
+      body.message && typeof body.message.text === 'string' && body.message.text.length <= 32_000, '预约消息无效');
+    return paidTurns.prepare(owner(request), id, body.session, body.message);
+  });
+  app.get('/internal/paid-turns/:id', async request => {
+    const id = (request.params as any).id, environment = owner(request);
+    requireValue(isPaidOperation(id), '预约标识无效');
+    return paidTurns.status(environment, id, (session, turn) => conversations.paidTurnRunning(session, environment, turn));
+  });
+  app.post('/internal/paid-turns/:id', async request => {
+    const id = (request.params as any).id, environment = owner(request);
+    requireValue(isPaidOperation(id), '预约标识无效');
+    return paidTurns.start(environment, id, (session, body) => sendMessage(session, { ...body, mode: undefined, operation: paidMessageOperation(id) }, environment, true),
+      (session, turn) => conversations.paidTurnRunning(session, environment, turn));
   });
   app.get('/models', async () => conversations.models());
   app.get('/quota', async () => conversations.quota());
@@ -312,6 +358,6 @@ export async function worker(config: WorkerConfig) {
     if (result.outcome === 'reset') reply.header('X-Codex-Reset-Applied', '1');
     return result;
   });
-  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); loginDb.close(); conversations.close(); await rules.close(); await chunks.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });
+  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); conversations.close(); loginDb.close(); await rules.close(); await chunks.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });
   return app;
 }

@@ -38,11 +38,11 @@ async function retry<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T>
   }
 }
 
-export async function uploadChunks(file: File, id: string, request: Request, scope: (url: string) => string, csrf: string, signal: AbortSignal, progress: (value: number) => void) {
+export async function uploadChunks(file: File, id: string, request: Request, scope: (url: string) => string, csrf: string, signal: AbortSignal, progress: (value: number) => void, directory?: string, transferTask?: string) {
   const root = '/uploads/chunks', transfer = root + '/' + id;
   const requestSignal = () => AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
   const { received, chunkSize } = await retry(() => request(root, 'POST',
-    { id, size: file.size, name: file.name || 'pasted.png', mime: file.type || 'application/octet-stream' }, requestSignal()), signal);
+    { id, size: file.size, name: file.name || 'pasted.png', mime: file.type || 'application/octet-stream', directory, transferTask }, requestSignal()), signal);
   if (!Number.isSafeInteger(received) || received < 0 || received > file.size || !Number.isSafeInteger(chunkSize) || chunkSize <= 0) throw new Error('服务器返回了无效的上传参数');
   let offset = received;
   while (offset < file.size) {

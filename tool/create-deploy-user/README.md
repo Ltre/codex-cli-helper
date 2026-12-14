@@ -1,4 +1,4 @@
-# Deploy账号准备
+# root 一次性初始化与 Deploy 账号准备
 
 当前先准备可SSH登录和发布程序的codex-web-deploy账号。账号测试通过后才进入实际部署；本工具不要求Gateway/Worker/Node/站点已存在，不查询或启动业务服务。
 
@@ -12,13 +12,13 @@
 sh create-deploy-user.sh
 ~~~
 
-需要同目录manage-services.sh；请从已审核可信版本放到root管理的目录（如/root/create-deploy-user/）执行。两个源文件及其全部父目录须root所有、不可由组/其他用户写入，源文件不能为符号链接；这项检查防止普通用户改写，不替代对初始源码来源的确认。
+从同一个已审核版本取得本目录的完整副本，在 root 控制的目录（如 `/root/create-deploy-user/`）执行。主脚本及同目录的 `manage-services.sh`、`manage-customers.py` 都必须存在。三个源文件及其全部父目录须为 root 所有，组和其他用户都无写权限。源文件须为普通文件。
 
 现有匹配账号保留UID、HOME和密码；新账号使用Bash、私有组、HOME0700并交互设置密码。创建/校正发布目录/opt/codex-web-monitor为Deploy所有0755，仅Deploy可写。
 
 一次安装的权限是：固定Gateway start/stop/restart，以及root维护的create-user/manage-services两个无命令行参数的受限入口。不加入root/sudo/docker组，不给任意Shell、useradd或systemctl权限。安装入口只是准备授权，不执行其中的服务/Worker/TLS操作。辅助程序root:root0700，Deploy不能改写或直接读取；可审查本目录源码。
 
-Gateway本次不创建/修改；缺失时在后续明确部署的prepare步骤按需处理。客户创建helper只创建普通Linux身份，Worker准备及Web绑定另在部署后的管理流程处理，未就绪不能绑定。
+Gateway 随后由 SSH 发布按需调用 `prepare` 时准备。客户辅助程序只创建普通 Linux 身份，Worker 准备及 Web 绑定由部署后的客户开通流程完成。[全新 VPS 首次部署清单](../../doc/r01-build-and-deploy.md#全新-vps-首次部署清单)
 
 ## 账号检查
 
@@ -41,7 +41,7 @@ sh delete-deploy-user.sh --apply  # root执行，先退出全部Deploy会话
 
 ## 创建失败后的处理
 
-服务源码先复制到root私有临时文件，标记/语法检查与最终安装使用同一副本。两个helper和sudo片段分别在其目标同目录准备最终属主/权限，再原子重命名发布；不把半写文件暴露为有效入口。
+服务源码先复制到 root 私有临时文件。源码标记和语法校验与最终安装使用同一副本。三个辅助程序及 sudo 片段分别在目标目录内准备属主和权限，再原子重命名。
 
 整个安装仍不是事务：失败会报告所在阶段，清理尚未发布的临时文件，不自动删除账号/HOME或撤销已完成步骤。先核对getent passwd codex-web-deploy、visudo -c及报错阶段对应的文件；修正原因后可重跑以补齐已知状态，不把“命令失败”理解为“系统未修改”。
 

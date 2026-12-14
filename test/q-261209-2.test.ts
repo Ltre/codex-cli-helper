@@ -31,6 +31,11 @@ test('rule configuration is scoped, versioned, and preserves disabled choices th
     await mkdir(otherHome);
     await writeFile(path.join(otherHome, 'AGENTS.md'), 'original');
     await book.change({ action: 'install', file: 'shared.md', text: 'first\nsecond' });
+    const guide = path.join(config.homeDir, 'mydir', 'codex', 'rules', 'AGENTS.md');
+    const details = await import('node:fs/promises');
+    if (process.platform === 'linux') assert.equal((await details.stat(guide)).mode & 0o777, 0o400);
+    await details.chmod(guide, 0o600);
+    await writeFile(guide, '客户授权更新后的项目说明');
     const user = { schemaVersion: 1, scope: 'user', enabled: true, rules: [{ file: 'shared.md', enabled: true, injectContent: false }] };
     await book.change({ action: 'configure', scope: 'user', config: user, version: '' });
     await assert.rejects(book.change({ action: 'configure', scope: 'user', config: user, version: '' }), /更新/);
@@ -60,20 +65,27 @@ test('rule configuration is scoped, versioned, and preserves disabled choices th
 test('regular and desktop publication share one quota and allow safe subtitle uploads', async () => {
   const config = await fixture(), files = await Files.create(config);
   try {
-    const subtitle = '1\n00:00:12,000 --> 00:00:14,000\n示例\n';
+    const subtitle = '1\n00:00:12,000 --> 00:00:14,000\n示例\n'.repeat(800);
+    const bytes = Buffer.byteLength(subtitle);
+    const before = await files.quota.usage();
+    await writeFile(path.join(config.homeDir, 'another-directory.tmp'), Buffer.alloc(40_000, 3));
+    const used = await files.quota.usage();
+    assert.ok(used >= before + 40_000);
+    await files.stagedDestination('1'.repeat(36), 'unused.srt');
+    const limit = await files.quota.usage() + bytes + 8192;
     assert.equal(checkUploadName('movie.srt'), 'movie.srt');
     assert.throws(() => checkUploadName('script.exe'), /不允许/);
     const results = await Promise.allSettled([
-      files.save(Readable.from([subtitle]), 'web.srt', 'application/x-subrip', undefined, undefined, undefined, Buffer.byteLength(subtitle)),
-      files.saveAt(Readable.from([subtitle]), 'desktop.srt', Buffer.byteLength(subtitle)),
+      files.save(Readable.from([subtitle]), 'web.srt', 'application/x-subrip', undefined, undefined, undefined, limit),
+      files.saveAt(Readable.from([subtitle]), 'desktop.srt', limit),
     ]);
     assert.equal(results.filter(row => row.status === 'fulfilled').length, 1);
-    assert.equal(await files.quota.usage(), Buffer.byteLength(subtitle));
+    assert.ok(await files.quota.usage() <= limit);
     assert.match(String(results.find(row => row.status === 'rejected')?.reason), /配额/);
     const result = results.find(row => row.status === 'fulfilled')!;
     const removed = await files.remove(result.value.path);
-    await files.saveAt(Readable.from([subtitle]), 'active.srt', Buffer.byteLength(subtitle));
-    await assert.rejects(files.restore(removed.id, Buffer.byteLength(subtitle)), /配额/);
+    await files.saveAt(Readable.from([subtitle]), 'active.srt');
+    await assert.rejects(files.restore(removed.id, bytes), /配额/);
     assert.equal(files.deleted().some(entry => entry.id === removed.id), true);
   } finally { await files.close(); await rm(config.homeDir, { recursive: true, force: true }); }
 });

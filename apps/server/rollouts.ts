@@ -42,8 +42,16 @@ function operationLog(payload: any) {
 }
 
 function historyEvent(row: any, id: string, includeOperations: boolean): Message | undefined {
-  if (row?.type !== 'event_msg') return;
   const time = typeof row.timestamp === 'string' ? row.timestamp : undefined, p = row.payload;
+  if (includeOperations && row?.type === 'response_item' && p?.type === 'reasoning' && Array.isArray(p.summary)) {
+    const text = p.summary.slice(0, 24).filter((part: any) => part?.type === 'summary_text' && typeof part.text === 'string')
+      .map((part: any) => part.text).join('\n').slice(0, 16_384);
+    if (text) {
+      const itemId = typeof p.id === 'string' ? p.id + ':summary:0' : id;
+      return { id, role: 'operation', text: '', time, itemId, step: { id: itemId, label: '思考摘要', text, done: true } };
+    }
+  }
+  if (row?.type !== 'event_msg') return;
   const message = publicMessage(p);
   if (message) return { id, ...message, time };
   const step = includeOperations ? completedProgress(p) : undefined;
@@ -237,16 +245,14 @@ export class Rollouts {
             fragments = []; length = 0;
             try {
               const row = JSON.parse(line.toString('utf8')), p = row.payload;
-              if (row.type === 'event_msg') {
+              if (forLog && row.type === 'event_msg') {
                 const time = typeof row.timestamp === 'string' ? row.timestamp : undefined;
-                if (forLog) {
-                  const operation = operationLog(p);
-                  if (operation) log.push([time, operation].filter(Boolean).join('\n'));
-                  if (log.length > 64) { log.shift(); omittedLog = true; }
-                } else {
-                  const event = historyEvent(row, id + ':' + generation + ':' + at, includeOperations);
-                  if (event) events.push(event);
-                }
+                const operation = operationLog(p);
+                if (operation) log.push([time, operation].filter(Boolean).join('\n'));
+                if (log.length > 64) { log.shift(); omittedLog = true; }
+              } else if (!forLog) {
+                const event = historyEvent(row, id + ':' + generation + ':' + at, includeOperations);
+                if (event) events.push(event);
               }
             } catch { /* 忽略无效记录，不返回原始 JSON。 */ }
           }

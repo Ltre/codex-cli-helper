@@ -20,3 +20,7 @@ Gateway保持codex-web-gateway运行，管理进程使用Deploy，客户Worker�
 这份脚本只管理服务器服务，不建立SSH隧道。浏览器所在Windows电脑使用[手动隧道脚本](../localtest-via-ssh-tunnel/README.md)。
 
 也接受中文子命令：启动、重启、停止，分别映射start/restart/stop；prepare/status/logs保留英文。本目录在服务器本地执行；个人电脑远程管理使用../manage-service-via-ssh-tunnel/manage-server.ps1。
+
+## 升级项目所用的 Codex
+
+以 `codex-web-deploy` 身份执行 `sh tool/manage-service/upgrade-codex.sh x.y.z`，其中 `x.y.z` 为明确选定的稳定版本。脚本安装和核验项目私有的 npm 启动器及对应 Linux 架构包。执行后按提示用本目录的服务脚本重启。后续重新发布会使用该发布的 `package-lock.json`，需要长期保持新版本时应同步更新项目依赖版本及锁文件。

@@ -63,7 +63,7 @@ function openFile(file: any) {
   else if (file.size < 10_000_000) previewFile.value = file;
 }
 const events = ref<ConversationMessage[]>([]), cursor = ref(0), generation = ref(''), uploadRoot = ref('');
-type UploadRow = { id: string; file?: File; name: string; progress: number; state: 'waiting' | 'sending' | 'done' | 'failed'; result?: UploadedFile; error?: string; draft?: string; order: number };
+type UploadRow = { id: string; file?: File; name: string; progress: number; state: 'waiting' | 'sending' | 'done' | 'failed'; result?: UploadedFile; error?: string; draft?: string; order: number; directory?: string; batch?: { id: string; expected: number; started: boolean } };
 type Attachment = { path: string; name: string; image: boolean; order: number };
 type Draft = { text: string; attachments: Attachment[] };
 const uploads = ref<UploadRow[]>([]), trash = ref<any[]>([]), showingUploads = ref(false);
@@ -79,8 +79,9 @@ function saveDraft(session: string) {
 }
 const draft = computed({ get: () => draftFor(selected.value).text, set: text => { draftFor(selected.value).text = text; saveDraft(selected.value); } });
 const attachments = computed(() => draftFor(selected.value).attachments);
-const sending = ref(false), composerError = ref(''), sessionNotice = ref(''), modelList = ref<any[]>([]), model = ref(''), effort = ref(''), modelError = ref('');
-const fastTurn = ref(false);
+const initialPreference = remembered(storageKey + ':new-preferences', { model: '', effort: '', fast: false });
+const sending = ref(false), composerError = ref(''), sessionNotice = ref(''), modelList = ref<any[]>([]), model = ref(initialPreference.model), effort = ref(initialPreference.effort), modelError = ref('');
+const fastTurn = ref(initialPreference.fast);
 const policy = ref(remembered<'request' | 'auto' | 'readonly'>(storageKey + ':policy', 'request'));
 watch(policy, value => remember(storageKey + ':policy', value));
 const quota = ref<any>(), quotaError = ref(''), live = ref<LiveTurn>();
@@ -107,15 +108,17 @@ async function deleteSession(s: any) {
       removed = '已从 Web 列表移除。原始记录保留。';
     }
     drafts.delete(s.id); remember(storageKey + ':draft:' + s.id, undefined);
-    if (selected.value === s.id) { selected.value = ''; remember(storageKey, undefined); events.value = []; live.value = undefined; }
+    if (selected.value === s.id) await choose('');
     await refreshSessions(); sessionNotice.value = removed;
   });
 }
 async function sendMessage(steer = false) {
+  if (!steer && ['waiting', 'starting'].includes(paidSlot.value?.state || '')) return;
   if (!available.value || loadingPreferences.value || savingPreferences.value || sending.value || pendingAttachments.value || (!draft.value.trim() && !attachments.value.length)) return;
   const expectedTurnId = live.value?.turnId;
   if (steer && (!live.value?.busy || !expectedTurnId)) return;
   resetRecall();
+  slotOffer.value = undefined;
   const useFast = fastTurn.value;
   sending.value = true; composerError.value = '';
   let id = selected.value;
@@ -123,9 +126,13 @@ async function sendMessage(steer = false) {
   let source = draftFor(id);
   const text = source.text, currentAttachments = source.attachments.slice(), modelId = model.value, intensity = effort.value;
   const strategy = policy.value;
+  const message = { text, images: currentAttachments.filter(i => i.image).map(i => i.path), files: currentAttachments.filter(i => !i.image).map(i => i.path), policy: strategy, fast: useFast,
+    operationId: crypto.randomUUID(),
+    mode: steer ? 'steer' : 'queue', ...(steer ? { expectedTurnId } : {}),
+    ...(modelId ? { model: modelId } : {}), ...(intensity ? { effort: intensity } : {}) };
   try {
     if (!id) {
-      const r = await api('/sessions', 'POST', {});
+      const r = await api('/sessions', 'POST', { preferences: preferenceBody() });
       id = r.id;
       if (!selected.value && source.text === text && source.attachments.length === currentAttachments.length &&
           source.attachments.every((item, index) => item.path === currentAttachments[index].path)) {
@@ -137,9 +144,7 @@ async function sendMessage(steer = false) {
       }
       void run(refreshSessions);
     }
-    const result: { accepted?: boolean; state?: LiveTurn } = await api('/sessions/' + id + '/messages', 'POST', { text, images: currentAttachments.filter(i => i.image).map(i => i.path), files: currentAttachments.filter(i => !i.image).map(i => i.path), policy: strategy, fast: useFast,
-      mode: steer ? 'steer' : 'queue', ...(steer ? { expectedTurnId } : {}),
-      ...(modelId ? { model: modelId } : {}), ...(intensity ? { effort: intensity } : {}) });
+    const result: { accepted?: boolean; state?: LiveTurn } = await api('/sessions/' + id + '/messages', 'POST', message);
     if (!result.accepted) throw new Error('未收到发送确认，请核对会话后重试');
     if (source.text === text) source.text = '';
     source.attachments = source.attachments.filter(item => !currentAttachments.some(sent => sent.path === item.path));
@@ -149,8 +154,71 @@ async function sendMessage(steer = false) {
       if (result.state) setLive(result.state);
       watchLive();
     }
-  } catch (e: any) { if (cancelled(e)) return; if (e.status === 409 && /Codex 登录状态/.test(e.message)) { available.value = false; void signIn.value?.retry(); } if (id === selected.value || !selected.value) composerError.value = e.message; if (isActive.value) ElNotification({ title: '消息未发送', message: e.message, type: 'error', position: 'bottom-right', duration: 10000 }); }
+  } catch (e: any) {
+    if (cancelled(e)) return;
+    if (e.code === 'TASK_SLOTS_FULL' && id === selected.value) {
+      slotOffer.value = { session: id, id: crypto.randomUUID(), message };
+    }
+    if (e.status === 409 && /Codex 登录状态/.test(e.message)) { available.value = false; void signIn.value?.retry(); }
+    if (id === selected.value || !selected.value) composerError.value = e.message;
+    if (isActive.value && e.code !== 'TASK_SLOTS_FULL') ElNotification({ title: '消息未发送', message: e.message, type: 'error', position: 'bottom-right', duration: 10000 });
+  }
   finally { pendingSubmission.value = undefined; sending.value = false; }
+}
+const slotOffer = ref<{ session: string; id: string; message: { text: string; files: string[]; images: string[] } }>();
+const paidSlot = ref<{ id: string; kind: string; state: string; failure?: string }>();
+const applyingSlot = ref(false);
+const submittedSlots = new Map<string, NonNullable<typeof slotOffer.value>>();
+let slotReadAt = 0;
+watch(selected, () => { slotOffer.value = undefined; paidSlot.value = undefined; slotReadAt = 0; });
+async function readPaidSlot() {
+  const session = selected.value, now = Date.now();
+  if (!session || now - slotReadAt < 2000) return;
+  slotReadAt = now;
+  try {
+    const result = await api('/sessions/' + session + '/paid-slot');
+    if (session === selected.value) {
+      paidSlot.value = result.slot;
+      const submitted = submittedSlots.get(session);
+      if (submitted && result.slot?.id === submitted.id && ['active', 'done', 'failed', 'cancelled'].includes(result.slot.state)) {
+        submittedSlots.delete(session);
+        if (['active', 'done'].includes(result.slot.state)) {
+          const source = draftFor(session);
+          if (source.text === submitted.message.text) source.text = '';
+          source.attachments = source.attachments.filter(item => ![...submitted.message.files, ...submitted.message.images].includes(item.path));
+          saveDraft(session);
+          following.value = true;
+        }
+      }
+    }
+  } catch { /* A transient read error does not change the last confirmed status. */ }
+}
+async function requestPaidSlot(kind: 'reserve' | 'immediate') {
+  const offer = slotOffer.value;
+  if (!offer || applyingSlot.value) return;
+  applyingSlot.value = true;
+  try {
+    if (kind === 'immediate') await ElMessageBox.confirm('花费 80g 奶粉，立即为本次任务创建临时槽位？', '立即执行确认',
+      { confirmButtonText: '确认执行', cancelButtonText: '取消' });
+    if (offer.session !== selected.value || offer !== slotOffer.value) return;
+    const source = draftFor(offer.session);
+    if (source.text !== offer.message.text || source.attachments.length !== offer.message.files.length + offer.message.images.length ||
+        source.attachments.some(file => ![...offer.message.files, ...offer.message.images].includes(file.path))) {
+      composerError.value = '输入内容已修改，请重新发送后再预约。'; slotOffer.value = undefined; return;
+    }
+    const result = await api('/sessions/' + offer.session + '/paid-slot', 'POST', { id: offer.id, kind, message: offer.message });
+    submittedSlots.set(offer.session, offer);
+    if (offer.session === selected.value) { paidSlot.value = result.slot; slotOffer.value = undefined; composerError.value = ''; }
+  } catch (error: any) {
+    if (error !== 'cancel' && error !== 'close' && !cancelled(error)) composerError.value = error.message;
+  } finally { applyingSlot.value = false; }
+}
+async function cancelPaidSlot() {
+  if (!paidSlot.value || !selected.value) return;
+  await run(async () => {
+    await api('/sessions/' + selected.value + '/paid-slot', 'DELETE', { id: paidSlot.value!.id });
+    slotReadAt = 0; await readPaidSlot();
+  });
 }
 async function stopReply() { await run(async () => { await api('/sessions/' + selected.value + '/stop', 'POST', {}); }); }
 const queueChanging = ref(false);
@@ -216,6 +284,15 @@ function switchPreview(direction: number) {
   if (file) previewFile.value = file;
 }
 let socket: Socket | undefined, timer: ReturnType<typeof setInterval> | undefined, lastHistoryRead = 0;
+const availableMilk = ref<number>();
+let lastPresence = 0;
+function activity() {
+  if (!isActive.value || !socket?.connected || Date.now() - lastPresence < 1600) return;
+  lastPresence = Date.now();
+  socket.emit('workspace.active');
+}
+onMounted(() => window.addEventListener('codex-workspace-active', activity));
+onUnmounted(() => window.removeEventListener('codex-workspace-active', activity));
 let historyController: AbortController | undefined, logController: AbortController | undefined;
 let liveController: AbortController | undefined, liveTimer: ReturnType<typeof setTimeout> | undefined;
 let liveSession = '';
@@ -226,7 +303,7 @@ function transientHistory(error: any) {
   return error instanceof TypeError || error?.name === 'TimeoutError' || [502, 503, 504].includes(error?.status);
 }
 const panelMode = ref<'files' | 'trash' | 'subagents'>('files');
-const subagents = ref<{ id: string; nativeId?: string; title: string; marker: string }[]>([]);
+const subagents = ref<{ id: string; nativeId?: string; title: string; marker: string; state?: string }[]>([]);
 const hasSubagents = computed(() => subagents.value.length > 0 || sessions.value.some(session => session.id === selected.value && session.hasSubagents) ||
   live.value?.progress.some(step => step.agent || step.label.startsWith('协作操作')) === true);
 const subagentMessages = ref<ConversationMessage[]>([]);
@@ -237,6 +314,18 @@ let agentRevision = 0;
 const agentView = ref<HTMLElement>();
 const agentFollowing = ref(true);
 const agentsRead = ref<Record<string, string>>({});
+const agentTabNotice = ref(false);
+const nativeAgentStarts = computed(() => live.value?.progress
+  .filter(step => step.agent?.state === '开始执行').map(step => step.agent!.id).join(',') || '');
+watch(nativeAgentStarts, (current, previous) => {
+  if (panelMode.value !== 'subagents' && current && current !== previous) agentTabNotice.value = true;
+});
+watch(subagents, (current, previous) => {
+  if (panelMode.value === 'subagents') return;
+  const markers = new Map(previous.map(agent => [agent.id, agent.marker]));
+  if (current.some(agent => !markers.has(agent.id) || agent.marker !== markers.get(agent.id) && agent.marker !== agentsRead.value[agent.id]))
+    agentTabNotice.value = true;
+});
 let agentsPollRunning = false, agentPollAt = 0;
 let agentLoaded = '';
 function markAgentSeen() {
@@ -258,14 +347,19 @@ function avatar(id: string) {
   for (const character of id) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
   return { glyph: ['✦', '◈', '⬢', '◆', '✹', '⟡'][hash % 6], hue: hash % 360 };
 }
+function agentName(agent: { id: string; name: string }) {
+  return subagents.value.find(item => item.nativeId === agent.id)?.title || agent.name.split('/').filter(Boolean).at(-1) || agent.id.slice(0, 8);
+}
 watch(selected, () => {
   ++agentRevision;
   if (panelMode.value === 'subagents') panelMode.value = 'files';
   subagents.value = []; subagentMessages.value = []; currentAgent.value = ''; agentError.value = ''; agentPending.value = false;
   agentsRead.value = remembered(storageKey + ':agents-read:' + selected.value, {}); agentPollAt = 0; agentLoaded = '';
+  agentTabNotice.value = false;
 });
 async function openSubagents(child?: string, older = false) {
   panelMode.value = 'subagents';
+  agentTabNotice.value = false;
   const id = selected.value, version = ++agentRevision;
   agentPending.value = true; agentError.value = '';
   if (child && !older) { currentAgent.value = child; subagentMessages.value = []; agentBefore.value = null; agentFollowing.value = true; agentLoaded = ''; }
@@ -483,7 +577,7 @@ async function refreshFiles(signal?: AbortSignal) {
   listedDirectory = requested;
   uploadRoot.value = result.uploadRoot || '';
 }
-async function refreshSessions() { sessions.value = (await api('/sessions')).sessions; }
+async function refreshSessions() { sessions.value = (await api('/sessions?names=1')).sessions; }
 async function readHistory(immediate = false) {
   const interval = live.value?.busy ? 1800 : socket?.connected ? 8000 : 3500;
   if (!available.value || !selected.value || historyController || !alive || (!immediate && Date.now() - lastHistoryRead < interval)) return;
@@ -597,6 +691,7 @@ function watchLive() {
       const result = await api('/sessions/' + id + '/live?since=' + since, 'GET', undefined, AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]));
       if (controller.signal.aborted || selected.value !== id) return;
       if (result.revision !== 0 || observed === live.value) setLive(result);
+      void readPaidSlot();
       if (result.busy) next = 60;
     } catch {
       if (controller.signal.aborted) return;
@@ -630,6 +725,14 @@ async function choose(id: string) {
   effort.value = '';
   fastTurn.value = false;
   modelError.value = '';
+  if (!id) {
+    const draft = remembered(storageKey + ':new-preferences', { model: '', effort: '', fast: false });
+    model.value = draft.model || modelList.value[0]?.model || '';
+    effort.value = draft.effort || selectedModel.value?.defaultEffort || '';
+    fastTurn.value = draft.fast;
+    loadingPreferences.value = false;
+    return;
+  }
   try {
     const saved = await api('/sessions/' + id + '/preferences');
     if (epoch !== preferenceEpoch) return;
@@ -646,7 +749,10 @@ async function choose(id: string) {
 async function savePreference(modelChanged = false) {
   if (modelChanged) effort.value = selectedModel.value?.defaultEffort || '';
   const id = selected.value;
-  if (!id) return;
+  if (!id) {
+    remember(storageKey + ':new-preferences', { model: model.value, effort: effort.value, fast: fastTurn.value });
+    return;
+  }
   savingPreferences.value = true;
   try {
     await api('/sessions/' + id + '/preferences', 'PUT', preferenceBody());
@@ -692,16 +798,21 @@ function codexReady(ready: boolean) {
     void loadQuota();
   }
 }
-async function start() {
+function connectWorkspace() {
+  if (socket?.active) return;
   socket?.disconnect();
   socket = io({ transports: ['websocket', 'polling'], tryAllTransports: true, auth: { environment: props.environment } });
-  socket.on('connect', () => { if (isActive.value) void readHistory(true); });
+  socket.on('connect', () => { if (isActive.value && available.value) void readHistory(true); });
+  socket.on('wallet.changed', value => { availableMilk.value = value.available; });
   socket.on('sessions.changed', data => {
-    if (!isActive.value) return;
+    if (!isActive.value || !available.value) return;
     const old = sessions.value.find(session => session.id === selected.value)?.modified;
     sessions.value = data.sessions;
     if (old !== sessions.value.find(session => session.id === selected.value)?.modified) void readHistory(true);
   });
+}
+async function start() {
+  connectWorkspace();
   await Promise.all([refreshFiles(), refreshSessions()]);
   if (!opened) {
     opened = true;
@@ -787,6 +898,11 @@ function referenceFile(file: { path: string; name: string; image?: boolean }, se
   target.attachments.sort((a, b) => (a.order || 0) - (b.order || 0));
   saveDraft(session);
 }
+function referenceFiles(items: { path: string; name: string; image?: boolean }[]) {
+  for (const item of items) referenceFile(item);
+  ElNotification({ title: '已引用到会话输入框', message: items.length === 1 ? items[0].name : `已引用 ${items.length} 个文件`, type: 'success', position: 'bottom-right', duration: 3500 });
+}
+const checkedFiles = computed(() => sortedFiles.value.filter(file => checked.value.includes(file.path)));
 function removeAttachment(index: number) { attachments.value.splice(index, 1); saveDraft(selected.value); }
 function queueUpload(row: UploadRow) {
   row.state = 'waiting'; row.error = '';
@@ -794,7 +910,11 @@ function queueUpload(row: UploadRow) {
     if (!row.file || !alive) return;
     row.state = 'sending';
     try {
-      const value = await uploadChunks(row.file, row.id, api, scoped, props.csrf, uploadAbort.signal, progress => { row.progress = progress; });
+      if (row.batch && !row.batch.started) {
+        await api('/transfers', 'POST', { id: row.batch.id, direction: 'up', expected: row.batch.expected });
+        row.batch.started = true;
+      }
+      const value = await uploadChunks(row.file, row.id, api, scoped, props.csrf, uploadAbort.signal, progress => { row.progress = progress; }, row.directory, row.batch?.id);
       if (!alive) return;
       row.result = value; row.progress = 100; row.state = 'done'; row.file = undefined;
       if (row.draft !== undefined) referenceFile({ path: value.path, name: value.originalName ?? row.name, image: value.image }, row.draft, row.order);
@@ -812,9 +932,10 @@ function sendFiles(items: FileList | File[] | null, attach = false) {
   uploadError.value = '';
   panelMode.value = 'files';
   showingUploads.value = true;
+  const batch = items.length > 1 ? { id: crypto.randomUUID(), expected: items.length, started: false } : undefined;
   for (const file of Array.from(items)) {
     const row = reactive<UploadRow>({ id: crypto.randomUUID(), file, name: file.name || 'pasted.png', progress: 0, state: 'waiting',
-      draft: attach ? selected.value : undefined, order: ++uploadOrder });
+      draft: attach ? selected.value : undefined, order: ++uploadOrder, directory: attach ? undefined : directory.value, batch });
     uploads.value.push(row); queueUpload(row);
   }
 }
@@ -845,6 +966,7 @@ onMounted(() => {
 });
 onActivated(() => {
   isActive.value = true;
+  connectWorkspace();
   timer = setInterval(() => {
     if (available.value && selected.value) { void readHistory(); void refreshAgentUpdates(); }
   }, 1000);
@@ -894,17 +1016,19 @@ onUnmounted(() => {
       <p v-if="sessionNotice" class="row-result success" role="status">{{ sessionNotice }}</p>
       <div class="side-scroll" :class="{ 'scroll-thumb-active': scrolling.sessions }" @scroll.passive="showScrollThumb('sessions')">
         <p v-if="!sessions.length" class="empty-sessions">还没有会话。新建后即可开始，也可在原终端运行 Codex。</p>
-        <div v-for="s in sessions" :key="s.id" class="session-wrap">
+        <template v-for="(s, index) in sessions" :key="s.id">
+        <hr v-if="index > 0 && sessions[index - 1].pinned && !s.pinned" class="session-pin-divider" />
+        <div class="session-wrap">
           <button class="session" :class="{ active: selected === s.id }" @click="choose(s.id)"><strong><span v-if="s.busy || selected === s.id && live?.busy" class="session-running" aria-label="执行中"></span>{{ s.pinned ? '⌃ ' : '' }}{{ s.title }}</strong><small>{{ displayTime(s.modified) }}</small></button>
           <div class="session-actions"><el-button text aria-label="修改会话标题" title="修改会话标题" @click="renameSession(s)">✎</el-button><el-button text @click="pinSession(s)">{{ s.pinned ? '取消置顶' : '置顶' }}</el-button><el-button text type="danger" @click="deleteSession(s)">删除</el-button></div>
         </div>
+        </template>
       </div>
       <QuotaBadge :identity="codexIdentity" :value="quota" :error="quotaError" @refresh="loadQuota" />
     </section>
     <section class="panel conversation" :inert="narrow && mobileTab !== 'conversation' || undefined">
       <div class="panel-heading">
-        <h2 class="wide-conversation-title">会话内容</h2>
-        <h2 ref="titleBox" class="mobile-conversation-title" :class="{ 'title-overflow': titleOverflow }" :title="currentTitle">
+        <h2 ref="titleBox" class="conversation-title" :class="{ 'title-overflow': titleOverflow }" :title="currentTitle">
           <span class="title-marquee"><span ref="titleText">{{ currentTitle }}</span><span v-if="titleOverflow" aria-hidden="true">{{ currentTitle }}</span></span>
         </h2>
         <small v-if="live?.busy" role="status">{{ live.status }}</small>
@@ -925,14 +1049,15 @@ onUnmounted(() => {
             <small v-if="m.step.image && m.step.imageSource && failedImages.has(preview(m.step))">图片暂不可读取。</small>
             <small v-else-if="m.step.text">{{ m.step.text }}</small>
           </div>
-          <details v-else-if="m.step" class="codex-progress" :open="!m.step.done">
-            <summary><span aria-hidden="true" class="operation-dot" :class="{ working: !m.step.done }"></span><template v-if="m.step.agent"><span class="agent-avatar" :style="{ '--agent-hue': avatar(m.step.agent.id).hue }" aria-hidden="true">{{ avatar(m.step.agent.id).glyph }}</span>{{ subagents.find(agent => agent.nativeId === m.step?.agent?.id)?.title || m.step.agent.name || '子代理' }} · {{ m.step.agent.state }}</template><template v-else>{{ m.step.label }}</template><small>{{ m.step.status || (m.step.done ? '已完成' : '执行中') }}</small></summary>
+          <details v-else-if="m.step && (m.step.text || m.step.output || m.step.image && m.step.imageSource)" class="codex-progress" :open="!m.step.done">
+            <summary><span aria-hidden="true" class="operation-dot" :class="{ working: !m.step.done }"></span><template v-if="m.step.agent"><span class="agent-avatar" :style="{ '--agent-hue': avatar(m.step.agent.id).hue }" aria-hidden="true">{{ avatar(m.step.agent.id).glyph }}</span>{{ agentName(m.step.agent) }} · {{ m.step.agent.state }}</template><template v-else>{{ m.step.label }}<template v-if="m.step.agents?.length"> · {{ m.step.agents.map(agentName).join('、') }}</template></template><small>{{ m.step.status || (m.step.done ? '已完成' : '执行中') }}</small></summary>
             <pre v-if="m.step.text">{{ m.step.text }}</pre>
             <pre v-if="m.step.output">{{ m.step.output }}</pre>
             <button v-if="m.step.image && m.step.imageSource && !failedImages.has(preview(m.step))" class="image-preview" type="button" @click="imageDialog = preview(m.step)">
               <img :src="preview(m.step)" alt="已查看的图片" loading="lazy" @error="markBroken(preview(m.step))" />
             </button>
           </details>
+          <div v-else-if="m.step" class="codex-progress codex-progress-label"><span aria-hidden="true" class="operation-dot" :class="{ working: !m.step.done }"></span>{{ m.step.label }}<small>{{ m.step.status || (m.step.done ? '已完成' : '执行中') }}</small></div>
           <article v-else class="message" :class="m.role">
             <small>{{ m.role === 'user' ? '你' : 'Codex' }}{{ m.time ? ' · ' + displayTime(m.time) : '' }}</small>
             <div v-html="m.html" @click="messageAction"></div>
@@ -1002,8 +1127,21 @@ onUnmounted(() => {
           <p v-else>这段会话没有可补查的操作日志。</p>
         </template>
       </el-dialog>
-      <form v-if="available" class="composer" @submit.prevent="sendMessage()" @dragover="dragComposerFiles" @drop.stop="dropComposerFiles">
-        <button type="button" class="composer-speed" :disabled="!selected || loadingPreferences || savingPreferences" :aria-pressed="fastTurn" :title="fastTurn ? '加速推理' : '普通推理速度'" :aria-label="fastTurn ? '切换为普通推理速度' : '切换为加速推理'" @click="fastTurn = !fastTurn; savePreference()">
+      <div v-if="slotOffer || paidSlot && ['waiting', 'starting', 'failed'].includes(paidSlot.state)" class="paid-slot-actions">
+        <template v-if="slotOffer">
+          <el-button :disabled="applyingSlot" @click="requestPaidSlot('reserve')">预约空闲槽位 · 2g</el-button>
+          <el-button :disabled="applyingSlot" @click="requestPaidSlot('immediate')">等不及了，现在执行</el-button>
+        </template>
+        <template v-else-if="paidSlot">
+          <span role="status">{{ paidSlot.state === 'failed' ? paidSlot.failure || '预约未能启动' : paidSlot.state === 'starting' ? '正在启动任务…' : '正在预约公共备用槽位…' }}</span>
+          <el-button v-if="paidSlot.state === 'waiting'" text @click="cancelPaidSlot">取消预约</el-button>
+        </template>
+      </div>
+      <p v-if="availableMilk !== undefined && availableMilk < 200" class="milk-balance-notice" role="status">
+        {{ availableMilk < 15 ? '可用奶粉不足 15g，请充值后发送新消息。' : '奶粉余额不足 200g，请及时充值。' }}
+      </p>
+      <form v-if="available" class="composer" @submit.prevent="sendMessage()" @input="activity" @dragover="dragComposerFiles" @drop.stop="dropComposerFiles">
+        <button type="button" class="composer-speed" :disabled="loadingPreferences || savingPreferences" :aria-pressed="fastTurn" :title="fastTurn ? '加速推理' : '普通推理速度'" :aria-label="fastTurn ? '切换为普通推理速度' : '切换为加速推理'" @click="fastTurn = !fastTurn; savePreference()">
           <svg viewBox="0 0 24 24" :fill="fastTurn ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M13.4 2.5 5.5 13h5.3l-1 8.5L18.5 11H13z" /></svg>
         </button>
         <ComposerGlow :active="!!submissionHere" />
@@ -1044,7 +1182,7 @@ onUnmounted(() => {
               <el-button @click="stopReply">停止</el-button>
               <el-button v-if="live.turnId" :disabled="!!pendingAttachments || !draft.trim() && !attachments.length" :loading="sending" @click="sendMessage(true)">插队发送</el-button>
             </div>
-            <el-button native-type="submit" type="primary" :loading="sending" :disabled="!!pendingAttachments || loadingPreferences || savingPreferences || (!draft.trim() && !attachments.length)">{{ live?.busy ? '排队发送' : '发送' }}</el-button>
+            <el-button native-type="submit" type="primary" :loading="sending" :disabled="!!pendingAttachments || loadingPreferences || savingPreferences || (!draft.trim() && !attachments.length) || ['waiting', 'starting'].includes(paidSlot?.state || '')">{{ live?.busy ? '排队发送' : '发送' }}</el-button>
           </div>
         </div>
         <p v-if="modelError" class="model-error">{{ modelError }} <el-button text @click="loadModels">重试</el-button></p>
@@ -1055,12 +1193,15 @@ onUnmounted(() => {
       <div class="file-main-tabs" aria-label="右栏视图">
         <button type="button" :aria-pressed="panelMode === 'files'" @click="panelMode = 'files'">我的文件</button>
         <button type="button" :aria-pressed="panelMode === 'trash'" @click="showTrash">回收站</button>
-        <button v-if="hasSubagents" type="button" :aria-pressed="panelMode === 'subagents'" @click="openSubagents()">子代理</button>
+        <button v-if="hasSubagents" type="button" class="agent-workspace-tab" :aria-pressed="panelMode === 'subagents'" @click="openSubagents()">子代理
+          <ComposerGlow :active="agentTabNotice && panelMode !== 'subagents'" :cycle="1150" :halo=".36" />
+        </button>
       </div>
       <template v-if="panelMode === 'subagents'">
         <h2>子代理</h2>
         <div class="toolbar">
-          <el-button v-for="agent in subagents" :key="agent.id" class="agent-tab" :type="currentAgent === agent.id ? 'primary' : 'default'" plain @click="openSubagents(agent.id)">
+          <el-button v-for="agent in subagents" :key="agent.id" class="agent-tab" :class="{ 'agent-tab-selected': currentAgent === agent.id }" :aria-pressed="currentAgent === agent.id"
+            :title="[agent.title, agent.state, agent.nativeId].filter(Boolean).join(' · ')" plain @click="openSubagents(agent.id)">
             <span class="agent-avatar" :style="{ '--agent-hue': avatar(agent.nativeId || agent.id).hue }" aria-hidden="true">{{ avatar(agent.nativeId || agent.id).glyph }}</span>{{ agent.title }}
             <ComposerGlow :active="Boolean(agent.marker && agentsRead[agent.id] !== agent.marker)" :cycle="1150" :halo=".36" />
           </el-button>
@@ -1109,6 +1250,19 @@ onUnmounted(() => {
           <button type="button" :aria-label="fileAscending ? '升序，切换为降序' : '降序，切换为升序'" :title="fileAscending ? '升序' : '降序'" @click="fileAscending = !fileAscending">{{ fileAscending ? '↑' : '↓' }}</button>
         </div>
       </nav>
+      <div v-if="!showingUploads && checked.length" class="file-batch-actions">
+        <div>
+          <el-button @click="checked = []">取消</el-button>
+          <el-button @click="checked = sortedFiles.filter(file => !file.unsupported).map(file => file.path)">全选</el-button>
+          <el-button v-if="checkedFiles.length && checkedFiles.every(file => !file.directory)" @click="referenceFiles(checkedFiles)">引用</el-button>
+          <el-button @click="copy(checkedFiles.map(file => file.realPath).join('\n'))">拷贝路径</el-button>
+        </div>
+        <div>
+          <el-button @click="beginBatch('copy')">复制</el-button>
+          <el-button @click="beginBatch('move')">移动</el-button>
+          <el-button type="danger" plain @click="beginBatch('trash')">批量删</el-button>
+        </div>
+      </div>
       <div class="side-scroll" :class="{ 'scroll-thumb-active': scrolling.files }" @scroll.passive="showScrollThumb('files')">
       <button v-if="!showingUploads && uploads.some(row => row.state === 'sending')" type="button" class="file-home" @click="showingUploads = true">正在上传 {{ uploads.find(row => row.state === 'sending')?.progress }}% · 查看进度</button>
       <div v-if="showingUploads" class="recent-uploads" aria-label="最近上传">
@@ -1121,19 +1275,12 @@ onUnmounted(() => {
           <template v-else-if="row.result">
             <el-button text @click="copy(row.result.realPath)">路径</el-button>
             <el-button text @click="showPrompts(row.result)">提示词</el-button>
-            <el-button text @click="referenceFile({ path: row.result.path, name: row.name, image: row.result.image })">引用</el-button>
+            <el-button text @click="referenceFiles([{ path: row.result.path, name: row.name, image: row.result.image }])">引用</el-button>
           </template>
           <template v-else><p role="alert">{{ row.error }}</p><el-button text @click="queueUpload(row)">重试上传</el-button></template>
         </article>
       </div>
       <template v-else>
-        <div v-if="checked.length" class="file-batch-actions">
-          <el-button @click="checked = []">取消</el-button>
-          <el-button @click="copy(sortedFiles.filter(file => checked.includes(file.path)).map(file => file.realPath).join('\n'))">拷贝路径</el-button>
-          <el-button @click="beginBatch('copy')">复制</el-button>
-          <el-button @click="beginBatch('move')">移动</el-button>
-          <el-button type="danger" plain @click="beginBatch('trash')">批量删</el-button>
-        </div>
         <small v-if="files.length >= 2000">当前只显示前2000项，请进入子目录查看。</small>
         <div v-for="f in sortedFiles" :key="f.path" class="file">
           <div class="file-head">
@@ -1148,7 +1295,7 @@ onUnmounted(() => {
           </div>
           <div v-if="!f.unsupported" class="file-actions">
             <el-button text @click="copy(f.realPath)">路径</el-button><el-button text @click="showPrompts(f)">提示词</el-button>
-            <el-button v-if="!f.directory" text @click="referenceFile(f)">引用</el-button><el-button v-if="!f.directory" text @click="renameFile(f)">重命名</el-button>
+            <el-button v-if="!f.directory" text @click="referenceFiles([f])">引用</el-button><el-button v-if="!f.directory" text @click="renameFile(f)">重命名</el-button>
             <a v-if="!f.directory" :href="'/api' + scoped('/files/download?path=' + encodeURIComponent(f.path))">下载</a>
             <a v-else :href="'/api' + scoped('/files/folder-download?path=' + encodeURIComponent(f.path))" target="_blank" rel="noopener">ZIP 下载</a>
             <el-button text type="danger" @click="remove(f)">回收</el-button>

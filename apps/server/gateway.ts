@@ -4,7 +4,7 @@ import { request as httpRequest } from 'node:http';
 import type { Readable } from 'node:stream';
 import { readFile, readdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Accounts, clientDeviceCookie, unavailableReason, type Account } from './accounts.js';
 import { AppError, equal, privateDirectory, requireValue, type GatewayConfig, type WorkerConfig } from './common.js';
 import { server } from './http.js';
@@ -14,7 +14,10 @@ import { linuxUsers, managedCustomer, type LinuxUser } from './linux-users.js';
 import { BusinessAudit } from './business-audit.js';
 import { ClientActivity, type ActivityCursor, type ActivityKind } from './client-activity.js';
 import { systemMetrics } from './system-metrics.js';
-import { storagePrices } from './milk-billing.js';
+import { storagePrices, storagePriceVersion } from './milk-billing.js';
+import { isPaidOperation, PaidSlots } from './paid-slots.js';
+import { CustomerTasks, type WorkEvent } from './work-meter.js';
+import { TransferBilling, type MeteredTransfer } from './transfer-billing.js';
 
 // A tunnel preserves a literal loopback Host. Reverse proxies must not qualify for enrollment.
 export function directLoopback(request: any) {
@@ -28,6 +31,38 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const audit = new BusinessAudit(accounts.db);
   const activity = new ClientActivity(accounts.db);
   const milkBilling = accounts.milkBilling;
+  const tasks = new CustomerTasks(accounts.db, milkBilling);
+  const transfers = new TransferBilling(accounts.db, milkBilling);
+  const collecting = new Set<string>();
+  async function collectTasks() {
+    await Promise.all(tasks.sources().map(async source => {
+      if (collecting.has(source.environment)) return;
+      collecting.add(source.environment);
+      try {
+        const worker = await registered(source.uid);
+        const current = await jsonUpstream(worker.socket, 'GET', '/internal/work-events?after=' + tasks.cursor(source.environment),
+          undefined, { 'x-codex-environment': source.environment });
+        for (const event of current.records as WorkEvent[]) tasks.apply(source, event, event.kind === 'start' && event.bytes === 1);
+      } catch { /* Leave the cursor at the last durable event. */ }
+      finally { collecting.delete(source.environment); }
+    }));
+  }
+  const paidSlots = new PaidSlots(accounts.db, milkBilling, async (slot, start) => {
+    const worker = await registered(slot.uid);
+    return jsonUpstream(worker.socket, start ? 'POST' : 'GET', '/internal/paid-turns/' + slot.id,
+      start ? {} : undefined, { 'x-codex-environment': slot.environment });
+  }, slot => {
+    const account = accounts.get(slot.account_id);
+    return !!account && !unavailableReason(account) && accounts.environments(slot.account_id)
+      .some(environment => environment.id === slot.environment && environment.uid === slot.uid);
+  });
+  const paidTimer = audience === 'client' ? setInterval(() => {
+    void paidSlots.tick().catch(() => {});
+    void collectTasks().catch(() => {});
+  }, 1500) : undefined;
+  paidTimer?.unref();
+  const transferTimer = audience === 'client' ? setInterval(() => transfers.expire(Date.now() - 24 * 60 * 60_000), 60_000) : undefined;
+  transferTimer?.unref();
   await app.register(cookie);
   const cookieName = audience === 'admin' ? 'admin_session' : 'session';
   const canEnroll = async (request: any) => audience === 'admin' && directLoopback(request) && await enrollmentAccess(request);
@@ -106,9 +141,9 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   async function upstream(socketPath: string, method: string, url: string, body?: unknown, headers: Record<string, string> = {}, stream?: Readable) {
     return new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
       const req = httpRequest({ socketPath, method, path: url, headers, timeout: 120_000 }, resolve);
-      req.on('error', () => reject(new AppError(503, '目标服务未就绪')));
+      req.on('error', error => reject(error instanceof AppError ? error : new AppError(503, '目标服务未就绪')));
       req.on('timeout', () => req.destroy(new Error('timeout')));
-      if (stream) { stream.on('error', () => req.destroy()); stream.pipe(req); }
+      if (stream) { stream.on('error', error => req.destroy(error)); stream.pipe(req); }
       else if (body !== undefined) { req.setHeader('content-type', 'application/json'); req.end(JSON.stringify(body)); }
       else req.end();
     });
@@ -117,7 +152,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const response = await upstream(socket, method, url, body, headers); let data = '';
     for await (const chunk of response) { data += chunk.toString(); requireValue(data.length <= 2 * 1024 ** 2, '上游响应过大', 502); }
     let parsed; try { parsed = JSON.parse(data); } catch { throw new AppError(502, '服务响应无效'); }
-    requireValue(response.statusCode! < 400, parsed.error || '服务操作失败', response.statusCode || 502); return parsed;
+    if (response.statusCode! >= 400) throw new AppError(response.statusCode || 502, parsed.error || '服务操作失败', parsed.code);
+    return parsed;
   }
   const health = async (uid: number) => {
     const w = await registered(uid), result = await jsonUpstream(w.socket, 'GET', '/health');
@@ -151,17 +187,93 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (audience === 'client') activity.record(String(result.account.id), 'web_login', '');
     return setSession(request, reply, result);
   });
-  app.get('/api/me', async request => {
+  app.get('/api/me', async (request, reply) => {
     const a = auth(request, false, true, true);
+    reply.header('Cache-Control', 'private, no-store');
     if (!a.admin) activity.touch(String(a.id));
     return { account: publicAccount(a), csrf: a.csrf };
   });
   app.get('/api/account/milk', async request => {
     const a = auth(request);
-    return { ...milkBilling.wallet(a.id), entries: milkBilling.statement(a.id), quota: a.storage_quota,
+    return { ...milkBilling.wallet(a.id), entries: milkBilling.statement(a.id), ...milkBilling.storageOptions(a.id),
       storage: [...storagePrices.entries()].map(([bytes, amount]) => ({ bytes, amount })) };
   });
+  app.post('/api/transfers', async request => {
+    const account = auth(request), body = request.body as any;
+    const environment = clientEnvironment(account.id, (request.query as any).environment);
+    requireValue(environment, '运行环境未绑定', 409);
+    const transfer = transfers.start(body?.id, account.id, environment.id, body?.direction, body?.expected);
+    return { id: transfer.id };
+  });
+  app.post('/api/transfers/:id/end', async request => {
+    const account = auth(request), environment = clientEnvironment(account.id, (request.query as any).environment);
+    requireValue(environment, '运行环境未绑定', 409);
+    transfers.finish(transfers.check((request.params as any).id, account.id, environment.id));
+    return { ok: true };
+  });
+  app.post('/api/account/storage/expand', async request => {
+    const a = auth(request), body = request.body as any;
+    requireValue(body?.version === storagePriceVersion && typeof body.id === 'string' && /^[a-f0-9-]{36}$/i.test(body.id) &&
+      Number.isSafeInteger(body.current) && storagePrices.has(body.target) && body.target > body.current, '扩容参数无效');
+    const active = milkBilling.storageOptions(a.id);
+    if (active.quota !== body.current) return milkBilling.purchaseStorage(a.id, body.id, body.current, body.target, body.version);
+    requireValue(active.options.some(option => option.bytes === body.target), '该容量无法自助扩容，请联系管理员', 409);
+    const environments = accounts.environments(a.id);
+    requireValue(environments.length, '请先绑定运行环境', 409);
+    for (const environment of environments) {
+      const worker = await registered(environment.uid);
+      const status = await jsonUpstream(worker.socket, 'GET', '/internal/storage-room');
+      requireValue(Number(status.free) >= body.target - body.current, '运行环境所在磁盘空间不足，无法扩容', 507);
+    }
+    auth(request);
+    requireValue(accounts.environments(a.id).map(env => env.id).join(',') === environments.map(env => env.id).join(','),
+      '已绑定的运行环境发生变化，请重新确认', 409);
+    return milkBilling.purchaseStorage(a.id, body.id, body.current, body.target, body.version);
+  });
   app.get('/api/admin/quota/reserve-slots', async request => { auth(request, true); return milkBilling.reserveSlotCap(); });
+  app.get('/api/admin/accounts/:id/payment', async request => {
+    auth(request, true);
+    return milkBilling.paymentOptions(Number((request.params as any).id));
+  });
+  app.put('/api/admin/accounts/:id/payment', async request => {
+    const actor = auth(request, true), id = Number((request.params as any).id);
+    return audit.start(actor.id, '奶粉账户', { accountId: id }).run('核对客户持有的环境槽位',
+      async () => milkBilling.setEnvironmentEntitlement(id, (request.body as any)?.slots));
+  });
+  app.post('/api/admin/accounts/:id/payment', async request => {
+    const actor = auth(request, true), id = Number((request.params as any).id);
+    return audit.start(actor.id, '奶粉账户', { accountId: id }).run('登记人工收款并结算',
+      async () => milkBilling.receivePayment(id, (request.body as any) ?? {}));
+  });
+  function paidContext(request: any) {
+    const account = auth(request), environment = clientEnvironment(account.id, request.query?.environment), session = request.params.id;
+    requireValue(environment && typeof session === 'string' && /^[a-f0-9]{64}$/.test(session), '预约会话无效');
+    return { account, environment, session };
+  }
+  app.get('/api/sessions/:id/paid-slot', async request => {
+    const { account, environment, session } = paidContext(request);
+    return { slot: paidSlots.list(account.id, environment.id, session) };
+  });
+  app.post('/api/sessions/:id/paid-slot', async request => {
+    const { account, environment, session } = paidContext(request), body = request.body as any;
+    requireValue(isPaidOperation(body?.id) && ['reserve', 'immediate'].includes(body.kind) && body.message &&
+      typeof body.message.text === 'string' && (body.message.text.trim() || body.message.images?.length), '预约参数无效');
+    const worker = await registered(environment.uid);
+    await jsonUpstream(worker.socket, 'PUT', '/internal/paid-turns/' + body.id, { session, message: body.message },
+      { 'x-codex-environment': environment.id });
+    auth(request);
+    requireValue(clientEnvironment(account.id, environment.id)?.uid === environment.uid, '运行环境已变更', 409);
+    tasks.connect(account.id, environment.id, environment.uid);
+    const slot = paidSlots.submit({ id: body.id, account_id: account.id, environment: environment.id, uid: environment.uid, session_id: session, kind: body.kind });
+    void paidSlots.tick().catch(() => {});
+    return { slot: { id: slot.id, state: slot.state, kind: slot.kind } };
+  });
+  app.delete('/api/sessions/:id/paid-slot', async request => {
+    const { account, environment, session } = paidContext(request), id = (request.body as any)?.id;
+    requireValue(isPaidOperation(id), '预约标识无效');
+    paidSlots.cancel(account.id, environment.id, session, id);
+    return { ok: true };
+  });
   app.put('/api/admin/quota/reserve-slots', async request => {
     const actor = auth(request, true);
     return audit.start(actor.id, '任务槽配额', {}).run('更新公共备用槽位数量', async () => milkBilling.setReserveSlotCap((request.body as any)?.override));
@@ -243,6 +355,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.get('/api/admin/audit', async request => {
     auth(request, true);
+    if ((request.query as any).before === undefined) return audit.page(pagination(request.query).page);
     const before = Number((request.query as any).before ?? Number.MAX_SAFE_INTEGER);
     requireValue(Number.isSafeInteger(before) && before > 0, '审计游标无效');
     return audit.list(before);
@@ -379,7 +492,18 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     }
     return { workers: result };
   });
-  app.get('/api/admin/linux-users', async request => { auth(request, true); return { users: (await identities()).filter(managedCustomer).map(u => ({ ...u, bound: accounts.bound(u.uid), label: accounts.environmentLabel(u.uid) })) }; });
+  app.get('/api/admin/linux-users', async request => {
+    auth(request, true);
+    const states = tasks.webStates();
+    return { users: (await identities()).filter(managedCustomer).map(u => ({ ...u, bound: accounts.bound(u.uid), label: accounts.environmentLabel(u.uid), webState: states.get(u.uid) || '已离线' })) };
+  });
+  app.get('/api/admin/tasks', async request => {
+    auth(request, true);
+    const report = tasks.overview();
+    const limits = Object.fromEntries(accounts.list().flatMap(account => accounts.environments(account.id)
+      .map(environment => [environment.id, accounts.taskSlots(environment.uid)])));
+    return { ...report, limits, public: paidSlots.publicUsage() };
+  });
   app.get('/api/admin/linux-users/:uid/codex-status', async request => {
     auth(request, true);
     const uid = Number((request.params as any).uid);
@@ -559,16 +683,61 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (target.includes(':id')) { const id = (request.params as any).id; requireValue(/^[a-f0-9]{64}$/.test(id), '会话ID无效'); route = target.replace(':id', id); }
     if (target.includes(':transfer')) { const id = (request.params as any).transfer; requireValue(/^[a-f0-9-]{36}$/.test(id), '上传标识无效'); route = target.replace(':transfer', id); }
     const qs = new URLSearchParams(); const query = request.query as any;
-    for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail', 'line', 'session', 'file', 'child']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
+    for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail', 'line', 'session', 'file', 'child', 'names']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
     if (qs.size) route += '?' + qs;
     const binaryUpload = method === 'PUT' && ['/desktop/file', '/files/content', '/uploads/chunks/:transfer'].includes(target);
     const uploading = target === '/uploads' || binaryUpload;
     if (binaryUpload) requireValue(request.headers['content-type'] === 'application/octet-stream' && request.body, '缺少文件数据');
     const length = request.headers['content-length'];
+    const chunkStart = target === '/uploads/chunks';
+    const chunkFinish = target === '/uploads/chunks/:transfer/finish';
+    const chunkPart = target === '/uploads/chunks/:transfer';
+    const download = method === 'GET' && ['/files/download', '/desktop/file', '/files/folder-download'].includes(target);
+    const chunkFile = chunkStart ? (request.body as any)?.id : (request.params as any)?.transfer;
+    const explicitTask = query.transferTask ?? (chunkStart ? (request.body as any)?.transferTask : undefined);
+    let transfer: MeteredTransfer | undefined;
+    let part = typeof query.path === 'string' ? query.path : target;
+    let meteredUpload = uploading ? request.body as Readable : undefined;
+    if (chunkStart) {
+      requireValue(isPaidOperation(chunkFile), '上传标识无效');
+      const bound = transfers.taskFor(chunkFile);
+      transfer = explicitTask === undefined ? bound ? transfers.check(bound, a.id, environment.id, 'up') : undefined
+        : transfers.check(explicitTask, a.id, environment.id, 'up');
+    } else if (chunkFinish || chunkPart) {
+      const taskId = transfers.taskFor(chunkFile);
+      if (taskId) transfer = transfers.check(taskId, a.id, environment.id, 'up');
+      part = chunkFile;
+      if (chunkPart && transfer) {
+        transfers.requireOpen(transfer);
+        requireValue(/^\d+$/.test(query.offset), '分片位置无效');
+        meteredUpload = (request.body as Readable).pipe(transfers.stream(transfer, part + ':' + query.offset));
+      }
+    } else if (uploading || download) {
+      transfer = explicitTask === undefined ? transfers.start(randomUUID(), a.id, environment.id, download ? 'down' : 'up', 1)
+        : transfers.check(explicitTask, a.id, environment.id, download ? 'down' : 'up');
+      transfers.requireOpen(transfer);
+      if (binaryUpload) meteredUpload = (request.body as Readable).pipe(transfers.stream(transfer, part));
+    }
+    const submission = method === 'POST' && target === '/sessions/:id/messages';
+    const key = (request.body as any)?.operationId;
+    requireValue(!submission || key === undefined || isPaidOperation(key), '消息标识无效');
+    const operation = submission ? key ?? randomUUID() : undefined;
+    if (operation) {
+      tasks.connect(a.id, environment.id, environment.uid);
+      requireValue(milkBilling.hold(a.id, operation, 'codex_turn', 15) === 'open', '这条消息已处理，请查看会话', 409);
+    }
+    if (method !== 'GET' || target === '/files/download' || target === '/desktop/file') tasks.touch(environment.id);
     const headers = { 'x-codex-environment': environment.id, 'x-codex-task-slots': String(accounts.taskSlots(environment.uid)),
       'x-codex-storage-quota': String(a.storage_quota),
+      ...(operation ? { 'x-codex-billing-operation': operation } : {}),
       ...(uploading ? { 'content-type': request.headers['content-type']!, ...(length ? { 'content-length': length } : {}) } : {}) };
-    const response = await upstream(w.socket, method, route, uploading ? undefined : request.body, headers, uploading ? request.body as Readable : undefined);
+    let response: Awaited<ReturnType<typeof upstream>>;
+    try { response = await upstream(w.socket, method, route, uploading ? undefined : request.body, headers, meteredUpload); }
+    catch (error) {
+      if (transfer && explicitTask === undefined && !chunkPart && !chunkFinish && !chunkStart) transfers.finish(transfer);
+      throw error;
+    }
+    if (operation && response.statusCode && response.statusCode >= 400 && response.statusCode < 500) milkBilling.release(a.id, operation);
     const current = accounts.get(a.id);
     if (!current || unavailableReason(current) || !accounts.environments(a.id).some(item => item.id === environment.id)) {
       response.resume();
@@ -585,6 +754,21 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       uploading && target !== '/uploads/chunks/:transfer';
     const resetApplied = target === '/quota/reset-card' && response.headers['x-codex-reset-applied'] === '1';
     const kind = uploadFinished ? 'upload' : resetApplied ? 'consume_reset_card' : kinds[method + ' ' + target];
+    const transferSuccess = response.statusCode! >= 200 && response.statusCode! < 300;
+    if (chunkStart && transferSuccess) {
+      try {
+        transfer ??= transfers.start(chunkFile, a.id, environment.id, 'up', 1);
+        transfers.bind(chunkFile, transfer);
+      } catch (error) { response.resume(); throw error; }
+    } else if (transfer && !download) {
+      if (transferSuccess && (uploading && !chunkPart || chunkFinish)) {
+        if (target === '/uploads') {
+          const bytes = Number(response.headers['x-codex-file-bytes']);
+          if (Number.isSafeInteger(bytes)) transfers.progress(transfer, part, bytes);
+        }
+        transfers.finishPart(transfer, part);
+      } else if (!transferSuccess && explicitTask === undefined && !chunkPart && !chunkFinish && !chunkStart) transfers.finish(transfer);
+    }
     if (kind && response.statusCode && response.statusCode >= 200 && response.statusCode < 300) {
       reply.raw.once('finish', () => {
         try {
@@ -599,6 +783,28 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     }
     for (const name of ['content-type', 'content-disposition', 'content-security-policy', 'content-length', 'cache-control', 'x-content-type-options']) if (response.headers[name]) reply.header(name, response.headers[name]!);
     if (target === '/files/folder-download' && response.statusCode === 303) reply.header('Location', '/desktop-download');
+    if (download && transfer) {
+      const metered = transfer;
+      if (!transferSuccess) { if (explicitTask === undefined) transfers.finish(metered); }
+      else {
+        let finished = false;
+        const stream = transfers.stream(metered, part);
+        response.on('error', error => stream.destroy(error));
+        reply.raw.once('finish', () => {
+          if (!stream.readableEnded) return;
+          finished = true;
+          try { transfers.finishPart(metered, part); }
+          catch { request.log.error('Download settlement requires reconciliation'); }
+        });
+        reply.raw.once('close', () => {
+          response.destroy();
+          try {
+            if (!finished && explicitTask === undefined) transfers.finish(metered);
+          } catch { request.log.error('Download metering requires reconciliation'); }
+        });
+        return reply.send(response.pipe(stream));
+      }
+    }
     return reply.send(response);
   } });
   const io = new SocketServer(app.server, { serveClient: false, maxHttpBufferSize: 16 * 1024,
@@ -613,7 +819,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     socket.data.id = a.id; next();
   });
   io.on('connection', socket => {
-    let last = '', busy = false;
+    let last = '', busy = false, wallet = '';
+    const initial = accounts.environments(socket.data.id).find(item => item.id === socket.data.environment);
+    if (initial) tasks.presence(socket.id, initial.id, initial.uid, false);
+    socket.on('workspace.active', () => { if (initial) tasks.touch(initial.id); });
     const timer = setInterval(async () => {
       if (busy) return; busy = true;
       try {
@@ -621,6 +830,9 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         if (!a || a.id !== socket.data.id || unavailableReason(a)) { socket.disconnect(true); return; }
         const environment = accounts.environments(a.id).find(item => item.id === socket.data.environment);
         if (!environment) { socket.disconnect(true); return; }
+        tasks.presence(socket.id, environment.id, environment.uid, false);
+        const balance = milkBilling.wallet(a.id), nextWallet = JSON.stringify(balance);
+        if (wallet !== nextWallet) { wallet = nextWallet; socket.emit('wallet.changed', balance); }
         const w = await registered(environment.uid), result = await jsonUpstream(w.socket, 'GET', '/sessions');
         const refreshed = accounts.session(socket.data.token);
         if (!refreshed || unavailableReason(refreshed) || !accounts.environments(refreshed.id).some(item => item.id === environment.id)) { socket.disconnect(true); return; }
@@ -628,7 +840,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         if (fingerprint !== last) { last = fingerprint; socket.emit('sessions.changed', result); }
       } catch { socket.emit('worker.unavailable'); } finally { busy = false; }
     }, 3000);
-    socket.on('disconnect', () => clearInterval(timer));
+    socket.on('disconnect', () => { clearInterval(timer); tasks.removePresence(socket.id); });
   });
   let web: FileGuard | undefined;
   try { web = await new FileGuard(webRoot).init(); } catch { /* 未构建时API仍可测试，不能冒充已交付UI */ }
@@ -660,6 +872,6 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self'; connect-src 'self' wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
     reply.type(types[ext] || 'application/octet-stream'); return reply.send(handle.createReadStream());
   });
-  app.addHook('onClose', async () => { closing = true; clearInterval(uploadCleanup); clearInterval(expireTerminals); io.disconnectSockets(true); io.removeAllListeners(); accounts.close(); await web?.close(); });
+  app.addHook('onClose', async () => { closing = true; clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer); io.disconnectSockets(true); io.removeAllListeners(); accounts.close(); await web?.close(); });
   return app;
 }

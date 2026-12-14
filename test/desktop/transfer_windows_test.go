@@ -219,8 +219,10 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 	screen.Do(func() {
 		ui.contents.ValidateLayout()
 		toggle := ui.activeAccountButton()
-		if toggle == nil || toggle.Parent() != ui.loginAccount || toggle.Window() != ui.window || toggle.FrameRect().Width < 80 {
-			failure = fmt.Errorf("additional account login did not display the account switcher")
+		if toggle == nil || toggle.Parent() != ui.loginAccount || toggle.Window() != ui.window ||
+			toggle.FrameRect().Width < 80 || ui.loginAccount.FrameRect().Width < 80 || ui.loginAccount.FrameRect().Height < 24 {
+			failure = fmt.Errorf("additional account login did not display the account switcher: header=%v slot=%v toggle=%v",
+				ui.loginHeader.FrameRect(), ui.loginAccount.FrameRect(), toggle)
 			return
 		}
 		toggle.ClickCallback()

@@ -15,6 +15,47 @@ type loginScene struct {
 	ui *desktopUI
 }
 
+type loginHeaderLayout struct{}
+
+func (loginHeaderLayout) LayoutSizes(_ *unison.Panel, hint geom.Size) (geom.Size, geom.Size, geom.Size) {
+	return geom.Size{}, hint, unison.MaxSize(hint)
+}
+
+func (loginHeaderLayout) PerformLayout(panel *unison.Panel) {
+	area := panel.ContentRect(false)
+	children := panel.Children()
+	const padding = 13
+	place := func(child *unison.Panel, x, width, height float32) {
+		height = min(height, area.Height)
+		child.SetFrameRect(geom.NewRect(x, area.Y+(area.Height-height)/2, width, height))
+	}
+	right := area.Right()
+	for index := len(children) - 1; index >= 2; index-- {
+		child := children[index]
+		if index == 2 {
+			if len(child.Children()) == 0 {
+				place(child, right, 0, 0)
+				continue
+			}
+			control := child.Children()[0]
+			_, preferred, _ := control.Sizes(geom.Size{})
+			width, height := max(96, preferred.Width), min(36, area.Height)
+			right -= width
+			place(child, right, width, height)
+			control.SetFrameRect(geom.NewRect(0, 0, width, height))
+		} else {
+			_, preferred, _ := child.Sizes(geom.Size{})
+			right -= preferred.Width
+			place(child, right, preferred.Width, preferred.Height)
+		}
+		right -= padding
+	}
+	_, brand, _ := children[0].Sizes(geom.Size{})
+	place(children[0], area.X, brand.Width, brand.Height)
+	spacerLeft := area.X + brand.Width + padding
+	children[1].SetFrameRect(geom.NewRect(spacerLeft, area.Y, max(0, right-spacerLeft), area.Height))
+}
+
 func (scene loginScene) LayoutSizes(_ *unison.Panel, hint geom.Size) (geom.Size, geom.Size, geom.Size) {
 	preferred := hint.Max(minimumWindow)
 	return minimumWindow, preferred, unison.MaxSize(preferred)
@@ -26,6 +67,7 @@ func (scene loginScene) PerformLayout(panel *unison.Panel) {
 	scale := min(1, area.Width/loginCanvasWidth, area.Height/loginCanvasHeight)
 	band := 66 * scale
 	ui.loginHeader.SetFrameRect(geom.NewRect(area.X, area.Y, area.Width, band))
+	loginHeaderLayout{}.PerformLayout(ui.loginHeader)
 	ui.body.SetFrameRect(geom.NewRect(area.X, area.Y+band, area.Width, area.Height-band))
 	cardWidth, cardHeight := 1130*scale, 460*scale
 	rect := geom.NewRect((area.Width-cardWidth)/2, (area.Height-band-cardHeight)/2, cardWidth, cardHeight)

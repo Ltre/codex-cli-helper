@@ -212,9 +212,9 @@ try {
       };
       await until(() => q('.session.active') && q('.composer-speed'), 'selected conversation and fast mode');
       const narrow = innerWidth <= 900;
-      const title = q('.mobile-conversation-title');
-      const correctTitle = narrow ? title.innerText.includes(q('.session.active strong').innerText) &&
-        getComputedStyle(q('.wide-conversation-title')).display === 'none' : getComputedStyle(title).display === 'none';
+      const title = q('.conversation-title');
+      const correctTitle = title?.innerText.includes(q('.session.active strong').innerText) &&
+        getComputedStyle(title).display !== 'none';
       const speed = q('.composer-speed');
       speed.click();
       await until(() => speed.getAttribute('aria-pressed') === 'true', 'fast toggle');
@@ -257,6 +257,9 @@ try {
       q('button[aria-label=设置]').click();
       await until(() => q('.client-settings')?.textContent.includes('fixture@example.test'), 'account identity rendered');
       await until(() => q('.client-settings')?.textContent.includes('2.5 MB / 总容量 512 MB'), 'per-environment used and total capacity');
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await until(() => getComputedStyle(q('.settings-overlay')).display === 'none' && q('.session.active'), 'Escape preserves workbench');
+      q('button[aria-label=设置]').click();
       const progress = await until(() => {
         const values = [...document.querySelectorAll('.client-settings progress')].map(bar => bar.value);
         return values.length === 2 && values;

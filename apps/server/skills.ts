@@ -50,7 +50,7 @@ async function reviewSkill(home: string, text: string) {
             diagnostic = (diagnostic + ' ' + String(event.message ?? event.error?.message ?? '')).slice(-4096);
           }
           if (event.type === 'item.started' || event.type === 'item.updated' || event.type === 'item.completed') {
-            if (!['user_message', 'agent_message', 'reasoning'].includes(event.item?.type)) {
+            if (!['user_message', 'agent_message', 'reasoning', 'todo_list'].includes(event.item?.type)) {
               blocked = true; attemptedTool = true;
               child.kill();
               return;

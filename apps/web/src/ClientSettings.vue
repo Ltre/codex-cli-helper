@@ -22,11 +22,28 @@ const oldPassword = ref(''), password = ref(''), repeat = ref('');
 const closeButton = ref<{ ref?: HTMLElement }>();
 const skill = ref(''), skillBusy = ref(false), skillResult = ref(''), skillError = ref('');
 const logoutBusy = ref(false), logoutError = ref(''), logoutResult = ref('');
-const milkWallet = ref<{ balance: number; frozen: number; available: number; quota: number; storage: { bytes: number; amount: number }[]; entries: any[] }>();
+const milkWallet = ref<{ balance: number; frozen: number; available: number; quota: number; version: number; options: { bytes: number; amount: number }[]; entries: any[] }>();
 const milkError = ref(''), milkHistoryOpen = ref(false);
+const expanding = ref(false);
 async function loadWallet() {
   try { milkWallet.value = await props.request('/account/milk'); }
   catch (error: any) { if (!cancelled(error)) milkError.value = '奶粉或配额暂时无法读取。'; }
+}
+async function expandStorage(option: { bytes: number; amount: number }) {
+  const wallet = milkWallet.value;
+  if (!wallet || expanding.value) return;
+  expanding.value = true; milkError.value = '';
+  try {
+    await ElMessageBox.confirm(`花费 ${option.amount}g 奶粉，将每个运行环境的网盘总容量扩至 ${option.bytes / 1_000_000_000} GB？`, '确认网盘扩容',
+      { confirmButtonText: '确认扩容', cancelButtonText: '取消' });
+    const result = await props.request('/account/storage/expand', 'POST',
+      { id: crypto.randomUUID(), version: wallet.version, current: wallet.quota, target: option.bytes });
+    milkWallet.value = { ...wallet, ...result };
+    if (capacity.value) capacity.value.total = result.quota;
+    void loadWallet();
+  } catch (error: any) {
+    if (error !== 'cancel' && error !== 'close' && !cancelled(error)) { milkError.value = error.message; void loadWallet(); }
+  } finally { expanding.value = false; }
 }
 let epoch = 0;
 const bindingCache = new Map<string, { generation: string; bound: boolean; identity: typeof identity.value; quota: any }>();
@@ -237,17 +254,16 @@ async function submitPassword() {
       <ClientTotp :request="request" :enabled="totpEnabled" @bound="emit('identity', $event)" />
     </section>
     <section class="settings-card">
-      <div class="panel-heading"><h2>网盘管理</h2><el-button v-if="milkWallet" text @click="milkHistoryOpen = true">奶粉流水</el-button></div>
+      <h2>网盘管理</h2>
       <p v-if="capacity">当前环境已用 {{ formatMB(capacity.used) }} / 总容量 {{ formatMB(capacity.total) }}</p>
       <p v-else-if="milkWallet">当前环境已用容量暂不可用 / 总容量 {{ formatMB(milkWallet.quota) }}</p>
-      <p v-if="milkWallet">可用 {{ milkWallet.available }}g 奶粉</p>
-      <p v-if="milkWallet">自助扩容尚未开通。</p>
-      <ul v-if="milkWallet"><li v-for="tier in milkWallet.storage.filter(tier => tier.bytes >= 1_000_000_000)" :key="tier.bytes">
-        扩容至 {{ tier.bytes / 1_000_000_000 }} GB<span v-if="tier.bytes > milkWallet.quota && milkWallet.storage.some(price => price.bytes === milkWallet?.quota)">
-          · 补差 {{ tier.amount - (milkWallet.storage.find(price => price.bytes === milkWallet?.quota)?.amount ?? 0) }}g
-        </span>
-      </li></ul>
+      <div v-if="milkWallet?.options?.length" class="storage-options">
+        <el-button v-for="option in milkWallet.options" :key="option.bytes" :disabled="expanding || !environment" @click="expandStorage(option)">扩容至 {{ option.bytes / 1_000_000_000 }} GB · {{ option.amount }}g</el-button>
+      </div>
       <el-alert v-if="milkError" :title="milkError" type="error" />
+    </section>
+    <section class="settings-card">
+      <div class="panel-heading"><h2>奶粉账户</h2><el-button text :disabled="!milkWallet" @click="milkHistoryOpen = true; loadWallet()">奶粉流水</el-button></div>
     </section>
     <el-dialog v-model="milkHistoryOpen" append-to-body fullscreen title="奶粉流水">
       <p v-if="milkWallet">账面 {{ milkWallet.balance }}g · 冻结 {{ milkWallet.frozen }}g · 可用 {{ milkWallet.available }}g</p>

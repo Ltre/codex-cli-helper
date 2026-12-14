@@ -94,7 +94,7 @@ type desktopUI struct {
 	fileTab, taskTab, settingsTab                                                               *unison.Button
 	loginHeader, loginAccount, accountBar, loginUserRow, loginPassRow                           *unison.Panel
 	passwordToggle                                                                              *unison.Button
-	accountToggle, loginAccountToggle, queueCaption                                             *unison.Button
+	accountToggle, queueCaption                                                                 *unison.Button
 	directoryNotice                                                                             *filePane
 	directoryNoticeText                                                                         string
 	directoryNoticeVersion                                                                      uint64
@@ -233,7 +233,7 @@ func startUI(address string) (*desktopUI, error) {
 	fill(ui.body, true)
 	ui.loginHeader = row(6)
 	ui.loginHeader.SetBorder(unison.NewEmptyBorder(geom.Insets{Left: 27, Right: 7}))
-	ui.loginHeader.SetLayout(&unison.FlexLayout{Columns: 6, HSpacing: 13, VAlign: align.Middle})
+	ui.loginHeader.SetLayout(loginHeaderLayout{})
 	surface(ui.loginHeader, chromeColor, 0)
 	brand := caption(appName, "")
 	brand.Font = unison.EmphasizedSystemFont.Face().Font(13)
@@ -245,10 +245,7 @@ func startUI(address string) (*desktopUI, error) {
 	ui.enableTitleDrag(loginHeaderSpacer)
 	ui.loginHeader.AddChild(loginHeaderSpacer)
 	ui.loginAccount = row(1)
-	ui.loginAccountToggle = button("正在登录其它账号", ui.openAccountPopup)
-	ui.loginAccountToggle.Drawable = graphic(iconUser, "#111827", 17)
-	ui.loginAccountToggle.CornerRadius = geom.NewUniformSize(9)
-	setDropdownTitle(ui.loginAccountToggle, "正在登录其它账号")
+	ui.loginAccount.SetLayout(loginCardBody{})
 	ui.loginHeader.AddChild(ui.loginAccount)
 	ui.loginHeader.AddChild(flatButton("", iconGear, ui.showSettings))
 	ui.loginHeader.AddChild(flatButton("", iconHelp, ui.showHelp))
@@ -430,6 +427,7 @@ func (ui *desktopUI) checkSessions() {
 func (ui *desktopUI) display() {
 	ui.closeAccountPopup()
 	if ui.current == nil && ui.accountToggle != nil {
+		ui.accountToggle.RemoveFromParent()
 		ui.header.RemoveAllChildren()
 		ui.loginAccount.RemoveAllChildren()
 		ui.accountToggle = nil
@@ -463,11 +461,7 @@ func (ui *desktopUI) display() {
 		surface(ui.header, chromeColor, 0)
 		activeTab(ui.fileTab, !ui.signingIn && !ui.showingQueue)
 		activeTab(ui.taskTab, !ui.signingIn && ui.showingQueue)
-		title := ui.current.client.account.Username
-		if ui.signingIn {
-			title = "正在登录其它账号"
-		}
-		setDropdownTitle(ui.accountToggle, title)
+		setDropdownTitle(ui.accountToggle, ui.current.client.account.Username)
 	}
 	swapBody := func(view *unison.Panel) {
 		if ui.shownBody == view {
@@ -482,11 +476,9 @@ func (ui *desktopUI) display() {
 		if ui.loginHeader.Parent() == nil {
 			ui.contents.AddChildAtIndex(ui.loginHeader, 0)
 		}
-		if ui.current != nil && ui.signingIn && ui.loginAccountToggle.Parent() != ui.loginAccount {
-			ui.loginAccount.AddChild(ui.loginAccountToggle)
-		}
-		if ui.current != nil && ui.signingIn {
-			setDropdownTitle(ui.loginAccountToggle, ui.current.client.account.Username)
+		if ui.current != nil && ui.signingIn && ui.accountToggle.Parent() != ui.loginAccount {
+			ui.accountToggle.RemoveFromParent()
+			ui.loginAccount.AddChild(ui.accountToggle)
 		}
 		ui.applyLoginDesign()
 		swapBody(ui.loginForm)
@@ -600,6 +592,7 @@ func (ui *desktopUI) login() {
 	ui.updating = true
 	ui.password.SetText("")
 	ui.loginButton.SetEnabled(false)
+	ui.loginNote.OnBackgroundInk = desktopText
 	ui.loginNote.SetTitle("正在登录…")
 	address, config := ui.address, ui.config
 	ui.completeLogin(func(ctx context.Context) (*webClient, error) {
@@ -629,6 +622,7 @@ func (ui *desktopUI) completeLogin(request func(context.Context) (*webClient, er
 					ui.promptLoginTotp(challenge, "")
 					return
 				}
+				ui.loginNote.OnBackgroundInk = unison.RGB(181, 38, 38)
 				ui.loginNote.SetTitle(err.Error())
 				return
 			}
@@ -649,8 +643,8 @@ func (ui *desktopUI) promptLoginTotp(challenge *totpChallenge, previousError str
 	code := field()
 	code.Watermark = "6 位动态验证码"
 	code.ObscurementRune = '•'
-	ui.loginNote.SetTitle("请输入身份验证器生成的动态验证码。")
-	ui.openDialogWithCancel("TOTP 两步验证", strings.TrimSpace("请填写当前的 6 位动态验证码。\n"+previousError), code, "验证", "取消登录", func() {
+	ui.loginNote.SetTitle("")
+	ui.openDialogWithCancel("TOTP 两步验证", strings.TrimSpace("请输入身份验证器生成的动态验证码。\n"+previousError), code, "验证", "取消登录", func() {
 		value := strings.TrimSpace(code.Text())
 		if len(value) != 6 || strings.Trim(value, "0123456789") != "" {
 			ui.promptLoginTotp(challenge, "动态验证码须为 6 位数字。")
@@ -691,6 +685,7 @@ func (ui *desktopUI) logout() {
 	ui.accounts = slices.DeleteFunc(ui.accounts, func(item *accountView) bool { return item == account })
 	ui.current = nil
 	ui.signingIn = false
+	ui.loginNote.SetTitle("")
 	if len(ui.accounts) > 0 {
 		ui.current = ui.accounts[0]
 	}

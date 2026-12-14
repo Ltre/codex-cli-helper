@@ -152,6 +152,10 @@ func (ui *desktopUI) showDirectoryNetworkError(pane *filePane, err error) {
 	version := ui.directoryNoticeVersion
 	ui.directoryNotice = pane
 	ui.directoryNoticeText = err.Error()
+	ui.notice.OnBackgroundInk = desktopText
+	if ui.directoryNoticeText == "请先登录" {
+		ui.notice.OnBackgroundInk = unison.RGB(181, 38, 38)
+	}
 	ui.notice.SetTitle(ui.directoryNoticeText)
 	unison.InvokeTaskAfter(func() {
 		if ui.window.IsValid() && ui.directoryNoticeVersion == version {
@@ -167,5 +171,6 @@ func (ui *desktopUI) clearDirectoryNetworkError(pane *filePane) {
 	if ui.notice.String() == ui.directoryNoticeText {
 		ui.notice.SetTitle("")
 	}
+	ui.notice.OnBackgroundInk = desktopText
 	ui.directoryNotice = nil
 }

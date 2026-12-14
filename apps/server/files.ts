@@ -114,7 +114,7 @@ export class Files {
   quota: StorageQuota;
   constructor(public config: WorkerConfig) {
     this.upload = new FileGuard(config.uploadDir); this.trash = new FileGuard(config.trashDir);
-    this.quota = new StorageQuota(this.upload);
+    this.quota = new StorageQuota(this.upload, config.homeDir);
     this.db = new DatabaseSync(path.join(config.stateDir, 'files.sqlite'));
     this.db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS trash(id TEXT PRIMARY KEY,path TEXT NOT NULL,deleted_at TEXT NOT NULL);');
   }
@@ -253,14 +253,19 @@ export class Files {
       throw error;
     }
   }
-  async save(stream: Readable & { truncated?: boolean }, original: string, mime: string, limit = 100 * 1024 ** 2, destination?: string, generated?: { id: string; path: string }, quota = defaultStorageQuota) {
+  save(stream: Readable & { truncated?: boolean }, original: string, mime: string, limit = 100 * 1024 ** 2, destination?: string, generated?: { id: string; path: string; duplicateBytes: number }, quota = defaultStorageQuota, expectedBytes = 0) {
+    return this.quota.run(() => this.saveUnderQuota(stream, original, mime, limit, destination, generated, quota, expectedBytes));
+  }
+  private async saveUnderQuota(stream: Readable & { truncated?: boolean }, original: string, mime: string, limit: number,
+    destination: string | undefined, generated: { id: string; path: string; duplicateBytes: number } | undefined, quota: number, expectedBytes: number) {
     const name = checkUploadName(original);
+    if (!generated) await this.quota.requireUploadRoom(expectedBytes, quota);
     const space = await statfs(this.config.uploadDir);
     requireValue(Number(space.bavail) * Number(space.bsize) > limit + 1024 * 1024, '磁盘剩余空间不足', 507);
     const id = randomUUID();
     let target: string;
     if (generated) {
-      requireValue(/^[a-f0-9-]{36}$/.test(generated.id) && /^\d{8}\//.test(generated.path) &&
+      requireValue(/^[a-f0-9-]{36}$/.test(generated.id) &&
         parts(generated.path).at(-1) === generated.id + '_' + name, '上传目标无效');
       target = generated.path;
     } else if (destination !== undefined) {
@@ -292,10 +297,10 @@ export class Files {
         requireValue(!stream.truncated, '文件超过大小限制', 413);
         const format = await validateUpload(tempFile, name, mime);
         const { link } = await import('node:fs/promises');
-        await this.quota.run(async () => {
+        const publish = async () => {
           const existingTarget = await lstat(finalFile).catch(error => { if (error.code !== 'ENOENT') throw error; });
           if (!existingTarget) {
-            await this.quota.requireRoom(size, quota);
+            await this.quota.requireUploadRoom(0, quota, generated?.duplicateBytes);
             try { await link(tempFile, finalFile); return; }
             catch (error: any) { if (error.code !== 'EEXIST' || !digest) throw error; }
           }
@@ -308,19 +313,28 @@ export class Files {
             for await (const chunk of existing.createReadStream({ autoClose: false })) hash.update(chunk);
             requireValue(hash.digest('hex') === digest.digest('hex'), '上传目标已存在，未覆盖', 409);
           } finally { await existing.close(); }
-        });
+        };
+        await publish();
         return { path: target, originalName: name, realPath: path.join(this.config.uploadDir, target), size, ...format };
       } finally { if (handle) await handle.close(); await unlink(tempFile).catch(() => {}); }
     });
   }
-  async stagedDestination(id: string, name: string) {
+  async stagedDestination(id: string, name: string, directory?: unknown) {
+    if (directory !== undefined && directory !== '') {
+      const names = parts(directory);
+      requireValue(names.every(part => !part.startsWith('.upload-')), '上传目录无效');
+      return this.upload.parent(names.join('/'), async folder => {
+        requireValue((await lstat(folder)).isDirectory(), '上传目标目录不存在', 404);
+        return names.join('/') + '/' + id + '_' + name;
+      });
+    }
     const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Singapore' }).format(new Date()).replaceAll('-', '');
     await this.upload.parent(date, async file => { try { await mkdir(file, { mode: 0o700 }); } catch (e: any) { if (e.code !== 'EEXIST') throw e; } });
     return date + '/' + id + '_' + name;
   }
-  async saveAt(stream: Readable, destination: unknown, quota = defaultStorageQuota) {
+  async saveAt(stream: Readable, destination: unknown, quota = defaultStorageQuota, expectedBytes = 0) {
     const names = parts(destination);
-    return this.save(stream, names.at(-1)!, 'application/octet-stream', undefined, names.join('/'), undefined, quota);
+    return this.save(stream, names.at(-1)!, 'application/octet-stream', undefined, names.join('/'), undefined, quota, expectedBytes);
   }
   async rename(source: string, destination: string, expected?: unknown, allowMove = false) {
     parts(source); parts(destination);

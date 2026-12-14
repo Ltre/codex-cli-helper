@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="820" viewBox="0 0 1200 820" role="img" aria-label="后台客户详情页 · 运行环境槽位">
+<title>后台客户详情页 · 运行环境槽位</title>
+<defs><filter id="shadow" x="-10%" y="-15%" width="120%" height="135%"><feDropShadow dx="0" dy="3" stdDeviation="9" flood-color="#23344B" flood-opacity="0.05"/></filter></defs>
+<rect x="0" y="0" width="1200" height="820" rx="0" fill="#F4F6F9"/>
+
+<path d="M0 60H1200" stroke="#E4E9F0" fill="none"/>
+
+
+
+
+
+<text x="1134" y="30" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="500" fill="#637184" text-anchor="end" dominant-baseline="middle">关闭</text>
+
+<text x="40" y="119" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="28" font-weight="700" fill="#172231" text-anchor="start" dominant-baseline="middle">运行环境槽位</text>
+
+<rect x="40" y="177" width="1120" height="112" rx="12" fill="#FFFFFF" stroke="#E4E9F0"/>
+<text x="64" y="202" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="500" fill="#637184" text-anchor="start" dominant-baseline="middle">实际运行环境</text>
+<text x="64" y="237" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="28" font-weight="700" fill="#172231" text-anchor="start" dominant-baseline="middle">4 个</text>
+<text x="64" y="265" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="12" font-weight="400" fill="#8390A0" text-anchor="start" dominant-baseline="middle">含闲置环境</text>
+<path d="M320 195L320 271" stroke="#E4E9F0" fill="none"/>
+<text x="344" y="202" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="500" fill="#637184" text-anchor="start" dominant-baseline="middle">槽位总数</text>
+<text x="344" y="237" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="28" font-weight="700" fill="#172231" text-anchor="start" dominant-baseline="middle">2 / 2</text>
+<text x="344" y="265" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="12" font-weight="400" fill="#8390A0" text-anchor="start" dominant-baseline="middle">已占用 / 可用总数</text>
+<path d="M600 195L600 271" stroke="#E4E9F0" fill="none"/>
+<text x="624" y="202" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="500" fill="#637184" text-anchor="start" dominant-baseline="middle">永久保留槽位</text>
+<text x="624" y="237" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="28" font-weight="700" fill="#172231" text-anchor="start" dominant-baseline="middle">1 个</text>
+<text x="624" y="265" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="12" font-weight="400" fill="#8390A0" text-anchor="start" dominant-baseline="middle">永久有效</text>
+<path d="M880 195L880 271" stroke="#E4E9F0" fill="none"/>
+<text x="904" y="202" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="500" fill="#637184" text-anchor="start" dominant-baseline="middle">附加租用槽位</text>
+<text x="904" y="237" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="28" font-weight="700" fill="#172231" text-anchor="start" dominant-baseline="middle">1 个</text>
+<text x="904" y="265" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="12" font-weight="400" fill="#8390A0" text-anchor="start" dominant-baseline="middle">租用中</text>
+<rect x="40" y="307" width="1120" height="276" rx="12" fill="#FFFFFF" stroke="#E4E9F0"/>
+<text x="64" y="333" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="18" font-weight="700" fill="#172231" text-anchor="start" dominant-baseline="middle">运行环境列表</text>
+<text x="1136" y="333" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="400" fill="#637184" text-anchor="end" dominant-baseline="middle">共 4 个运行环境</text>
+<rect x="56" y="355" width="1088" height="34" rx="5" fill="#F1F3F6"/>
+<text x="74" y="372" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="500" fill="#637184" text-anchor="start" dominant-baseline="middle">运行环境</text>
+<text x="469" y="372" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="500" fill="#637184" text-anchor="start" dominant-baseline="middle">选定占用槽位</text>
+<rect x="74" y="396" width="34" height="34" rx="8" fill="#F1F3F6"/>
+<rect x="82" y="404" width="18" height="7" rx="2" fill="none" stroke="#8390A0"/>
+<circle cx="86" cy="407.5" r="4" fill="#8390A0"/>
+<rect x="82" y="414" width="18" height="7" rx="2" fill="none" stroke="#8390A0"/>
+<circle cx="86" cy="417.5" r="4" fill="#8390A0"/>
+<text x="120" y="413" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="15" font-weight="600" fill="#172231" text-anchor="start" dominant-baseline="middle">linux01</text>
+<rect x="469" y="397" width="263" height="32" rx="6" fill="#FFFFFF" stroke="#E4E9F0"/>
+<text x="482" y="413" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="500" fill="#172231" text-anchor="start" dominant-baseline="middle">永久保留槽位</text>
+<path d="M710 411l4 4 4 -4" fill="none" stroke="#637184" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M64 436H1136" stroke="#E4E9F0" fill="none"/>
+<rect x="74" y="442" width="34" height="34" rx="8" fill="#F1F3F6"/>
+<rect x="82" y="450" width="18" height="7" rx="2" fill="none" stroke="#8390A0"/>
+<circle cx="86" cy="453.5" r="4" fill="#8390A0"/>
+<rect x="82" y="460" width="18" height="7" rx="2" fill="none" stroke="#8390A0"/>
+<circle cx="86" cy="463.5" r="4" fill="#8390A0"/>
+<text x="120" y="459" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="15" font-weight="600" fill="#172231" text-anchor="start" dominant-baseline="middle">linux02</text>
+<rect x="469" y="443" width="263" height="32" rx="6" fill="#FFFFFF" stroke="#E4E9F0"/>
+<text x="482" y="459" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="500" fill="#172231" text-anchor="start" dominant-baseline="middle">附加租用槽位 1</text>
+<path d="M710 457l4 4 4 -4" fill="none" stroke="#637184" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M64 482H1136" stroke="#E4E9F0" fill="none"/>
+<rect x="74" y="488" width="34" height="34" rx="8" fill="#F1F3F6"/>
+<rect x="82" y="496" width="18" height="7" rx="2" fill="none" stroke="#8390A0"/>
+<circle cx="86" cy="499.5" r="4" fill="#8390A0"/>
+<rect x="82" y="506" width="18" height="7" rx="2" fill="none" stroke="#8390A0"/>
+<circle cx="86" cy="509.5" r="4" fill="#8390A0"/>
+<text x="120" y="505" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="15" font-weight="600" fill="#172231" text-anchor="start" dominant-baseline="middle">linux03</text>
+<rect x="469" y="489" width="263" height="32" rx="6" fill="#FFFFFF" stroke="#E4E9F0"/>
+<text x="482" y="505" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="500" fill="#172231" text-anchor="start" dominant-baseline="middle">未分配槽位（闲置）</text>
+<path d="M710 503l4 4 4 -4" fill="none" stroke="#637184" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="960" y="505" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="12" font-weight="500" fill="#A46712" text-anchor="end" dominant-baseline="middle">20g/天</text>
+<path d="M64 528H1136" stroke="#E4E9F0" fill="none"/>
+<rect x="74" y="534" width="34" height="34" rx="8" fill="#F1F3F6"/>
+<rect x="82" y="542" width="18" height="7" rx="2" fill="none" stroke="#8390A0"/>
+<circle cx="86" cy="545.5" r="4" fill="#8390A0"/>
+<rect x="82" y="552" width="18" height="7" rx="2" fill="none" stroke="#8390A0"/>
+<circle cx="86" cy="555.5" r="4" fill="#8390A0"/>
+<text x="120" y="551" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="15" font-weight="600" fill="#172231" text-anchor="start" dominant-baseline="middle">linux04</text>
+<rect x="469" y="535" width="263" height="32" rx="6" fill="#FFFFFF" stroke="#E4E9F0"/>
+<text x="482" y="551" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="500" fill="#172231" text-anchor="start" dominant-baseline="middle">未分配槽位（闲置）</text>
+<path d="M710 549l4 4 4 -4" fill="none" stroke="#637184" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="960" y="551" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="12" font-weight="500" fill="#A46712" text-anchor="end" dominant-baseline="middle">20g/天</text>
+<rect x="40" y="599" width="685" height="135" rx="12" fill="#FFFFFF" stroke="#E4E9F0"/>
+<text x="64" y="624" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="17" font-weight="700" fill="#172231" text-anchor="start" dominant-baseline="middle">槽位有效期</text>
+<text x="64" y="662" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="500" fill="#172231" text-anchor="start" dominant-baseline="middle">永久保留槽位</text>
+<text x="701" y="662" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="500" fill="#21805A" text-anchor="end" dominant-baseline="middle">永久有效</text>
+<path d="M64 683H701" stroke="#E4E9F0" fill="none"/>
+<text x="64" y="705" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="500" fill="#172231" text-anchor="start" dominant-baseline="middle">附加租用槽位 1</text>
+<text x="701" y="705" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="500" fill="#172231" text-anchor="end" dominant-baseline="middle">2027-01-13 20:00:00</text>
+<rect x="741" y="599" width="419" height="135" rx="12" fill="#FFFFFF" stroke="#E4E9F0"/>
+<text x="765" y="624" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="17" font-weight="700" fill="#172231" text-anchor="start" dominant-baseline="middle">闲置环境及费用</text>
+<text x="765" y="662" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="400" fill="#637184" text-anchor="start" dominant-baseline="middle">闲置运行环境</text>
+<text x="1136" y="662" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="15" font-weight="600" fill="#172231" text-anchor="end" dominant-baseline="middle">2 个</text>
+<path d="M765 683H1136" stroke="#E4E9F0" fill="none"/>
+<text x="765" y="705" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="400" fill="#637184" text-anchor="start" dominant-baseline="middle">每日闲置费用</text>
+<text x="1136" y="705" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="17" font-weight="700" fill="#A46712" text-anchor="end" dominant-baseline="middle">40g 奶粉 / 天</text>
+<circle cx="46" cy="774" r="4" fill="#A46712"/>
+<text x="57" y="774" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="400" fill="#A46712" text-anchor="start" dominant-baseline="middle">所有槽位已全部占用，无法创建新运行环境。</text>
+<rect x="966" y="756" width="194" height="36" rx="7" fill="#245AC7"/>
+<text x="1063.0" y="774" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF" text-anchor="middle" dominant-baseline="middle">购买 / 调整槽位</text>
+<rect x="1145" y="14" width="32" height="32" rx="7" fill="#F4F6F9"/><path d="M1156 25l10 10m0-10-10 10" stroke="#637184" stroke-width="1.8" stroke-linecap="round"/></svg>

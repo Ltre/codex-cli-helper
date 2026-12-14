@@ -9,6 +9,7 @@ import { Approvals } from './approvals.js';
 import { UserInputs } from './user-input.js';
 import { applyProgress, type Progress } from './turn-progress.js';
 import { composeRules, Rules, type AppliedRule, type RuleMessage, type RuleSnapshot } from './rules.js';
+import type { WorkMeter } from './work-meter.js';
 type Thread = { id: string; nativeId: string; title: string; modified: string; pinned: boolean; pendingFirstTurn?: number | null };
 type Followup = { id: string; text: string; order: number; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage; awaitingNativeId?: true };
 type SteerReceipt = { text: string; images: string[]; row: Followup };
@@ -21,13 +22,16 @@ type Live = {
   nativeUserItems?: true;
 };
 type MessageAttachment = { path: string; image: boolean };
-type QueuedMessage = { id: string; owner: string; body: { text: string; model?: string; effort?: string; policy?: string; messageText?: string; references?: string[]; fast?: boolean }; images: string[]; rules?: RuleSnapshot };
+type QueuedMessage = { id: string; owner: string; body: { text: string; model?: string; effort?: string; policy?: string; messageText?: string; references?: string[]; fast?: boolean; operation?: string }; images: string[]; rules?: RuleSnapshot };
 export class Conversations {
   private db: DatabaseSync;
-  private jobs = new Map<string, { owner: string; policy: string; live: Live; cli: Codex; timer: NodeJS.Timeout; approvals: Approvals; questions: UserInputs; listeners: Set<() => void>; nextOrder: () => number; steers: Map<string, SteerReceipt> }>();
+  private jobs = new Map<string, { owner: string; policy: string; live: Live; cli: Codex; paid: boolean; metered: Set<string>; approvals: Approvals; questions: UserInputs; listeners: Set<() => void>; nextOrder: () => number; steers: Map<string, SteerReceipt> }>();
   activeClient() { return [...this.jobs.values()].find(job => job.live.busy && !job.cli.closed)?.cli; }
   private index = new Map<string, Thread>();
   private childThreads: Awaited<ReturnType<Rollouts['list']>> = [];
+  private nativeNames = new Map<string, string>();
+  private lastNameCheck = 0;
+  private agentReferences = new Map<string, Map<string, { name: string; state: string }>>();
   private queued = new Map<string, QueuedMessage[]>();
   private draining = new Set<string>();
   private deleting = new Set<string>();
@@ -35,7 +39,8 @@ export class Conversations {
   private slotLimit = 2;
   private accountChanging = false;
   private auxiliaryJobs = 0;
-  constructor(private config: WorkerConfig, private rollouts: Rollouts, private open = (cwd: string) => new Codex(config.homeDir, cwd), private rules?: Rules) {
+  constructor(private config: WorkerConfig, private rollouts: Rollouts, private open = (cwd: string) => new Codex(config.homeDir, cwd), private rules?: Rules,
+    private meter?: WorkMeter) {
     this.db = new DatabaseSync(path.join(config.stateDir, 'conversations.sqlite'));
     this.db.exec('CREATE TABLE IF NOT EXISTS web_threads(id TEXT PRIMARY KEY,native_id TEXT UNIQUE NOT NULL,title TEXT NOT NULL,modified TEXT NOT NULL,pinned INTEGER NOT NULL DEFAULT 0); CREATE TABLE IF NOT EXISTS pins(id TEXT PRIMARY KEY,pinned INTEGER NOT NULL);');
     const columns = this.db.prepare('PRAGMA table_info(web_threads)').all();
@@ -55,9 +60,10 @@ export class Conversations {
     requireValue(Number.isInteger(limit) && limit >= 1 && limit <= 16, '任务槽位无效');
     this.slotLimit = limit;
   }
-  private checkCapacity() {
+  private checkCapacity(paid = false) {
     requireValue(!this.accountChanging, '当前运行环境正在切换 Codex 账号，请稍后重试', 409);
-    const active = [...this.jobs.values()].filter(job => job.live.busy).length + this.auxiliaryJobs;
+    if (paid) return;
+    const active = [...this.jobs.values()].filter(job => job.live.busy && !job.paid).length + this.auxiliaryJobs;
     if (active >= this.slotLimit) throw new AppError(429, `当前运行环境的 ${this.slotLimit} 个任务槽位均在使用，请稍后重试`, 'TASK_SLOTS_FULL');
   }
   async runAuxiliary<T>(action: () => Promise<T>) {
@@ -74,7 +80,7 @@ export class Conversations {
     try { return await action(); }
     finally { this.accountChanging = false; }
   }
-  async list() {
+  async list(refreshTitles = false) {
     const native = await this.rollouts.list(), saved = this.db.prepare('SELECT * FROM web_threads').all() as any[];
     this.childThreads = native.filter(row => row.child);
     const childIds = new Set(this.childThreads.map(row => row.nativeId));
@@ -87,35 +93,65 @@ export class Conversations {
     const hidden = this.db.prepare('SELECT id,native_id FROM hidden_threads').all();
     const hiddenIds = new Set(hidden.map(row => row.id)), hiddenNative = new Set(hidden.map(row => row.native_id).filter(Boolean));
     const visible = rows.filter(row => !hiddenIds.has(row.id) && !hiddenNative.has(row.nativeId));
+    if (refreshTitles && Date.now() - this.lastNameCheck >= 2500) {
+      this.lastNameCheck = Date.now();
+      await this.refreshNativeTitles(visible.map(row => row.nativeId).filter(Boolean)).catch(() => {});
+    }
     const titles = new Map(this.db.prepare('SELECT id,title FROM web_thread_titles').all().map(row => [row.id, row.title]));
     for (const r of visible) {
       r.pinned = !!(this.db.prepare('SELECT pinned FROM pins WHERE id=?').get(r.id) as any)?.pinned;
-      r.title = titles.get(r.id) ?? r.title;
+      r.title = this.nativeNames.get(r.nativeId) ?? titles.get(r.id) ?? r.title;
       r.busy = this.jobs.get(r.id)?.live.busy === true;
       r.hasSubagents = this.childThreads.some(child => child.parentNativeId === r.nativeId && !!r.nativeId);
     }
     this.index = new Map(visible.map(r => [r.id, r]));
     return visible.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified.localeCompare(a.modified));
   }
+  private async refreshNativeTitles(ids: string[]) {
+    if (!ids.length) return;
+    const active = this.activeClient();
+    const cli = active ?? this.open(await this.cwd());
+    try {
+      await cli.ready;
+      for (let offset = 0; offset < Math.min(ids.length, 500); offset += 100) {
+        const result = await cli.request('thread/list', { includedThreadIds: ids.slice(offset, offset + 100), limit: 100 });
+        if (!Array.isArray(result.data)) return;
+        for (const row of result.data) if (typeof row?.id === 'string' && typeof row.name === 'string' && row.name.trim())
+          this.nativeNames.set(row.id, row.name.slice(0, 120));
+      }
+    } finally { if (!active) cli.close(); }
+  }
   private async thread(id: string) {
     await this.list();
-    if (this.childThreads.some(row => row.id === id)) throw new AppError(409, '子代理会话仅供查看，请从所属主会话打开。', 'SUBAGENT_READ_ONLY');
+    if (this.childThreads.some(row => row.id === id || row.nativeId && row.parentNativeId &&
+        createHash('sha256').update(row.parentNativeId + ':agent:' + row.nativeId).digest('hex') === id))
+      throw new AppError(409, '子代理会话仅供查看，请从所属主会话打开。', 'SUBAGENT_READ_ONLY');
     const t = this.index.get(id); requireValue(t, '会话不存在', 404);
     return t as Thread & { rolloutId?: string; webOnly?: boolean };
   }
   async subagents(id: string, childId?: string, before?: number, generation?: string) {
     const parent = await this.thread(id);
     const children = this.childThreads.filter(row => row.parentNativeId === parent.nativeId && !!parent.nativeId);
+    const references = this.agentReferences.get(id);
+    const childKey = (native: string) => createHash('sha256').update(parent.nativeId + ':agent:' + native).digest('hex');
     if (childId !== undefined) {
-      requireValue(children.some(row => row.id === childId), '未找到该会话的子代理', 404);
-      const page = await this.rollouts.recent(childId, 25, before, generation, true);
+      const child = children.find(row => row.id === childId || row.nativeId && childKey(row.nativeId) === childId);
+      if (!child && references && [...references.keys()].some(native => childKey(native) === childId))
+        return { messages: [], before: null, generation: '' };
+      requireValue(child, '未找到该会话的子代理', 404);
+      const page = await this.rollouts.recent(child.id, 25, before, generation, true);
       for (const event of page.events) if (event.step) this.scopeImage(event.step);
       return { messages: page.events.map(({ id, role, text, time, step, itemId, turnId }) => ({ id, role, text, time, step, itemId, turnId })), before: page.older, generation: page.generation };
     }
-    return { children: await Promise.all(children.map(async row => ({
-      id: row.id, nativeId: row.nativeId, title: row.agentName || '子代理 ' + row.id.slice(0, 6),
+    const rows = await Promise.all(children.map(async row => ({
+      id: row.nativeId ? childKey(row.nativeId) : row.id, nativeId: row.nativeId,
+      title: row.agentName || row.nativeId && references?.get(row.nativeId)?.name || '子代理 ' + row.id.slice(0, 6),
+      state: row.nativeId ? references?.get(row.nativeId)?.state : undefined,
       marker: await this.rollouts.latestPublic(row.id, row.generation + ':' + row.size + ':' + row.modified),
-    }))) };
+    })));
+    for (const [nativeId, agent] of references ?? []) if (!rows.some(row => row.nativeId === nativeId))
+      rows.push({ id: childKey(nativeId), nativeId, title: agent.name || '子代理 ' + nativeId.slice(0, 6), state: agent.state, marker: '' });
+    return { children: rows };
   }
   async ruleSession(id: unknown) {
     if (id === undefined || id === '') return;
@@ -206,9 +242,18 @@ export class Conversations {
   async pin(id: string, pinned: boolean) { await this.thread(id); this.db.prepare('INSERT INTO pins VALUES(?,?) ON CONFLICT(id) DO UPDATE SET pinned=excluded.pinned').run(id, pinned ? 1 : 0); return { ok: true }; }
   async rename(id: string, value: unknown) {
     requireValue(typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 120 && !/[\x00-\x1f\x7f]/.test(value), '标题需为 1～120 个字符');
-    await this.thread(id);
-    this.db.prepare('INSERT INTO web_thread_titles VALUES(?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title').run(id, value.trim());
-    return { title: value.trim() };
+    const thread = await this.thread(id), title = value.trim();
+    requireValue(thread.nativeId, '此会话缺少原生 ID，无法设置原生标题', 409);
+    const active = this.jobs.get(id);
+    const ownClient = !active?.live.busy;
+    const cli = ownClient ? this.open(await this.cwd()) : active!.cli;
+    try {
+      await cli.ready;
+      await cli.request('thread/name/set', { threadId: thread.nativeId, name: title });
+      this.nativeNames.set(thread.nativeId, title);
+      this.db.prepare('INSERT INTO web_thread_titles VALUES(?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title').run(id, title);
+      return { title };
+    } catch (error) { throw cliError(error); } finally { if (ownClient) cli.close(); }
   }
   private modelPreference(id: string) {
     return this.db.prepare('SELECT model,effort,fast FROM web_model_preferences WHERE id=?').get(id) as { model: string; effort: string | null; fast: number } | undefined;
@@ -216,6 +261,9 @@ export class Conversations {
   async getPreferences(id: string) { await this.thread(id); return this.modelPreference(id) ?? {}; }
   async savePreferences(id: string, body: any) {
     await this.thread(id);
+    return this.writePreferences(id, body);
+  }
+  private writePreferences(id: string, body: any) {
     requireValue(typeof body?.model === 'string' && (body.model === '' || /^[a-zA-Z0-9_.:/-]{1,128}$/.test(body.model)), '模型标识无效');
     requireValue(body.effort === undefined || typeof body.effort === 'string' && /^[a-z]{1,20}$/.test(body.effort), '推理强度无效');
     requireValue(body.fast === undefined || typeof body.fast === 'boolean', '加速设置无效');
@@ -229,13 +277,14 @@ export class Conversations {
     requireValue(typeof nativeId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(nativeId), 'CLI返回无效会话ID', 502);
     return nativeId as string;
   }
-  async create() {
+  async create(preferences?: unknown) {
     const cwd = await this.cwd(), cli = this.open(cwd);
     try {
       await cli.ready;
       const nativeId = await this.startThread(cli, cwd);
       const id = createHash('sha256').update('web:' + nativeId).digest('hex');
       this.db.prepare('INSERT INTO web_threads(id,native_id,title,modified,pending_first_turn) VALUES(?,?,?,?,1)').run(id, nativeId, '新会话', new Date().toISOString());
+      if (preferences !== undefined) this.writePreferences(id, preferences);
       return { id };
     } catch (error) { throw cliError(error); } finally { cli.close(); }
   }
@@ -243,8 +292,8 @@ export class Conversations {
     for (const table of ['web_threads', 'pins', 'web_model_preferences', 'web_thread_titles']) this.db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
     this.db.prepare('DELETE FROM web_turns WHERE thread_id=?').run(id);
     this.db.prepare('DELETE FROM web_rule_messages WHERE thread_id=?').run(id);
-    const job = this.jobs.get(id);
-    if (job) { clearTimeout(job.timer); this.jobs.delete(id); }
+    this.jobs.delete(id);
+    this.agentReferences.delete(id);
     this.index.delete(id);
     this.queued.delete(id);
   }
@@ -351,7 +400,12 @@ export class Conversations {
     this.update(job);
     return { ok: true };
   }
-  async send(id: string, body: any, images: string[], owner = '', snapshot?: RuleSnapshot) {
+  async send(id: string, body: any, images: string[], owner = '', snapshot?: RuleSnapshot, paid = false) {
+    const operation = typeof body.operation === 'string' ? body.operation : undefined;
+    if (operation && this.meter?.didSend(owner, operation)) return { accepted: true, state: this.live(id, owner) };
+    if (operation && this.queued.get(id)?.some(entry => entry.body.operation === operation) && body.mode === 'queue')
+      return { accepted: true, queued: true, state: this.live(id, owner) };
+    const requested = Date.now();
     requireValue(!this.accountChanging, '当前运行环境正在切换 Codex 账号，请稍后重试', 409);
     const t = await this.thread(id); requireValue(t.nativeId, '此会话尚未识别原生ID，不能发送', 409);
     requireValue(typeof body?.text === 'string' && body.text.length <= 32_000 && (body.text.trim() || images.length), '请输入消息或选择图片');
@@ -383,6 +437,11 @@ export class Conversations {
         await running.cli.request('turn/steer', { threadId: t.nativeId, expectedTurnId: turnId, input: inputs(metadata), clientUserMessageId: messageId });
       } catch (error) { running.steers.delete(messageId); this.settleRule(metadata, undefined, false); throw cliError(error); }
       this.settleRule(metadata, turnId);
+      if (operation) {
+        this.meter?.record(owner, id, turnId, operation, 'sent', operation + ':sent', requested);
+        if (running.live.busy) running.metered.add(operation);
+        else this.meter?.record(owner, id, turnId, operation, 'release', operation + ':release');
+      }
       if (!row.order) {
         row.order = running.nextOrder();
         (running.live.followups ??= []).push(row);
@@ -394,7 +453,8 @@ export class Conversations {
       requireValue(running.owner === owner, '该会话正在由其它连接处理', 409);
       const pending = this.queued.get(id) ?? [];
       requireValue(pending.length < 8, '最多可以排队 8 条消息', 409);
-      pending.push({ id: randomUUID(), owner, body: { text: body.text, messageText: body.messageText, references: body.references, model: body.model, effort: body.effort, policy, fast: body.fast }, images, rules: prepared });
+      pending.push({ id: randomUUID(), owner, body: { text: body.text, messageText: body.messageText, references: body.references, model: body.model, effort: body.effort, policy, fast: body.fast, operation }, images, rules: prepared });
+      if (operation) this.meter?.record(owner, id, '', operation, 'queued', operation + ':queued', requested);
       this.queued.set(id, pending);
       this.update(running);
       return { accepted: true, queued: true, state: this.live(id, owner) };
@@ -409,7 +469,7 @@ export class Conversations {
     requireValue(!this.deleting.has(id) && this.index.has(id) &&
       !this.db.prepare('SELECT id FROM hidden_threads WHERE id=?').get(id), '会话已移除或正在删除', 409);
     requireValue(!this.jobs.get(id)?.live.busy, '该会话正在回复，请稍后或停止后再发送', 409);
-    this.checkCapacity();
+    this.checkCapacity(paid);
     const cli = this.open(cwd);
     let nativeId = t.nativeId;
     let metadata: RuleMessage | undefined;
@@ -436,35 +496,48 @@ export class Conversations {
         message.done = done;
       }
     };
-    const previous = this.jobs.get(id); if (previous) clearTimeout(previous.timer);
+    const previous = this.jobs.get(id);
+    const meterStart = () => {
+      if (!live.turnId) return;
+      this.meter?.record(owner, id, live.turnId, operation, 'start', live.turnId + ':start', requested, paid ? 1 : 0);
+      if (operation) this.meter?.record(owner, id, live.turnId, operation, 'sent', operation + ':sent', requested);
+    };
     const finish = (error?: string, drain = true) => {
       if (!live.busy) return;
       live.busy = false; live.status = error ? '未完成' : '已完成'; live.error = error;
+      if (live.turnId) {
+        this.meter?.record(owner, id, live.turnId, operation, 'finish', live.turnId + ':finish');
+        for (const key of job.metered) this.meter?.record(owner, id, live.turnId, key, 'release', key + ':release');
+      }
       for (const step of live.progress) {
         if (step.imageState === 'running') step.imageState = 'failed';
         step.done = true;
       }
-      clearTimeout(job.timer); this.update(job); cli.close();
+      this.update(job); cli.close();
       if (live.turnId) try {
         this.db.prepare('INSERT OR REPLACE INTO web_turns VALUES (?,?,?,?,?)').run(id, owner, live.turnId, live.startedAt!, JSON.stringify(live));
         this.db.prepare('DELETE FROM web_turns WHERE thread_id=? AND owner=? AND turn_id NOT IN (SELECT turn_id FROM web_turns WHERE thread_id=? AND owner=? ORDER BY started DESC LIMIT 32)').run(id, owner, id, owner);
       } catch { live.error ??= '回复已处理，操作进度未能保存。'; }
       if (!error && drain) setImmediate(() => { void this.drain(id); });
     };
-    const job = { owner, policy, live, cli, approvals: new Approvals(), questions: new UserInputs(), listeners: new Set<() => void>(), nextOrder: () => ++order,
-      steers: new Map<string, SteerReceipt>(),
-      timer: setTimeout(() => finish('本次处理超过30分钟，已关闭交互进程，请核对会话后继续'), 30 * 60_000) };
+    const job = { owner, policy, live, cli, paid, metered: new Set(operation ? [operation] : []), approvals: new Approvals(), questions: new UserInputs(), listeners: new Set<() => void>(), nextOrder: () => ++order,
+      steers: new Map<string, SteerReceipt>() };
     this.jobs.set(id, job);
     cli.on('notification', ({ method, params: p }) => {
+      if (method === 'thread/name/updated' && p?.threadId === nativeId && typeof p.threadName === 'string' && p.threadName.trim())
+        this.nativeNames.set(nativeId, p.threadName.trim().slice(0, 120));
       const turnId = p?.turnId ?? p?.turn?.id;
       if (!live.busy || p?.threadId !== nativeId || (live.turnId && turnId && turnId !== live.turnId)) return;
       if (method === 'serverRequest/resolved') { job.approvals.resolved(p.requestId); job.questions.resolved(p.requestId); }
-      else if (method === 'turn/started') { live.status = '正在处理'; live.turnId = p.turn?.id; }
+      else if (method === 'turn/started') { live.status = '正在处理'; live.turnId = p.turn?.id; meterStart(); }
       else if (method === 'item/agentMessage/delta' && typeof p.delta === 'string') {
         live.status = '正在回复';
         updateMessage(typeof p.itemId === 'string' ? p.itemId : 'reply', p.delta, false);
       } else if (method === 'item/completed' && p.item?.type === 'agentMessage' && typeof p.item.id === 'string' && typeof p.item.text === 'string') {
         updateMessage(p.item.id, p.item.text, true);
+        const phase = p.item.phase;
+        if (operation && live.turnId && p.item.text.trim() && ['commentary', 'partial_answer', 'final_answer'].includes(phase))
+          this.meter?.record(owner, id, live.turnId, operation, phase === 'final_answer' ? 'final' : 'commentary', live.turnId + ':reply:' + p.item.id);
       } else if ((method === 'item/started' || method === 'item/completed') && p.item?.type === 'userMessage' && typeof p.item.id === 'string') {
         const content = Array.isArray(p.item.content) ? p.item.content : [];
         const text = content.filter((item: any) => item?.type === 'text' && typeof item.text === 'string').map((item: any) => item.text).join('\n');
@@ -497,11 +570,21 @@ export class Conversations {
       else {
         const progress = applyProgress(live.progress, method, p, ++order);
         if (!progress) return;
+        const operation = live.progress.find(step => step.id === p.item?.id);
+        if (operation?.agent || operation?.agents?.length) {
+          const known = this.agentReferences.get(id) ?? new Map<string, { name: string; state: string }>();
+          for (const agent of [...(operation.agent ? [operation.agent] : []), ...(operation.agents ?? [])]) {
+            if (agent.id === nativeId) continue;
+            const name = agent.name.split('/').filter(Boolean).at(-1) || known.get(agent.id)?.name || '';
+            known.set(agent.id, { name, state: agent.state });
+          }
+          this.agentReferences.set(id, known);
+        }
         if (p.item?.type === 'imageView' || p.item?.type === 'imageGeneration' && method === 'item/completed') {
           const step = live.progress.find(item => item.id === p.item.id);
           if (step) this.scopeImage(step);
         }
-        if (progress.label) live.status = progress.running ? '正在' + progress.label : '正在处理';
+        if (progress.label) live.status = '正在处理';
       }
       this.update(job);
     });
@@ -525,6 +608,11 @@ export class Conversations {
         const isDraft = t.webOnly && (t.pendingFirstTurn === 1 || (t.pendingFirstTurn == null && t.title === '新会话'));
         if (!isDraft || !(error instanceof Error) || error.message !== 'no rollout found for thread id ' + nativeId) throw error;
         nativeId = await this.startThread(cli, cwd);
+        const savedTitle = this.db.prepare('SELECT title FROM web_thread_titles WHERE id=?').get(id)?.title;
+        if (typeof savedTitle === 'string') {
+          await cli.request('thread/name/set', { threadId: nativeId, name: savedTitle });
+          this.nativeNames.set(nativeId, savedTitle);
+        }
         this.db.prepare('UPDATE web_threads SET native_id=?,pending_first_turn=1 WHERE id=?').run(nativeId, id);
       }
       if (prepared?.length) await this.rules?.verify(prepared);
@@ -536,6 +624,9 @@ export class Conversations {
         ...(modelId ? { model: modelId } : {}), ...(effort ? { effort } : {}),
         ...(body.fast === undefined ? {} : { serviceTierForTurn: body.fast ? 'fast' : 'default' }) });
       live.turnId = result.turn?.id || live.turnId;
+      meterStart();
+      if (!live.busy && operation && live.turnId)
+        this.meter?.record(owner, id, live.turnId, operation, 'release', operation + ':release');
       this.settleRule(metadata, live.turnId);
       confirmUserMessage();
       this.update(job);
@@ -552,6 +643,10 @@ export class Conversations {
       }
       throw failure;
     }
+  }
+  paidTurnRunning(id: string, owner: string, turn: string) {
+    const job = this.jobs.get(id);
+    return job?.owner === owner && job.live.turnId === turn && job.live.busy;
   }
   private async drain(id: string) {
     const pending = this.queued.get(id), next = pending?.[0];
@@ -573,6 +668,10 @@ export class Conversations {
     requireValue(job?.owner === owner, '没有可操作的排队消息', 404);
     requireValue(!this.draining.has(id), '队列正提交下一条，请稍后操作', 409);
     if (operation === 'clear') {
+      for (const queued of this.queued.get(id) ?? []) {
+        const key = queued.body.operation;
+        if (key) this.meter?.record(owner, id, '', key, 'release', key + ':release');
+      }
       this.queued.delete(id);
       this.update(job);
     } else if (operation === 'retry') {
@@ -595,5 +694,5 @@ export class Conversations {
     return { ok: true };
   }
   async stop(id: string, owner = '') { const job = this.jobs.get(id); if (job?.owner === owner && job.live.busy && job.live.turnId) await job.cli.request('turn/interrupt', { threadId: (await this.thread(id)).nativeId, turnId: job.live.turnId }); return { ok: true }; }
-  close() { for (const { cli, timer } of this.jobs.values()) { clearTimeout(timer); cli.close(); } this.jobs.clear(); this.db.close(); }
+  close() { for (const { cli } of this.jobs.values()) cli.close(); this.jobs.clear(); this.db.close(); }
 }

@@ -265,8 +265,12 @@ func (c *webClient) fileAction(ctx context.Context, environment, route string, i
 	return c.json(ctx, http.MethodPost, route, url.Values{"environment": {environment}}, input, &result)
 }
 
-func (c *webClient) uploadFile(ctx context.Context, environment, destination string, size int64, input io.Reader) error {
-	res, err := c.request(ctx, http.MethodPut, "/api/files/content", url.Values{"environment": {environment}, "path": {destination}}, input, "application/octet-stream", size)
+func (c *webClient) uploadFile(ctx context.Context, environment, destination string, size int64, input io.Reader, billingTask ...string) error {
+	query := url.Values{"environment": {environment}, "path": {destination}}
+	if len(billingTask) > 0 && billingTask[0] != "" {
+		query.Set("transferTask", billingTask[0])
+	}
+	res, err := c.request(ctx, http.MethodPut, "/api/files/content", query, input, "application/octet-stream", size)
 	if err != nil {
 		return err
 	}
@@ -281,10 +285,13 @@ func (c *webClient) uploadFile(ctx context.Context, environment, destination str
 	return nil
 }
 
-func (c *webClient) downloadFile(ctx context.Context, environment, source, version string) (io.ReadCloser, error) {
+func (c *webClient) downloadFile(ctx context.Context, environment, source, version string, billingTask ...string) (io.ReadCloser, error) {
 	query := url.Values{"environment": {environment}, "path": {source}}
 	if version != "" {
 		query.Set("expected", version)
+	}
+	if len(billingTask) > 0 && billingTask[0] != "" {
+		query.Set("transferTask", billingTask[0])
 	}
 	res, err := c.request(ctx, http.MethodGet, "/api/files/download", query, nil, "", 0)
 	if err != nil {

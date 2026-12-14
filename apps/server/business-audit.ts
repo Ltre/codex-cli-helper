@@ -41,4 +41,11 @@ export class BusinessAudit {
       nextBefore: rows.length > 50 ? Number(rows[49].id) : null,
     };
   }
+  page(page: number) {
+    const size = 150;
+    const total = Number(this.db.prepare('SELECT count(*) AS total FROM admin_business_audit').get()?.total ?? 0);
+    const current = Math.min(page, Math.max(1, Math.ceil(total / size)));
+    const rows = this.db.prepare('SELECT * FROM admin_business_audit ORDER BY id DESC LIMIT ? OFFSET ?').all(size, (current - 1) * size);
+    return { page: current, size, total, records: rows.map(row => ({ ...row, target: JSON.parse(String(row.target)), steps: JSON.parse(String(row.steps)) })) };
+  }
 }

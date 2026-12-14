@@ -15,6 +15,7 @@ const props = defineProps<{
   label?: string;
 }>();
 const emit = defineEmits<{ 'new-session': []; opened: [] }>();
+function reportEditing() { window.dispatchEvent(new Event('codex-workspace-active')); }
 const open = ref(false), selected = ref(''), search = ref(''), pending = ref(false), error = ref('');
 const listing = ref<{ files: string[]; user: Saved; session?: Saved; effective: Effective[] | { error: string }; changedRules?: string[] }>();
 const editor = ref<{ file: string; text: string; previous?: string; viewing?: boolean }>();
@@ -169,7 +170,7 @@ async function remove(file: string) {
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <el-form v-if="editor" label-position="top" @submit.prevent="submitEditor">
         <el-form-item label="规则文件名"><el-input v-model="editor.file" :disabled="editor.previous !== undefined" placeholder="工作规则.md" /></el-form-item>
-        <el-form-item label="Markdown 正文"><el-input v-model="editor.text" type="textarea" :rows="9" :readonly="editor.viewing" /></el-form-item>
+        <el-form-item label="Markdown 正文"><el-input v-model="editor.text" type="textarea" :rows="9" :readonly="editor.viewing" @input="reportEditing" /></el-form-item>
         <el-button @click="editor = undefined">{{ editor.viewing ? '关闭' : '取消' }}</el-button>
         <el-button v-if="!editor.viewing" native-type="submit" type="primary" :disabled="pending" :loading="pending">保存</el-button>
       </el-form>

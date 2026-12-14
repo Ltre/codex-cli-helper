@@ -20,7 +20,55 @@ flock -n 9 || fail '另一项发布或清理正在执行。'
 for item in dist node_modules package.json package-lock.json runtime tool tool/manage-service; do
     [ ! -L "$project/$item" ] || fail '发布目标为链接，停止。'
 done
+
+helper_dir=/opt/codex-web-provision
+helper=$helper_dir/manage-services
+check_root_helpers() {
+    [ -d "$helper_dir" ] && [ ! -L "$helper_dir" ] &&
+        [ "$(stat -c '%u:%g' -- "$helper_dir")" = 0:0 ] ||
+        fail '受限辅助程序目录缺失或属主异常；请由管理员用同版本的完整初装目录核对。'
+    helper_mode=$(stat -c %a -- "$helper_dir")
+    [ "$((0$helper_mode & 0022))" -eq 0 ] || fail '受限辅助程序目录允许非 root 写入，停止发布。'
+    for entry in create-user manage-services manage-customers; do
+        file=$helper_dir/$entry
+        [ -f "$file" ] && [ ! -L "$file" ] && [ "$(stat -c '%u:%g:%a' -- "$file")" = 0:0:700 ] ||
+            fail "受限辅助程序缺失或权限异常：$entry。请先完成同版本的 root 一次性初始化。"
+    done
+    for entry in create-user manage-services; do
+        sudo -n -l "$helper_dir/$entry" >/dev/null ||
+            fail "Deploy 缺少受限 sudo 授权：$entry。请由管理员核对初始化结果。"
+    done
+}
+release_tools='manage-server.sh upgrade-codex.sh README.md'
+check_release_files() {
+    for entry in dist/server/entry.js dist/web/index.html package.json package-lock.json tool/create-deploy-user/manage-services.sh; do
+        [ -f "$stage/$entry" ] && [ ! -L "$stage/$entry" ] && [ -s "$stage/$entry" ] || fail "发布包缺少有效文件：$entry"
+    done
+    for entry in tool tool/manage-service; do
+        [ ! -e "$project/$entry" ] || [ -d "$project/$entry" ] || fail "服务工具目录路径冲突：$entry"
+    done
+    for entry in $release_tools; do
+        [ -f "$stage/tool/manage-service/$entry" ] && [ ! -L "$stage/tool/manage-service/$entry" ] ||
+            fail "发布包缺少服务工具：$entry"
+        target=$project/tool/manage-service/$entry
+        [ ! -L "$target" ] && { [ ! -e "$target" ] || [ -f "$target" ]; } ||
+            fail "服务工具目标路径冲突：$entry"
+    done
+    desktop=dist/desktop/CodexDesktop.exe
+    if [ ! -e "$stage/$desktop" ] && [ ! -L "$stage/$desktop" ]; then
+        [ ! -L "$project/dist/desktop" ] && [ ! -L "$project/$desktop" ] &&
+            [ -f "$project/$desktop" ] && [ -s "$project/$desktop" ] ||
+            fail '缺少桌面客户端 EXE，且服务器没有可沿用的版本。请先运行 tool/build-desktop/build.ps1 再发布。'
+        [ ! -L "$stage/dist/desktop" ] || fail '发布包桌面目录为链接。'
+        mkdir -p "$stage/dist/desktop"
+        cp -- "$project/$desktop" "$stage/$desktop"
+    fi
+    [ ! -L "$stage/dist/desktop" ] && [ ! -L "$stage/$desktop" ] &&
+        [ -f "$stage/$desktop" ] && [ -s "$stage/$desktop" ] || fail '发布包桌面客户端 EXE 无效。'
+}
 umask 022
+check_root_helpers
+check_release_files
 if [ ! -e "$project/runtime" ]; then
     [ "$(uname -m)" = x86_64 ] || fail '自动安装私有Node当前只支持已验证的Linux x86_64。'
     command -v curl >/dev/null || fail '缺少curl，未安装Node；请管理员提供下载工具。'
@@ -32,21 +80,14 @@ if [ ! -e "$project/runtime" ]; then
     mv -T -- "$stage/runtime" "$project/runtime"
     rm -f -- "$stage/node.tar.xz"
 fi
-[ -x "$project/runtime/bin/node" ] || fail '项目runtime存在但Node不可用，未覆盖未知内容。'
+[ -x "$project/runtime/bin/node" ] && [ -x "$project/runtime/bin/npm" ] ||
+    fail '项目 runtime 缺少可用的 Node 或 npm，未覆盖未知内容。'
 case "$("$project/runtime/bin/node" --version)" in v22.*) ;; *) fail '项目运行时需要Node22，未覆盖现有版本。' ;; esac
 PATH=$project/runtime/bin:$PATH
 export PATH
 cd "$stage"
-[ -f dist/server/entry.js ] && [ -f dist/web/index.html ] || fail '发布包缺少编译入口。'
-if [ ! -f dist/desktop/CodexDesktop.exe ] && [ -f "$project/dist/desktop/CodexDesktop.exe" ]; then
-    [ ! -L "$project/dist/desktop" ] && [ ! -L "$project/dist/desktop/CodexDesktop.exe" ] || fail '已有桌面下载项不是可信文件。'
-    mkdir -p dist/desktop
-    cp -- "$project/dist/desktop/CodexDesktop.exe" dist/desktop/CodexDesktop.exe
-fi
 printf '%s\n' '在暂存目录安装生产依赖；失败时尚未停止已运行服务。'
-npm ci --omit=dev --no-audit --no-fund
-helper=/opt/codex-web-provision/manage-services
-[ -f "$helper" ] && [ ! -L "$helper" ] || fail '尚未安装受限服务入口，请先准备Deploy账号。'
+"$project/runtime/bin/npm" ci --omit=dev --no-audit --no-fund
 check_service_setup() {
     # 仅读取本次源码中的固定模板作比较；不以root执行或安装上传的源码。
     node --input-type=module - "$stage/tool/create-deploy-user/manage-services.sh" <<'CHECK_SERVICES'
@@ -98,7 +139,7 @@ for item in dist node_modules package.json package-lock.json; do
     mv -T -- "$stage/$item" "$project/$item"
 done
 mkdir -p "$project/tool/manage-service"
-for item in manage-server.sh README.md; do
+for item in $release_tools; do
     [ ! -L "$project/tool/manage-service/$item" ] || fail '服务包装脚本目标为链接，停止。'
     cp -- "$stage/tool/manage-service/$item" "$project/tool/manage-service/$item"
 done
