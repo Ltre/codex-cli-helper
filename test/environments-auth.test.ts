@@ -22,7 +22,11 @@ test('Legacy binding migration, revocation and prompt ownership keep environment
     app = await gateway({ host: '127.0.0.1', port: 0, stateDir: temp, workerRegistry: registry, managerSocket: 'unused' }, temp);
     const old = db.environments(first)[0];
     assert.equal(old.uid, 1010);
-    db.addEnvironment(first, 1011);
+    db.runtimeSlots.assignFree(first, old.id);
+    assert.throws(() => db.addEnvironment(first, 1011, true), /槽位已满/);
+    db.adjustMilk(first, 2400, '租用槽位夹具');
+    db.runtimeSlots.purchase(first, { operation: 'd'.repeat(36), slots: 1, months: 1, expected: 1200 });
+    db.addEnvironment(first, 1011, true);
     assert.throws(() => db.addEnvironment(second, 1010), /已经绑定/);
     db.addEnvironment(second, 1012);
     db.setEnvironmentLabel(1011, '备用账号');

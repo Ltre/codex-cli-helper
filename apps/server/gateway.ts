@@ -18,6 +18,9 @@ import { storagePrices, storagePriceVersion } from './milk-billing.js';
 import { isPaidOperation, PaidSlots } from './paid-slots.js';
 import { CustomerTasks, type WorkEvent } from './work-meter.js';
 import { TransferBilling, type MeteredTransfer } from './transfer-billing.js';
+import { TaskSlots } from './task-slots.js';
+import { milkPerYuan, RechargeTickets } from './recharge-tickets.js';
+import { SupportLinks } from './support-links.js';
 
 // A tunnel preserves a literal loopback Host. Reverse proxies must not qualify for enrollment.
 export function directLoopback(request: any) {
@@ -33,6 +36,14 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const milkBilling = accounts.milkBilling;
   const tasks = new CustomerTasks(accounts.db, milkBilling);
   const transfers = new TransferBilling(accounts.db, milkBilling);
+  const taskSlots = new TaskSlots(accounts.db);
+  const runtimeSlots = accounts.runtimeSlots;
+  const recharge = new RechargeTickets(accounts.db, runtimeSlots);
+  const support = new SupportLinks(accounts.db);
+  const usableEnvironments = (accountId: number) => {
+    const allowed = runtimeSlots.active(accountId);
+    return accounts.environments(accountId).filter(environment => allowed.has(environment.id));
+  };
   const collecting = new Set<string>();
   async function collectTasks() {
     await Promise.all(tasks.sources().map(async source => {
@@ -42,7 +53,14 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         const worker = await registered(source.uid);
         const current = await jsonUpstream(worker.socket, 'GET', '/internal/work-events?after=' + tasks.cursor(source.environment),
           undefined, { 'x-codex-environment': source.environment });
-        for (const event of current.records as WorkEvent[]) tasks.apply(source, event, event.kind === 'start' && event.bytes === 1);
+        for (const event of current.records as WorkEvent[]) {
+          const paid = event.kind === 'start' && event.bytes === 1;
+          const slotSource = event.kind === 'start' && event.bytes === 2 ? 'rented'
+            : paid ? paidSlots.source(source.account, source.environment, event.session, event.operation ?? undefined) : undefined;
+          tasks.apply(source, event, paid || slotSource === 'rented', slotSource);
+          if (event.operation && (event.kind === 'finish' || event.kind === 'release'))
+            taskSlots.release(source.account, source.environment, event.operation);
+        }
       } catch { /* Leave the cursor at the last durable event. */ }
       finally { collecting.delete(source.environment); }
     }));
@@ -50,10 +68,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const paidSlots = new PaidSlots(accounts.db, milkBilling, async (slot, start) => {
     const worker = await registered(slot.uid);
     return jsonUpstream(worker.socket, start ? 'POST' : 'GET', '/internal/paid-turns/' + slot.id,
-      start ? {} : undefined, { 'x-codex-environment': slot.environment });
+      start ? {} : undefined, { 'x-codex-environment': slot.environment, 'x-codex-model-policy': JSON.stringify(accounts.modelPolicy(slot.account_id)) });
   }, slot => {
     const account = accounts.get(slot.account_id);
-    return !!account && !unavailableReason(account) && accounts.environments(slot.account_id)
+    return !!account && !unavailableReason(account) && usableEnvironments(slot.account_id)
       .some(environment => environment.id === slot.environment && environment.uid === slot.uid);
   });
   const paidTimer = audience === 'client' ? setInterval(() => {
@@ -63,6 +81,12 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   paidTimer?.unref();
   const transferTimer = audience === 'client' ? setInterval(() => transfers.expire(Date.now() - 24 * 60 * 60_000), 60_000) : undefined;
   transferTimer?.unref();
+  const runtimeBilling = audience === 'client' ? setInterval(() => {
+    try { runtimeSlots.tick(); } catch { /* Keep the durable billing cursor available for retry. */ }
+  }, 60_000) : undefined;
+  runtimeBilling?.unref();
+  const rechargeNotify = audience === 'client' ? setInterval(() => { void recharge.notify().catch(() => {}); }, 8000) : undefined;
+  rechargeNotify?.unref();
   await app.register(cookie);
   const cookieName = audience === 'admin' ? 'admin_session' : 'session';
   const canEnroll = async (request: any) => audience === 'admin' && directLoopback(request) && await enrollmentAccess(request);
@@ -70,7 +94,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const reason = a.admin ? '' : unavailableReason(a);
     return { id: a.id, username: a.admin ? '管理员' : a.username, admin: !!a.admin, enabled: !reason, reason,
       ...(reason || a.admin ? {} : { milk: a.milk, totpEnabled: !!a.totp_secret }),
-      environments: a.admin || reason ? [] : accounts.environments(a.id).map((item, index) => ({ id: item.id, label: item.label || `运行环境 ${index + 1}` })),
+      environments: a.admin || reason ? [] : usableEnvironments(a.id).map((item, index) => ({ id: item.id, label: item.label || `运行环境 ${index + 1}` })),
       totpSetupRequired: !!a.admin && !a.totp_secret };
   };
   const setSession = (request: any, reply: any, result: Omit<ReturnType<Accounts['loginClientTotp']>, 'device'> & { device?: string }) => {
@@ -80,13 +104,17 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     return { account: publicAccount(result.account), csrf: result.csrf };
   };
   const buckets = new Map<string, { n: number; until: number }>();
+  const loggedSessionFailure = new Map<string, number>();
   app.addHook('preHandler', async (request, reply) => {
     const route = request.routeOptions.url || '';
     if (route.startsWith('/api/')) {
       const shared = ['/api/login', '/api/me', '/api/logout', '/api/bootstrap'].includes(route);
       requireValue(shared || (audience === 'admin' ? route.startsWith('/api/admin/') : !route.startsWith('/api/admin/')), '此入口不提供该接口', 404);
     }
-    if (request.url.startsWith('/api/')) reply.header('Cache-Control', 'no-store');
+    if (request.url.startsWith('/api/')) reply.header('Cache-Control', 'private, no-store');
+    const probe = request.headers['x-web-session-probe'];
+    if (route === '/api/me' && typeof probe === 'string' && /^[a-f0-9-]{36}$/.test(probe))
+      reply.header('x-web-session-probe', probe);
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && request.headers.origin) {
       const origin = request.headers.origin;
       requireValue((config.allowedOrigins ?? [(directLoopback(request) ? 'http://' : 'https://') + request.headers.host]).includes(origin), '请求来源不允许', 403);
@@ -98,8 +126,18 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     }
   });
   function auth(request: any, admin = false, allowSetup = false, allowUnavailable = false) {
-    const a = accounts.session(request.cookies[cookieName]);
-    if (!a || a.audience !== audience || !!a.admin !== (audience === 'admin')) throw new AppError(401, '请先登录', 'WEB_SESSION_EXPIRED');
+    const token = request.cookies[cookieName];
+    const a = accounts.session(token);
+    if (!a || a.audience !== audience || !!a.admin !== (audience === 'admin')) {
+      if (request.routeOptions.url === '/api/me' && audience === 'client' && request.headers['x-web-session-probe']) {
+        const reason = token ? 'unknown_or_expired_session' : 'session_cookie_missing', now = Date.now();
+        if (now - (loggedSessionFailure.get(reason) ?? 0) >= 60_000) {
+          loggedSessionFailure.set(reason, now);
+          console.info('Customer session verification:', reason);
+        }
+      }
+      throw new AppError(401, '请先登录', audience === 'client' && !token ? 'WEB_SESSION_MISSING' : 'WEB_SESSION_EXPIRED');
+    }
     requireValue(!a.admin || a.mfa || allowSetup, '请先通过SSH隧道完成TOTP绑定', 403);
     if (admin) requireValue(a.admin, '需要管理员权限', 403);
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) requireValue(typeof request.headers['x-csrf-token'] === 'string' && equal(request.headers['x-csrf-token'], a.csrf), '请求校验失败', 403);
@@ -108,7 +146,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     return a;
   }
   function clientEnvironment(accountId: number, selected: unknown) {
-    const bindings = accounts.environments(accountId);
+    const bindings = usableEnvironments(accountId);
     if (selected !== undefined) {
       requireValue(typeof selected === 'string' && /^[a-f0-9]{32}$/.test(selected), '运行环境无效', 403);
       const match = bindings.find(item => item.id === selected);
@@ -198,6 +236,58 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     return { ...milkBilling.wallet(a.id), entries: milkBilling.statement(a.id), ...milkBilling.storageOptions(a.id),
       storage: [...storagePrices.entries()].map(([bytes, amount]) => ({ bytes, amount })) };
   });
+  app.get('/api/account/balance', async request => milkBilling.wallet(auth(request).id));
+  app.get('/api/account/task-slots', async request => taskSlots.view(auth(request).id));
+  app.get('/api/account/recharge', async request => { auth(request); return recharge.publicConfig(); });
+  app.post('/api/account/recharge/slot-quote', async request => {
+    const customer = auth(request), body = request.body as any;
+    requireValue(recharge.publicConfig().qr, '该功能未开放', 409);
+    const quote = runtimeSlots.quote(customer.id, body?.slots, body?.months);
+    return { ...quote, yuan: quote.total / milkPerYuan, milkPerYuan };
+  });
+  app.post('/api/account/recharge', { bodyLimit: 12 * 1024 ** 2 }, async request => {
+    const customer = auth(request);
+    const ticket = await recharge.submit(customer.id, customer.username, request.body);
+    void recharge.notify().catch(() => {});
+    return ticket;
+  });
+  app.get('/api/admin/operations', async request => { auth(request, true); return recharge.adminConfig(); });
+  app.put('/api/admin/operations', { bodyLimit: 3 * 1024 ** 2 }, async request => {
+    const actor = auth(request, true);
+    return audit.start(actor.id, '运营信息', {}).run('更新收款码及通知配置', () => recharge.configure((request.body as any) ?? {}));
+  });
+  app.get('/api/admin/recharge-tickets', async request => { auth(request, true); return recharge.list(); });
+  app.get('/api/admin/recharge-tickets/:id', async request => {
+    auth(request, true); return recharge.detail((request.params as any).id);
+  });
+  app.get('/api/admin/recharge-tickets/:id/runtime-quote', async request => {
+    auth(request, true);
+    const order = recharge.runtimeOrder((request.params as any).id);
+    const quote = runtimeSlots.quote(order.account, order.slots, order.months);
+    return { ...quote, yuan: quote.total / milkPerYuan };
+  });
+  app.post('/api/admin/recharge-tickets/:id/runtime', async request => {
+    const actor = auth(request, true), id = (request.params as any).id, body = request.body as any;
+    const order = recharge.runtimeOrder(id);
+    requireValue(typeof body?.reference === 'string' && typeof body?.yuan === 'number', '请核对槽位租用实收金额及转账参考号');
+    return audit.start(actor.id, '充值工单', accountTarget(order.account)).run('确认到账并代办运行环境槽位',
+      () => runtimeSlots.purchase(order.account, { operation: id, slots: order.slots, months: order.months, expected: body.expected },
+        { reference: body.reference.trim(), yuan: body.yuan, milkPerYuan }));
+  });
+  app.put('/api/admin/recharge-tickets/:id', async request => {
+    const actor = auth(request, true), body = request.body as any;
+    return audit.start(actor.id, '充值工单', {}).run('确认充值工单处理结果',
+      () => recharge.resolve((request.params as any).id, body?.status, body?.note));
+  });
+  app.get('/api/account/runtime-slots', async request => runtimeSlots.view(auth(request).id));
+  app.post('/api/account/runtime-slots/quote', async request => {
+    const body = request.body as any;
+    return runtimeSlots.quote(auth(request).id, body?.slots, body?.months);
+  });
+  app.post('/api/account/runtime-slots/purchase', async request =>
+    runtimeSlots.purchase(auth(request).id, (request.body as any) ?? {}));
+  app.put('/api/account/runtime-slots/:environment', async request =>
+    runtimeSlots.assign(auth(request).id, (request.params as any).environment, (request.body as any)?.slot));
   app.post('/api/transfers', async request => {
     const account = auth(request), body = request.body as any;
     const environment = clientEnvironment(account.id, (request.query as any).environment);
@@ -213,12 +303,13 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.post('/api/account/storage/expand', async request => {
     const a = auth(request), body = request.body as any;
-    requireValue(body?.version === storagePriceVersion && typeof body.id === 'string' && /^[a-f0-9-]{36}$/i.test(body.id) &&
+    requireValue(body?.version === storagePriceVersion, '扩容价格已变化，请刷新后重试', 409);
+    requireValue(typeof body.id === 'string' && /^[a-f0-9-]{36}$/i.test(body.id) &&
       Number.isSafeInteger(body.current) && storagePrices.has(body.target) && body.target > body.current, '扩容参数无效');
     const active = milkBilling.storageOptions(a.id);
     if (active.quota !== body.current) return milkBilling.purchaseStorage(a.id, body.id, body.current, body.target, body.version);
     requireValue(active.options.some(option => option.bytes === body.target), '该容量无法自助扩容，请联系管理员', 409);
-    const environments = accounts.environments(a.id);
+    const environments = usableEnvironments(a.id);
     requireValue(environments.length, '请先绑定运行环境', 409);
     for (const environment of environments) {
       const worker = await registered(environment.uid);
@@ -226,7 +317,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       requireValue(Number(status.free) >= body.target - body.current, '运行环境所在磁盘空间不足，无法扩容', 507);
     }
     auth(request);
-    requireValue(accounts.environments(a.id).map(env => env.id).join(',') === environments.map(env => env.id).join(','),
+    requireValue(usableEnvironments(a.id).map(env => env.id).join(',') === environments.map(env => env.id).join(','),
       '已绑定的运行环境发生变化，请重新确认', 409);
     return milkBilling.purchaseStorage(a.id, body.id, body.current, body.target, body.version);
   });
@@ -234,11 +325,6 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.get('/api/admin/accounts/:id/payment', async request => {
     auth(request, true);
     return milkBilling.paymentOptions(Number((request.params as any).id));
-  });
-  app.put('/api/admin/accounts/:id/payment', async request => {
-    const actor = auth(request, true), id = Number((request.params as any).id);
-    return audit.start(actor.id, '奶粉账户', { accountId: id }).run('核对客户持有的环境槽位',
-      async () => milkBilling.setEnvironmentEntitlement(id, (request.body as any)?.slots));
   });
   app.post('/api/admin/accounts/:id/payment', async request => {
     const actor = auth(request, true), id = Number((request.params as any).id);
@@ -335,7 +421,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         const managed = users.find(u => u.uid === binding.uid);
       return { id: binding.id, uid: managed?.uid ?? null, username: managed?.username ?? null, label: managed ? binding.label : null, taskSlots: accounts.taskSlots(binding.uid) };
       });
-      return { ...a, unavailableReason: unavailableReason(a as Account), worker_uid: user?.uid ?? null, linuxUser: user?.username ?? null, legacyBinding: a.worker_uid !== null && !user, environments, lastAccess: activity.last(String(a.id)) };
+      return { ...a, modelPolicy: accounts.modelPolicy(a.id), unavailableReason: unavailableReason(a as Account), worker_uid: user?.uid ?? null, linuxUser: user?.username ?? null, legacyBinding: a.worker_uid !== null && !user, environments, lastAccess: activity.last(String(a.id)) };
     }) };
   });
   let systemSample: ReturnType<typeof systemMetrics> | undefined, systemSampleTime = 0;
@@ -437,9 +523,72 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const binding = accounts.environments(Number(id)).find(value => value.id === environment);
     requireValue(binding, '运行环境未绑定到此客户', 404);
     const group = audit.start(actor.id, 'Web 客户账号管理', { ...accountTarget(Number(id)), uid: binding.uid });
-    return group.run('更新运行环境并行任务槽位', () => accounts.setTaskSlots(binding.uid, (request.body as any)?.slots));
+    return group.run('更新账号统一基础任务槽位', () => taskSlots.configure(Number(id), (request.body as any)?.slots, taskSlots.view(Number(id)).rentals
+      .reduce<(number | null)[]>((values, row) => { values[Number(row.slot) - 1] = Number(row.expires); return values; }, [])));
+  });
+  app.get('/api/admin/accounts/:id/task-slots', async request => {
+    auth(request, true);
+    return taskSlots.view(Number((request.params as any).id));
+  });
+  app.put('/api/admin/accounts/:id/task-slots', async request => {
+    const actor = auth(request, true), account = Number((request.params as any).id), body = request.body as any;
+    return audit.start(actor.id, '任务槽位', accountTarget(account)).run('调整基础数量及附加租用有效期',
+      () => taskSlots.configure(account, body?.base, body?.expiries));
+  });
+  app.get('/api/admin/accounts/:id/runtime-slots', async request => {
+    auth(request, true);
+    const id = Number((request.params as any).id);
+    const view = runtimeSlots.view(id), users = await identities();
+    const names = new Map(accounts.environments(id).map(environment => [environment.id, users.find(user => user.uid === environment.uid)?.username]));
+    return { ...view, environments: view.environments.map(environment => ({ ...environment, username: names.get(String(environment.id)) })) };
+  });
+  app.post('/api/admin/accounts/:id/runtime-slots/quote', async request => {
+    auth(request, true);
+    const body = request.body as any;
+    return runtimeSlots.quote(Number((request.params as any).id), body?.slots, body?.months);
+  });
+  app.post('/api/admin/accounts/:id/runtime-slots/purchase', async request => {
+    const actor = auth(request, true), id = Number((request.params as any).id);
+    return audit.start(actor.id, '运行环境槽位', accountTarget(id)).run('购买或调整租用槽位',
+      () => runtimeSlots.purchase(id, (request.body as any) ?? {}));
+  });
+  app.put('/api/admin/accounts/:id/runtime-slots/:environment', async request => {
+    const actor = auth(request, true), params = request.params as any, id = Number(params.id);
+    return audit.start(actor.id, '运行环境槽位', accountTarget(id)).run('调整环境占用槽位',
+      () => runtimeSlots.assign(id, params.environment, (request.body as any)?.slot));
   });
   const deletingCustomers = new Set<number>();
+  app.post('/api/admin/accounts/:id/support-link', async request => {
+    const actor = auth(request, true), id = Number((request.params as any).id);
+    const target = accounts.get(id);
+    requireValue(target && !target.admin, '客户账号不存在', 404);
+    return audit.start(actor.id, '客户技术支持', accountTarget(id)).run('生成一次性支持链接',
+      () => support.create(id, actor.csrf));
+  });
+  app.post('/api/admin/support', async request => {
+    const actor = auth(request, true), result = support.redeem(actor.csrf, (request.body as any)?.token);
+    const account = accounts.get(result.account);
+    requireValue(account && !account.admin, '客户账号不存在', 404);
+    return audit.start(actor.id, '客户技术支持', accountTarget(account.id)).run('打开只读支持会话',
+      () => ({ grant: result.grant, account: publicAccount(account) }));
+  });
+  app.get('/api/admin/support/sessions', async request => {
+    const actor = auth(request, true), query = request.query as any;
+    const account = support.read(actor.csrf, request.headers['x-codex-support-grant']);
+    const environment = clientEnvironment(account, query?.environment), customer = accounts.get(account);
+    requireValue(customer && !unavailableReason(customer) && environment, '客户运行环境不可用', 403);
+    const worker = await registered(environment.uid);
+    return audit.start(actor.id, '客户技术支持', accountTarget(account)).run('查看客户会话列表',
+      async () => {
+        const result = await jsonUpstream(worker.socket, 'GET', '/sessions', undefined, { 'x-codex-environment': environment.id });
+        return { sessions: result.sessions.map((row: any) => ({ id: row.id, title: row.title, modified: row.modified, busy: row.busy })) };
+      });
+  });
+  const provisioningAccounts = new Set<number>();
+  app.put('/api/admin/accounts/:id/model-policy', async request => {
+    const actor = auth(request, true), id = Number((request.params as any).id);
+    return audit.start(actor.id, 'Web 客户账号管理', accountTarget(id)).run('修改模型限制', () => accounts.setModelPolicy(id, request.body));
+  });
   app.put('/api/admin/accounts/:id/binding', async request => {
     const actor = auth(request, true), uid = (request.body as any)?.uid;
     requireValue(uid === null || Number.isSafeInteger(uid), '绑定UID无效');
@@ -447,6 +596,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const group = audit.start(actor.id, 'Linux 环境绑定', { ...accountTarget(id), uid: uid ?? accounts.get(id)?.worker_uid ?? undefined });
     await group.run(uid === null ? '解除 Web 客户与 Linux 用户的绑定' : '绑定 Web 客户与 Linux 用户', async () => {
       if (uid !== null) {
+        requireValue(!provisioningAccounts.has(id), '此账号正在创建运行环境', 409);
         const user = (await identities()).find(u => u.uid === uid && managedCustomer(u));
         requireValue(user, '只允许绑定本系统创建的普通 Linux 客户', 403);
         group.identify({ linuxUser: user.username });
@@ -466,7 +616,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     await group.run('绑定 Web 客户与 Linux 用户', async () => {
       await health(uid);
       requireValue(!deletingCustomers.has(uid), '该 Linux 客户正在清理，暂不能绑定', 409);
-      accounts.addEnvironment(id, uid);
+      requireValue(!provisioningAccounts.has(id), '此账号正在创建运行环境', 409);
+      accounts.addEnvironment(id, uid, true);
     });
     return { ok: true };
   });
@@ -497,11 +648,14 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const states = tasks.webStates();
     return { users: (await identities()).filter(managedCustomer).map(u => ({ ...u, bound: accounts.bound(u.uid), label: accounts.environmentLabel(u.uid), webState: states.get(u.uid) || '已离线' })) };
   });
-  app.get('/api/admin/tasks', async request => {
+  app.get('/api/admin/tasks', async (request, reply) => {
     auth(request, true);
+    const began = performance.now();
     const report = tasks.overview();
-    const limits = Object.fromEntries(accounts.list().flatMap(account => accounts.environments(account.id)
-      .map(environment => [environment.id, accounts.taskSlots(environment.uid)])));
+    const limits = Object.fromEntries(accounts.db.prepare(`SELECT b.id,COALESCE(l.slots,2) AS slots
+      FROM environment_bindings b LEFT JOIN account_base_task_slots l ON b.account_id=l.account`).all()
+      .map(row => [String(row.id), Number(row.slots)]));
+    reply.header('Server-Timing', 'tasks;dur=' + (performance.now() - began).toFixed(1));
     return { ...report, limits, public: paidSlots.publicUsage() };
   });
   app.get('/api/admin/linux-users/:uid/codex-status', async request => {
@@ -614,26 +768,31 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     requireValue(target && !target.admin, '请选择普通 Web 客户账号');
     requireValue(typeof b.linuxUser === 'string' && /^codex-user-[a-z][a-z0-9-]{0,20}$/.test(b.linuxUser), '受管Linux用户名无效');
     const group = audit.start(actor.id, '创建客户 Linux 环境', { ...accountTarget(target.id), linuxUser: b.linuxUser });
-    const bindAction = '绑定 Web 客户与 Linux 用户';
-    let created;
-    try { created = await group.run('创建 Linux 用户', async () => {
-      const result = await jsonUpstream(config.managerSocket, 'POST', '/provision', { linuxUser: b.linuxUser, password: b.password });
-      requireValue(result.linuxUser === b.linuxUser && Number.isInteger(result.uid) && result.uid >= 1000 && result.uid < 65534, 'Linux 创建结果未确认', 502);
-      return result;
-    }, 'unconfirmed'); }
-    catch (error) { group.record(bindAction, 'skipped'); throw error; }
-    group.identify({ uid: created.uid });
-    if (!created.workerPrepared) {
-      group.record(bindAction, 'skipped');
-      return { ...created, bound: false, error: 'Linux账号已创建，Worker准备未完成；保留UID，请勿重复创建' };
-    }
-    try { await group.run(bindAction, async () => {
-      await health(created.uid);
-      requireValue(!deletingCustomers.has(created.uid), '该 Linux 客户正在清理，暂不能绑定', 409);
-      accounts.addEnvironment(target.id, created.uid);
-    }); }
-    catch { return { ...created, bound: false, error: 'Linux账号已创建，但Worker健康检查/绑定未完成；保留结果，请勿重复创建' }; }
-    return { ...created, bound: true };
+    requireValue(!provisioningAccounts.has(target.id), '此账号正在创建运行环境', 409);
+    runtimeSlots.checkSpace(target.id);
+    provisioningAccounts.add(target.id);
+    try {
+      const bindAction = '绑定 Web 客户与 Linux 用户';
+      let created;
+      try { created = await group.run('创建 Linux 用户', async () => {
+        const result = await jsonUpstream(config.managerSocket, 'POST', '/provision', { linuxUser: b.linuxUser, password: b.password });
+        requireValue(result.linuxUser === b.linuxUser && Number.isInteger(result.uid) && result.uid >= 1000 && result.uid < 65534, 'Linux 创建结果未确认', 502);
+        return result;
+      }, 'unconfirmed'); }
+      catch (error) { group.record(bindAction, 'skipped'); throw error; }
+      group.identify({ uid: created.uid });
+      if (!created.workerPrepared) {
+        group.record(bindAction, 'skipped');
+        return { ...created, bound: false, error: 'Linux账号已创建，Worker准备未完成；保留UID，请勿重复创建' };
+      }
+      try { await group.run(bindAction, async () => {
+        await health(created.uid);
+        requireValue(!deletingCustomers.has(created.uid), '该 Linux 客户正在清理，暂不能绑定', 409);
+        accounts.addEnvironment(target.id, created.uid, true);
+      }); }
+      catch { return { ...created, bound: false, error: 'Linux账号已创建，但Worker健康检查/绑定未完成；保留结果，请勿重复创建' }; }
+      return { ...created, bound: true };
+    } finally { provisioningAccounts.delete(target.id); }
   });
   app.addContentTypeParser(/^multipart\/form-data/, (request, payload, done) => {
     try { auth(request); done(null, payload); } catch (error) { done(error as Error); }
@@ -727,19 +886,32 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       requireValue(milkBilling.hold(a.id, operation, 'codex_turn', 15) === 'open', '这条消息已处理，请查看会话', 409);
     }
     if (method !== 'GET' || target === '/files/download' || target === '/desktop/file') tasks.touch(environment.id);
-    const headers = { 'x-codex-environment': environment.id, 'x-codex-task-slots': String(accounts.taskSlots(environment.uid)),
+    const headers = { 'x-codex-environment': environment.id, 'x-codex-task-slots': String(taskSlots.base(a.id)),
       'x-codex-storage-quota': String(a.storage_quota),
+      'x-codex-model-policy': JSON.stringify(accounts.modelPolicy(a.id)),
       ...(operation ? { 'x-codex-billing-operation': operation } : {}),
       ...(uploading ? { 'content-type': request.headers['content-type']!, ...(length ? { 'content-length': length } : {}) } : {}) };
     let response: Awaited<ReturnType<typeof upstream>>;
-    try { response = await upstream(w.socket, method, route, uploading ? undefined : request.body, headers, meteredUpload); }
+    let rented = false;
+    try {
+      response = await upstream(w.socket, method, route, uploading ? undefined : request.body, headers, meteredUpload);
+      if (operation && response.statusCode === 429 && taskSlots.claim(a.id, environment.id, operation)) {
+        response.resume();
+        rented = true;
+        response = await upstream(w.socket, method, route, request.body, { ...headers, 'x-codex-rented-task-slot': '1' });
+      }
+    }
     catch (error) {
       if (transfer && explicitTask === undefined && !chunkPart && !chunkFinish && !chunkStart) transfers.finish(transfer);
       throw error;
     }
-    if (operation && response.statusCode && response.statusCode >= 400 && response.statusCode < 500) milkBilling.release(a.id, operation);
+    if (operation && response.statusCode && response.statusCode >= 400 && response.statusCode < 500) {
+      if (rented) taskSlots.release(a.id, environment.id, operation);
+      milkBilling.release(a.id, operation);
+    }
+    else if (operation && response.statusCode && response.statusCode < 400) void collectTasks().catch(() => {});
     const current = accounts.get(a.id);
-    if (!current || unavailableReason(current) || !accounts.environments(a.id).some(item => item.id === environment.id)) {
+    if (!current || unavailableReason(current) || !usableEnvironments(a.id).some(item => item.id === environment.id)) {
       response.resume();
       throw new AppError(403, current && unavailableReason(current) || '该运行环境已解绑', current && unavailableReason(current) ? 'ACCOUNT_UNAVAILABLE' : undefined);
     }
@@ -820,7 +992,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   io.on('connection', socket => {
     let last = '', busy = false, wallet = '';
-    const initial = accounts.environments(socket.data.id).find(item => item.id === socket.data.environment);
+    const initial = usableEnvironments(socket.data.id).find(item => item.id === socket.data.environment);
     if (initial) tasks.presence(socket.id, initial.id, initial.uid, false);
     socket.on('workspace.active', () => { if (initial) tasks.touch(initial.id); });
     const timer = setInterval(async () => {
@@ -828,14 +1000,14 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       try {
         const a = accounts.session(socket.data.token);
         if (!a || a.id !== socket.data.id || unavailableReason(a)) { socket.disconnect(true); return; }
-        const environment = accounts.environments(a.id).find(item => item.id === socket.data.environment);
+        const environment = usableEnvironments(a.id).find(item => item.id === socket.data.environment);
         if (!environment) { socket.disconnect(true); return; }
         tasks.presence(socket.id, environment.id, environment.uid, false);
         const balance = milkBilling.wallet(a.id), nextWallet = JSON.stringify(balance);
         if (wallet !== nextWallet) { wallet = nextWallet; socket.emit('wallet.changed', balance); }
-        const w = await registered(environment.uid), result = await jsonUpstream(w.socket, 'GET', '/sessions');
+        const w = await registered(environment.uid), result = await jsonUpstream(w.socket, 'GET', '/sessions?names=1');
         const refreshed = accounts.session(socket.data.token);
-        if (!refreshed || unavailableReason(refreshed) || !accounts.environments(refreshed.id).some(item => item.id === environment.id)) { socket.disconnect(true); return; }
+        if (!refreshed || unavailableReason(refreshed) || !usableEnvironments(refreshed.id).some(item => item.id === environment.id)) { socket.disconnect(true); return; }
         const fingerprint = createHash('sha256').update(JSON.stringify(result)).digest('hex');
         if (fingerprint !== last) { last = fingerprint; socket.emit('sessions.changed', result); }
       } catch { socket.emit('worker.unavailable'); } finally { busy = false; }
@@ -872,6 +1044,6 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self'; connect-src 'self' wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
     reply.type(types[ext] || 'application/octet-stream'); return reply.send(handle.createReadStream());
   });
-  app.addHook('onClose', async () => { closing = true; clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer); io.disconnectSockets(true); io.removeAllListeners(); accounts.close(); await web?.close(); });
+  app.addHook('onClose', async () => { closing = true; clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer); clearInterval(runtimeBilling); clearInterval(rechargeNotify); io.disconnectSockets(true); io.removeAllListeners(); accounts.close(); await web?.close(); });
   return app;
 }

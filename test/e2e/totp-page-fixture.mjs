@@ -14,6 +14,19 @@ const expandedRound = process.argv.includes('--q208-2');
 const fileViewReview = process.argv.includes('--q209-1');
 const settingsReview = process.argv.includes('--q209-2');
 const q210Review = process.argv.includes('--q210');
+const q215Review = process.argv.includes('--q261215');
+let q215Qr = false;
+const slotFees = [0, 1200, 2000, 2800];
+const slotSettlementRequests = [];
+function fixtureSlotQuote(slots, months, currentSlots, prepaidMonths) {
+  const details = Array.from({ length: prepaidMonths + months }, (_, index) => {
+    const before = index < prepaidMonths ? currentSlots : 0;
+    const difference = slotFees[slots] - slotFees[before];
+    return { starts: Date.UTC(2026, 11 + index, 1), month: index + 1, before, slots, amount: index ? difference : Math.max(difference, 0) };
+  });
+  return { currentSlots, total: details.reduce((sum, row) => sum + row.amount, 0), details };
+}
+const q215Image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/Py0AAAAASUVORK5CYII=';
 let q210Codex = true, q210Text = '# 预览样本';
 const sendOrder = process.argv.includes('--send-order');
 let releaseSend, deliveredEarly = false, firstTurn, secondTurn;
@@ -42,6 +55,42 @@ const app = http.createServer(async (request, response) => {
   const alternate = url.searchParams.get('environment') === environments[1].id;
   const read = async () => { let text = ''; for await (const chunk of request) text += chunk; return JSON.parse(text || '{}'); };
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
+  if (q215Review && url.pathname === '/api/account/milk') return json({ balance: 450, frozen: 0, available: 450,
+    quota: 2 * 1024 ** 3, version: 3, entries: [{ purpose: 'transfer_up_base', delta: -2, occurred: Date.now() }, { purpose: 'transfer_up_tail', delta: -1, occurred: Date.now() }],
+    options: [{ bytes: 2.5 * 1024 ** 3, amount: 1300 }, { bytes: 3 * 1024 ** 3, amount: 3500 }] });
+  if (q215Review && url.pathname === '/api/account/balance') return json({ balance: 450, available: 450 });
+  if (q215Review && url.pathname === '/api/q15/qr') { q215Qr = url.searchParams.get('enabled') !== '0'; return json({ ok: true }); }
+  if (q215Review && url.pathname === '/api/account/recharge') return json({ qr: q215Qr ? q215Image : null,
+    monthly: [[30, 3000]], recharge: [[10, 1000], [20, 2050]], slotPrices: [0, 1200, 2000, 2800], slotYuanPrices: [0, 12, 20, 28] });
+  if (q215Review && url.pathname === '/api/account/recharge/slot-quote') {
+    const { slots, months } = await read();
+    const quote = fixtureSlotQuote(slots, months, 2, 3);
+    return json({ ...quote, yuan: quote.total / 100, milkPerYuan: 100 });
+  }
+  if (q215Review && url.pathname === '/api/admin/quota/reserve-slots') return json({ override: null, automatic: 1 });
+  if (q215Review && (url.pathname === '/api/account/task-slots' || url.pathname.endsWith('/task-slots')))
+    return json({ base: 2, environments: environments.map(env => ({ ...env, slots: 2 })), rentals: [], total: 4 });
+  if (q215Review && url.pathname.endsWith('/runtime-slots')) return json({
+    environments: environments.map((env, index) => ({ ...env, slot: index ? null : 0 })),
+    current: 3, fees: slotFees, periods: [{ month: 1 }, { month: 2 }], leases: [], idleDaily: 20
+  });
+  if (q215Review && url.pathname.endsWith('/runtime-slots/quote')) {
+    const { slots, months } = await read();
+    return json(fixtureSlotQuote(slots, months, 3, 2));
+  }
+  if (q215Review && url.pathname.endsWith('/runtime-slots/purchase')) {
+    slotSettlementRequests.push({ path: url.pathname, ...await read() });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    if (slotSettlementRequests.length === 1) {
+      response.writeHead(503, { 'content-type': 'application/json' });
+      return response.end(JSON.stringify({ error: '结算服务暂不可用，请稍后重试' }));
+    }
+    return json({ balance: 5000 });
+  }
+  if (q215Review && url.pathname === '/api/admin/operations') return json({ qr: q215Image, telegramConfigured: false, chat: null });
+  if (q215Review && url.pathname === '/api/admin/recharge-tickets') return json([{ id: 'fixture-payment', username: 'alice', created: Date.now(), yuan: 92, status: 'pending', notified: 0 }]);
+  if (q215Review && url.pathname === '/api/admin/recharge-tickets/fixture-payment') return json({
+    username: 'alice', yuan: 92, status: 'pending', items: { slotYuan: 12, monthlyYuan: 60, exchange: 20, exchangeMilk: 2050, slots: 1, slotMonths: 1, months: 2, monthly: 30 }, proof: [q215Image] });
   if (sendOrder && url.pathname === '/api/send-order') {
     if (request.method === 'POST') releaseSend?.();
     return json({ deliveredEarly });
@@ -81,7 +130,7 @@ const app = http.createServer(async (request, response) => {
   if (url.pathname === '/api/me') { if (loggedIn) return json({ account: account(), csrf: 'fixture-only' }); response.writeHead(401, { 'content-type': 'application/json' }); response.end('{"error":"fixture: not logged in"}'); return; }
   if (url.pathname === '/api/admin/totp/start') { loggedIn = true; return json({ account: account(), csrf: 'fixture-only', secret: key, uri: 'otpauth://totp/UI%20fixture?secret=' + key + '&issuer=UI%20fixture&digits=6&period=30' }); }
   if (url.pathname === '/api/admin/totp/confirm') { bound = true; return json({ account: account(), csrf: 'fixture-only' }); }
-  if (url.pathname === '/api/fixture-state') return json({ accountPosts, workbenchRequests, delayed, usedCards });
+  if (url.pathname === '/api/fixture-state') return json({ accountPosts, workbenchRequests, delayed, usedCards, slotSettlementRequests });
   if (q210Review && url.pathname === '/api/codex/logout') { q210Codex = false; return json({ ok: true }); }
   if (url.pathname === '/api/codex/binding') return json({ bound: !q210Review || q210Codex, generation: q210Codex ? 'bound' : 'unbound' });
   if (url.pathname === '/api/files/capacity') return json({ used: 2_500_000, total: 512_000_000 });
@@ -247,7 +296,7 @@ const app = http.createServer(async (request, response) => {
   }
   if (url.pathname.endsWith('/live')) return json(q2
     ? { busy: true, messages: [{ id: 'reply', text: '实时正文' }], userText: '', status: '正在回复', progress: [{ id: 'reasoning', label: '思考摘要', text: '公开进展' }], revision: 2 }
-    : { busy:false,messages:[],userText:'',status:'' });
+    : { ...idleTurn, approvals: [] });
   if (url.pathname === '/api/admin/workers') return json({ workers: [{ uid: 1000, username:"codex-user-alice", ready: true }, { uid: 1001, username:"codex-user-bob", ready: false }] });
   if (url.pathname === '/api/logout') { loggedIn = false; return json({ ok: true }); }
   if (expandedRound && url.pathname === '/api/files' && url.searchParams.get('path') === 'src') {
@@ -264,7 +313,13 @@ const app = http.createServer(async (request, response) => {
     return response.end(JSON.stringify({ error: '旧会话缺少原生 ID。可以从 Web 列表移除，原始记录会保留。' }));
   }
   if (q2 && url.pathname === '/api/sessions/demo-older/hide' && request.method === 'POST') { hiddenOlder = true; return json({ ok: true }); }
-  if (clientWorkspace && url.pathname === '/api/sessions') return json({ sessions: alternate ? [{ id: 'alternate-thread', title: '复核环境专用会话', modified: '今天 11:00' }] : [{ id: 'demo-session', title: '完善项目登录与页面布局', modified: '今天 10:30', hasSubagents: q210Review }, ...(!hiddenOlder ? [{ id: 'demo-older', title: '检查文件上传与目录权限', modified: '昨天 18:20' }] : [])] });
+  if (clientWorkspace && url.pathname === '/api/sessions') {
+    if (process.argv.includes('--session-timestamps')) return json({ sessions: [
+      { id: 'demo-session', title: '这是用于核对会话列表和悬停提示的完整长标题', modified: '2026-12-14T23:21:30Z', pinned: true },
+      { id: 'demo-older', title: '检查文件上传与目录权限', modified: '2026-12-14T09:37:24Z' }
+    ] });
+    return json({ sessions: alternate ? [{ id: 'alternate-thread', title: '复核环境专用会话', modified: '今天 11:00' }] : [{ id: 'demo-session', title: '完善项目登录与页面布局', modified: '今天 10:30', hasSubagents: q210Review }, ...(!hiddenOlder ? [{ id: 'demo-older', title: '检查文件上传与目录权限', modified: '昨天 18:20' }] : [])] });
+  }
   if (q2 && url.pathname.endsWith('/events')) {
     response.writeHead(413, { 'content-type': 'application/json' });
     return response.end(JSON.stringify({ error: '测试历史读取错误' }));

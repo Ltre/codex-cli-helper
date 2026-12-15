@@ -917,8 +917,187 @@ try {
     })()` });
     if (!Object.values(result.result.value || {}).every(Boolean)) throw Error('Operation feedback regression: ' + JSON.stringify(result.result.value));
   }
-  const image = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
-  await writeFile(screenshot, Buffer.from(image.data, 'base64'));
+  if (process.argv.includes('--check-q261215-client') || process.argv.includes('--check-q261215-admin')) {
+    const shared = `const pause=()=>new Promise(resolve=>setTimeout(resolve,120));
+      const text=()=>document.body.innerText;
+      const click=(name)=>[...document.querySelectorAll('button,[role="tab"]')].find(el=>el.offsetParent&&el.textContent.trim()===name)?.click();
+      const awaitText=async(word)=>{for(let i=0;i<30;i++){if(text().includes(word))return true;await pause();}return false;};
+      const has=word=>text().includes(word);`;
+    const client = `const results={};
+      document.querySelector('[aria-label="查看奶粉记录"]').click();
+      results.transferRows=await awaitText('上传流量尾款')&&has('上传传输基础费');
+      [...document.querySelectorAll('.el-dialog__headerbtn')].find(el=>el.offsetParent)?.click(); await pause();
+      document.querySelector('[aria-label="设置"]').click();
+      results.allEnvironments=await awaitText('复核环境')&&has('基础任务槽位');
+      results.storagePrices=await awaitText('扩容至 2.5 GB · 1300g')&&has('扩容至 3 GB · 3500g');
+      click('扩容至 2.5 GB · 1300g');
+      results.storageConfirmation=await awaitText('花费 1300g 奶粉，将每个运行环境的网盘总容量扩至 2.5 GB？');
+      document.querySelector('.el-message-box__btns button')?.click(); await pause();
+      click('槽位总览与管理'); results.idle=await awaitText('每日闲置费用')&&has('20g');
+      [...document.querySelectorAll('.el-dialog__headerbtn')].find(el=>el.offsetParent)?.click(); await pause();
+      await fetch('/api/q15/qr?enabled=0');
+      window.alert=value=>document.body.dataset.notice=value; click('扫码充值');
+      for(let i=0;i<12&&!document.body.dataset.notice;i++)await pause();
+      results.missingQr=document.body.dataset.notice==='该功能未开放';
+      await fetch('/api/q15/qr'); click('扫码充值');
+      results.quote=await awaitText('微信扫码支付')&&has('基础月费')&&has('运行环境槽位租用');
+      for(const label of ['月费','运行环境槽位租用','兑换奶粉']) {
+        [...document.querySelectorAll('.recharge-dialog .el-checkbox')].find(el=>el.textContent.trim()===label)?.click();
+      }
+      results.netRefund=await awaitText('槽位净应退 4 元')&&has('当月不退差')&&has('已付月份退差 16 元')&&!has('应充值合计');
+      results.monthLabels=[...document.querySelectorAll('.recharge-months label')]
+        .filter(label=>label.textContent.trim()==='选择月数' && label.control?.tagName==='INPUT').length===2;
+      const step=(control)=>control.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));
+      const increment='.recharge-dialog .el-input-number__increase';
+      const [,slots,rentalMonths]=document.querySelectorAll(increment);
+      step(rentalMonths);
+      results.cashBreakdown=await awaitText('应充值合计 48 元')&&has('已付月份退差 16 元')&&has('新增租期 24 元')&&has('槽位净应付 8 元')&&has('基础月费 30 元')&&has('奶粉兑换 10 元（1000g）');
+      step(slots);
+      results.sameSlots=await awaitText('应充值合计 80 元')&&!has('槽位结算明细');
+      step(slots);
+      results.upgrade=await awaitText('应充值合计 120 元')&&has('已付月份补差 24 元')&&has('新增租期 56 元')&&has('槽位净应付 80 元');
+      document.querySelector('.recharge-slot-breakdown')?.scrollIntoView({block:'center'});
+      return results;`;
+    const admin = `const results={};
+      click('客户详情'); results.details=await awaitText('禁用模型')&&has('财务汇总')&&has('每运行环境的基础任务槽位数');
+      click('返回客户列表'); await pause(); click('运营信息配置');
+      results.paymentConfiguration=await awaitText('微信收款码')&&has('Bot API Token');
+      click('充值工单'); await awaitText('待处理'); click('查看');
+      results.operatorControls=await awaitText('核算并代办槽位租用')&&has('12 元')&&has('2050g')&&has('已退单');
+      return results;`;
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true,
+      expression: '(async()=>{' + shared + (process.argv.includes('--check-q261215-client') ? client : admin) + '})()' });
+    featureChecks = result.result.value;
+    if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Q-261215 fixture: ' + JSON.stringify(result));
+  }
+  if (process.argv.some(arg => arg.startsWith('--check-q261215-'))) await wait(400);
+  if (process.argv.includes('--check-session-timestamps')) {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      let rows = [];
+      for (let i = 0; i < 80 && rows.length < 2; i++) {
+        rows = [...document.querySelectorAll('.side-scroll .session')];
+        if (rows.length < 2) await new Promise(resolve => setTimeout(resolve, 60));
+      }
+      if (rows.length < 2) throw Error('Expected two test sessions');
+      const mobileListTab = document.querySelector('.mobile-tabs button[data-tab="sessions"]');
+      if (mobileListTab?.getClientRects().length) {
+        mobileListTab.click();
+        await new Promise(resolve => setTimeout(resolve, 300));
+      }
+      const [row, second] = rows;
+      const title = '这是用于核对会话列表和悬停提示的完整长标题';
+      const date = '2026/12/15 07:21:30';
+      const rect = row.getBoundingClientRect();
+      const activeBefore = document.querySelector('.side-scroll .session.active');
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: rect.left + 20, clientY: rect.bottom - 6 }));
+      let menu;
+      for (let i = 0; i < 30 && !menu; i++) {
+        menu = [...document.querySelectorAll('.session-context-menu .el-dropdown-menu')].find(el => el.getClientRects().length);
+        if (!menu) await new Promise(resolve => setTimeout(resolve, 60));
+      }
+      if (!menu) throw Error('Session context menu failed to open');
+      const stamp = menu.querySelector('.session-context-time');
+      const divider = stamp?.previousElementSibling;
+      const lastAction = divider?.previousElementSibling;
+      return {
+        fullTitleWithDate: row.title.split(String.fromCharCode(10)).join('|') === title + '|' + date &&
+          second.title.endsWith('2026/12/14 17:37:24'),
+        compactTitleOnly: rows.every(el => !el.querySelector('small') && !el.textContent.includes('2026/12')) &&
+          !row.textContent.includes(title) && getComputedStyle(row.querySelector('strong')).whiteSpace === 'nowrap' &&
+          rect.height >= 40 && parseFloat(getComputedStyle(row).paddingTop) >= 8,
+        pinDivider: document.querySelectorAll('.session-pin-divider').length === 1,
+        menuActionThenDivider: menu.querySelectorAll('[role="menuitem"]').length === 3 && lastAction?.textContent.includes('删除') &&
+          divider?.getAttribute('role') === 'separator' && parseFloat(getComputedStyle(divider).borderTopWidth) > 0,
+        mutedTimestamp: stamp?.textContent.trim() === date && !stamp.hasAttribute('tabindex') &&
+          parseFloat(getComputedStyle(stamp).fontSize) < parseFloat(getComputedStyle(lastAction).fontSize),
+        selectedSessionUnchanged: document.querySelector('.side-scroll .session.active') === activeBefore
+      };
+    })()` });
+    featureChecks = result.result.value;
+    if (result.exceptionDetails || Object.keys(featureChecks ?? {}).length !== 6 || !Object.values(featureChecks).every(Boolean))
+      throw Error('Session timestamps: ' + JSON.stringify(result));
+    await wait(350);
+  }
+  const settlementSurface = process.argv.find(arg => arg.startsWith('--check-slot-settlement='))?.split('=')[1];
+  if (settlementSurface) {
+    const shared = `const pause = () => new Promise(resolve => setTimeout(resolve, 60));
+      const visible = element => element?.getClientRects().length;
+      const button = (label, root = document) => [...root.querySelectorAll('button')].find(el => visible(el) && el.textContent.trim() === label);
+      const dialog = () => document.querySelector('.runtime-settlement-dialog');
+      const attempts = async () => (await (await fetch('/api/fixture-state')).json()).slotSettlementRequests;
+      const until = async (predicate, label) => {
+        for (let i = 0; i < 90; i++) { const result = predicate(); if (result) return result; await pause(); }
+        throw Error(label);
+      };
+      const openReview = async () => {
+        await pause();
+        (await until(() => { const el = button('确认结算'); return el && !el.disabled && el; }, 'missing settlement quote')).click();
+        await until(() => visible(dialog()), 'missing settlement confirmation');
+      };
+      const cancelReview = async () => {
+        button('返回修改', dialog()).click();
+        await until(() => !visible(dialog()), 'confirmation still open');
+      };
+      const stepMonth = direction => {
+        document.querySelector('.runtime-slots .el-input-number__' + direction)
+          .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+      };`;
+    const evaluate = async code => {
+      const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: '(async()=>{' + shared + code + '})()' });
+      if (!result.result.value) throw Error('Slot settlement regression: ' + JSON.stringify(result.exceptionDetails || result.result));
+      return result.result.value;
+    };
+    const isAdmin = settlementSurface === 'admin';
+    const presentation = await evaluate(`
+      ${isAdmin ? "button('客户详情').click();" : "document.querySelector('[aria-label=设置]').click();"}
+      (await until(() => button('购买与升降级'), 'missing purchase entry')).click();
+      await openReview();
+      const box = dialog().getBoundingClientRect(), summary = dialog().innerText;
+      return {
+        opensWithoutPosting: (await attempts()).length === 0,
+        centredInViewport: Math.abs(box.left + box.width / 2 - innerWidth / 2) < 3 && box.width < innerWidth,
+        showsQuote: summary.includes('本次应付') && summary.includes('2,800 g 奶粉') && summary.includes('3 个') && summary.includes('1 个月'),
+        showsCorrectAccount: ${isAdmin} ? summary.includes('客户账号') && summary.includes('alice') : !summary.includes('客户账号')
+      };`);
+    await wait(350);
+    const confirmationImage = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    await writeFile(screenshot, Buffer.from(confirmationImage.data, 'base64'));
+    const actions = await evaluate(`
+      const checks = {};
+      await cancelReview();
+      checks.cancelKeepsQuote = (await attempts()).length === 0 && !!button('确认结算') && document.body.innerText.includes('合计应付 2800g');
+      document.querySelector('.runtime-slot-rates input[value="2"]').click();
+      stepMonth('decrease');
+      await openReview();
+      checks.refund = dialog().innerText.includes('本次应退') && dialog().innerText.includes('800 g 奶粉') && !!button('确认调整', dialog());
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+      await until(() => !visible(dialog()), 'Escape did not close confirmation');
+      checks.escapeKeepsPurchase = (await attempts()).length === 0 && !!button('返回总览');
+      document.querySelector('.runtime-slot-rates input[value="3"]').click();
+      await openReview();
+      checks.zeroAmount = dialog().innerText.includes('本次结算') && dialog().innerText.includes('0 g 奶粉') && !!button('确认调整', dialog());
+      await cancelReview();
+      stepMonth('increase');
+      await openReview();
+      const confirm = button('确认支付', dialog());
+      confirm.click();
+      confirm.click();
+      await until(() => dialog().innerText.includes('结算服务暂不可用'), 'settlement error never appeared');
+      const sent = await attempts();
+      const expectedPath = ${JSON.stringify(isAdmin ? '/api/admin/accounts/2/runtime-slots/purchase' : '/api/account/runtime-slots/purchase')};
+      checks.submitsOnlyConfirmedQuote = sent.length === 1 && sent[0].path === expectedPath &&
+        sent[0].slots === 3 && sent[0].months === 1 && sent[0].expected === 2800 && !!sent[0].operation;
+      confirm.click();
+      await until(() => !visible(dialog()) && !!button('购买 / 调整槽位'), 'did not return to overview after settlement');
+      const retried = await attempts();
+      checks.retriesSameOperation = retried.length === 2 && JSON.stringify(retried[0]) === JSON.stringify(retried[1]);
+      return checks;`);
+    featureChecks = { ...presentation, ...actions };
+    if (!Object.values(featureChecks).every(Boolean)) throw Error('Slot settlement fixture: ' + JSON.stringify(featureChecks));
+  } else {
+    const image = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    await writeFile(screenshot, Buffer.from(image.data, 'base64'));
+  }
   const dom = await send('Runtime.evaluate', { expression: 'document.documentElement.outerHTML', returnByValue: true });
   process.stdout.write(dom.result.value);
   if (featureChecks) process.stdout.write('\nR01_FEATURE_CHECKS=' + JSON.stringify(featureChecks) + '\n');

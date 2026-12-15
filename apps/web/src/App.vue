@@ -10,6 +10,10 @@ import FileReferencePage from './FileReferencePage.vue';
 import { cancelled, remember, remembered, sessionAborted } from './browser-state';
 import QRCode from 'qrcode';
 import { totpUriWithName } from './totp-label';
+import { displayTime } from './display-time';
+import { clearMediaCache, pruneMediaCache } from './media-cache';
+import { milkRecordLabel } from './milk-records';
+import SupportWorkspace from './SupportWorkspace.vue';
 import saverOne from '../../../prompt/resource/托儿索/1.svg?url';
 import saverTwo from '../../../prompt/resource/托儿索/2.svg?url';
 import saverThree from '../../../prompt/resource/托儿索/3.svg?url';
@@ -35,8 +39,23 @@ const username = ref(''), password = ref('');
 const loginChallenge = ref(''), loginCode = ref(''), loginCodeError = ref('');
 const desktopPage = typeof window !== 'undefined' && window.location.pathname === '/desktop-download';
 const referencePage = typeof window !== 'undefined' && window.location.pathname === '/file-reference';
+const supportPage = typeof window !== 'undefined' && /^\/support(?:\/|$)/.test(window.location.pathname);
 const separatePage = desktopPage || referencePage;
 const settings = ref(false), signingOut = ref(false);
+const walletOpen = ref(false), walletError = ref(''), wallet = ref<any>();
+let balanceTimer: ReturnType<typeof setTimeout> | undefined;
+function applyWallet(value: { balance: number; available: number }) {
+  if (account.value && !account.value.admin && Number.isFinite(value.balance)) account.value.milk = value.balance;
+}
+async function openWallet() {
+  walletOpen.value = true; walletError.value = '';
+  try { wallet.value = await api('/account/milk'); applyWallet(wallet.value); }
+  catch (reason: any) { if (!cancelled(reason)) walletError.value = reason.message; }
+}
+function refreshBalance() {
+  clearTimeout(balanceTimer);
+  balanceTimer = setTimeout(() => { void api('/account/balance').then(applyWallet).catch(() => {}); }, 200);
+}
 const codexAuthRevision = ref<Record<string, number>>({});
 function codexLoggedOut(environment: string) {
   codexAuthRevision.value[environment] = (codexAuthRevision.value[environment] ?? 0) + 1;
@@ -47,6 +66,7 @@ function brandHome(event: MouseEvent) {
   settings.value = false;
 }
 let identityEpoch = 0, statusTimer: ReturnType<typeof setInterval>;
+let nextMediaSweep = 0;
 const surface = ref<'client' | 'admin'>(), initializing = ref(true), enrollmentAllowed = ref(false), totp = ref(''), totpSecret = ref(''), totpUri = ref('');
 watch(surface, (current, _previous, onCleanup) => {
   if (current !== 'client') return;
@@ -89,10 +109,12 @@ async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal
   });
   if (epoch !== identityEpoch || signingOut.value && url !== '/logout') throw sessionAborted();
   if (!response.ok) {
-    if (response.status === 401 && value.code === 'WEB_SESSION_EXPIRED' && account.value && url !== '/login' && url !== '/logout') {
-      const loggedOut = url === '/me' || await confirmExpiredSession();
+    if (response.status === 401 && account.value && url !== '/login' && url !== '/logout' &&
+        ['WEB_SESSION_EXPIRED', 'WEB_SESSION_MISSING'].includes(value.code)) {
+      const state = await confirmExpiredSession();
       if (epoch !== identityEpoch || signingOut.value) throw sessionAborted();
-      if (loggedOut) { clearAccount(); throw sessionAborted(); }
+      if (state === 'expired') { clearAccount(); throw sessionAborted(); }
+      if (state === 'missing') sessionMissing.value = true;
     }
     if (value.code === 'ACCOUNT_UNAVAILABLE' && account.value && !account.value.admin) {
       account.value = { ...account.value, enabled: false, reason: value.error, environments: [] };
@@ -101,18 +123,36 @@ async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal
     }
     throw Object.assign(new Error(value.error || '请求失败'), { status: response.status, code: value.code });
   }
+  if (account.value && !account.value.admin && method !== 'GET' && !['/login', '/logout'].includes(url)) {
+    if (typeof value.balance === 'number') applyWallet(value);
+    else refreshBalance();
+  }
   return value;
 }
-let expiryCheck: Promise<boolean> | undefined;
+const sessionMissing = ref(false);
+type SessionProbe = 'missing' | 'expired' | 'uncertain';
+let expiryCheck: Promise<SessionProbe> | undefined;
+async function probeSession(): Promise<SessionProbe> {
+  const probe = crypto.randomUUID();
+  const response = await fetch('/api/me', { credentials: 'same-origin', cache: 'no-store',
+    headers: { 'x-web-session-probe': probe }, signal: AbortSignal.timeout(4000) });
+  if (response.status !== 401 || response.headers.get('x-web-session-probe') !== probe) return 'uncertain';
+  const { code } = await response.json();
+  return code === 'WEB_SESSION_EXPIRED' ? 'expired' : code === 'WEB_SESSION_MISSING' ? 'missing' : 'uncertain';
+}
 function confirmExpiredSession() {
-  return expiryCheck ??= fetch('/api/me', { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(4000) })
-    .then(async response => response.status === 401 && (await response.json()).code === 'WEB_SESSION_EXPIRED')
-    .catch(() => false).finally(() => { expiryCheck = undefined; });
+  return expiryCheck ??= (async (): Promise<SessionProbe> => {
+    const initial = await probeSession();
+    return initial !== 'uncertain' && initial === await probeSession() ? initial : 'uncertain';
+  })().catch(() => 'uncertain' as const).finally(() => { expiryCheck = undefined; });
 }
 async function run(action: () => Promise<any>) { error.value = ''; try { return await action(); } catch (e: any) { if (cancelled(e)) return; error.value = e.message || '操作失败'; ElNotification({ title: '操作未完成', message: error.value, type: 'error', position: 'bottom-right', duration: 10000 }); } }
 function acceptIdentity(result: any) {
+  sessionMissing.value = false;
+  const changedAccount = account.value?.id !== result.account.id;
   if (csrf.value !== result.csrf) identityEpoch++;
   account.value = result.account; csrf.value = result.csrf;
+  if (changedAccount && !account.value.admin) void pruneMediaCache(account.value.id).catch(() => {});
   if (!account.value.admin) remember('last-web-account', account.value.username);
 }
 async function login() {
@@ -168,6 +208,9 @@ async function logout() {
   } finally { signingOut.value = false; }
 }
 function clearAccount() {
+  if (account.value && !account.value.admin) void clearMediaCache(account.value.id);
+  clearTimeout(balanceTimer); walletOpen.value = false; wallet.value = undefined;
+  sessionMissing.value = false;
   identityEpoch++;
   account.value = undefined; activeEnvironment.value = ''; csrf.value = ''; settings.value = false;
   totpSecret.value = ''; totpUri.value = ''; totpQr.value = ''; totp.value = '';
@@ -194,7 +237,13 @@ onMounted(initialize);
 onMounted(() => {
   window.addEventListener('keydown', closeSettingsOnEscape);
   statusTimer = setInterval(() => {
-    if (!document.hidden && account.value && !account.value.admin && !signingOut.value) void refreshEnvironments().catch(() => {});
+    if (!document.hidden && account.value && !account.value.admin && !signingOut.value) {
+      void refreshEnvironments().catch(() => {});
+      if (Date.now() >= nextMediaSweep) {
+        nextMediaSweep = Date.now() + 30 * 60_000;
+        void pruneMediaCache(account.value.id).catch(() => {});
+      }
+    }
   }, 60_000);
 });
 function closeSettingsOnEscape(event: KeyboardEvent) {
@@ -202,7 +251,7 @@ function closeSettingsOnEscape(event: KeyboardEvent) {
       document.querySelector('.el-overlay:not([style*="display: none"]) [aria-modal="true"], .rules-overlay[aria-modal="true"]')) return;
   settings.value = false;
 }
-onUnmounted(() => { clearInterval(statusTimer); window.removeEventListener('keydown', closeSettingsOnEscape); });
+onUnmounted(() => { clearInterval(statusTimer); clearTimeout(balanceTimer); window.removeEventListener('keydown', closeSettingsOnEscape); });
 </script>
 
 <template>
@@ -210,12 +259,13 @@ onUnmounted(() => { clearInterval(statusTimer); window.removeEventListener('keyd
     <a v-if="surface !== 'admin'" class="brand brand-home" href="/" @click="brandHome"><img class="client-brand-icon" src="/favicon.png" alt="" width="36" height="36"><strong>Codex 托儿所</strong></a>
     <a v-else class="brand brand-home" href="/"><span class="brand-mark" aria-hidden="true">&gt;_</span><div><strong>Codex 辅助工作台</strong><small>管理后台</small></div></a>
     <div v-if="account" class="header-user">
+    <el-button v-if="sessionMissing" type="warning" text @click="clearAccount">登录凭据暂不可用，重新登录</el-button>
     <el-button v-if="!account.admin && account.enabled" circle text aria-label="设置" title="设置" @click="settings = !settings">
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 3h4l.6 2.5 2 .9 2.3-1.2 2 3.5-1.8 1.8.2 2.3 2 1.6-2 3.5-2.5-.8-2 1-.8 2.6h-4l-.6-2.5-2-.9-2.3 1.2-2-3.5L5 13.5l-.2-2.3-2-1.6 2-3.5 2.5.8 2-1z"/><circle cx="12" cy="12" r="3"/></svg>
     </el-button>
     <el-select v-if="account.enabled && environments.length" v-model="activeEnvironment" class="environment-switch" aria-label="切换运行环境" placeholder="切换运行环境" size="small" @visible-change="(open: boolean) => { if (open) run(refreshEnvironments); }">
       <el-option v-for="env in environments" :key="env.id" :value="env.id" :label="env.label" />
-    </el-select><template v-if="account.enabled"><span class="session-dot" aria-hidden="true"></span><span>{{ account.username }}</span><span v-if="!account.admin" class="milk-balance">{{ account.milk ?? 0 }}g奶粉</span></template><el-button text :loading="signingOut" @click="logout">退出</el-button></div></header>
+    </el-select><template v-if="account.enabled"><span class="session-dot" aria-hidden="true"></span><span>{{ account.username }}</span><button v-if="!account.admin" type="button" class="milk-balance" aria-label="查看奶粉记录" @click="openWallet">{{ account.milk ?? 0 }}g奶粉</button></template><el-button text :loading="signingOut" @click="logout">退出</el-button></div></header>
   <el-alert v-if="error" class="notice" :title="error" type="error" show-icon :closable="true" @close="error = ''" />
   <main v-if="initializing || !surface" class="login" role="status"><p>{{ initializing ? '正在加载页面…' : '页面未能加载，请重试。' }}</p><el-button v-if="!initializing" @click="initialize">重新加载</el-button></main>
   <CustomerLogin v-else-if="!account && surface === 'client'" v-model:username="username" v-model:password="password" :busy="busy" @login="login" />
@@ -243,22 +293,32 @@ onUnmounted(() => { clearInterval(statusTimer); window.removeEventListener('keyd
       <el-form @submit.prevent="confirmTotp"><el-form-item label="身份验证器动态码"><el-input v-model="totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code" /></el-form-item><el-button native-type="submit" type="primary" :disabled="!totpQr">验证并完成绑定</el-button></el-form>
     </template>
   </main>
+  <SupportWorkspace v-else-if="account.admin && supportPage" :request="api" :csrf="csrf" />
   <AdminConsole v-else-if="account.admin" :request="api" />
   <main v-else-if="!account.enabled" class="login"><h1>账号无效</h1><p>{{ account.reason }}</p></main>
   <DesktopDownload v-else-if="desktopPage" />
   <FileReferencePage v-else-if="referencePage" :request="api" />
   <ClientSettings v-if="!separatePage && account && !account.admin && account.enabled" v-show="settings" :key="account.id" :active="settings" :request="api" :environment="activeEnvironment" :totp-enabled="account.totpEnabled"
-    @close="settings = false" @identity="acceptIdentity" @codex-logout="codexLoggedOut" />
+    @close="settings = false" @identity="acceptIdentity" @codex-logout="codexLoggedOut" @environments="run(refreshEnvironments)" />
   <main v-if="!separatePage && account && !account.admin && account.enabled && !settings && !activeEnvironment" class="login"><h1>环境尚未绑定</h1><p>请管理员准备运行环境并绑定。</p><el-button @click="run(refreshEnvironments)">检查绑定</el-button></main>
   <div v-if="!separatePage && account && !account.admin && account.enabled" :inert="settings || undefined">
     <KeepAlive :key="account.id" :max="8">
       <ClientWorkspace v-if="activeEnvironment" :key="account.id + ':' + activeEnvironment" :request="api" :csrf="csrf" :account-id="account.id" :environment="activeEnvironment"
-        :environment-label="environments.find(item => item.id === activeEnvironment)?.label" :auth-revision="codexAuthRevision[activeEnvironment] || 0" :covered="settings || Boolean(screensaver)" />
+        :environment-label="environments.find(item => item.id === activeEnvironment)?.label" :auth-revision="codexAuthRevision[activeEnvironment] || 0" :covered="settings || Boolean(screensaver)" @wallet="applyWallet" />
     </KeepAlive>
   </div>
   <button v-if="screensaver" type="button" class="client-screensaver" aria-label="退出屏保" @click="screensaver = ''" @keydown.esc="screensaver = ''">
     <img :src="screensaver" alt="">
   </button>
+  <el-dialog v-model="walletOpen" title="奶粉记录" width="min(660px, 94vw)" append-to-body>
+    <el-alert v-if="walletError" :title="walletError" type="error" />
+    <p v-else-if="wallet">账面 {{ wallet.balance }}g · 冻结 {{ wallet.frozen }}g · 可用 {{ wallet.available }}g</p>
+    <el-table :data="wallet?.entries || []" :empty-text="wallet ? '暂无记录' : '正在读取…'" max-height="55vh">
+      <el-table-column label="活动"><template #default="{ row }">{{ milkRecordLabel(row.purpose) }}</template></el-table-column>
+      <el-table-column label="变动" width="85"><template #default="{ row }">{{ row.delta > 0 ? '+' : '' }}{{ row.delta }}g</template></el-table-column>
+      <el-table-column label="时间"><template #default="{ row }">{{ displayTime(row.occurred) }}</template></el-table-column>
+    </el-table>
+  </el-dialog>
   <el-dialog :model-value="!!loginChallenge" title="TOTP 两步验证" align-center width="min(400px, 92vw)" @close="cancelClientTotp">
     <el-form @submit.prevent="login">
       <p>填写身份验证器生成的 6 位动态验证码。</p>

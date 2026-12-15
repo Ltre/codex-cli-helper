@@ -5,6 +5,11 @@ import { displayTime } from './display-time';
 import { cancelled } from './browser-state';
 import AdminSystem from './AdminSystem.vue';
 import CustomerTaskBoard from './CustomerTaskBoard.vue';
+import { gibibyte, mebibyte } from '../../../packages/storage-units';
+import TaskSlotSummary from './TaskSlotSummary.vue';
+import { milkRecordLabel } from './milk-records';
+import RuntimeSlotManagement from './RuntimeSlotManagement.vue';
+import AdminRecharge from './AdminRecharge.vue';
 const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any> }>();
 const accounts = ref<any[]>([]), workers = ref<any[]>([]), users = ref<any[]>([]), audit = ref<any[]>([]), tab = ref('accounts');
 const name = ref(''), password = ref(''), linuxName = ref(''), linuxPassword = ref(''), forAccount = ref<number>();
@@ -26,25 +31,21 @@ const milkRecords = reactive({ page: 1, size: 150, total: 0, records: [] as any[
 const activityKinds: Record<string, string> = { question: '提问', upload: '上传文件', download: '下载文件', codex_login: '登录 OpenAI 账号', web_login: '登录 Web 账号', create_session: '创建会话', create_folder: '新建目录', rename_file: '移动或重命名', trash_file: '移入回收站', restore_file: '从回收站恢复', rename_session: '修改会话标题', delete_session: '删除会话', change_password: '修改 Web 密码', consume_reset_card: '使用额度重置卡' };
 const formatTime = (value: number | null) => value ? displayTime(value) : '暂无记录';
 const editingAccount = ref<any>(), accountOpen = ref(false);
-const accountForm = reactive({ enabled: true, reason: '', expires: '', note: '', storageMb: 512 });
-const slotEdits = reactive<Record<string, number>>({});
+const supportPath = ref('');
+const modelPolicy = reactive({ pairs: '', fastDisabled: false });
+const accountForm = reactive({ enabled: true, reason: '', expires: '', note: '', storageMb: gibibyte / mebibyte });
+const taskSlots = ref(), baseSlots = ref(2), rentalExpiries = ref<string[]>([]);
 const adjustingAccount = ref<any>(), milkOpen = ref(false);
 const milkForm = reactive({ direction: 1, amount: 1, note: '' });
 const paymentOpen = ref(false), paymentTarget = ref<any>(), paymentOptions = ref<any>();
-const paymentForm = reactive({ kind: 'recharge', yuan: 10, reference: '', end: '', slots: 1 });
+const paymentForm = reactive({ kind: 'recharge', yuan: 10, reference: '', end: '' });
 const paymentPrice = computed(() => paymentOptions.value?.[paymentForm.kind]?.find(([yuan]: number[]) => yuan === paymentForm.yuan)?.[1] ?? 0);
 async function showPayment(account: any) {
   paymentTarget.value = account;
   paymentForm.kind = 'recharge'; paymentForm.yuan = 10; paymentForm.reference = ''; paymentForm.end = '';
   await action('payment', async () => {
     paymentOptions.value = await props.request('/admin/accounts/' + account.id + '/payment');
-    paymentForm.slots = paymentOptions.value.slots || paymentOptions.value.bound;
     paymentOpen.value = true;
-  });
-}
-async function saveEntitlement() {
-  await action('entitlement', async () => {
-    paymentOptions.value = await props.request('/admin/accounts/' + paymentTarget.value.id + '/payment', 'PUT', { slots: paymentForm.slots });
   });
 }
 async function recordPayment() {
@@ -145,20 +146,69 @@ async function readPage(kind: keyof typeof pageVersions, reset = false) {
 function editAccount(account: any) {
   delete notices['account-edit'];
   editingAccount.value = account;
+  modelPolicy.pairs = (account.modelPolicy?.disabled ?? []).map((pair: { model: string; effort: string }) => pair.model + ' ' + pair.effort).join('\n');
+  modelPolicy.fastDisabled = account.modelPolicy?.fastDisabled ?? false;
   const expires = account.expires_at ? new Date(account.expires_at) : null;
   Object.assign(accountForm, { enabled: !!account.enabled, reason: account.disabled_reason || '', note: account.note || '',
-    storageMb: (account.storage_quota ?? 512_000_000) / 1_000_000,
+    storageMb: Math.round((account.storage_quota ?? gibibyte) / mebibyte),
     expires: expires ? new Date(expires.getTime() - expires.getTimezoneOffset() * 60_000).toISOString().slice(0, 16) : '' });
-  for (const env of account.environments ?? []) slotEdits[env.id] = env.taskSlots ?? 2;
+  taskSlots.value = undefined;
+  void loadTaskSlots(account.id).catch(() => notice('task-slots', '暂时无法读取并行任务槽位。', 'error'));
   accountOpen.value = true;
 }
-async function saveSlots(env: any) {
+async function refreshAccountDetails() {
+  const id = editingAccount.value?.id;
+  await action('account-details', async () => {
+    await refresh();
+    if (!accountOpen.value || editingAccount.value?.id !== id) return;
+    const fresh = accounts.value.find(account => account.id === id);
+    if (fresh) editAccount(fresh);
+    else { accountOpen.value = false; editingAccount.value = undefined; }
+  });
+}
+function openFinancialSummary() { window.alert('功能规划中'); }
+async function createSupportLink() {
+  const id = editingAccount.value.id;
+  await action('support-link', async () => {
+    const result = await props.request('/admin/accounts/' + id + '/support-link', 'POST');
+    supportPath.value = result.path;
+  });
+}
+function copySupportLink() { return action('support-link', async () => navigator.clipboard.writeText(supportPath.value)); }
+async function saveModelPolicy() {
+  const target = editingAccount.value;
+  await action('model-policy', async () => {
+    const lines = modelPolicy.pairs.split('\n').map(line => line.trim()).filter(Boolean);
+    const disabled = lines.map(line => {
+      const [model, effort, extra] = line.split(/\s+/);
+      if (!model || !effort || extra) throw new Error('每行填写一组模型和推理强度，以空格分隔。');
+      return { model, effort };
+    });
+    const saved = await props.request('/admin/accounts/' + target.id + '/model-policy', 'PUT', { disabled, fastDisabled: modelPolicy.fastDisabled });
+    target.modelPolicy = saved;
+    notice('model-policy', '模型限制已保存。', 'success');
+  });
+}
+async function loadTaskSlots(id: number) {
+  const result = await props.request('/admin/accounts/' + id + '/task-slots');
+  if (editingAccount.value?.id !== id) return;
+  taskSlots.value = result;
+  baseSlots.value = result.base;
+  const values: string[] = [];
+  for (const slot of result.rentals) {
+    const expiry = new Date(slot.expires);
+    values[slot.slot - 1] = slot.expires > Date.now() ? new Date(expiry.getTime() - expiry.getTimezoneOffset() * 60_000).toISOString().slice(0, 19) : '';
+  }
+  rentalExpiries.value = Array.from(values, value => value ?? '');
+}
+async function saveSlots() {
   const target = editingAccount.value;
   if (!target) return;
-  await action('slots-' + env.id, async () => {
-    await props.request('/admin/accounts/' + target.id + '/environments/' + env.id + '/slots', 'PUT', { slots: slotEdits[env.id] });
-    await refresh();
-    notice('slots-' + env.id, '并行槽位已保存。', 'success');
+  await action('task-slots', async () => {
+    const expiries = rentalExpiries.value.map(expiry => expiry ? new Date(expiry).getTime() : null);
+    await props.request('/admin/accounts/' + target.id + '/task-slots', 'PUT', { base: baseSlots.value, expiries });
+    await loadTaskSlots(target.id);
+    notice('task-slots', '并行槽位已保存。', 'success');
   });
 }
 async function saveAccount() {
@@ -166,7 +216,9 @@ async function saveAccount() {
   if (!target) return;
   await action('account-edit', async () => {
     const expiresAt = accountForm.expires ? new Date(accountForm.expires).getTime() : null;
-    await props.request('/admin/accounts/' + target.id, 'PATCH', { enabled: accountForm.enabled, reason: accountForm.reason, expiresAt, note: accountForm.note, storageQuota: accountForm.storageMb * 1_000_000 });
+    const changedQuota = accountForm.storageMb !== Math.round((target.storage_quota ?? gibibyte) / mebibyte);
+    await props.request('/admin/accounts/' + target.id, 'PATCH', { enabled: accountForm.enabled, reason: accountForm.reason, expiresAt, note: accountForm.note,
+      ...(changedQuota ? { storageQuota: accountForm.storageMb * mebibyte } : {}) });
     await refresh(); notice('account-edit', '账号设置已保存。', 'success');
   });
 }
@@ -446,7 +498,7 @@ onUnmounted(() => clearInterval(webStatesTimer));
             <el-table-column prop="username" label="Web 客户账号" min-width="140" />
             <el-table-column label="变动" width="100"><template #default="s">{{ s.row.delta > 0 ? '增加' : '减少' }}</template></el-table-column>
             <el-table-column label="数量" width="110"><template #default="s">{{ Math.abs(s.row.delta) }}g</template></el-table-column>
-            <el-table-column prop="note" label="备注" min-width="160" />
+            <el-table-column label="备注" min-width="160"><template #default="{ row }">{{ milkRecordLabel(row.note) }}</template></el-table-column>
             <el-table-column label="时间" min-width="185"><template #default="s">{{ formatTime(s.row.occurred) }}</template></el-table-column>
           </el-table>
           <el-pagination v-model:current-page="milkRecords.page" v-model:page-size="milkRecords.size" :page-sizes="[25, 50, 100, 150, 250, 500]" :total="milkRecords.total" layout="total, sizes, prev, pager, next" @current-change="readPage('milk')" @size-change="readPage('milk', true)" />
@@ -454,6 +506,8 @@ onUnmounted(() => clearInterval(webStatesTimer));
       </el-tab-pane>
       <el-tab-pane label="系统" name="system"><AdminSystem v-if="tab === 'system'" :request="request" /></el-tab-pane>
       <el-tab-pane label="客户任务看板" name="tasks"><CustomerTaskBoard v-if="tab === 'tasks'" :request="request" /></el-tab-pane>
+      <el-tab-pane label="运营信息配置" name="operations"><AdminRecharge v-if="tab === 'operations'" mode="operations" :request="request" /></el-tab-pane>
+      <el-tab-pane label="充值工单" name="recharge"><AdminRecharge v-if="tab === 'recharge'" mode="tickets" :request="request" /></el-tab-pane>
       <el-tab-pane label="配额管理" name="reserve">
         <section class="admin-panel">
           <h2>公共备用并行任务槽位 <el-tooltip content="按注册客户数每 10 人分配 1 个，不足 10 人向上取整，自动值最多 5。管理员可手动设置非负整数，超过 5 也有效。"><button type="button" class="process-info" aria-label="公共备用槽位说明">ⓘ</button></el-tooltip></h2>
@@ -479,19 +533,15 @@ onUnmounted(() => clearInterval(webStatesTimer));
         <el-form-item label="实收人民币">
           <el-select v-model="paymentForm.yuan"><el-option v-for="[yuan] in paymentOptions[paymentForm.kind]" :key="yuan" :value="yuan" :label="yuan + ' 元'" /></el-select>
         </el-form-item>
-        <el-form-item label="转账参考号"><el-input v-model="paymentForm.reference" maxlength="100" required /></el-form-item>
+        <el-form-item label="转账参考号"><el-input v-model="paymentForm.reference" maxlength="100" required aria-describedby="transfer-reference-format" />
+          <small id="transfer-reference-format">填写 3～100 位英文字母、数字或 _.:-。例如 WX-20261215-001。</small>
+        </el-form-item>
         <template v-if="paymentForm.kind === 'monthly'">
           <el-form-item label="本期服务有效至"><input v-model="paymentForm.end" type="datetime-local" required /></el-form-item>
-          <el-form-item label="客户持有的运行环境槽位">
-            <el-input-number v-model="paymentForm.slots" :min="1" :max="4" :precision="0" />
-            <el-button text :loading="pending.entitlement" @click="saveEntitlement">核对并保存</el-button>
-          </el-form-item>
-          <p v-if="paymentOptions.fee !== undefined">额外槽位月费 {{ paymentOptions.fee }}g · 净增加 {{ paymentPrice - paymentOptions.fee }}g</p>
-          <p v-else>请先核对并保存客户持有的槽位数量。</p>
         </template>
-        <p v-else>到账 {{ paymentPrice }}g</p>
-        <el-alert v-if="notices.payment || notices.entitlement" :title="(notices.payment || notices.entitlement).text" type="error" />
-        <el-button native-type="submit" type="primary" :loading="pending.payment" :disabled="paymentForm.kind === 'monthly' && paymentOptions.fee === undefined">确认到账并结算</el-button>
+        <p>到账 {{ paymentPrice }}g</p>
+        <el-alert v-if="notices.payment" :title="notices.payment.text" type="error" />
+        <el-button native-type="submit" type="primary" :loading="pending.payment">确认到账并结算</el-button>
       </el-form>
     </el-dialog>
     <button v-if="terminalOpen && terminalMinimized" class="terminal-restore" type="button" @click="terminalMinimized = false">{{ terminalUser?.username }} · 恢复终端</button>
@@ -500,8 +550,9 @@ onUnmounted(() => clearInterval(webStatesTimer));
       <AdminTerminal v-if="terminalOpen && terminalUser" :key="terminalUser.uid" :uid="terminalUser.uid" :request="request" />
     </el-dialog>
     <section v-if="accountOpen && editingAccount" class="admin-panel">
-      <div class="page-heading"><div><h1>{{ editingAccount.username }}</h1><p>客户详情 · 最后访问 {{ formatTime(editingAccount.lastAccess) }}</p></div><el-button @click="accountOpen = false">返回客户列表</el-button></div>
-      <div class="binding-row"><el-button @click="editMilk(editingAccount)">调整奶粉</el-button><el-button @click="showPayment(editingAccount)">登记收款</el-button><el-button @click="reset(editingAccount)">修改 Web 密码</el-button><el-button @click="openCustomerTotp(editingAccount)">管理TOTP密钥</el-button></div>
+      <div class="page-heading"><div><h1>{{ editingAccount.username }}</h1><p>客户详情 · 最后访问 {{ formatTime(editingAccount.lastAccess) }}</p></div><div><el-button :loading="pending['account-details']" @click="refreshAccountDetails">刷新</el-button><el-button @click="accountOpen = false">返回客户列表</el-button></div></div>
+      <div class="binding-row"><el-button @click="editMilk(editingAccount)">调整奶粉</el-button><el-button @click="showPayment(editingAccount)">登记收款</el-button><el-button @click="openFinancialSummary">财务汇总</el-button><el-button @click="reset(editingAccount)">修改 Web 密码</el-button><el-button @click="openCustomerTotp(editingAccount)">管理TOTP密钥</el-button></div>
+      <el-button :loading="pending['support-link']" @click="createSupportLink">生成一次性支持链接</el-button>
       <el-form label-position="top" @submit.prevent="saveAccount">
         <el-form-item label="有效状态"><el-switch v-model="accountForm.enabled" active-text="有效" inactive-text="无效" /></el-form-item>
         <el-form-item label="无效理由" v-if="!accountForm.enabled">
@@ -516,14 +567,33 @@ onUnmounted(() => clearInterval(webStatesTimer));
         <p v-if="notices['row-' + editingAccount.id]" class="row-result">{{ notices['row-' + editingAccount.id].text }}</p>
         <el-button type="primary" native-type="submit" :loading="pending['account-edit']">保存</el-button>
       </el-form>
-      <h2>运行环境的并行任务槽位</h2>
-      <div v-for="env in editingAccount.environments || []" :key="env.id" class="binding-row">
-        <span>{{ env.label || env.username }}</span>
-        <el-input-number v-model="slotEdits[env.id]" :min="1" :max="16" :precision="0" :aria-label="'并行任务槽位：' + (env.label || env.username)" />
-        <el-button :loading="pending['slots-' + env.id]" @click="saveSlots(env)">保存</el-button>
-        <small v-if="notices['slots-' + env.id]" role="status">{{ notices['slots-' + env.id].text }}</small>
-      </div>
+      <h2>禁用模型</h2>
+      <el-form label-position="top" @submit.prevent="saveModelPolicy">
+        <el-form-item label="每行填写模型名称和推理强度，例如 gpt-6 high。强度填 * 表示禁用该模型。">
+          <el-input v-model="modelPolicy.pairs" type="textarea" :rows="3" />
+        </el-form-item>
+        <el-checkbox v-model="modelPolicy.fastDisabled">禁用闪电加速</el-checkbox>
+        <el-button type="primary" native-type="submit" :loading="pending['model-policy']">保存</el-button>
+      </el-form>
+      <h2>并行任务槽位</h2>
+      <el-form v-if="taskSlots" label-position="top" @submit.prevent="saveSlots">
+        <el-form-item label="每运行环境的基础任务槽位数"><el-input-number v-model="baseSlots" :min="1" :max="16" :precision="0" /></el-form-item>
+        <el-form-item v-for="(_, index) in rentalExpiries" :key="index" :label="'附加租用槽位 #' + (index + 1) + ' 到期时间'">
+          <input v-model="rentalExpiries[index]" type="datetime-local" step="1"><el-button text @click="rentalExpiries[index] = ''">清空到期时间</el-button>
+        </el-form-item>
+        <el-button text :disabled="rentalExpiries.length >= 16" @click="rentalExpiries.push('')">添加租用槽位</el-button>
+        <el-button type="primary" native-type="submit" :loading="pending['task-slots']">保存</el-button>
+      </el-form>
+      <hr><TaskSlotSummary :value="taskSlots" />
+      <h2>运行环境槽位管理</h2>
+      <RuntimeSlotManagement :key="editingAccount.id" :request="request" :customer-name="editingAccount.username"
+        :endpoint="'/admin/accounts/' + editingAccount.id + '/runtime-slots'" />
     </section>
+    <el-dialog :model-value="!!supportPath" append-to-body title="一次性支持链接" @close="supportPath = ''" width="min(560px, 94vw)">
+      <p>请在当前已登录的后台浏览器中打开。链接 120 秒内有效。</p>
+      <el-input :model-value="supportPath" readonly />
+      <el-button text @click="copySupportLink">复制路径</el-button>
+    </el-dialog>
     <el-dialog :model-value="!!customerTotp" :title="(customerTotp?.username || '') + ' · 管理 TOTP 密钥'" width="min(420px, 94vw)" @close="customerTotp = undefined">
       <p v-if="customerTotp?.info">{{ customerTotp.info.enabled ? '已绑定 TOTP' : '还没有绑定TOTP密钥' }}</p>
       <p v-if="customerTotp?.info?.enabled">绑定时间 {{ customerTotp.info.boundAt ? formatTime(customerTotp.info.boundAt) : '早期绑定，时间未记录' }}</p>

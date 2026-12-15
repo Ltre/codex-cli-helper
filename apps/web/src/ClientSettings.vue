@@ -6,14 +6,19 @@ import { displayTime } from './display-time';
 import QuotaWindows from './QuotaWindows.vue';
 import RuleLibrary from './RuleLibrary.vue';
 import ClientTotp from './ClientTotp.vue';
+import { gibibyte, mebibyte } from '../../../packages/storage-units';
+import { milkRecordLabel } from './milk-records';
+import TaskSlotSummary from './TaskSlotSummary.vue';
+import RuntimeSlotManagement from './RuntimeSlotManagement.vue';
+import ClientRecharge from './ClientRecharge.vue';
 
 const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; environment: string; totpEnabled?: boolean; active: boolean }>();
-const emit = defineEmits<{ close: []; identity: [result: any]; codexLogout: [environment: string] }>();
+const emit = defineEmits<{ close: []; identity: [result: any]; codexLogout: [environment: string]; environments: [] }>();
 type Card = { id: string | null; title: string | null; expiresAt: number | null };
 const cards = ref<{ count: number; cards: Card[] | null }>();
 const identity = ref<{ email?: string; name?: string; workspaceName?: string; type: string }>();
 const capacity = ref<{ used: number; total: number }>();
-const formatMB = (bytes: number) => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(bytes / 1_000_000) + ' MB';
+const formatMB = (bytes: number) => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(bytes / mebibyte) + ' MB';
 const signedIn = ref(false), quota = ref<any>();
 const sessions = ref<{ id: string; title: string }[]>([]);
 const loading = ref(false), using = ref(false), quotaError = ref(''), quotaResult = ref('');
@@ -24,6 +29,23 @@ const skill = ref(''), skillBusy = ref(false), skillResult = ref(''), skillError
 const logoutBusy = ref(false), logoutError = ref(''), logoutResult = ref('');
 const milkWallet = ref<{ balance: number; frozen: number; available: number; quota: number; version: number; options: { bytes: number; amount: number }[]; entries: any[] }>();
 const milkError = ref(''), milkHistoryOpen = ref(false);
+const taskSlots = ref();
+watch(() => props.active, async (active, _old, cleanup) => {
+  if (!active) return;
+  let current = true, pending = false;
+  async function refresh() {
+    if (pending || document.hidden) return;
+    pending = true;
+    try {
+      const value = await props.request('/account/task-slots');
+      if (current) taskSlots.value = value;
+    } catch { /* Keep the last confirmed display during a connection failure. */ }
+    finally { pending = false; }
+  }
+  const timer = setInterval(refresh, 3000);
+  cleanup(() => { clearInterval(timer); current = false; });
+  await refresh();
+});
 const expanding = ref(false);
 async function loadWallet() {
   try { milkWallet.value = await props.request('/account/milk'); }
@@ -34,7 +56,7 @@ async function expandStorage(option: { bytes: number; amount: number }) {
   if (!wallet || expanding.value) return;
   expanding.value = true; milkError.value = '';
   try {
-    await ElMessageBox.confirm(`花费 ${option.amount}g 奶粉，将每个运行环境的网盘总容量扩至 ${option.bytes / 1_000_000_000} GB？`, '确认网盘扩容',
+    await ElMessageBox.confirm(`花费 ${option.amount}g 奶粉，将每个运行环境的网盘总容量扩至 ${option.bytes / gibibyte} GB？`, '确认网盘扩容',
       { confirmButtonText: '确认扩容', cancelButtonText: '取消' });
     const result = await props.request('/account/storage/expand', 'POST',
       { id: crypto.randomUUID(), version: wallet.version, current: wallet.quota, target: option.bytes });
@@ -254,21 +276,37 @@ async function submitPassword() {
       <ClientTotp :request="request" :enabled="totpEnabled" @bound="emit('identity', $event)" />
     </section>
     <section class="settings-card">
-      <h2>网盘管理</h2>
+      <div class="panel-heading"><h2>网盘管理</h2>
+        <el-popover trigger="click" placement="bottom-end" :width="250" content="服务器资源有限，扩容需要每月负担更多升级成本。此处一次性扩容定价合理。">
+          <template #reference><el-button text circle aria-label="网盘扩容费用说明">ⓘ</el-button></template>
+        </el-popover>
+      </div>
       <p v-if="capacity">当前环境已用 {{ formatMB(capacity.used) }} / 总容量 {{ formatMB(capacity.total) }}</p>
       <p v-else-if="milkWallet">当前环境已用容量暂不可用 / 总容量 {{ formatMB(milkWallet.quota) }}</p>
       <div v-if="milkWallet?.options?.length" class="storage-options">
-        <el-button v-for="option in milkWallet.options" :key="option.bytes" :disabled="expanding || !environment" @click="expandStorage(option)">扩容至 {{ option.bytes / 1_000_000_000 }} GB · {{ option.amount }}g</el-button>
+        <el-button v-for="option in milkWallet.options" :key="option.bytes" :disabled="expanding || !environment" @click="expandStorage(option)">扩容至 {{ option.bytes / gibibyte }} GB · {{ option.amount }}g</el-button>
       </div>
       <el-alert v-if="milkError" :title="milkError" type="error" />
     </section>
     <section class="settings-card">
       <div class="panel-heading"><h2>奶粉账户</h2><el-button text :disabled="!milkWallet" @click="milkHistoryOpen = true; loadWallet()">奶粉流水</el-button></div>
     </section>
+    <section class="settings-card">
+      <h2>并行任务槽位</h2>
+      <TaskSlotSummary :value="taskSlots" />
+    </section>
+    <section class="settings-card">
+      <h2>运行环境槽位管理</h2>
+      <RuntimeSlotManagement :request="request" endpoint="/account/runtime-slots" @changed="emit('environments')" />
+    </section>
+    <section class="settings-card">
+      <h2>充值</h2>
+      <ClientRecharge :request="request" />
+    </section>
     <el-dialog v-model="milkHistoryOpen" append-to-body fullscreen title="奶粉流水">
       <p v-if="milkWallet">账面 {{ milkWallet.balance }}g · 冻结 {{ milkWallet.frozen }}g · 可用 {{ milkWallet.available }}g</p>
       <el-table :data="milkWallet?.entries || []" empty-text="暂无奶粉流水">
-        <el-table-column prop="purpose" label="活动" />
+        <el-table-column label="活动"><template #default="{ row }">{{ milkRecordLabel(row.purpose) }}</template></el-table-column>
         <el-table-column label="变动"><template #default="{ row }">{{ row.delta > 0 ? '+' : '' }}{{ row.delta }}g</template></el-table-column>
         <el-table-column label="变动后余额"><template #default="{ row }">{{ row.balance }}g</template></el-table-column>
         <el-table-column label="时间"><template #default="{ row }">{{ displayTime(row.occurred) }}</template></el-table-column>

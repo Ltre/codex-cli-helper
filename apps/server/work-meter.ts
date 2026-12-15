@@ -48,6 +48,7 @@ export class CustomerTasks {
       id INTEGER PRIMARY KEY,account INTEGER NOT NULL,environment TEXT NOT NULL,session TEXT NOT NULL,turn TEXT NOT NULL,
       first INTEGER NOT NULL,latest INTEGER,last_finish INTEGER,paid INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS customer_tasks_session ON customer_tasks(environment,session,id);
+      CREATE INDEX IF NOT EXISTS customer_tasks_running ON customer_tasks(environment,first) WHERE last_finish IS NULL;
       CREATE INDEX IF NOT EXISTS customer_task_events_stats ON customer_task_events(account,kind,at);
       CREATE TABLE IF NOT EXISTS customer_traffic(
         id TEXT PRIMARY KEY,account INTEGER NOT NULL,environment TEXT NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,bytes INTEGER NOT NULL);
@@ -58,6 +59,8 @@ export class CustomerTasks {
       CREATE TABLE IF NOT EXISTS customer_meter_sources(environment TEXT PRIMARY KEY,account INTEGER NOT NULL,uid INTEGER NOT NULL,since INTEGER NOT NULL);`);
     if (!db.prepare('PRAGMA table_info(customer_meter_sources)').all().some(column => column.name === 'last_seen'))
       db.exec('ALTER TABLE customer_meter_sources ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0');
+    if (!db.prepare('PRAGMA table_info(customer_tasks)').all().some(column => column.name === 'slot_source'))
+      db.exec('ALTER TABLE customer_tasks ADD COLUMN slot_source TEXT');
   }
   connect(account: number, environment: string, uid: number) {
     const now = Date.now();
@@ -93,7 +96,7 @@ export class CustomerTasks {
   cursor(environment: string) {
     return Number(this.db.prepare('SELECT max(seq) AS seq FROM customer_task_events WHERE environment=?').get(environment)?.seq ?? 0);
   }
-  apply(source: { environment: string; account: number; since: number }, event: WorkEvent, paid: boolean) {
+  apply(source: { environment: string; account: number; since: number }, event: WorkEvent, paid: boolean, slotSource?: string) {
     if (event.owner !== source.environment || !Number.isSafeInteger(event.seq) || !Number.isSafeInteger(event.at)) return;
     if (this.db.prepare('SELECT 1 FROM customer_task_events WHERE environment=? AND seq=?').get(source.environment, event.seq)) return;
     if (event.at >= source.since) {
@@ -110,11 +113,11 @@ export class CustomerTasks {
         const prior = this.db.prepare('SELECT id,last_finish FROM customer_tasks WHERE environment=? AND session=? ORDER BY id DESC LIMIT 1')
           .get(source.environment, event.session);
         if (prior && typeof prior.last_finish === 'number' && event.at - prior.last_finish <= 30_000) {
-          this.db.prepare('UPDATE customer_tasks SET turn=?,latest=?,last_finish=NULL,paid=? WHERE id=?')
-            .run(event.turn, event.at, Number(paid), Number(prior.id));
+          this.db.prepare('UPDATE customer_tasks SET turn=?,latest=?,last_finish=NULL,paid=?,slot_source=? WHERE id=?')
+            .run(event.turn, event.at, Number(paid), slotSource ?? null, Number(prior.id));
         } else {
-          this.db.prepare('INSERT INTO customer_tasks(account,environment,session,turn,first,latest,paid) VALUES(?,?,?,?,?,?,?)')
-            .run(source.account, source.environment, event.session, event.turn, event.at, event.at, Number(paid));
+          this.db.prepare('INSERT INTO customer_tasks(account,environment,session,turn,first,latest,paid,slot_source) VALUES(?,?,?,?,?,?,?,?)')
+            .run(source.account, source.environment, event.session, event.turn, event.at, event.at, Number(paid), slotSource ?? null);
         }
       } else if (result.changes && event.kind === 'finish') {
         this.db.prepare('UPDATE customer_tasks SET last_finish=max(first,?) WHERE environment=? AND session=? AND turn=?')
@@ -139,7 +142,10 @@ export class CustomerTasks {
         sum(CASE WHEN kind='upload' AND at>=? THEN bytes ELSE 0 END) todayUp,sum(CASE WHEN kind='download' AND at>=? THEN bytes ELSE 0 END) todayDown
         FROM customer_traffic GROUP BY account
       ) f ON f.account=a.id WHERE a.admin=0 ORDER BY todayDuration DESC,a.username`).all(today, today, now - 30_000, today, today);
-    const active = this.db.prepare(`SELECT t.account,t.environment,t.session,t.first,t.latest,t.paid,a.username
+    const active = this.db.prepare(`SELECT t.account,t.environment,t.session,t.first,t.latest,t.paid,a.username,
+      COALESCE(t.slot_source, CASE WHEN t.paid=1 THEN (SELECT kind FROM paid_slots p
+        WHERE p.account_id=t.account AND p.environment=t.environment AND p.session_id=t.session
+        AND p.state IN ('starting','active') ORDER BY p.requested DESC LIMIT 1) END) AS slotSource
       FROM customer_tasks t JOIN accounts a ON a.id=t.account WHERE t.last_finish IS NULL ORDER BY t.first`).all();
     return { now, accounts, active };
   }

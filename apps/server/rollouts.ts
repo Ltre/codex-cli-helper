@@ -6,7 +6,12 @@ import { AppError, requireValue } from './common.js';
 import { completedProgress, type Progress } from './turn-progress.js';
 const maxRecord = 16 * 1024 ** 2;
 const pageBytes = 4 * 1024 ** 2;
-type Message = { id: string; role: 'user' | 'assistant' | 'operation'; text: string; time?: string; turnId?: string; itemId?: string; step?: Progress; images?: string[] };
+type Message = { id: string; role: 'user' | 'assistant' | 'operation'; text: string; time?: string; turnId?: string; itemId?: string; step?: Progress; images?: string[]; phase?: 'final_answer' };
+export function assistantMarker(events: Message[]) {
+  const latest = events.findLast(event => event.role === 'assistant' && event.text.trim());
+  if (!latest) return '';
+  return 'answer:' + createHash('sha256').update(latest.turnId ?? '').update('\0').update(latest.text).digest('hex');
+}
 
 function publicMessage(payload: any): Omit<Message, 'id' | 'time'> | undefined {
   const turnId = typeof payload?.turn_id === 'string' ? payload.turn_id : undefined;
@@ -14,7 +19,8 @@ function publicMessage(payload: any): Omit<Message, 'id' | 'time'> | undefined {
     const role = payload.type === 'user_message' ? 'user' : 'assistant';
     const text = payload.message || (role === 'user' && (payload.images?.length || payload.local_images?.length) ? '［图片］' : '');
     const images = role === 'user' && Array.isArray(payload.local_images) ? payload.local_images.filter((image: unknown) => typeof image === 'string').slice(0, 8) : [];
-    return { role, text, turnId, itemId: typeof payload.item_id === 'string' ? payload.item_id : undefined, ...(images.length ? { images } : {}) };
+    return { role, text, turnId, itemId: typeof payload.item_id === 'string' ? payload.item_id : undefined,
+      ...(role === 'assistant' && payload.phase === 'final_answer' ? { phase: 'final_answer' as const } : {}), ...(images.length ? { images } : {}) };
   }
   if (payload?.type !== 'item_completed') return;
   const item = payload.item;
@@ -25,7 +31,8 @@ function publicMessage(payload: any): Omit<Message, 'id' | 'time'> | undefined {
     .map((part: any) => part.text).join('');
   const hasImage = role === 'user' && item.content.some((part: any) => ['image', 'local_image'].includes(part?.type));
   const images = role === 'user' ? item.content.filter((part: any) => ['local_image', 'localImage'].includes(part?.type) && typeof part.path === 'string').map((part: any) => part.path).slice(0, 8) : [];
-  if (text || hasImage || images.length) return { role, text: text || '［图片］', turnId, itemId: typeof item.id === 'string' ? item.id : undefined, ...(images.length ? { images } : {}) };
+  if (text || hasImage || images.length) return { role, text: text || '［图片］', turnId, itemId: typeof item.id === 'string' ? item.id : undefined,
+    ...(role === 'assistant' && item.phase === 'final_answer' ? { phase: 'final_answer' as const } : {}), ...(images.length ? { images } : {}) };
 }
 
 function operationLog(payload: any) {
@@ -132,8 +139,8 @@ export class Rollouts {
   async latestPublic(id: string, revision: string) {
     const saved = this.latest.get(id);
     if (saved?.revision === revision) return saved.marker;
-    const page = await this.recent(id, 1, undefined, undefined, true, true);
-    const marker = page.events[0]?.id ?? '';
+    const page = await this.recent(id, 25);
+    const marker = assistantMarker(page.events);
     this.latest.set(id, { revision, marker });
     return marker;
   }

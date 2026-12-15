@@ -11,6 +11,7 @@ import { Rollouts } from '../apps/server/rollouts.js';
 import { Conversations } from '../apps/server/conversations.js';
 import { Files } from '../apps/server/files.js';
 import { defaultStorageQuota } from '../apps/server/storage-quota.js';
+import { gibibyte } from '../packages/storage-units.js';
 
 test('customer TOTP retains the full session age and cannot replay binding, challenge or code', async () => {
   const db = new Accounts(':memory:');
@@ -44,9 +45,9 @@ test('milk holds are atomic, scoped and settle once per operation', async () => 
     const ledger = new MilkBilling(db.db), request = randomUUID();
     assert.equal(trafficBlockBytes, 5_242_880);
     assert.equal(messagePrice, 1);
-    assert.equal(storageQuote(defaultStorageQuota, 1_000_000_000), 1800);
-    assert.equal(storageQuote(1_000_000_000, 1_500_000_000), 1200);
-    assert.throws(() => storageQuote(999_000_000, 1_500_000_000));
+    assert.equal(storageQuote(defaultStorageQuota, 1.5 * gibibyte), 1800);
+    assert.equal(storageQuote(1.5 * gibibyte, 2.5 * gibibyte), 2700);
+    assert.throws(() => storageQuote(999_000_000, 1.5 * gibibyte));
     assert.deepEqual(ledger.setReserveSlotCap(12), { override: 12, automatic: 1 });
     assert.equal(ledger.hold(id, request, 'storage', 1800), 'open');
     assert.deepEqual(ledger.wallet(id), { balance: 4000, frozen: 1800, available: 2200 });

@@ -1,0 +1,19 @@
+{
+  "assets": [
+    "/assets/index-BVTjVG2t.js",
+    "/assets/index-DiESKF3O.css"
+  ],
+  "checks": 10,
+  "desktop": "1c9bd8bed2f5323b94dfc0829f43ac8a4d60533b63757a2f9dd82cf83b42d911",
+  "files": 203,
+  "http": {
+    "admin": 200,
+    "client": 200
+  },
+  "release": "74034edbe7694d20a09ba7397bf4795f",
+  "services": {
+    "codex-web-gateway.service": "active",
+    "codex-web-manager.socket": "active"
+  },
+  "sha256": "073c4361f9463f18ba9958631382c1d7a0fe6850ce52903605d7f6786ecc8b3e"
+}

@@ -11,13 +11,16 @@ import ComposerGlow from './ComposerGlow.vue';
 import RuleLibrary from './RuleLibrary.vue';
 import BatchFileDialog from './BatchFileDialog.vue';
 import ConversationQuestion from './ConversationQuestion.vue';
+import CachedImage from './CachedImage.vue';
+import { clearMediaCache } from './media-cache';
 const UploadFilePreview = defineAsyncComponent(() => import('./UploadFilePreview.vue'));
 import { filePrompt, filePromptOptions, type PromptItem } from './prompts';
 import { displayTime } from './display-time';
 import { cancelled, remember, remembered, sessionAborted } from './browser-state';
 import { uploadChunks, type UploadedFile } from './chunk-transfer';
 import { useMobileTabSwipe } from './mobile-tab-swipe';
-import { imagePreviewLink, localReferenceLink, mergeTranscript, replyImages, uploadDownloadLink, type ConversationMessage, type ConversationStep, type LiveTurn, type RuleMessage } from './conversation-content';
+import { imagePreviewLink, localReferenceLink, mergeTranscript, replyImages, sessionTitlePreview, uploadDownloadLink, type ConversationMessage, type ConversationStep, type LiveTurn, type RuleMessage } from './conversation-content';
+const emit = defineEmits<{ wallet: [value: { balance: number; available: number }] }>();
 const props = defineProps<{
   request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any>;
   csrf: string;
@@ -56,6 +59,7 @@ function beginBatch(operation: 'copy' | 'move' | 'trash') {
 }
 function batchFinished(paths: string[]) {
   if (!paths.length) return;
+  ElNotification({ title: '文件操作完成', message: `已处理 ${paths.length} 项`, type: 'success', position: 'bottom-right' });
   void run(refreshFiles);
 }
 function openFile(file: any) {
@@ -99,7 +103,11 @@ async function deleteSession(s: any) {
   try { await ElMessageBox.confirm('永久删除“' + s.title + '”及其派生子会话？Codex原始会话记录也会删除，无法恢复。', '删除Codex会话', { type: 'warning', confirmButtonText: '永久删除', cancelButtonText: '取消' }); } catch { return; }
   await run(async () => {
     let removed = '会话已删除。';
-    try { await api('/sessions/' + s.id, 'DELETE'); }
+    try {
+      const result = await api('/sessions/' + s.id, 'DELETE');
+      if (result.warning) removed = result.warning;
+      void clearMediaCache(props.accountId);
+    }
     catch (e: any) {
       if (!e.message?.includes('从 Web 列表移除')) throw e;
       try { await ElMessageBox.confirm(e.message, '移除 Web 列表条目', { confirmButtonText: '仅从列表移除', cancelButtonText: '取消' }); }
@@ -303,7 +311,7 @@ function transientHistory(error: any) {
   return error instanceof TypeError || error?.name === 'TimeoutError' || [502, 503, 504].includes(error?.status);
 }
 const panelMode = ref<'files' | 'trash' | 'subagents'>('files');
-const subagents = ref<{ id: string; nativeId?: string; title: string; marker: string; state?: string }[]>([]);
+const subagents = ref<{ id: string; nativeId?: string; title: string; marker: string; revision?: string; state?: string }[]>([]);
 const hasSubagents = computed(() => subagents.value.length > 0 || sessions.value.some(session => session.id === selected.value && session.hasSubagents) ||
   live.value?.progress.some(step => step.agent || step.label.startsWith('协作操作')) === true);
 const subagentMessages = ref<ConversationMessage[]>([]);
@@ -315,19 +323,20 @@ const agentView = ref<HTMLElement>();
 const agentFollowing = ref(true);
 const agentsRead = ref<Record<string, string>>({});
 const agentTabNotice = ref(false);
-const nativeAgentStarts = computed(() => live.value?.progress
-  .filter(step => step.agent?.state === '开始执行').map(step => step.agent!.id).join(',') || '');
-watch(nativeAgentStarts, (current, previous) => {
-  if (panelMode.value !== 'subagents' && current && current !== previous) agentTabNotice.value = true;
-});
 watch(subagents, (current, previous) => {
+  for (const agent of current) {
+    const prior = agentsRead.value[agent.id];
+    // Older builds stored rollout offsets, including operation rows, as read markers.
+    if (prior && !prior.startsWith('answer:') && agent.marker) agentsRead.value[agent.id] = agent.marker;
+  }
+  remember(storageKey + ':agents-read:' + selected.value, agentsRead.value);
   if (panelMode.value === 'subagents') return;
   const markers = new Map(previous.map(agent => [agent.id, agent.marker]));
-  if (current.some(agent => !markers.has(agent.id) || agent.marker !== markers.get(agent.id) && agent.marker !== agentsRead.value[agent.id]))
+  if (current.some(agent => agent.marker && agent.marker !== markers.get(agent.id) && agent.marker !== agentsRead.value[agent.id]))
     agentTabNotice.value = true;
 });
 let agentsPollRunning = false, agentPollAt = 0;
-let agentLoaded = '';
+let agentLoaded = '', agentContentRevision = '';
 function markAgentSeen() {
   if (!currentAgent.value || !agentLoaded || panelMode.value !== 'subagents' || props.covered ||
       document.hidden || narrow.value && mobileTab.value !== 'files') return;
@@ -354,7 +363,7 @@ watch(selected, () => {
   ++agentRevision;
   if (panelMode.value === 'subagents') panelMode.value = 'files';
   subagents.value = []; subagentMessages.value = []; currentAgent.value = ''; agentError.value = ''; agentPending.value = false;
-  agentsRead.value = remembered(storageKey + ':agents-read:' + selected.value, {}); agentPollAt = 0; agentLoaded = '';
+  agentsRead.value = remembered(storageKey + ':agents-read:' + selected.value, {}); agentPollAt = 0; agentLoaded = agentContentRevision = '';
   agentTabNotice.value = false;
 });
 async function openSubagents(child?: string, older = false) {
@@ -362,7 +371,7 @@ async function openSubagents(child?: string, older = false) {
   agentTabNotice.value = false;
   const id = selected.value, version = ++agentRevision;
   agentPending.value = true; agentError.value = '';
-  if (child && !older) { currentAgent.value = child; subagentMessages.value = []; agentBefore.value = null; agentFollowing.value = true; agentLoaded = ''; }
+  if (child && !older) { currentAgent.value = child; subagentMessages.value = []; agentBefore.value = null; agentFollowing.value = true; agentLoaded = agentContentRevision = ''; }
   try {
     const query = new URLSearchParams(child ? { child } : {});
     if (older && agentBefore.value !== null) { query.set('before', String(agentBefore.value)); query.set('generation', agentGeneration.value); }
@@ -371,7 +380,10 @@ async function openSubagents(child?: string, older = false) {
     if (child) {
       subagentMessages.value = older ? [...result.messages, ...subagentMessages.value] : result.messages;
       agentBefore.value = result.before; agentGeneration.value = result.generation;
-      if (!older) agentLoaded = result.messages.at(-1)?.id ?? '';
+      if (!older) {
+        agentLoaded = result.marker ?? '';
+        agentContentRevision = subagents.value.find(agent => agent.id === child)?.revision ?? '';
+      }
       if (!older && agentFollowing.value) { markAgentSeen(); void nextTick(() => { if (agentView.value) agentView.value.scrollTop = agentView.value.scrollHeight; }); }
     }
     else subagents.value = result.children;
@@ -389,7 +401,7 @@ async function refreshAgentUpdates() {
     if (revision !== agentRevision) return;
     subagents.value = response.children;
     const agent = subagents.value.find(item => item.id === currentAgent.value);
-    if (!agent || agent.marker === agentLoaded || panelMode.value !== 'subagents') return;
+    if (!agent || (agent.revision ?? agent.marker) === agentContentRevision || panelMode.value !== 'subagents') return;
     const page = await api('/sessions/' + id + '/subagents?' + new URLSearchParams({ child: agent.id }));
     if (revision !== agentRevision) return;
     if (!subagentMessages.value.length || page.generation !== agentGeneration.value) {
@@ -399,7 +411,8 @@ async function refreshAgentUpdates() {
       const known = new Set(subagentMessages.value.map(row => row.id));
       subagentMessages.value = [...subagentMessages.value, ...page.messages.filter((row: ConversationMessage) => !known.has(row.id))];
     }
-    agentLoaded = page.messages.at(-1)?.id ?? '';
+    agentLoaded = page.marker ?? '';
+    agentContentRevision = agent.revision ?? agent.marker;
     if (agentFollowing.value) { markAgentSeen(); await nextTick(); if (agentView.value) agentView.value.scrollTop = agentView.value.scrollHeight; }
   } catch { /* Retain the visible transcript and retry on the next interval. */ }
   finally { agentsPollRunning = false; }
@@ -803,7 +816,7 @@ function connectWorkspace() {
   socket?.disconnect();
   socket = io({ transports: ['websocket', 'polling'], tryAllTransports: true, auth: { environment: props.environment } });
   socket.on('connect', () => { if (isActive.value && available.value) void readHistory(true); });
-  socket.on('wallet.changed', value => { availableMilk.value = value.available; });
+  socket.on('wallet.changed', value => { availableMilk.value = value.available; emit('wallet', value); });
   socket.on('sessions.changed', data => {
     if (!isActive.value || !available.value) return;
     const old = sessions.value.find(session => session.id === selected.value)?.modified;
@@ -1018,10 +1031,22 @@ onUnmounted(() => {
         <p v-if="!sessions.length" class="empty-sessions">还没有会话。新建后即可开始，也可在原终端运行 Codex。</p>
         <template v-for="(s, index) in sessions" :key="s.id">
         <hr v-if="index > 0 && sessions[index - 1].pinned && !s.pinned" class="session-pin-divider" />
-        <div class="session-wrap">
-          <button class="session" :class="{ active: selected === s.id }" @click="choose(s.id)"><strong><span v-if="s.busy || selected === s.id && live?.busy" class="session-running" aria-label="执行中"></span>{{ s.pinned ? '⌃ ' : '' }}{{ s.title }}</strong><small>{{ displayTime(s.modified) }}</small></button>
-          <div class="session-actions"><el-button text aria-label="修改会话标题" title="修改会话标题" @click="renameSession(s)">✎</el-button><el-button text @click="pinSession(s)">{{ s.pinned ? '取消置顶' : '置顶' }}</el-button><el-button text type="danger" @click="deleteSession(s)">删除</el-button></div>
-        </div>
+        <el-dropdown trigger="contextmenu" placement="bottom-start" popper-class="session-context-menu" class="session-wrap"
+          @command="(command: string) => command === 'rename' ? renameSession(s) : command === 'pin' ? pinSession(s) : deleteSession(s)">
+          <button class="session" :class="{ active: selected === s.id }"
+            :title="[s.title, displayTime(s.modified)].filter(Boolean).join('\n')" @click="choose(s.id)">
+            <strong><span v-if="s.busy || selected === s.id && live?.busy" class="session-running" aria-label="执行中"></span>{{ s.pinned ? '⌃ ' : '' }}{{ sessionTitlePreview(s.title) }}</strong>
+          </button>
+          <template #dropdown><el-dropdown-menu>
+            <el-dropdown-item command="rename"><span aria-hidden="true">✎</span> 修改标题</el-dropdown-item>
+            <el-dropdown-item command="pin"><span aria-hidden="true">⚑</span> {{ s.pinned ? '取消置顶' : '置顶' }}</el-dropdown-item>
+            <el-dropdown-item command="delete" divided class="session-context-delete"><span aria-hidden="true">⌫</span> 删除</el-dropdown-item>
+            <template v-if="displayTime(s.modified)">
+              <li class="session-context-divider" role="separator"></li>
+              <li class="session-context-time" role="presentation">{{ displayTime(s.modified) }}</li>
+            </template>
+          </el-dropdown-menu></template>
+        </el-dropdown>
         </template>
       </div>
       <QuotaBadge :identity="codexIdentity" :value="quota" :error="quotaError" @refresh="loadQuota" />
@@ -1044,7 +1069,7 @@ onUnmounted(() => {
             <div v-if="m.step.imageState === 'running'" class="image-progress" aria-hidden="true"><i v-for="tile in 12" :key="tile" :style="{ '--tile': tile }"></i></div>
             <span>{{ m.step.imageState === 'running' ? '正在生成图片' : m.step.imageState === 'failed' ? '图片生成未完成' : '图片已生成' }}</span>
             <button v-if="m.step.image && m.step.imageSource && !attachedSteps.has(preview(m.step)) && !failedImages.has(preview(m.step))" class="image-preview" type="button" @click="imageDialog = preview(m.step)">
-              <img :src="preview(m.step)" alt="生成的图片" loading="lazy" @load="toLatest" @error="markBroken(preview(m.step))" />
+              <CachedImage :source="preview(m.step)" :account="accountId" alt="生成的图片" loading="lazy" @load="toLatest" @error="markBroken(preview(m.step))" />
             </button>
             <small v-if="m.step.image && m.step.imageSource && failedImages.has(preview(m.step))">图片暂不可读取。</small>
             <small v-else-if="m.step.text">{{ m.step.text }}</small>
@@ -1054,7 +1079,7 @@ onUnmounted(() => {
             <pre v-if="m.step.text">{{ m.step.text }}</pre>
             <pre v-if="m.step.output">{{ m.step.output }}</pre>
             <button v-if="m.step.image && m.step.imageSource && !failedImages.has(preview(m.step))" class="image-preview" type="button" @click="imageDialog = preview(m.step)">
-              <img :src="preview(m.step)" alt="已查看的图片" loading="lazy" @error="markBroken(preview(m.step))" />
+              <CachedImage :source="preview(m.step)" :account="accountId" alt="已查看的图片" loading="lazy" @error="markBroken(preview(m.step))" />
             </button>
           </details>
           <div v-else-if="m.step" class="codex-progress codex-progress-label"><span aria-hidden="true" class="operation-dot" :class="{ working: !m.step.done }"></span>{{ m.step.label }}<small>{{ m.step.status || (m.step.done ? '已完成' : '执行中') }}</small></div>
@@ -1064,7 +1089,7 @@ onUnmounted(() => {
             <div v-if="m.previews.length" class="message-images">
               <template v-for="source in m.previews" :key="source">
                 <button v-if="!failedImages.has(source)" class="image-preview" type="button" @click="imageDialog = source">
-                  <img :src="source" alt="会话图片" loading="lazy" @error="markBroken(source)" />
+                  <CachedImage :source="source" :account="accountId" alt="会话图片" loading="lazy" @error="markBroken(source)" />
                 </button>
                 <button v-else class="image-retry" type="button" @click="failedImages.delete(source)">图片暂不可读取，重试</button>
               </template>
@@ -1101,7 +1126,7 @@ onUnmounted(() => {
       </div>
       <button v-if="selected && !following" type="button" class="conversation-follow" @click="following = true; toLatest()">↓ 回到最新消息</button>
       <el-dialog :model-value="!!imageDialog" title="图片预览" width="min(900px, 94vw)" align-center append-to-body @close="imageDialog = ''">
-        <img v-if="imageDialog" class="conversation-image-full" :src="imageDialog" alt="生成的图片" />
+        <CachedImage v-if="imageDialog" class="conversation-image-full" :source="imageDialog" :account="accountId" alt="生成的图片" />
         <a v-if="imageDialog" :href="imageDialog + '&download=1'" class="image-download">下载图片</a>
       </el-dialog>
       <el-dialog :model-value="!!rulePreview" :title="rulePreview?.mode === 'rules' ? '附加规则' : '完整提示词'" width="min(800px, 94vw)" append-to-body
@@ -1215,7 +1240,7 @@ onUnmounted(() => {
             <summary><template v-if="item.step.agent"><span class="agent-avatar" :style="{ '--agent-hue': avatar(item.step.agent.id).hue }" aria-hidden="true">{{ avatar(item.step.agent.id).glyph }}</span>{{ item.step.agent.name }} · {{ item.step.agent.state }}</template><template v-else>{{ item.step.label }}</template></summary>
             <pre v-if="item.step.text">{{ item.step.text }}</pre><pre v-if="item.step.output">{{ item.step.output }}</pre>
             <button v-if="item.step.image && item.step.imageSource && !failedImages.has(preview(item.step))" class="image-preview" type="button" @click="imageDialog = preview(item.step)">
-              <img :src="preview(item.step)" alt="会话图片" loading="lazy" @error="markBroken(preview(item.step))" />
+              <CachedImage :source="preview(item.step)" :account="accountId" alt="会话图片" loading="lazy" @error="markBroken(preview(item.step))" />
             </button>
           </details>
           <article v-else class="message" :class="item.role">
@@ -1286,7 +1311,7 @@ onUnmounted(() => {
           <div class="file-head">
             <input v-if="!f.unsupported" v-model="checked" type="checkbox" :value="f.path" :aria-label="'选择' + f.name" />
             <button class="file-name" :disabled="f.unsupported || (!f.directory && f.size >= 10_000_000)" @click="openFile(f)">
-              <img v-if="!f.unsupported && !f.directory && raster(f.name) && !failedImages.has(f.path)" class="file-thumbnail" :src="imagePreviewLink(f.path, 'upload', environment) + '&thumbnail=1'" loading="lazy" alt="" @error="markBroken(f.path)" />
+              <CachedImage v-if="!f.unsupported && !f.directory && raster(f.name) && !failedImages.has(f.path)" class="file-thumbnail" :source="imagePreviewLink(f.path, 'upload', environment) + '&thumbnail=1'" :account="accountId" :version="f.version" loading="lazy" alt="" @error="markBroken(f.path)" />
               <svg v-else-if="f.directory" class="file-folder-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M1.5 5.5a2 2 0 0 1 2-2H9l2.2 2h9.3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-17a2 2 0 0 1-2-2Z"/><path d="M1.5 9h21v9a2 2 0 0 1-2 2h-17a2 2 0 0 1-2-2Z"/></svg>
               <svg v-else viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.5h7l3 3v12H5z M12 2.5v4h3" /></svg>
               <span>{{ f.name }}</span>

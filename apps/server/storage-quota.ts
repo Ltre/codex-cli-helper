@@ -4,8 +4,9 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { AppError, requireValue } from './common.js';
 import type { FileGuard } from './guard.js';
+import { gibibyte } from '../../packages/storage-units.js';
 
-export const defaultStorageQuota = 512_000_000;
+export const defaultStorageQuota = gibibyte;
 const runFile = promisify(execFile);
 
 export class StorageQuota {

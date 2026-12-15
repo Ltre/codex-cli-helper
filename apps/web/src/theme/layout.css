@@ -83,9 +83,8 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .panel-heading h2 { margin: 0; }
 .file a, .message a { font-size: 12px; color: var(--el-color-primary); }
-.session { display: block; width: 100%; text-align: left; border: 1px solid transparent; border-radius: var(--app-radius-small); background: var(--app-subtle); color: var(--app-ink); margin: 8px 0; padding: 12px; cursor: pointer; }
-.session strong { display: block; font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
-.session small { display: block; color: var(--app-muted); margin-top: 6px; font-size: 11px; }
+.session { display: block; width: 100%; min-height: 40px; text-align: left; border: 1px solid transparent; border-radius: var(--app-radius-small); background: var(--app-subtle); color: var(--app-ink); margin: 3px 0; padding: 8px 10px; cursor: pointer; }
+.session strong { display: block; font-size: 13px; line-height: 20px; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .session.active { background: var(--app-accent-soft); border-color: var(--app-line); box-shadow: inset 2px 0 var(--app-accent); }
 .message { padding: 18px; border: 1px solid var(--app-line); border-radius: var(--app-radius); margin: 12px 0; background: var(--app-subtle); overflow-wrap: anywhere; }
 .message.user { background: var(--app-accent-soft); }
@@ -184,8 +183,7 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 @supports not selector(::-webkit-scrollbar) { .side-scroll, .message-code pre { scrollbar-width: thin; scrollbar-color: #788ba14d transparent; } }
 .session-list .side-scroll { padding-right: 4px; }
 .session-list .quota-widget { padding-top: 8px; }
-.session-wrap { position:relative; }
-.session { padding-bottom:34px; }
+.session-wrap { position:relative; display:flex; width:100%; }
 .session-actions { position:absolute; right:9px; bottom:12px; display:flex; gap:10px; }
 .session-actions .el-button { padding:2px; margin:0; height:22px; font-size:11px; }
 .empty-sessions { padding:16px 0; color:var(--app-muted); font-size:12px; }
@@ -247,6 +245,11 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .conversation-history { overflow-anchor: none; }
 .client-brand-icon { object-fit: contain; }
 .milk-balance { font-size: 12px; color: var(--app-muted); white-space: nowrap; }
+button.milk-balance { border: 0; background: transparent; padding: 4px; cursor: pointer; }
+.session-wrap .session { flex: 1; min-width: 0; }
+.paid-slot-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.paid-slot-actions .el-button { background: #edf4ff; border-color: #7f9ed2; color: #17457f; }
+.paid-slot-actions .el-button--warning { background: #fff2df; border-color: #cc9150; color: #723d16; }
 .codex-signin, .approval-card { padding: 14px; margin-bottom: 10px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-subtle); }
 .codex-login-shell { display: grid; justify-items: center; align-content: start; min-height: calc(100dvh - var(--app-header-height)); padding: clamp(24px, 9vh, 88px) 16px 24px; }
 .codex-login-shell .codex-signin { width: min(100%, 480px); padding: 22px; background: var(--app-surface); }

@@ -24,7 +24,8 @@ export class PaidSlots {
        session_id TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL,
        requested INTEGER NOT NULL, started INTEGER, failure TEXT);
        CREATE UNIQUE INDEX IF NOT EXISTS paid_slot_session ON paid_slots(account_id,environment,session_id) WHERE state IN ('waiting','starting','active');
-       CREATE INDEX IF NOT EXISTS paid_slot_state ON paid_slots(state,requested);`);
+       CREATE INDEX IF NOT EXISTS paid_slot_state ON paid_slots(state,requested);
+       CREATE INDEX IF NOT EXISTS paid_slot_history ON paid_slots(account_id,environment,session_id,requested DESC);`);
   }
   private row(id: string) {
     return this.db.prepare('SELECT * FROM paid_slots WHERE id=?').get(id) as PaidSlot | undefined;
@@ -38,6 +39,12 @@ export class PaidSlots {
     const count = (states: string[]) => Number(this.db.prepare(`SELECT count(*) AS total FROM paid_slots WHERE kind='reserve' AND state IN (${states.map(() => '?').join(',')})`)
       .get(...states)?.total ?? 0);
     return { capacity: override ?? automatic, occupied: count(['starting', 'active']), waiting: count(['waiting']) };
+  }
+  source(account: number, environment: string, session: string, operation: string | undefined) {
+    if (!operation) return;
+    const rows = this.db.prepare(`SELECT id,kind FROM paid_slots WHERE account_id=? AND environment=? AND session_id=?
+      ORDER BY requested DESC LIMIT 16`).all(account, environment, session);
+    return rows.find(row => paidMessageOperation(String(row.id)) === operation)?.kind as 'reserve' | 'immediate' | undefined;
   }
   submit(slot: Pick<PaidSlot, 'id' | 'account_id' | 'environment' | 'uid' | 'session_id' | 'kind'>) {
     const existing = this.row(slot.id);

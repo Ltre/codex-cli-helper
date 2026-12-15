@@ -13,6 +13,7 @@ import { CodexAccount } from './codex-account.js';
 import { CustomerTerminal } from './customer-terminal.js';
 import { ClientActivity } from './client-activity.js';
 import { DesktopFiles } from './desktop-files.js';
+import { readModelPolicy } from './model-policy.js';
 import { FileGuard, parts } from './guard.js';
 import { fileTypeFromBuffer } from 'file-type';
 import sharp from 'sharp';
@@ -63,6 +64,8 @@ export async function worker(config: WorkerConfig) {
   app.addHook('preHandler', async request => {
     const value = request.headers['x-codex-task-slots'];
     if (value !== undefined) conversations.setSlotLimit(Number(value));
+    const rules = request.headers['x-codex-model-policy'];
+    if (typeof rules === 'string') conversations.setModelPolicy(owner(request), readModelPolicy(JSON.parse(rules)));
   });
   app.get('/codex/account', async request => codexAccount.status(owner(request)));
   app.post('/codex/logout', async () => conversations.logout(() => codexAccount.logout()));
@@ -276,7 +279,7 @@ export async function worker(config: WorkerConfig) {
     return conversations.subagents((request.params as any).id, child, before === undefined ? undefined : Number(before), generation);
   });
   app.post('/sessions', async request => conversations.create((request.body as any)?.preferences));
-  app.delete('/sessions/:id', async request => conversations.remove((request.params as any).id));
+  app.delete('/sessions/:id', async request => conversations.remove((request.params as any).id, owner(request)));
   app.post('/sessions/:id/hide', async request => conversations.hide((request.params as any).id));
   app.put('/sessions/:id/pin', async request => { requireValue(typeof (request.body as any)?.pinned === 'boolean', '置顶状态无效'); return conversations.pin((request.params as any).id, (request.body as any).pinned); });
   app.put('/sessions/:id/title', async request => conversations.rename((request.params as any).id, (request.body as any)?.title));
@@ -307,7 +310,7 @@ export async function worker(config: WorkerConfig) {
     const body = request.body as any;
     return conversations.controlQueue((request.params as any).id, body?.operation, owner(request), body?.entryId, body?.expectedTurnId);
   });
-  async function sendMessage(id: string, b: any, environment: string, paid = false) {
+  async function sendMessage(id: string, b: any, environment: string, paid: boolean | 'rented' = false) {
     requireValue(b && (b.images === undefined || Array.isArray(b.images) && b.images.length <= 8 && b.images.every((i: unknown) => typeof i === 'string')), '图片附件无效');
     const images = [];
     for (const image of b.images || []) {
@@ -327,7 +330,8 @@ export async function worker(config: WorkerConfig) {
   app.post('/sessions/:id/messages', async request => {
     const operation = request.headers['x-codex-billing-operation'];
     requireValue(operation === undefined || isPaidOperation(operation), '消息计费标识无效');
-    return sendMessage((request.params as any).id, { ...(request.body as any), operation }, owner(request));
+    return sendMessage((request.params as any).id, { ...(request.body as any), operation }, owner(request),
+      request.headers['x-codex-rented-task-slot'] === '1' ? 'rented' : false);
   });
   app.get('/internal/work-events', async request => {
     const after = Number((request.query as any)?.after ?? 0);

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 const props = defineProps<{ request: (url: string) => Promise<any> }>();
-type Task = { account: number; username: string; environment: string; session: string; first: number; paid: number };
+type Task = { account: number; username: string; environment: string; session: string; first: number; paid: number; slotSource?: 'reserve' | 'immediate' | 'rented' };
 type Summary = { id: number; username: string; today: number; todayDuration: number; todayUpload: number; todayDownload: number;
   total: number; duration: number; upload: number; download: number };
 const report = ref<{ active: Task[]; accounts: Summary[]; limits: Record<string, number>; public: { capacity: number; occupied: number; waiting: number } }>();
@@ -26,13 +26,15 @@ onMounted(() => {
 onUnmounted(() => { alive = false; clearInterval(timer); });
 const groups = computed(() => {
   const groups = new Map<string, Task[]>();
-  for (const task of report.value?.active || []) {
+  for (const task of report.value?.active.filter(task => !task.paid || task.slotSource === 'rented') || []) {
     const group = groups.get(task.environment) ?? [];
     group.push(task);
     groups.set(task.environment, group);
   }
   return [...groups.values()].sort((a, b) => b.length - a.length || a[0].first - b[0].first).slice(0, 5);
 });
+const publicTasks = computed(() => report.value?.active.filter(task => task.slotSource === 'reserve') ?? []);
+const temporaryTasks = computed(() => report.value?.active.filter(task => task.slotSource === 'immediate') ?? []);
 function elapsed(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(part => String(part).padStart(2, '0')).join(':');
@@ -43,13 +45,18 @@ const formatBytes = (bytes: number) => bytes < 1024 ? bytes + ' B' : new Intl.Nu
   <section class="admin-panel">
     <div class="table-heading"><h2>正在执行任务的客户</h2><el-button text @click="refresh">刷新</el-button></div>
     <el-alert v-if="failure" :title="failure" type="error" :closable="false" />
+    <p v-else-if="!report" role="status">正在读取客户任务…</p>
     <p v-if="report && !groups.length">当前没有执行中的任务。</p>
     <article v-for="group in groups" :key="group[0].environment" class="task-board-group">
       <strong>{{ group[0].username }}</strong> · 自有槽位 {{ group.filter(task => !task.paid).length }} / {{ report?.limits[group[0].environment] ?? '—' }}
-      <p v-for="task in group" :key="task.session">{{ task.paid ? '付费槽位' : '自有槽位' }} · {{ elapsed(clock - task.first) }}</p>
+      <p v-for="task in group" :key="task.session">{{ task.slotSource === 'rented' ? '附加租用槽位' : '自有槽位' }} · {{ elapsed(clock - task.first) }}</p>
     </article>
     <h2>公共备用任务槽位</h2>
     <p v-if="report">占用 {{ report.public.occupied }} / {{ report.public.capacity }} · 等待 {{ report.public.waiting }}</p>
+    <p v-for="task in publicTasks" :key="task.environment + ':' + task.session">公共备用槽位 · {{ task.username }} · {{ elapsed(clock - task.first) }}</p>
+    <template v-if="temporaryTasks.length"><h2>钞能力临时槽位</h2>
+      <p v-for="task in temporaryTasks" :key="task.environment + ':' + task.session">钞能力临时槽位 · {{ task.username }} · {{ elapsed(clock - task.first) }}</p>
+    </template>
   </section>
   <section class="admin-panel">
     <h2>全部客户的任务及流量统计</h2>

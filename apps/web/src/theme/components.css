@@ -13,3 +13,7 @@
 .login .el-form-item__label { font-size: 12px; }
 .login .el-form-item__error { line-height: 1.5; }
 :focus-visible { outline: 2px solid var(--app-accent); outline-offset: 3px; }
+.session-context-menu .el-dropdown-menu__item { gap: 8px; min-width: 126px; }
+.session-context-menu .session-context-delete { color: var(--el-color-danger); }
+.session-context-divider { list-style: none; margin-block-start: 4px; border-top: 1px solid var(--app-line); }
+.session-context-time { list-style: none; padding: 6px 12px 2px; color: var(--app-muted); font-size: 11px; line-height: 1.5; white-space: nowrap; cursor: default; }

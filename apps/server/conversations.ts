@@ -4,18 +4,19 @@ import { mkdir, lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { Codex, CodexRpcError, cliError, quotaView, type ServerRequest } from './codex.js';
 import { AppError, requireValue, type WorkerConfig } from './common.js';
-import { Rollouts } from './rollouts.js';
+import { assistantMarker, Rollouts } from './rollouts.js';
 import { Approvals } from './approvals.js';
 import { UserInputs } from './user-input.js';
 import { applyProgress, type Progress } from './turn-progress.js';
 import { composeRules, Rules, type AppliedRule, type RuleMessage, type RuleSnapshot } from './rules.js';
 import type { WorkMeter } from './work-meter.js';
+import { checkModelPolicy, openModelPolicy, type ModelPolicy } from './model-policy.js';
 type Thread = { id: string; nativeId: string; title: string; modified: string; pinned: boolean; pendingFirstTurn?: number | null };
 type Followup = { id: string; text: string; order: number; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage; awaitingNativeId?: true };
 type SteerReceipt = { text: string; images: string[]; row: Followup };
 type Live = {
   busy: boolean; userText: string; userItemId?: string; status: string; revision: number; progress: Progress[];
-  messages: { id: string; text: string; done: boolean; order: number }[]; error?: string; turnId?: string; startedAt?: string;
+  messages: { id: string; text: string; done: boolean; order: number; phase?: 'final_answer' }[]; error?: string; turnId?: string; startedAt?: string;
   attachments?: MessageAttachment[];
   ruleMessage?: RuleMessage;
   followups?: Followup[];
@@ -25,11 +26,14 @@ type MessageAttachment = { path: string; image: boolean };
 type QueuedMessage = { id: string; owner: string; body: { text: string; model?: string; effort?: string; policy?: string; messageText?: string; references?: string[]; fast?: boolean; operation?: string }; images: string[]; rules?: RuleSnapshot };
 export class Conversations {
   private db: DatabaseSync;
-  private jobs = new Map<string, { owner: string; policy: string; live: Live; cli: Codex; paid: boolean; metered: Set<string>; approvals: Approvals; questions: UserInputs; listeners: Set<() => void>; nextOrder: () => number; steers: Map<string, SteerReceipt> }>();
+  private jobs = new Map<string, { owner: string; policy: string; live: Live; cli: Codex; paid: boolean;
+    selection: { model?: string; effort?: string; fast?: boolean }; metered: Set<string>; approvals: Approvals; questions: UserInputs;
+    listeners: Set<() => void>; nextOrder: () => number; steers: Map<string, SteerReceipt> }>();
   activeClient() { return [...this.jobs.values()].find(job => job.live.busy && !job.cli.closed)?.cli; }
   private index = new Map<string, Thread>();
   private childThreads: Awaited<ReturnType<Rollouts['list']>> = [];
   private nativeNames = new Map<string, string>();
+  private nativeNameRevisions = new Map<string, number>();
   private lastNameCheck = 0;
   private agentReferences = new Map<string, Map<string, { name: string; state: string }>>();
   private queued = new Map<string, QueuedMessage[]>();
@@ -39,6 +43,8 @@ export class Conversations {
   private slotLimit = 2;
   private accountChanging = false;
   private auxiliaryJobs = 0;
+  private modelPolicies = new Map<string, ModelPolicy>();
+  setModelPolicy(owner: string, rules: ModelPolicy) { this.modelPolicies.set(owner, rules); }
   constructor(private config: WorkerConfig, private rollouts: Rollouts, private open = (cwd: string) => new Codex(config.homeDir, cwd), private rules?: Rules,
     private meter?: WorkMeter) {
     this.db = new DatabaseSync(path.join(config.stateDir, 'conversations.sqlite'));
@@ -51,6 +57,10 @@ export class Conversations {
     this.db.exec('CREATE TABLE IF NOT EXISTS hidden_threads(id TEXT PRIMARY KEY, native_id TEXT)');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_turns(thread_id TEXT NOT NULL, owner TEXT NOT NULL, turn_id TEXT NOT NULL, started TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(thread_id, owner, turn_id))');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_thread_titles(id TEXT PRIMARY KEY, title TEXT NOT NULL)');
+    this.db.exec('CREATE TABLE IF NOT EXISTS web_title_migrated(id TEXT PRIMARY KEY)');
+    this.db.exec(`CREATE TABLE IF NOT EXISTS web_thread_cleanup(
+      id TEXT PRIMARY KEY, owner TEXT NOT NULL, native_id TEXT NOT NULL, descendants TEXT NOT NULL,
+      phase TEXT NOT NULL, started INTEGER NOT NULL);`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS web_rule_messages(
       id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, owner TEXT NOT NULL, turn_id TEXT, item_id TEXT,
       metadata TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0
@@ -93,9 +103,9 @@ export class Conversations {
     const hidden = this.db.prepare('SELECT id,native_id FROM hidden_threads').all();
     const hiddenIds = new Set(hidden.map(row => row.id)), hiddenNative = new Set(hidden.map(row => row.native_id).filter(Boolean));
     const visible = rows.filter(row => !hiddenIds.has(row.id) && !hiddenNative.has(row.nativeId));
-    if (refreshTitles && Date.now() - this.lastNameCheck >= 2500) {
+    if (refreshTitles && Date.now() - this.lastNameCheck >= 12_000) {
       this.lastNameCheck = Date.now();
-      await this.refreshNativeTitles(visible.map(row => row.nativeId).filter(Boolean)).catch(() => {});
+      await this.refreshNativeTitles(visible.filter(row => row.nativeId)).catch(() => {});
     }
     const titles = new Map(this.db.prepare('SELECT id,title FROM web_thread_titles').all().map(row => [row.id, row.title]));
     for (const r of visible) {
@@ -107,17 +117,50 @@ export class Conversations {
     this.index = new Map(visible.map(r => [r.id, r]));
     return visible.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified.localeCompare(a.modified));
   }
-  private async refreshNativeTitles(ids: string[]) {
-    if (!ids.length) return;
+  private recordNativeName(id: string, title: string) {
+    this.nativeNames.set(id, title.trim().slice(0, 120));
+    this.nativeNameRevisions.set(id, (this.nativeNameRevisions.get(id) ?? 0) + 1);
+  }
+  private async refreshNativeTitles(threads: Thread[]) {
+    if (!threads.length) return;
+    const ids = threads.map(thread => thread.nativeId), byId = new Map(threads.map(thread => [thread.nativeId, thread.id]));
     const active = this.activeClient();
     const cli = active ?? this.open(await this.cwd());
     try {
       await cli.ready;
+      let migrationBudget = 4;
       for (let offset = 0; offset < Math.min(ids.length, 500); offset += 100) {
-        const result = await cli.request('thread/list', { includedThreadIds: ids.slice(offset, offset + 100), limit: 100 });
+        const batch = ids.slice(offset, offset + 100);
+        const versions = new Map(batch.map(id => [id, this.nativeNameRevisions.get(id)]));
+        const result = await cli.request('thread/list', { includedThreadIds: batch, limit: 100 });
         if (!Array.isArray(result.data)) return;
-        for (const row of result.data) if (typeof row?.id === 'string' && typeof row.name === 'string' && row.name.trim())
-          this.nativeNames.set(row.id, row.name.slice(0, 120));
+        for (const row of result.data) {
+          if (typeof row?.id !== 'string' || !versions.has(row.id) || this.nativeNameRevisions.get(row.id) !== versions.get(row.id)) continue;
+          const id = byId.get(row.id)!;
+          if (typeof row.name === 'string' && row.name.trim()) {
+            this.recordNativeName(row.id, row.name);
+            this.db.prepare('INSERT OR IGNORE INTO web_title_migrated VALUES(?)').run(id);
+            continue;
+          }
+          const pending = row.name === null && migrationBudget > 0 &&
+            !this.db.prepare('SELECT 1 FROM web_title_migrated WHERE id=?').get(id) &&
+            this.db.prepare('SELECT title FROM web_thread_titles WHERE id=?').get(id)?.title;
+          if (typeof pending === 'string') {
+            migrationBudget--;
+            try {
+              const check = await cli.request('thread/read', { threadId: row.id, includeTurns: false });
+              if (check.thread?.id === row.id && check.thread.name === null && this.nativeNameRevisions.get(row.id) === versions.get(row.id)) {
+                await cli.request('thread/name/set', { threadId: row.id, name: pending });
+                if (this.nativeNameRevisions.get(row.id) === versions.get(row.id)) this.recordNativeName(row.id, pending);
+                this.db.prepare('INSERT OR IGNORE INTO web_title_migrated VALUES(?)').run(id);
+                continue;
+              }
+            } catch { /* Retain the prior manual title and retry on a subsequent native listing. */ }
+          }
+          const title = typeof row.name === 'string' && row.name.trim() ? row.name : row.title;
+          if (!pending && typeof title === 'string' && title.trim() && this.nativeNameRevisions.get(row.id) === versions.get(row.id))
+            this.recordNativeName(row.id, title);
+        }
       }
     } finally { if (!active) cli.close(); }
   }
@@ -141,16 +184,19 @@ export class Conversations {
       requireValue(child, '未找到该会话的子代理', 404);
       const page = await this.rollouts.recent(child.id, 25, before, generation, true);
       for (const event of page.events) if (event.step) this.scopeImage(event.step);
-      return { messages: page.events.map(({ id, role, text, time, step, itemId, turnId }) => ({ id, role, text, time, step, itemId, turnId })), before: page.older, generation: page.generation };
+      const marker = assistantMarker(page.events);
+      return { messages: page.events.map(({ id, role, text, time, step, itemId, turnId, phase }) => ({ id, role, text, time, step, itemId, turnId, phase })),
+        before: page.older, generation: page.generation, marker };
     }
     const rows = await Promise.all(children.map(async row => ({
       id: row.nativeId ? childKey(row.nativeId) : row.id, nativeId: row.nativeId,
       title: row.agentName || row.nativeId && references?.get(row.nativeId)?.name || '子代理 ' + row.id.slice(0, 6),
       state: row.nativeId ? references?.get(row.nativeId)?.state : undefined,
+      revision: row.generation + ':' + row.size + ':' + row.modified,
       marker: await this.rollouts.latestPublic(row.id, row.generation + ':' + row.size + ':' + row.modified),
     })));
     for (const [nativeId, agent] of references ?? []) if (!rows.some(row => row.nativeId === nativeId))
-      rows.push({ id: childKey(nativeId), nativeId, title: agent.name || '子代理 ' + nativeId.slice(0, 6), state: agent.state, marker: '' });
+      rows.push({ id: childKey(nativeId), nativeId, title: agent.name || '子代理 ' + nativeId.slice(0, 6), state: agent.state, marker: '', revision: '' });
     return { children: rows };
   }
   async ruleSession(id: unknown) {
@@ -250,7 +296,8 @@ export class Conversations {
     try {
       await cli.ready;
       await cli.request('thread/name/set', { threadId: thread.nativeId, name: title });
-      this.nativeNames.set(thread.nativeId, title);
+      this.recordNativeName(thread.nativeId, title);
+      this.db.prepare('INSERT OR IGNORE INTO web_title_migrated VALUES(?)').run(id);
       this.db.prepare('INSERT INTO web_thread_titles VALUES(?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title').run(id, title);
       return { title };
     } catch (error) { throw cliError(error); } finally { if (ownClient) cli.close(); }
@@ -289,7 +336,7 @@ export class Conversations {
     } catch (error) { throw cliError(error); } finally { cli.close(); }
   }
   private removeIndex(id: string) {
-    for (const table of ['web_threads', 'pins', 'web_model_preferences', 'web_thread_titles']) this.db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
+    for (const table of ['web_threads', 'pins', 'web_model_preferences', 'web_thread_titles', 'web_title_migrated']) this.db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
     this.db.prepare('DELETE FROM web_turns WHERE thread_id=?').run(id);
     this.db.prepare('DELETE FROM web_rule_messages WHERE thread_id=?').run(id);
     this.jobs.delete(id);
@@ -304,34 +351,58 @@ export class Conversations {
     this.db.prepare('INSERT OR IGNORE INTO hidden_threads(id,native_id) VALUES(?,?)').run(t.id, t.nativeId || null);
     return { ok: true };
   }
-  async remove(id: string) {
-    const t = await this.thread(id);
+  async remove(id: string, owner = '') {
+    const saved = this.db.prepare('SELECT * FROM web_thread_cleanup WHERE id=? AND owner=?').get(id, owner);
+    if (saved?.phase === 'done') return { ok: true };
+    const t = saved ? undefined : await this.thread(id);
     requireValue(!this.deleting.has(id), '会话正在删除', 409);
-    requireValue(!this.jobs.get(id)?.live.busy, '会话仍在处理中，请先停止', 409);
-    requireValue(t.nativeId, '旧会话缺少原生 ID。可以从 Web 列表移除，原始记录会保留。', 409);
+    requireValue(!this.jobs.get(id)?.live.busy && !this.queued.get(id)?.length && !this.draining.has(id), '会话仍在处理中或有排队消息，请先停止并清空队列', 409);
+    const nativeId = String(saved?.native_id ?? t?.nativeId ?? '');
+    requireValue(nativeId, '旧会话缺少原生 ID。可以从 Web 列表移除，原始记录会保留。', 409);
+    const descendants = saved ? JSON.parse(String(saved.descendants)) as string[] : [];
+    if (!saved) {
+      const family = new Set([nativeId]);
+      for (let offset = 0; offset < family.size;) {
+        const parent = [...family][offset++];
+        for (const row of this.childThreads) if (row.parentNativeId === parent && row.nativeId) family.add(row.nativeId);
+      }
+      descendants.push(...[...family].slice(1));
+      this.db.prepare("INSERT INTO web_thread_cleanup VALUES(?,?,?,?,'prepared',?)").run(id, owner, nativeId, JSON.stringify(descendants), Date.now());
+    }
     this.deleting.add(id);
     let cli: Codex | undefined;
     try {
-      cli = this.open(await this.cwd());
-      await cli.ready;
-      try { await cli.request('thread/delete', { threadId: t.nativeId }); }
-      catch (error) {
-        const missing = error instanceof Error && [
-          'no rollout found for thread id ' + t.nativeId,
-          'thread not found: ' + t.nativeId,
-        ].includes(error.message);
-        if (!missing) throw error;
-        requireValue(t.webOnly, '当前 Codex 找不到这条历史会话的原始记录，可以从 Web 列表移除。', 409);
+      if (saved?.phase !== 'native-deleted') {
+        cli = this.open(await this.cwd());
+        await cli.ready;
+        this.db.prepare("UPDATE web_thread_cleanup SET phase='calling' WHERE id=?").run(id);
+        try { await cli.request('thread/delete', { threadId: nativeId }); }
+        catch (error) {
+          const missing = error instanceof Error && [
+            'no rollout found for thread id ' + nativeId,
+            'thread not found: ' + nativeId,
+          ].includes(error.message);
+          if (!missing) throw error;
+          requireValue(t?.webOnly || saved?.phase === 'calling', '当前 Codex 找不到这条历史会话的原始记录，可以从 Web 列表移除。', 409);
+        }
+        // Check the original active rollout identities before clearing Web data, including known descendants.
+        const remaining = (await this.rollouts.list()).filter(row => row.nativeId === nativeId || descendants.includes(row.nativeId ?? ''));
+        requireValue(!remaining.length, 'Codex 仍报告原生会话文件，清理尚未确认，可再次核对', 409);
+        this.db.prepare("UPDATE web_thread_cleanup SET phase='native-deleted' WHERE id=?").run(id);
       }
-      this.removeIndex(id);
       const removedConfig = await this.rules?.deleteSession(id).then(() => true, () => false);
-      return { ok: true, ...(removedConfig === false ? { warning: '会话已删除，规则配置未能清理，请核对规则目录。' } : {}) };
+      if (removedConfig === false) throw new AppError(503, '原生会话已删除，规则配置清理未完成。可重试同一删除操作。', 'CLEANUP_PENDING');
+      this.removeIndex(id);
+      for (const thread of [nativeId, ...descendants]) { this.nativeNames.delete(thread); this.nativeNameRevisions.delete(thread); }
+      this.db.prepare("UPDATE web_thread_cleanup SET phase='done' WHERE id=?").run(id);
+      return { ok: true, warning: '已确认清理会话。无法确认独占的生成图片会保留，仅清理可核对的会话数据。' };
     } catch (error) {
       const translated = cliError(error);
       if (error instanceof CodexRpcError && error.code === -32601 || translated.statusCode === 501) {
+        this.db.prepare("DELETE FROM web_thread_cleanup WHERE id=? AND phase='calling'").run(id);
         throw new AppError(501, '当前 Codex 版本不支持永久删除。可以从 Web 列表移除，原始记录会保留。');
       }
-      if (translated.statusCode === 502) throw new AppError(502, 'Codex 没有确认永久删除，会话已保留。可以重试或从 Web 列表移除。');
+      if (translated.statusCode === 502) throw new AppError(502, 'Codex 未确认删除结果，请重试核对原生会话和残留。', 'CLEANUP_PENDING');
       throw translated;
     } finally { cli?.close(); this.deleting.delete(id); }
   }
@@ -341,7 +412,7 @@ export class Conversations {
       await cli.ready; const result = [], cursors = new Set<string>(); let cursor: string | undefined;
       do {
         const page = await cli.request('model/list', { includeHidden: false, limit: 50, ...(cursor ? { cursor } : {}) }); requireValue(Array.isArray(page.data), '模型列表无效', 502);
-        for (const m of page.data) if (!m.hidden && typeof m.model === 'string') result.push({ model: m.model, label: m.displayName || m.model, efforts: (m.supportedReasoningEfforts || []).map((e: any) => e.reasoningEffort), defaultEffort: m.defaultReasoningEffort });
+        for (const m of page.data) if (!m.hidden && typeof m.model === 'string') result.push({ model: m.model, label: m.displayName || m.model, efforts: (m.supportedReasoningEfforts || []).map((e: any) => e.reasoningEffort), defaultEffort: m.defaultReasoningEffort, isDefault: m.isDefault === true });
         cursor = page.nextCursor; requireValue(!cursor || typeof cursor === 'string' && !cursors.has(cursor) && cursors.size < 20, '模型分页无效', 502); if (cursor) cursors.add(cursor);
       } while (cursor); return { models: result };
     } catch (error) { throw cliError(error); } finally { cli.close(); }
@@ -400,7 +471,9 @@ export class Conversations {
     this.update(job);
     return { ok: true };
   }
-  async send(id: string, body: any, images: string[], owner = '', snapshot?: RuleSnapshot, paid = false) {
+  async send(id: string, body: any, images: string[], owner = '', snapshot?: RuleSnapshot, paid: boolean | 'rented' = false) {
+    requireValue(!this.db.prepare("SELECT 1 FROM web_thread_cleanup WHERE id=? AND phase IN ('calling','native-deleted')").get(id),
+      '会话正在等待删除结果核对', 409);
     const operation = typeof body.operation === 'string' ? body.operation : undefined;
     if (operation && this.meter?.didSend(owner, operation)) return { accepted: true, state: this.live(id, owner) };
     if (operation && this.queued.get(id)?.some(entry => entry.body.operation === operation) && body.mode === 'queue')
@@ -423,6 +496,7 @@ export class Conversations {
     if (body.mode === 'steer') {
       requireValue(running?.live.busy && running.owner === owner && running.live.turnId && running.live.turnId === body.expectedTurnId,
         '当前回合已变化，可以改为排队或重新发送', 409);
+      checkModelPolicy(this.modelPolicies.get(owner) ?? openModelPolicy, running.selection.model, running.selection.effort, running.selection.fast);
       requireValue(body.policy === undefined || running.policy === policy, '插队沿用当前回合的审批策略；要使用新策略，请排队发送', 409);
       if (prepared?.length) await this.rules?.verify(prepared);
       requireValue(running.live.busy && running.live.turnId === body.expectedTurnId && !this.accountChanging, '当前回合已变化，请重新发送', 409);
@@ -460,16 +534,24 @@ export class Conversations {
       return { accepted: true, queued: true, state: this.live(id, owner) };
     }
     requireValue(!this.jobs.get(id)?.live.busy, '该会话正在回复，请稍后或停止后再发送', 409);
-    const preference = this.modelPreference(id), modelId = preference?.model || body.model || undefined;
+    const preference = this.modelPreference(id), rules = this.modelPolicies.get(owner) ?? openModelPolicy;
+    const selectedModel = preference?.model || body.model || undefined;
     const effort = preference ? preference.effort ?? undefined : body.effort;
-    const catalog = await this.models(), model = catalog.models.find(m => m.model === modelId);
+    const catalog = await this.models();
+    const modelId = selectedModel ?? (rules.disabled.length ? catalog.models.find(row => row.isDefault)?.model ?? catalog.models[0]?.model : undefined);
+    const model = catalog.models.find(m => m.model === modelId);
     requireValue(modelId === undefined || model, '所选模型不可用，请重新选择模型');
     requireValue(effort === undefined || model?.efforts.includes(effort), '所选模型不支持该推理强度');
     const cwd = await this.cwd();
+    const effectiveRules = this.modelPolicies.get(owner) ?? openModelPolicy;
+    const effectiveEffort = effort ?? model?.defaultEffort;
+    const fast = body.fast ?? (preference ? Boolean(preference.fast) : undefined);
+    checkModelPolicy(effectiveRules, modelId, effectiveEffort, fast);
+    if (effectiveRules.disabled.length) requireValue(model && effectiveEffort, '该账号需要选择明确的模型和推理强度', 403);
     requireValue(!this.deleting.has(id) && this.index.has(id) &&
       !this.db.prepare('SELECT id FROM hidden_threads WHERE id=?').get(id), '会话已移除或正在删除', 409);
     requireValue(!this.jobs.get(id)?.live.busy, '该会话正在回复，请稍后或停止后再发送', 409);
-    this.checkCapacity(paid);
+    this.checkCapacity(Boolean(paid));
     const cli = this.open(cwd);
     let nativeId = t.nativeId;
     let metadata: RuleMessage | undefined;
@@ -484,7 +566,7 @@ export class Conversations {
       live.ruleMessage = metadata;
     };
     let order = 0;
-    const updateMessage = (itemId: string, text: string, done: boolean) => {
+    const updateMessage = (itemId: string, text: string, done: boolean, phase?: string) => {
       let message = live.messages.find(message => message.id === itemId);
       if (!message) {
         message = { id: itemId, text: '', done: false, order: ++order };
@@ -494,12 +576,16 @@ export class Conversations {
       if (!message.done) {
         message.text = (done ? text || message.text : message.text + text).slice(0, 512 * 1024);
         message.done = done;
+        if (done && phase === 'final_answer') {
+          message.phase = phase;
+          message.order = ++order;
+        }
       }
     };
     const previous = this.jobs.get(id);
     const meterStart = () => {
       if (!live.turnId) return;
-      this.meter?.record(owner, id, live.turnId, operation, 'start', live.turnId + ':start', requested, paid ? 1 : 0);
+      this.meter?.record(owner, id, live.turnId, operation, 'start', live.turnId + ':start', requested, paid === 'rented' ? 2 : paid ? 1 : 0);
       if (operation) this.meter?.record(owner, id, live.turnId, operation, 'sent', operation + ':sent', requested);
     };
     const finish = (error?: string, drain = true) => {
@@ -520,12 +606,13 @@ export class Conversations {
       } catch { live.error ??= '回复已处理，操作进度未能保存。'; }
       if (!error && drain) setImmediate(() => { void this.drain(id); });
     };
-    const job = { owner, policy, live, cli, paid, metered: new Set(operation ? [operation] : []), approvals: new Approvals(), questions: new UserInputs(), listeners: new Set<() => void>(), nextOrder: () => ++order,
+    const job = { owner, policy, live, cli, paid: Boolean(paid), selection: { model: modelId, effort: effectiveEffort, fast },
+      metered: new Set(operation ? [operation] : []), approvals: new Approvals(), questions: new UserInputs(), listeners: new Set<() => void>(), nextOrder: () => ++order,
       steers: new Map<string, SteerReceipt>() };
     this.jobs.set(id, job);
     cli.on('notification', ({ method, params: p }) => {
       if (method === 'thread/name/updated' && p?.threadId === nativeId && typeof p.threadName === 'string' && p.threadName.trim())
-        this.nativeNames.set(nativeId, p.threadName.trim().slice(0, 120));
+        this.recordNativeName(nativeId, p.threadName);
       const turnId = p?.turnId ?? p?.turn?.id;
       if (!live.busy || p?.threadId !== nativeId || (live.turnId && turnId && turnId !== live.turnId)) return;
       if (method === 'serverRequest/resolved') { job.approvals.resolved(p.requestId); job.questions.resolved(p.requestId); }
@@ -534,8 +621,8 @@ export class Conversations {
         live.status = '正在回复';
         updateMessage(typeof p.itemId === 'string' ? p.itemId : 'reply', p.delta, false);
       } else if (method === 'item/completed' && p.item?.type === 'agentMessage' && typeof p.item.id === 'string' && typeof p.item.text === 'string') {
-        updateMessage(p.item.id, p.item.text, true);
         const phase = p.item.phase;
+        updateMessage(p.item.id, p.item.text, true, phase);
         if (operation && live.turnId && p.item.text.trim() && ['commentary', 'partial_answer', 'final_answer'].includes(phase))
           this.meter?.record(owner, id, live.turnId, operation, phase === 'final_answer' ? 'final' : 'commentary', live.turnId + ':reply:' + p.item.id);
       } else if ((method === 'item/started' || method === 'item/completed') && p.item?.type === 'userMessage' && typeof p.item.id === 'string') {
@@ -621,8 +708,8 @@ export class Conversations {
       const result = await cli.request('turn/start', { threadId: nativeId, input: inputs(metadata), approvalPolicy: policy === 'request' ? 'on-request' : 'never',
         sandboxPolicy: policy === 'readonly' ? { type: 'readOnly', networkAccess: false } : { type: 'externalSandbox', networkAccess: 'enabled' },
         ...(metadata && { clientUserMessageId: metadata.messageId }),
-        ...(modelId ? { model: modelId } : {}), ...(effort ? { effort } : {}),
-        ...(body.fast === undefined ? {} : { serviceTierForTurn: body.fast ? 'fast' : 'default' }) });
+        ...(modelId ? { model: modelId } : {}), ...(effort || effectiveRules.disabled.length ? { effort: effectiveEffort } : {}),
+        ...(effectiveRules.fastDisabled || fast !== undefined ? { serviceTierForTurn: fast ? 'fast' : 'default' } : {}) });
       live.turnId = result.turn?.id || live.turnId;
       meterStart();
       if (!live.busy && operation && live.turnId)

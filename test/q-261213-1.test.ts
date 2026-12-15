@@ -6,7 +6,8 @@ import { Accounts } from '../apps/server/accounts.js';
 import { PaidSlots, paidMessageOperation } from '../apps/server/paid-slots.js';
 import { CustomerTasks, WorkMeter, type WorkEvent } from '../apps/server/work-meter.js';
 import { TransferBilling } from '../apps/server/transfer-billing.js';
-import { trafficBlockBytes } from '../apps/server/milk-billing.js';
+import { storagePriceVersion, trafficBlockBytes } from '../apps/server/milk-billing.js';
+import { gibibyte } from '../packages/storage-units.js';
 
 async function customer() {
   const accounts = new Accounts(':memory:');
@@ -19,13 +20,13 @@ test('self-service expansion settles only the difference and treats manually gra
   const { accounts, id, billing } = await customer();
   try {
     const first = randomUUID(), second = randomUUID();
-    assert.equal(billing.purchaseStorage(id, first, 512_000_000, 1_000_000_000, 1).balance, 3200);
-    assert.equal(billing.purchaseStorage(id, first, 512_000_000, 1_000_000_000, 1).balance, 3200);
-    assert.equal(billing.purchaseStorage(id, second, 1_000_000_000, 1_500_000_000, 1).balance, 2000);
-    assert.throws(() => billing.purchaseStorage(id, randomUUID(), 1_000_000_000, 2_000_000_000, 1), /变化/);
+    assert.equal(billing.purchaseStorage(id, first, gibibyte, 1.5 * gibibyte, storagePriceVersion).balance, 3200);
+    assert.equal(billing.purchaseStorage(id, first, gibibyte, 1.5 * gibibyte, storagePriceVersion).balance, 3200);
+    assert.equal(billing.purchaseStorage(id, second, 1.5 * gibibyte, 2 * gibibyte, storagePriceVersion).balance, 1800);
+    assert.throws(() => billing.purchaseStorage(id, randomUUID(), gibibyte, 2 * gibibyte, storagePriceVersion), /变化/);
     accounts.configure(id, { storageQuota: 1_800_000_000 });
     assert.deepEqual(billing.storageOptions(id).options, []);
-    assert.equal(billing.wallet(id).balance, 2000);
+    assert.equal(billing.wallet(id).balance, 1800);
   } finally { accounts.close(); }
 });
 
@@ -73,6 +74,8 @@ test('traffic uses actual byte checkpoints, aggregates a batch and settles faile
     transfers.finishPart(task, 'b');
     transfers.finishPart(task, 'b');
     assert.equal(billing.wallet(id).balance, 4996);
+    assert.deepEqual(accounts.db.prepare('SELECT purpose,amount,balance FROM milk_billing_ledger ORDER BY sequence').all().map(row =>
+      [row.purpose, row.amount, row.balance]), [['transfer_up', 1, 4999], ['transfer_up_base', 2, 4997], ['transfer_up_tail', 1, 4996]]);
     assert.equal(billing.wallet(id).frozen, 0);
     const failed = transfers.start(randomUUID(), id, owner, 'down', 1);
     transfers.progress(failed, 'file', 1);
@@ -108,13 +111,13 @@ test('native acceptance and completed replies are idempotent and turns within 30
   } finally { db.close(); accounts.close(); }
 });
 
-test('confirmed monthly deposit and additional environment fees settle together without re-enabling accounts', async () => {
+test('confirmed monthly deposit leaves rental settlement separate without re-enabling accounts', async () => {
   const { accounts, id, billing } = await customer();
   try {
     accounts.configure(id, { enabled: false, reason: 'test disabled' });
-    billing.setEnvironmentEntitlement(id, 3);
+    accounts.db.prepare('INSERT INTO milk_environment_entitlements VALUES(?,3)').run(id);
     const order = { kind: 'monthly', yuan: 80, reference: 'transfer-8001', endAt: Date.now() + 86_400_000 };
-    assert.equal(billing.receivePayment(id, order).balance, 11_500);
+    assert.equal(billing.receivePayment(id, order).balance, 13_500);
     assert.equal(billing.receivePayment(id, order).repeated, true);
     assert.equal(accounts.get(id)?.enabled, 0);
     assert.equal(accounts.get(id)?.expires_at, order.endAt);

@@ -5,13 +5,13 @@ export type MessageAttachment = { path: string; image: boolean };
 export type RuleMessage = { messageId: string; originalPrompt: string; composedPrompt: string; changed: boolean;
   appliedRules: { filename: string; path: string; scope: 'user' | 'session' | 'both'; injectContent: boolean }[] };
 export type ConversationMessage = { id: string; role: 'user' | 'assistant' | 'operation'; text: string;
-  time?: string; turnId?: string; itemId?: string; step?: ConversationStep; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage };
+  time?: string; turnId?: string; itemId?: string; phase?: 'final_answer'; step?: ConversationStep; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage };
 export type InputPrompt = { id: string; blocking: boolean; questions: { id: string; header: string; question: string; isOther: boolean; isSecret: boolean;
   options: { label: string; description: string }[] }[] };
 
 export type LiveTurn = {
   busy: boolean; userText: string; userItemId?: string; turnId?: string; status: string; revision: number; startedAt?: string;
-  messages: { id: string; text: string; done: boolean; order?: number }[];
+  messages: { id: string; text: string; done: boolean; order?: number; phase?: 'final_answer' }[];
   progress: ConversationStep[];
   approvals: { id: string; title: string; details?: string; canAccept: boolean; canAcceptForSession?: boolean }[];
   questions?: InputPrompt[];
@@ -23,6 +23,11 @@ export type LiveTurn = {
   followups?: { id: string; text: string; order: number; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage; awaitingNativeId?: true }[];
   nativeUserItems?: true;
 };
+
+export function sessionTitlePreview(title: string) {
+  const graphemes = Array.from(new Intl.Segmenter('zh', { granularity: 'grapheme' }).segment(title), entry => entry.segment);
+  return graphemes.length > 17 ? graphemes.slice(0, 17).join('') + '...' : title;
+}
 
 function sameUserInput(display: Pick<ConversationMessage, 'text' | 'attachments'>, native: Pick<ConversationMessage, 'text' | 'attachments'>) {
   const images = (message: typeof display) => message.attachments?.filter(file => file.image).map(file => file.path) ?? [];
@@ -70,7 +75,7 @@ export function mergeTranscript(history: ConversationMessage[], turns: LiveTurn[
       ...followups.map(item => ({ id: 'live:' + turnKey + ':' + item.id, role: 'user' as const,
         itemId: item.awaitingNativeId ? undefined : item.id, text: item.text,
         order: item.order, attachments: item.attachments, ruleMessage: item.ruleMessage })),
-      ...turn.messages.map(item => ({ id: 'live:' + turnKey + ':' + item.id, role: 'assistant' as const, itemId: item.id, text: item.text, order: item.order })),
+      ...turn.messages.map(item => ({ id: 'live:' + turnKey + ':' + item.id, role: 'assistant' as const, itemId: item.id, text: item.text, order: item.order, phase: item.phase })),
       ...turn.progress.map(step => ({ id: 'live:' + turnKey + ':op:' + step.id, role: 'operation' as const, itemId: step.id, text: '', step, order: step.order })),
     ];
     const items: ConversationMessage[] = [
@@ -93,7 +98,7 @@ export function mergeTranscript(history: ConversationMessage[], turns: LiveTurn[
         const insertAt = earlierInTurn >= 0 ? earlierInTurn : Math.min(index, position);
         const destination = index < position || earlierInTurn >= 0 ? insertAt : index;
         messages.splice(index, 1);
-        messages.splice(destination, 0, { ...message, turnId: message.turnId ?? turn.turnId, step: item.step ?? message.step,
+        messages.splice(destination, 0, { ...message, turnId: message.turnId ?? turn.turnId, step: item.step ?? message.step, phase: item.phase ?? message.phase,
           ...(item.ruleMessage ? { ruleMessage: item.ruleMessage, text: item.text } : {}),
           ...(item.attachments?.length ? { attachments: item.attachments, text: item.text } : {}) });
         position = destination + 1;
@@ -107,7 +112,19 @@ export function mergeTranscript(history: ConversationMessage[], turns: LiveTurn[
       }
     }
   }
-  return messages;
+  // A child/tool completion may reach the rollout after the final message for its parent turn.
+  // Keep the native phase, and place each final reply after the other output of that same turn.
+  const tails = new Map<string, number>();
+  for (const [index, row] of messages.entries()) if (row.turnId) tails.set(row.turnId, index);
+  const finalReplies = new Map<string, ConversationMessage[]>();
+  for (const row of messages) if (row.turnId && row.phase === 'final_answer') {
+    const group = finalReplies.get(row.turnId) ?? [];
+    group.push(row); finalReplies.set(row.turnId, group);
+  }
+  return messages.flatMap((row, index) => [
+    ...(row.turnId && row.phase === 'final_answer' ? [] : [row]),
+    ...(row.turnId && tails.get(row.turnId) === index ? finalReplies.get(row.turnId) ?? [] : []),
+  ]);
 }
 
 export function imagePreviewLink(path: string, source: 'upload' | 'generated', environment: string) {

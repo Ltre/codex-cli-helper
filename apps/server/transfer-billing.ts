@@ -79,9 +79,9 @@ export class TransferBilling {
     if (this.check(task.id, task.account, task.environment).state !== 'open') return;
     this.billing.advanceTraffic(task.account, task.id, () => {
       const current = this.check(task.id, task.account, task.environment);
-      const amount = Math.ceil(current.bytes / trafficBlockBytes) - current.charged + (success ? 2 : 0);
+      const amount = Math.ceil(current.bytes / trafficBlockBytes) - current.charged;
       this.db.prepare('UPDATE transfer_billing_tasks SET state=?,touched=? WHERE id=?').run(success ? 'success' : 'failed', Date.now(), task.id);
-      return { amount, reserve: 0, event: task.id + ':finish', close: true };
+      return { amount, baseFee: success ? 2 : 0, reserve: 0, event: task.id + ':finish', close: true };
     });
   }
   requireOpen(task: MeteredTransfer) {

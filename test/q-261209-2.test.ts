@@ -115,7 +115,7 @@ test('an environment enforces two active turns and saved slot overrides apply in
   try {
     const uid = 1010;
     const customer = await accounts.create('fixture-user', 'Fixture-password-123');
-    assert.equal(accounts.get(customer)?.storage_quota, 512_000_000);
+    assert.equal(accounts.get(customer)?.storage_quota, 1_073_741_824);
     assert.equal(accounts.taskSlots(uid), 2);
     const threadIds: string[] = [];
     for (let index = 0; index < 3; index++) threadIds.push((await conversations.create()).id);

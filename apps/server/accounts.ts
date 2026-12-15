@@ -5,6 +5,9 @@ import { AppError, requireValue, secret } from './common.js';
 import { matchTotp, newTotpSecret } from './totp.js';
 import { defaultStorageQuota } from './storage-quota.js';
 import { MilkBilling } from './milk-billing.js';
+import { openModelPolicy, readModelPolicy } from './model-policy.js';
+import { mebibyte } from '../../packages/storage-units.js';
+import { RuntimeSlots } from './runtime-slots.js';
 const derive = promisify(scrypt);
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export const ADMIN_SESSION_SECONDS = 15 * 24 * 60 * 60;
@@ -20,6 +23,7 @@ export interface Environment { id: string; uid: number; label: string | null }
 export class Accounts {
   db: DatabaseSync;
   readonly milkBilling: MilkBilling;
+  readonly runtimeSlots: RuntimeSlots;
   constructor(file: string) {
     this.db = new DatabaseSync(file);
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
@@ -35,6 +39,7 @@ export class Accounts {
       CREATE TABLE IF NOT EXISTS client_totp_devices(token TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS client_totp_devices_account ON client_totp_devices(account_id);
       CREATE TABLE IF NOT EXISTS environment_limits(uid INTEGER PRIMARY KEY, task_slots INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS account_model_policy(account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, policy TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS environment_bindings(
         id TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
         uid INTEGER NOT NULL UNIQUE
@@ -52,6 +57,7 @@ export class Accounts {
       );
     `);
     this.milkBilling = new MilkBilling(this.db);
+    this.runtimeSlots = new RuntimeSlots(this.db, this.milkBilling);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS account_id_sequence(singleton INTEGER PRIMARY KEY CHECK(singleton=1), latest INTEGER NOT NULL);
       INSERT OR IGNORE INTO account_id_sequence VALUES(1, max(
@@ -74,7 +80,7 @@ export class Accounts {
   private insertAccount(username: string, hash: string, admin: boolean) {
     // Old INTEGER PRIMARY KEY databases can reuse a deleted customer's ID, including ownership in retained records.
     const id = Number(this.db.prepare('UPDATE account_id_sequence SET latest=max(latest, COALESCE((SELECT max(id) FROM accounts),0))+1 WHERE singleton=1 RETURNING latest').get()!.latest);
-    this.db.prepare('INSERT INTO accounts(id,username,hash,admin) VALUES(?,?,?,?)').run(id, username, hash, Number(admin));
+    this.db.prepare('INSERT INTO accounts(id,username,hash,admin,storage_quota) VALUES(?,?,?,?,?)').run(id, username, hash, Number(admin), defaultStorageQuota);
     return id;
   }
   private admin() {
@@ -238,13 +244,25 @@ export class Accounts {
     requireValue(patch.reason === undefined || typeof patch.reason === 'string' && patch.reason.trim().length <= 250, '理由最多250个字符');
     requireValue(patch.note === undefined || typeof patch.note === 'string' && patch.note.length <= 2000, '备注最多2000个字符');
     requireValue(patch.expiresAt == null || Number.isSafeInteger(patch.expiresAt) && patch.expiresAt > 0 && patch.expiresAt <= 253402300799999, '到期时间无效');
-    requireValue(patch.storageQuota === undefined || Number.isSafeInteger(patch.storageQuota) && patch.storageQuota >= 1_000_000 && patch.storageQuota <= 1_000_000_000_000, '网盘配额须为 1～1,000,000 MB');
+    requireValue(patch.storageQuota === undefined || Number.isSafeInteger(patch.storageQuota) && patch.storageQuota >= mebibyte &&
+      patch.storageQuota <= 1_000_000 * mebibyte, '网盘配额须为 1～1,000,000 MB');
     this.db.prepare('UPDATE accounts SET enabled=?,disabled_reason=?,expires_at=?,note=?,storage_quota=? WHERE id=? AND admin=0').run(
       patch.enabled === undefined ? a.enabled : Number(patch.enabled), patch.reason?.trim() ?? a.disabled_reason,
       patch.expiresAt === undefined ? a.expires_at : patch.expiresAt, patch.note ?? a.note, patch.storageQuota ?? a.storage_quota, id);
   }
   taskSlots(uid: number) {
     return Number(this.db.prepare('SELECT task_slots FROM environment_limits WHERE uid=?').get(uid)?.task_slots ?? 2);
+  }
+  modelPolicy(id: number) {
+    const row = this.db.prepare('SELECT policy FROM account_model_policy WHERE account=?').get(id);
+    return row ? readModelPolicy(JSON.parse(String(row.policy))) : openModelPolicy;
+  }
+  setModelPolicy(id: number, value: unknown) {
+    const account = this.get(id);
+    requireValue(account && !account.admin, '客户账号不存在', 404);
+    const policy = readModelPolicy(value);
+    this.db.prepare('INSERT INTO account_model_policy VALUES(?,?) ON CONFLICT(account) DO UPDATE SET policy=excluded.policy').run(id, JSON.stringify(policy));
+    return policy;
   }
   setTaskSlots(uid: number, slots: number) {
     requireValue(Number.isInteger(slots) && slots >= 1 && slots <= 16, '并行任务槽位须为 1～16');
@@ -314,12 +332,16 @@ export class Accounts {
       throw error;
     }
   }
-  private insertEnvironment(id: number, uid: number) {
-    const prior = this.db.prepare('SELECT account_id FROM environment_bindings WHERE uid=?').get(uid);
+  private insertEnvironment(id: number, uid: number, requireSlot: boolean) {
+    const prior = this.db.prepare('SELECT id,account_id FROM environment_bindings WHERE uid=?').get(uid);
     requireValue(!prior || prior.account_id === id, '该 Linux 环境已经绑定其他 Web 账号，请先解除原绑定', 409);
-    if (!prior) this.db.prepare('INSERT INTO environment_bindings(id,account_id,uid) VALUES(?,?,?)').run(secret().slice(0, 32), id, uid);
+    if (!prior) {
+      const environment = secret().slice(0, 32);
+      this.db.prepare('INSERT INTO environment_bindings(id,account_id,uid) VALUES(?,?,?)').run(environment, id, uid);
+      this.runtimeSlots.assignFree(id, environment, requireSlot);
+    }
   }
-  addEnvironment(id: number, uid: number) { this.changeEnvironment(id, () => this.insertEnvironment(id, uid)); }
+  addEnvironment(id: number, uid: number, requireSlot = false) { this.changeEnvironment(id, () => this.insertEnvironment(id, uid, requireSlot)); }
   removeEnvironment(id: number, environmentId: string) {
     this.changeEnvironment(id, () => {
       requireValue(this.db.prepare('DELETE FROM environment_bindings WHERE account_id=? AND id=?').run(id, environmentId).changes === 1, '运行环境未绑定', 404);
@@ -331,10 +353,9 @@ export class Accounts {
       requireValue(bindings.length <= 1, '请选择要更改的运行环境', 409);
       if (!bindings.length || bindings[0].uid !== uid) {
         this.db.prepare('DELETE FROM environment_bindings WHERE account_id=?').run(id);
-        if (uid !== null) this.insertEnvironment(id, uid);
+        if (uid !== null) this.insertEnvironment(id, uid, true);
       }
     });
-    this.revoke(id);
   }
   remove(id: number) {
     const a = this.get(id); requireValue(a && !a.admin, '客户账号不存在', 404);
