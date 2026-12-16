@@ -12,6 +12,10 @@ export function assistantMarker(events: Message[]) {
   if (!latest) return '';
   return 'answer:' + createHash('sha256').update(latest.turnId ?? '').update('\0').update(latest.text).digest('hex');
 }
+export function contextUsagePercent(used: unknown, budget: unknown) {
+  return typeof used === 'number' && typeof budget === 'number' && Number.isSafeInteger(used) && used >= 0 && Number.isSafeInteger(budget) && budget > 0
+    ? Math.min(100, Math.round(100 * used / budget)) : undefined;
+}
 
 function publicMessage(payload: any): Omit<Message, 'id' | 'time'> | undefined {
   const turnId = typeof payload?.turn_id === 'string' ? payload.turn_id : undefined;
@@ -67,6 +71,7 @@ function historyEvent(row: any, id: string, includeOperations: boolean): Message
 }
 
 export class Rollouts {
+  private context = new Map<string, { version: string; percent?: number }>();
   private guard?: FileGuard;
   private files = new Map<string, string>();
   private listing?: ReturnType<Rollouts['scan']>;
@@ -143,6 +148,36 @@ export class Rollouts {
     const marker = assistantMarker(page.events);
     this.latest.set(id, { revision, marker });
     return marker;
+  }
+  async contextPercent(id: string) {
+    if (!this.files.has(id)) await this.list();
+    const relative = this.files.get(id);
+    if (!relative) return undefined;
+    const handle = await (await this.ready()).read(relative);
+    try {
+      const { size, ino, mtimeMs } = await handle.stat(), length = Math.min(size, pageBytes);
+      const version = `${ino}:${size}:${mtimeMs}`, cached = this.context.get(id);
+      if (cached?.version === version) return cached.percent;
+      if (!length) return undefined;
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, size - length);
+      const rows = buffer.toString('utf8', 0, bytesRead).split('\n');
+      if (size > length) rows.shift();
+      let percent: number | undefined;
+      for (const line of rows.reverse()) {
+        if (!line.includes('token_count') && !line.includes('compacted')) continue;
+        try {
+          const row = JSON.parse(line);
+          if (row.type === 'compacted' || row.type === 'event_msg' && row.payload?.type === 'context_compacted') break;
+          const info = row.type === 'event_msg' && row.payload?.type === 'token_count' ? row.payload.info : undefined;
+          const usage = contextUsagePercent(info?.last_token_usage?.total_tokens, info?.model_context_window);
+          if (usage !== undefined) { percent = usage; break; }
+        } catch { /* A trailing or partial record is not an estimate. */ }
+      }
+      if (this.context.size >= 256) this.context.delete(this.context.keys().next().value!);
+      this.context.set(id, { version, percent });
+      return percent;
+    } finally { await handle.close(); }
   }
   async events(id: string, cursor = 0, expectedGeneration?: string, includeOperations = false) {
     const { log: _log, ...page } = await this.read(id, cursor, expectedGeneration, false, includeOperations);

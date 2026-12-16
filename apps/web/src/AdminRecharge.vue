@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RechargeRentBreakdown from './RechargeRentBreakdown.vue';
 import { onMounted, ref } from 'vue';
 import { displayTime } from './display-time';
 import { readRechargeImage } from './recharge-image';
@@ -6,7 +7,7 @@ import { readRechargeImage } from './recharge-image';
 const props = defineProps<{ mode: 'operations' | 'tickets'; request: (url: string, method?: string, body?: unknown) => Promise<any> }>();
 const info = ref<any>(), rows = ref<any[]>([]), ticket = ref<any>();
 const qr = ref<string | null>(), token = ref(''), chat = ref(''), note = ref(''), error = ref(''), pending = ref(false);
-const rentQuote = ref<{ total: number; yuan: number }>(), receiveReference = ref(''), received = ref<number>();
+const rentQuote = ref<{ total: number; yuan: number; milkPerYuan: number; currentSlots: number; details: { month: number; starts: number; before: number; slots: number; amount: number }[] }>(), received = ref<number>();
 const projectQuote = ref<any>(), receivedProject = ref<number>();
 type RewardPolicy = { hours: number; amount: number };
 type RewardSettings = { options: number[]; current: RewardPolicy; next: (RewardPolicy & { starts: number }) | null };
@@ -63,7 +64,7 @@ async function save(removeToken = false) {
 async function read(id: string) {
   await act(async () => {
     ticket.value = await props.request('/admin/recharge-tickets/' + id); note.value = ticket.value.handling ?? '';
-    rentQuote.value = undefined; receiveReference.value = ''; received.value = undefined;
+    rentQuote.value = undefined; received.value = undefined;
     projectQuote.value = undefined;
   });
 }
@@ -74,10 +75,10 @@ async function quoteRental() {
 }
 async function fulfillRental() {
   if (!rentQuote.value) return;
-  const total = rentQuote.value.total, id = ticket.value.id;
+  const { total, details } = rentQuote.value, id = ticket.value.id;
   await act(async () => {
     await props.request('/admin/recharge-tickets/' + id + '/runtime', 'POST',
-      { expected: total, reference: receiveReference.value, yuan: received.value, note: note.value });
+      { expected: total, expectedDetails: details, yuan: received.value, note: note.value });
     ticket.value = await props.request('/admin/recharge-tickets/' + id);
     rentQuote.value = undefined;
   });
@@ -174,15 +175,15 @@ async function resolve(status: 'processed' | 'returned') {
         <div v-if="ticket.runtimeFulfilled" class="recharge-project">
           <strong>运行环境槽位租用已办理</strong>
           <p>{{ ticket.results.runtime.slots }} 个 · 新增 {{ ticket.results.runtime.months }} 个月</p>
+          <RechargeRentBreakdown v-if="ticket.actualRent" :quote="ticket.actualRent" :milk-per-yuan="ticket.milkPerYuan" />
           <p v-if="ticket.projectNotes?.runtime">{{ ticket.projectNotes.runtime }}</p>
         </div>
         <template v-else-if="ticket.status === 'pending'">
-          <el-button :loading="pending" @click="quoteRental">核算并代办槽位租用</el-button>
+          <el-button :loading="pending" @click="quoteRental">核算并代办运行环境槽位租用</el-button>
           <el-form v-if="rentQuote" label-position="top" @submit.prevent="fulfillRental">
-            <p>当前差价 {{ rentQuote.total }}g，槽位部分应收 {{ rentQuote.yuan }} 元。</p>
+            <RechargeRentBreakdown :quote="rentQuote" :milk-per-yuan="rentQuote.milkPerYuan" />
             <el-form-item label="槽位租用实收（元）"><el-input-number v-model="received" :min="0" :precision="2" /></el-form-item>
-            <el-form-item label="转账参考号（3～100 位英文字母、数字或 _.:-）"><el-input v-model="receiveReference" maxlength="100" /></el-form-item>
-            <el-button type="primary" native-type="submit" :loading="pending" :disabled="!receiveReference || received !== rentQuote.yuan || rentQuote.yuan <= 0">确认到账并开通槽位</el-button>
+            <el-button type="primary" native-type="submit" :loading="pending" :disabled="received !== rentQuote.yuan || rentQuote.yuan <= 0">确认到账并开通槽位</el-button>
           </el-form>
         </template>
       </template>

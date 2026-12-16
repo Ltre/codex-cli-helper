@@ -18,6 +18,7 @@ import (
 
 const maxFileSize = 100 << 20
 const maxFiles = 3000
+const maxDownloadItems = 20000
 
 func portable(relative string) bool {
 	if !fs.ValidPath(relative) || relative == "." || len(relative) > 2048 || strings.Count(relative, "/") >= 24 {
@@ -84,11 +85,16 @@ func (gate *transferGate) wait(ctx context.Context) error {
 
 type transferProgress struct {
 	files, directories, totalFiles, totalDirectories int
+	skippedLinks                                     int
 	bytes, totalBytes                                int64
 }
 
-func (task transferTask) plan(ctx context.Context, root *os.Root) ([]fileInfo, error) {
+func (task transferTask) plan(ctx context.Context, root *os.Root) ([]fileInfo, int, error) {
 	var plan []fileInfo
+	skipped, limit := 0, maxDownloadItems
+	if task.upload {
+		limit = maxFiles
+	}
 	var visit func(fileInfo) error
 	visit = func(item fileInfo) error {
 		if err := ctx.Err(); err != nil {
@@ -99,8 +105,8 @@ func (task transferTask) plan(ctx context.Context, root *os.Root) ([]fileInfo, e
 			return fmt.Errorf("路径无法在本机安全使用：%s", item.Path)
 		case item.Unsupported:
 			return fmt.Errorf("不能传输链接或特殊文件：%s", item.Path)
-		case len(plan) >= maxFiles:
-			return fmt.Errorf("任务超过 %d 个文件或目录，请分批传输：%s", maxFiles, item.Path)
+		case len(plan)+skipped >= limit:
+			return fmt.Errorf("任务超过 %d 个文件或目录，请分批传输：%s", limit, item.Path)
 		case !item.Directory && (item.Size < 0 || task.upload && item.Size > maxFileSize):
 			return fmt.Errorf("上传文件大小不符合限制：%s", item.Path)
 		}
@@ -144,6 +150,13 @@ func (task transferTask) plan(ctx context.Context, root *os.Root) ([]fileInfo, e
 					return errors.New("服务器目录返回无效路径")
 				}
 				child.Path = path.Join(item.Path, child.Name)
+				if child.Unsupported {
+					if len(plan)+skipped >= limit {
+						return fmt.Errorf("任务超过 %d 个文件或目录，请分批传输", limit)
+					}
+					skipped++
+					continue
+				}
 				if err := visit(child); err != nil {
 					return err
 				}
@@ -157,10 +170,10 @@ func (task transferTask) plan(ctx context.Context, root *os.Root) ([]fileInfo, e
 	}
 	for _, item := range items {
 		if err := visit(item); err != nil {
-			return nil, err
+			return nil, skipped, err
 		}
 	}
-	return plan, nil
+	return plan, skipped, nil
 }
 
 type transferReader struct {
@@ -211,11 +224,11 @@ func (task transferTask) run(ctx context.Context, update func(transferProgress))
 			return errors.New("本地目录已变化，传输未开始")
 		}
 	}
-	plan, err := task.plan(ctx, root)
+	plan, skipped, err := task.plan(ctx, root)
 	if err != nil {
 		return err
 	}
-	progress := transferProgress{}
+	progress := transferProgress{skippedLinks: skipped}
 	for _, item := range plan {
 		if item.Directory {
 			progress.totalDirectories++
@@ -255,6 +268,9 @@ func (task transferTask) run(ctx context.Context, update func(transferProgress))
 			}
 		}()
 	}
+	if !task.upload {
+		return task.downloadPlan(ctx, root, plan, billing, progress, update)
+	}
 	var last time.Time
 	for _, item := range plan {
 		if err := task.gate.wait(ctx); err != nil {
@@ -262,11 +278,7 @@ func (task transferTask) run(ctx context.Context, update func(transferProgress))
 		}
 		local, remote := filepath.FromSlash(item.Path), path.Join(task.remote, item.Path)
 		if item.Directory {
-			if task.upload {
-				err = task.client.fileAction(ctx, task.environment, "/api/files/folder", map[string]string{"path": remote})
-			} else {
-				err = root.Mkdir(local, 0700)
-			}
+			err = task.client.fileAction(ctx, task.environment, "/api/files/folder", map[string]string{"path": remote})
 			if err != nil {
 				return fmt.Errorf("创建 %s：%w", item.Path, err)
 			}
@@ -287,26 +299,17 @@ func (task transferTask) run(ctx context.Context, update func(transferProgress))
 				update(current)
 			}}
 		}
-		if task.upload {
-			var info fs.FileInfo
-			info, err = root.Lstat(local)
-			if err == nil && (!info.Mode().IsRegular() || info.Size() != item.Size || (item.identity != nil && (!os.SameFile(info, item.identity) || info.ModTime() != item.identity.ModTime()))) {
-				err = errors.New("本地文件已变化")
-			}
+		var info fs.FileInfo
+		info, err = root.Lstat(local)
+		if err == nil && (!info.Mode().IsRegular() || info.Size() != item.Size || (item.identity != nil && (!os.SameFile(info, item.identity) || info.ModTime() != item.identity.ModTime()))) {
+			err = errors.New("本地文件已变化")
+		}
+		if err == nil {
+			var file *os.File
+			file, err = root.Open(local)
 			if err == nil {
-				var file *os.File
-				file, err = root.Open(local)
-				if err == nil {
-					err = task.client.uploadFile(ctx, task.environment, remote, item.Size, reader(file), billing)
-					file.Close()
-				}
-			}
-		} else {
-			var body io.ReadCloser
-			body, err = task.client.downloadFile(ctx, task.environment, remote, item.Version, billing)
-			if err == nil {
-				err = receiveFile(root, local, item.Size, reader(body))
-				body.Close()
+				err = task.client.uploadFile(ctx, task.environment, remote, item.Size, reader(file), billing)
+				file.Close()
 			}
 		}
 		if err != nil {
@@ -317,4 +320,89 @@ func (task transferTask) run(ctx context.Context, update func(transferProgress))
 		update(progress)
 	}
 	return nil
+}
+
+func (task transferTask) downloadPlan(ctx context.Context, root *os.Root, plan []fileInfo, billing string, progress transferProgress, update func(transferProgress)) error {
+	for _, item := range plan {
+		if !item.Directory {
+			continue
+		}
+		if err := task.gate.wait(ctx); err != nil {
+			return err
+		}
+		if err := root.Mkdir(filepath.FromSlash(item.Path), 0700); err != nil {
+			return fmt.Errorf("创建 %s：%w", item.Path, err)
+		}
+		progress.directories++
+		update(progress)
+	}
+	work, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	files := make(chan fileInfo)
+	var workers sync.WaitGroup
+	var progressLock sync.Mutex
+	var lastUpdate time.Time
+	for range min(4, progress.totalFiles) {
+		workers.Go(func() {
+			for item := range files {
+				if task.gate.wait(work) != nil {
+					return
+				}
+				var received int64
+				if err := task.receiveDownload(work, root, item, billing, func(n int) {
+					added := min(int64(n), item.Size-received)
+					received += added
+					progressLock.Lock()
+					progress.bytes += added
+					if time.Since(lastUpdate) >= 100*time.Millisecond {
+						lastUpdate = time.Now()
+						update(progress)
+					}
+					progressLock.Unlock()
+				}); err != nil {
+					cancel(fmt.Errorf("传输 %s：%w", item.Path, err))
+					return
+				}
+				progressLock.Lock()
+				progress.files++
+				update(progress)
+				progressLock.Unlock()
+			}
+		})
+	}
+dispatch:
+	for _, item := range plan {
+		if item.Directory {
+			continue
+		}
+		select {
+		case files <- item:
+		case <-work.Done():
+			break dispatch
+		}
+	}
+	close(files)
+	workers.Wait()
+	return context.Cause(work)
+}
+
+func (task transferTask) receiveDownload(ctx context.Context, root *os.Root, item fileInfo, billing string, count func(int)) error {
+	request, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	const inactivity = 40 * time.Second
+	timer := time.AfterFunc(inactivity, func() { cancel(errors.New("下载长时间无响应")) })
+	defer timer.Stop()
+	body, err := task.client.downloadFile(request, task.environment, path.Join(task.remote, item.Path), item.Version, billing)
+	if err == nil {
+		defer body.Close()
+		timer.Reset(inactivity)
+		err = receiveFile(root, filepath.FromSlash(item.Path), item.Size, transferReader{reader: body, count: func(n int) {
+			timer.Reset(inactivity)
+			count(n)
+		}})
+	}
+	if err != nil && request.Err() != nil {
+		return context.Cause(request)
+	}
+	return err
 }

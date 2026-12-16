@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AdminMilkRefund from './AdminMilkRefund.vue';
 import { computed, defineAsyncComponent, h, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { ElMessageBox, ElNotification } from 'element-plus';
 import { displayTime } from './display-time';
@@ -182,6 +183,7 @@ async function refreshAccountDetails() {
   });
 }
 const financeAccount = ref<number>();
+const refundAccount = ref<number>();
 function openFinancialSummary() { financeAccount.value = editingAccount.value?.id; }
 async function createSupportLink() {
   const id = editingAccount.value.id;
@@ -578,6 +580,7 @@ onUnmounted(() => clearInterval(webStatesTimer));
         <el-button v-if="editingAccount.environments?.length" @click="homeOpen = true">HOME 存储维护</el-button>
         <el-button :loading="pending['support-link']" @click="createSupportLink">生成一次性支持链接</el-button>
       </div>
+      <el-button class="customer-refund-button" @click="refundAccount = editingAccount.id">套餐取消与退款</el-button>
       <HomeStorage v-if="homeOpen" :id="editingAccount.id" :username="editingAccount.username"
         :environments="editingAccount.environments" :request="request" @close="homeOpen = false" />
       <el-form label-position="top" @submit.prevent="saveAccount">
@@ -594,7 +597,7 @@ onUnmounted(() => clearInterval(webStatesTimer));
         <p v-if="notices['row-' + editingAccount.id]" class="row-result">{{ notices['row-' + editingAccount.id].text }}</p>
         <el-button type="primary" native-type="submit" :loading="pending['account-edit']">保存</el-button>
       </el-form>
-      <h2>禁用模型</h2>
+      <hr class="customer-section-divider"><h2>禁用模型</h2>
       <el-form label-position="top" @submit.prevent="saveModelPolicy">
         <div v-for="(pair, index) in modelPolicy.pairs" :key="index" class="binding-row">
           <el-select v-model="pair.model" aria-label="模型" placeholder="模型" style="width: min(15rem, 100%)" @change="pair.effort = ''">
@@ -611,7 +614,7 @@ onUnmounted(() => clearInterval(webStatesTimer));
         <el-checkbox v-model="modelPolicy.fastDisabled">禁用闪电加速</el-checkbox>
         <el-button type="primary" native-type="submit" :loading="pending['model-policy']">保存</el-button>
       </el-form>
-      <h2>并行任务槽位</h2>
+      <hr class="customer-section-divider"><h2>并行任务槽位</h2>
       <el-form v-if="taskSlots" label-position="top" @submit.prevent="saveSlots">
         <el-form-item label="每运行环境的基础任务槽位数"><el-input-number v-model="baseSlots" :min="1" :max="16" :precision="0" /></el-form-item>
         <el-form-item v-for="(_, index) in rentalExpiries" :key="index" :label="'附加租用槽位 #' + (index + 1) + ' 到期时间'">
@@ -626,6 +629,7 @@ onUnmounted(() => clearInterval(webStatesTimer));
         :endpoint="'/admin/accounts/' + editingAccount.id + '/runtime-slots'" />
     </section>
     <CustomerFinance v-if="financeAccount" :id="financeAccount" :request="request" @close="financeAccount = undefined" />
+    <AdminMilkRefund v-if="refundAccount" :account="refundAccount" :request="request" open @changed="refreshAccountDetails" @close="refundAccount = undefined" />
     <el-dialog :model-value="!!supportPath" append-to-body title="一次性支持链接" @close="supportPath = ''" width="min(560px, 94vw)">
       <p>将下方路径拼接到 Web 前台域名，在自己的浏览器中打开，即可进入该客户的工作台。链接 120 秒内有效，仅限使用一次。</p>
       <el-input :model-value="supportPath" readonly />
@@ -679,11 +683,14 @@ onUnmounted(() => clearInterval(webStatesTimer));
 .customer-details .page-heading { flex-wrap: wrap; overflow-wrap: anywhere; }
 .customer-details-actions, .customer-details-nav { display: flex; flex-wrap: wrap; gap: 8px; }
 .customer-details-actions { margin-bottom: 20px; }
+.customer-refund-button { margin-bottom: 14px; }
+.customer-section-divider { border: 0; border-block-start: 1px solid var(--app-line); margin: 22px 0 16px; }
 .customer-details-actions .el-button, .customer-details-nav .el-button { margin: 0; }
 .customer-details input[type='datetime-local'] { min-width: 0; max-width: 100%; }
 @media (max-width: 640px) {
   .customer-details .page-heading { display: grid; grid-template-columns: minmax(0, 1fr); margin-bottom: 10px; }
   .customer-details-actions, .customer-details-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .customer-details-nav { border-block-end: 1px solid var(--app-line); padding-block-end: 12px; margin-block-end: 4px; }
   .customer-details-actions .el-button, .customer-details-nav .el-button { min-width: 0; min-height: 34px; height: auto; padding: 6px; white-space: normal; line-height: 1.25; }
   .customer-details :deep(.binding-row) { flex-wrap: wrap; }
 }

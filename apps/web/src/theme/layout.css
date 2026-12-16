@@ -106,7 +106,9 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 @keyframes session-spin { to { transform: rotate(360deg); } }
 .composer-speed { position: absolute; inset: 6px 6px auto auto; width: 28px; height: 28px; padding: 4px; border: 0; border-radius: 7px; background: var(--app-surface); color: #175ed3; cursor: pointer; z-index: 2; }
 .composer-speed svg { width: 100%; height: 100%; }
-.composer-context { position: absolute; inset: 6px 38px auto auto; width: 28px; height: 28px; color: #326bad; z-index: 2; }
+.composer-context { position: absolute; inset: 6px 38px auto auto; width: 28px; height: 28px; padding: 0; border: 0; background: transparent; color: #326bad; z-index: 2; cursor: pointer; }
+.composer-context:disabled { cursor: default; }
+.composer-context:focus-visible { outline: 2px solid currentColor; border-radius: 50%; }
 .composer-context svg { width: 100%; height: 100%; }
 .context-compacting svg { animation: context-spin 1s linear infinite; }
 @keyframes context-spin { to { transform: rotate(360deg); } }
@@ -225,7 +227,7 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .composer-attachments-tools { display:flex; align-items:center; }
 .composer-attachments-tools .el-button { margin: 0; padding: 4px 5px; }
 .composer-attachments-tools, .composer-options, .composer-send-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-.composer-options { flex-wrap: nowrap; margin: 0 0 5px; padding-inline-end: 28px; }
+.composer-options { flex-wrap: nowrap; margin: 0 0 5px; padding-inline-end: 62px; }
 .composer-options .el-select { min-width: 0; width: var(--composer-option-width); }
 .file-batch-actions { flex: none; display: grid; gap: 5px; margin-bottom: 6px; }
 .file-batch-actions > div { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 5px; }

@@ -21,7 +21,7 @@ import { folderArchive } from './folder-archive.js';
 import type { Readable } from 'node:stream';
 import { defaultStorageQuota } from './storage-quota.js';
 import { Rules } from './rules.js';
-import { installSkill } from './skills.js';
+import { installSkill, reviewSkill } from './skills.js';
 import { PaidTurns } from './paid-turns.js';
 import { isPaidOperation, paidMessageOperation } from './paid-slots.js';
 import { WorkMeter } from './work-meter.js';
@@ -112,7 +112,7 @@ export async function worker(config: WorkerConfig) {
   app.post('/codex/logout', async () => conversations.logout(() => codexAccount.logout()));
   app.post('/codex/skills', async request => conversations.runAuxiliary(async () => {
     requireValue((await codexAccount.status(owner(request))).status === 'ready', '请先在当前运行环境登录 Codex', 409);
-    return installSkill(config.homeDir, (request.body as any)?.text);
+    return installSkill(config.homeDir, (request.body as any)?.text, (home, text) => reviewSkill(home, text, () => conversations.models()));
   }));
   app.get('/codex/inspect', async () => ({ status: await codexAccount.inspect(() => hasUidCodex(config.uid), conversations.activeClient()) }));
   app.get('/codex/binding', async request => codexAccount.bindingStatus(owner(request)));
@@ -322,6 +322,11 @@ export async function worker(config: WorkerConfig) {
     requireValue(before === undefined || !!child && /^\d+$/.test(before) && /^\d+:\d+$/.test(generation ?? ''), '子代理历史游标无效');
     return conversations.subagents((request.params as any).id, child, before === undefined ? undefined : Number(before), generation);
   });
+  app.get('/sessions/:id/subagent-marker', async request => {
+    const { child } = request.query as { child?: string };
+    requireValue(typeof child === 'string' && /^[a-f0-9]{64}$/.test(child), '子代理标识无效');
+    return conversations.subagentReadMarker((request.params as any).id, child);
+  });
   app.post('/sessions', async request => conversations.create((request.body as any)?.preferences));
   app.delete('/sessions/:id', async request => conversations.remove((request.params as any).id, owner(request)));
   app.post('/sessions/:id/hide', async request => conversations.hide((request.params as any).id));
@@ -346,6 +351,10 @@ export async function worker(config: WorkerConfig) {
     finally { reply.raw.off('close', cancel); }
   });
   app.get('/sessions/:id/preferences', async request => conversations.getPreferences((request.params as any).id));
+  app.post('/sessions/:id/compact', async request => {
+    conversations.setSlotLimit(Number(request.headers['x-codex-task-slots'] ?? 2));
+    return conversations.compact((request.params as any).id, owner(request));
+  });
   app.put('/sessions/:id/preferences', async request => conversations.savePreferences((request.params as any).id, request.body));
   app.post('/sessions/:id/approvals', async request => conversations.answerApproval((request.params as any).id, request.body, owner(request)));
   app.post('/sessions/:id/questions', async request => conversations.answerQuestion((request.params as any).id, request.body, owner(request)));

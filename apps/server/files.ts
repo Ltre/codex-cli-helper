@@ -126,10 +126,15 @@ export class Files {
     return this.upload.parent(relative, async directory => {
       const s = await lstat(directory); requireValue(s.isDirectory() && !s.isSymbolicLink(), '不是安全目录');
       const entries = await readdir(directory, { withFileTypes: true });
-      return Promise.all(entries.filter(e => !e.name.startsWith('.upload-')).sort((a, b) => a.name.localeCompare(b.name) || (a.name < b.name ? -1 : Number(a.name !== b.name))).slice(offset, offset + 2000).map(async e => {
-        const stat = await lstat(path.join(directory, e.name));
-        return { name: e.name, path: [relative, e.name].filter(Boolean).join('/'), directory: stat.isDirectory(), unsupported: !stat.isDirectory() && !stat.isFile(), size: stat.size, modified: stat.mtime.toISOString(), uploadedAt: (stat.birthtimeMs > 0 ? stat.birthtime : stat.mtime).toISOString(), version: fileVersion(stat), realPath: path.join(this.config.uploadDir, relative, e.name) };
-      }));
+      const page = entries.filter(e => !e.name.startsWith('.upload-')).sort((a, b) => a.name.localeCompare(b.name) || (a.name < b.name ? -1 : Number(a.name !== b.name))).slice(offset, offset + 2000);
+      const result = [];
+      for (let i = 0; i < page.length; i += 64) {
+        result.push(...await Promise.all(page.slice(i, i + 64).map(async e => {
+          const stat = await lstat(path.join(directory, e.name));
+          return { name: e.name, path: [relative, e.name].filter(Boolean).join('/'), directory: stat.isDirectory(), unsupported: !stat.isDirectory() && !stat.isFile(), size: stat.size, modified: stat.mtime.toISOString(), uploadedAt: (stat.birthtimeMs > 0 ? stat.birthtime : stat.mtime).toISOString(), version: fileVersion(stat), realPath: path.join(this.config.uploadDir, relative, e.name) };
+        })));
+      }
+      return result;
     }, true);
   }
   async mkdir(relative: string) {

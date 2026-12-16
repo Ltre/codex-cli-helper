@@ -10,6 +10,32 @@ const maxImages = 4;
 export const milkPerYuan = rechargeCatalog.recharge[0][1] / rechargeCatalog.recharge[0][0];
 const slotYuanPrices = slotPrices.map(price => price / milkPerYuan);
 const keyCheck = /^[a-f0-9-]{36}$/;
+type RentalQuote = ReturnType<RuntimeSlots['quote']>;
+
+function noticeLines(items: any) {
+  const lines: string[] = [];
+  if (items.monthly) lines.push(`基础月费 ${items.monthlyYuan} 元 · ${items.monthly} 元/月 × ${items.months} 个月`);
+  if (items.exchange) lines.push(`奶粉兑换 ${items.exchange} 元（${items.exchangeMilk}g）`);
+  if (items.taskSlots) lines.push(`并行任务槽位租用 ${items.taskYuan} 元 · ${items.taskSlots} 个 × ${items.taskMonths} 个月`);
+  if (items.slots) {
+    lines.push(`运行环境槽位租用 ${items.slotYuan} 元 · ${items.slots} 个 · 新增租期 ${items.slotMonths} 个月`);
+    const quote = items.slotQuote as RentalQuote | undefined;
+    if (quote) {
+      let added = 0, supplement = 0, refund = 0;
+      for (const row of quote.details) {
+        const period = new Date(row.starts + 8 * 3600_000).toISOString().slice(0, 7);
+        const action = !row.before ? (quote.currentSlots ? '续租' : '新增') : row.before < row.slots ? '升级' : row.before > row.slots ? '降级' : '已付';
+        const change = row.amount === 0 ? '差额 0 元' : `${row.amount < 0 ? '退费' : row.before ? '补费' : '应付'} ${Math.abs(row.amount) / milkPerYuan} 元`;
+        lines.push(`  ${period}  ${action}  ${row.before} → ${row.slots} 个  ${change}`);
+        if (!row.before) added += row.amount;
+        else if (row.amount < 0) refund -= row.amount;
+        else supplement += row.amount;
+      }
+      lines.push(`  新增 ${added / milkPerYuan} 元 · 补费 ${supplement / milkPerYuan} 元 · 退费 ${refund / milkPerYuan} 元 · 净应付 ${quote.total / milkPerYuan} 元`);
+    }
+  }
+  return lines;
+}
 
 async function picture(value: unknown, original = false) {
   requireValue(typeof value === 'string' && value.length <= Math.ceil(maxImage / 3) * 4 &&
@@ -40,6 +66,7 @@ export class RechargeTickets {
         status TEXT NOT NULL DEFAULT 'pending', handling TEXT NOT NULL DEFAULT '',
         notified INTEGER NOT NULL DEFAULT 0, notify_after INTEGER NOT NULL DEFAULT 0, notify_attempt INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS recharge_ticket_time ON recharge_tickets(created DESC);
+      CREATE INDEX IF NOT EXISTS recharge_ticket_account ON recharge_tickets(account,created DESC,id DESC);
       CREATE INDEX IF NOT EXISTS recharge_ticket_notify ON recharge_tickets(notified,notify_after);
       CREATE TABLE IF NOT EXISTS recharge_notice_parts(ticket TEXT NOT NULL, part INTEGER NOT NULL, PRIMARY KEY(ticket,part));
       CREATE TABLE IF NOT EXISTS recharge_handling_notes(ticket TEXT NOT NULL, kind TEXT NOT NULL, note TEXT NOT NULL, PRIMARY KEY(ticket,kind));`);
@@ -86,10 +113,10 @@ export class RechargeTickets {
     const exchangeMilk = rechargeCatalog.recharge.find(([price]) => price === exchange)?.[1] ?? 0;
     const taskYuan = taskSlots * taskMonths * taskRentalPrice / milkPerYuan;
     const yuan = monthlyYuan + slotYuan + exchange + taskYuan;
-    const items = JSON.stringify({ monthly, months, monthlyYuan, slots, slotMonths, slotYuan, exchange, exchangeMilk, slotMilk, taskSlots, taskMonths, taskYuan });
+    const items = JSON.stringify({ monthly, months, monthlyYuan, slots, slotMonths, slotYuan, exchange, exchangeMilk, slotMilk, taskSlots, taskMonths, taskYuan, slotQuote });
     const proof = await Promise.all(body.proof.map((item: unknown) => picture(item, true)));
     requireValue(this.publicConfig().qr, '该功能未开放', 409);
-    requireValue(!slots || this.runtime.quote(account, slots, slotMonths).total === slotMilk, '槽位报价已变化，请重新核对所需金额', 409);
+    requireValue(!slots || JSON.stringify(this.runtime.quote(account, slots, slotMonths)) === JSON.stringify(slotQuote), '槽位报价已变化，请重新核对所需金额', 409);
     try {
       this.db.prepare('INSERT INTO recharge_tickets(id,account,username,created,items,yuan,note,proof) VALUES(?,?,?,?,?,?,?,?)')
         .run(body.id, account, username, Date.now(), items, yuan, body.note.trim(), JSON.stringify(proof));
@@ -100,18 +127,30 @@ export class RechargeTickets {
     return { id: body.id, yuan };
   }
   list() { return this.db.prepare('SELECT id,username,created,yuan,status,notified FROM recharge_tickets ORDER BY created DESC,id DESC LIMIT 150').all(); }
-  detail(id: string) {
-    const row = this.db.prepare('SELECT id,username,created,items,yuan,note,proof,status,handling,notified FROM recharge_tickets WHERE id=?').get(id);
+  customerList(account: number, pageInput: unknown) {
+    const size = 30, total = Number(this.db.prepare('SELECT count(*) AS count FROM recharge_tickets WHERE account=?').get(account)!.count);
+    const page = Math.max(1, Math.min(Math.ceil(total / size) || 1, Math.floor(Number(pageInput)) || 1));
+    const rows = this.db.prepare('SELECT id,created,yuan,status FROM recharge_tickets WHERE account=? ORDER BY created DESC,id DESC LIMIT ? OFFSET ?')
+      .all(account, size, (page - 1) * size);
+    return { rows, page, size, total };
+  }
+  detail(id: string, customer?: number) {
+    const row = this.db.prepare('SELECT id,account,username,created,items,yuan,note,proof,status,handling,notified FROM recharge_tickets WHERE id=? AND (? IS NULL OR account=?)')
+      .get(id, customer ?? null, customer ?? null);
     requireValue(row, '充值工单不存在', 404);
+    const runtime = this.db.prepare('SELECT slots,months,details FROM runtime_slot_transactions WHERE operation=? AND account=?').get(id, row.account);
     const results = {
-      runtime: this.db.prepare('SELECT * FROM runtime_slot_transactions WHERE operation=?').get(id),
-      monthly: this.db.prepare('SELECT * FROM milk_payment_receipts WHERE reference=?').get(this.reference(id, 'monthly')),
-      exchange: this.db.prepare('SELECT * FROM milk_payment_receipts WHERE reference=?').get(this.reference(id, 'exchange')),
-      parallel: this.db.prepare('SELECT * FROM task_slot_receipts WHERE reference=?').get(this.reference(id, 'parallel')),
+      runtime: runtime && { slots: runtime.slots, months: runtime.months },
+      monthly: this.db.prepare('SELECT yuan,issued,end_at,occurred FROM milk_payment_receipts WHERE reference=? AND account=?').get(this.reference(id, 'monthly'), row.account),
+      exchange: this.db.prepare('SELECT yuan,issued,occurred FROM milk_payment_receipts WHERE reference=? AND account=?').get(this.reference(id, 'exchange'), row.account),
+      parallel: this.db.prepare('SELECT yuan,quantity,months,expires,occurred FROM task_slot_receipts WHERE reference=? AND account=?').get(this.reference(id, 'parallel'), row.account),
     };
     const projectNotes = Object.fromEntries(this.db.prepare('SELECT kind,note FROM recharge_handling_notes WHERE ticket=?').all(id).map(row => [row.kind, row.note]));
-    return { ...row, notified: Number(row.notified), status: String(row.status), runtimeFulfilled: !!results.runtime, results, projectNotes,
-      items: JSON.parse(String(row.items)), proof: JSON.parse(String(row.proof)) as string[] };
+    const actualRent = runtime ? JSON.parse(String(runtime.details)) as RentalQuote : undefined;
+    return { id: row.id, username: row.username, created: row.created, yuan: row.yuan, note: row.note, handling: row.handling,
+      notified: Number(row.notified), status: String(row.status), runtimeFulfilled: !!actualRent, results, projectNotes,
+      actualRent: actualRent && { currentSlots: actualRent.currentSlots, total: actualRent.total, details: actualRent.details }, milkPerYuan,
+      items: JSON.parse(String(row.items)), proof: customer === undefined ? JSON.parse(String(row.proof)) as string[] : undefined };
   }
   private reference(id: string, kind: string) { return 'ticket-' + id + '-' + kind; }
   project(id: string, kind: string) {
@@ -154,7 +193,7 @@ export class RechargeTickets {
     requireValue(row && row.status === 'pending', '只能代办待处理工单', 409);
     const items = JSON.parse(String(row.items));
     requireValue(items.slots, '该工单没有申请租用运行环境槽位', 409);
-    return { account: Number(row.account), slots: Number(items.slots), months: Number(items.slotMonths) };
+    return { account: Number(row.account), slots: Number(items.slots), months: Number(items.slotMonths), reference: this.reference(id, 'runtime') };
   }
   resolve(id: string, status: unknown, note: unknown) {
     requireValue((status === 'processed' || status === 'returned') && typeof note === 'string' && note.length <= 1500, '请输入有效的处理状态及备注');
@@ -188,10 +227,16 @@ export class RechargeTickets {
         items.exchange > 0 && `奶粉兑换 ${items.exchange} 元（${items.exchangeMilk}g）`,
         items.slotYuan > 0 && `运行环境槽位租用 ${items.slotYuan} 元`,
         items.taskYuan > 0 && `并行任务槽位租用 ${items.taskYuan} 元`].filter(Boolean).join(' · ');
-      await send(0, 'sendMessage', { chat_id: config.chat, text: [
-        '新充值工单 ' + row.id, '客户 ' + row.username, '申报现金 ' + row.yuan + ' 元', details,
-        row.note && '备注 ' + row.note, '请到管理后台核对支付凭证。',
-      ].filter(Boolean).join('\n') });
+      const lines = ['新充值工单 ' + row.id, '客户 ' + row.username, '申报现金 ' + row.yuan + ' 元', details,
+        row.note ? '备注 ' + row.note : '', '请到管理后台核对支付凭证。', '', ...noticeLines(items)];
+      const chunks: string[] = [];
+      let message = '';
+      for (const line of lines) {
+        if (message.length + line.length + 1 > 3800) { chunks.push(message); message = ''; }
+        message += (message ? '\n' : '') + line;
+      }
+      if (message) chunks.push(message);
+      for (const [index, text] of chunks.entries()) await send(-index, 'sendMessage', { chat_id: config.chat, text });
       const proofs: string[] = JSON.parse(String(row.proof));
       for (const [index, proof] of proofs.entries()) {
         const data = /^data:(image\/(png|jpeg|webp));base64,(.+)$/.exec(proof);

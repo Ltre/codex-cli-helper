@@ -152,7 +152,7 @@ export class RuntimeSlots {
     });
     return { currentSlots: activeSlots, details, total: details.reduce((sum, row) => sum + row.amount, 0) };
   }
-  purchase(account: number, input: { operation?: unknown; slots?: unknown; months?: unknown; expected?: unknown },
+  purchase(account: number, input: { operation?: unknown; slots?: unknown; months?: unknown; expected?: unknown; expectedDetails?: unknown },
     receipt?: { reference: string; yuan: number; milkPerYuan: number }, after?: () => void) {
     const { operation, slots, months, expected } = input;
     requireValue(typeof operation === 'string' && /^[a-f0-9-]{36}$/.test(operation) && Number.isSafeInteger(expected), '结算确认无效');
@@ -169,6 +169,8 @@ export class RuntimeSlots {
       this.collectIdle(account);
       const quote = this.quote(account, slots, months);
       requireValue(quote.total === expected, '结算金额已变化，请重新核对', 409);
+      requireValue(input.expectedDetails === undefined || JSON.stringify(input.expectedDetails) === JSON.stringify(quote.details),
+        '逐月结算明细已变化，请重新核对', 409);
       if (receipt) {
         requireValue(/^[a-zA-Z0-9_.:-]{3,100}$/.test(receipt.reference), '转账参考号格式无效');
         requireValue(quote.total > 0 && receipt.yuan === quote.total / receipt.milkPerYuan, '实收金额与槽位报价不一致', 409);

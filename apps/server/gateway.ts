@@ -271,6 +271,9 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     return accounts.totpReminder(account.id, snooze === true ? { snooze: true } : undefined);
   });
   app.get('/api/account/recharge', async request => { auth(request); return recharge.publicConfig(); });
+  app.get('/api/account/recharge-tickets', async request => recharge.customerList(auth(request).id, (request.query as any)?.page));
+  app.get('/api/account/recharge-tickets/:id', async (request, reply) =>
+    reply.header('Cache-Control', 'private, no-store').send(recharge.detail((request.params as any).id, auth(request).id)));
   app.post('/api/account/recharge/slot-quote', async request => {
     const customer = auth(request), body = request.body as any;
     requireValue(recharge.publicConfig().qr, '该功能未开放', 409);
@@ -312,16 +315,16 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     auth(request, true);
     const order = recharge.runtimeOrder((request.params as any).id);
     const quote = runtimeSlots.quote(order.account, order.slots, order.months);
-    return { ...quote, yuan: quote.total / milkPerYuan };
+    return { ...quote, yuan: quote.total / milkPerYuan, milkPerYuan };
   });
   app.post('/api/admin/recharge-tickets/:id/runtime', async request => {
     const actor = auth(request, true), id = (request.params as any).id, body = request.body as any;
     const order = recharge.runtimeOrder(id);
-    requireValue(typeof body?.reference === 'string' && typeof body?.yuan === 'number', '请核对槽位租用实收金额及转账参考号');
+    requireValue(typeof body?.yuan === 'number', '请核对槽位租用实收金额');
     requireValue(body.note === undefined || typeof body.note === 'string' && body.note.length <= 1500, '处理备注不能超过 1500 字');
     return audit.start(actor.id, '充值工单', accountTarget(order.account)).run('确认到账并代办运行环境槽位', () => {
-      return runtimeSlots.purchase(order.account, { operation: id, slots: order.slots, months: order.months, expected: body.expected },
-        { reference: body.reference.trim(), yuan: body.yuan, milkPerYuan }, () => recharge.saveHandling(id, 'runtime', body.note ?? ''));
+      return runtimeSlots.purchase(order.account, { operation: id, slots: order.slots, months: order.months, expected: body.expected, expectedDetails: body.expectedDetails },
+        { reference: order.reference, yuan: body.yuan, milkPerYuan }, () => recharge.saveHandling(id, 'runtime', body.note ?? ''));
     });
   });
   app.put('/api/admin/recharge-tickets/:id', async request => {
@@ -375,6 +378,20 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.get('/api/admin/accounts/:id/payment', async request => {
     auth(request, true);
     return milkBilling.paymentOptions(Number((request.params as any).id));
+  });
+  app.get('/api/admin/accounts/:id/refund-records', async request => {
+    auth(request, true);
+    return milkBilling.refundRecords(Number((request.params as any).id));
+  });
+  app.post('/api/admin/accounts/:id/refund-quote', async request => {
+    auth(request, true);
+    const body = request.body as any;
+    return milkBilling.refundQuote(Number((request.params as any).id), body?.reference, body?.period);
+  });
+  app.post('/api/admin/accounts/:id/refund', async request => {
+    const actor = auth(request, true), id = Number((request.params as any).id);
+    return audit.start(actor.id, '套餐取消与退款', accountTarget(id)).run('登记退款并收回对应奶粉及权益',
+      () => milkBilling.refund(id, (request.body as any) ?? {}));
   });
   app.get('/api/admin/accounts/:id/finance', async request => {
     auth(request, true);
@@ -457,14 +474,19 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const { child, marker } = (request.body as any) ?? {};
     requireValue(typeof child === 'string' && /^[a-f0-9]{64}$/.test(child) && typeof marker === 'string' &&
       marker.startsWith('answer:') && marker.length <= 160, '子代理已读标识无效');
+    const read = accounts.db.prepare('SELECT marker FROM subagent_read_marks WHERE account=? AND environment=? AND session=? AND child=?');
+    const key = [account.id, environment.id, session, child] as const;
+    const previous = read.get(...key)?.marker ?? null;
+    if (previous === marker) return { marker };
     const worker = await registered(environment.uid);
-    const native = await jsonUpstream(worker.socket, 'GET', '/sessions/' + session + '/subagents?' + new URLSearchParams({ child }),
+    const native = await jsonUpstream(worker.socket, 'GET', '/sessions/' + session + '/subagent-marker?' + new URLSearchParams({ child }),
       undefined, { 'x-codex-environment': environment.id });
     requireValue(native.marker === marker, '子代理已产生新消息', 409);
     requireValue(auth(request).id === account.id && clientEnvironment(account.id, environment.id), '该运行环境已解绑', 403);
-    accounts.db.prepare(`INSERT INTO subagent_read_marks VALUES(?,?,?,?,?)
-      ON CONFLICT(account,environment,session,child) DO UPDATE SET marker=excluded.marker`)
-      .run(account.id, environment.id, session, child, marker);
+    const saved = accounts.db.prepare(`INSERT INTO subagent_read_marks VALUES(?,?,?,?,?)
+      ON CONFLICT(account,environment,session,child) DO UPDATE SET marker=excluded.marker WHERE subagent_read_marks.marker IS ?`)
+      .run(...key, marker, previous);
+    requireValue(saved.changes === 1 || read.get(...key)?.marker === marker, '子代理已读状态已变化，请刷新后重试', 409);
     return { marker };
   });
   app.get('/api/sessions/:id/paid-slot', async request => {
@@ -959,7 +981,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['POST', '/api/codex/skills', '/codex/skills'],
     ['DELETE', '/api/codex/login', '/codex/login'], ['POST', '/api/codex/callback', '/codex/callback'],
     ['GET', '/api/sessions/:id/preferences', '/sessions/:id/preferences'], ['PUT', '/api/sessions/:id/preferences', '/sessions/:id/preferences'],
-    ['POST', '/api/sessions/:id/approvals', '/sessions/:id/approvals'],
+    ['POST', '/api/sessions/:id/approvals', '/sessions/:id/approvals'], ['POST', '/api/sessions/:id/compact', '/sessions/:id/compact'],
     ['POST', '/api/sessions/:id/questions', '/sessions/:id/questions'],
   ];
   for (const [method, url, target] of mappings) app.route({ method: method as any, url,

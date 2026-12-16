@@ -14,12 +14,13 @@ export class TaskSlots {
   }
 
   base(account: number) {
-    const manual = this.db.prepare('SELECT slots FROM account_base_task_slots WHERE account=?').get(account);
-    if (manual) return Number(manual.slots);
     const now = Date.now();
-    const tier = this.db.prepare('SELECT tier FROM milk_monthly_periods WHERE account=? AND starts<=? AND ends>? ORDER BY starts DESC LIMIT 1')
+    const tier = this.db.prepare(`SELECT p.tier,r.period AS cancelled FROM milk_monthly_periods p
+      LEFT JOIN milk_cash_refunds r ON r.reference=p.reference AND r.period=p.period
+      WHERE p.account=? AND p.starts<=? AND p.ends>? ORDER BY p.starts DESC LIMIT 1`)
       .get(account, now, now);
-    return monthlyTaskSlots.get(Number(tier?.tier)) ?? 2;
+    if (tier) return tier.cancelled == null ? monthlyTaskSlots.get(Number(tier.tier)) ?? 1 : 1;
+    return Number(this.db.prepare('SELECT slots FROM account_base_task_slots WHERE account=?').get(account)?.slots ?? 2);
   }
 
   view(account: number) {

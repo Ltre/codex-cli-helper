@@ -59,8 +59,10 @@ export class CustomerFinance {
     const nextMonth = Date.UTC(calendar.getUTCFullYear(), calendar.getUTCMonth() + 1, 1) - offset;
     const nextMonthEnd = Date.UTC(calendar.getUTCFullYear(), calendar.getUTCMonth() + 2, 1) - offset;
     const nextDays = (nextMonthEnd - nextMonth) / day;
-    const monthNet = this.db.prepare(history + " SELECT COALESCE(sum(-delta),0) net FROM entries WHERE occurred>=? AND kind IN ('扣费','退款')")
-      .get(account, account, thisMonth)!.net;
+    const monthlySpend = this.db.prepare(history + ` SELECT COALESCE(sum(-delta),0) net,
+      count(DISTINCT IIF(kind='扣费',date((occurred+28800000)/1000,'unixepoch'),NULL)) AS activeDays
+      FROM entries WHERE occurred>=? AND occurred<=? AND kind IN ('扣费','退款')`).get(account, account, thisMonth, now)!;
+    const monthNet = Number(monthlySpend.net), activeDays = Number(monthlySpend.activeDays);
     const periods = {
       日: ['%Y-%m-%d', now - 29 * day], 周: ['%Y-W%W', now - 83 * day],
       月: ['%Y-%m', Date.UTC(calendar.getUTCFullYear(), calendar.getUTCMonth() - 5, 1) - offset],
@@ -103,16 +105,19 @@ export class CustomerFinance {
     const runtimeUntil = runtime.leases.length ? Math.min(...runtime.leases.map(lease => lease.expires)) : undefined;
     const rented = this.db.prepare('SELECT slot,expires FROM rented_task_slots WHERE account=? AND expires>? ORDER BY slot').all(account, now);
     const taskDue = rented.filter(slot => Number(slot.expires) < nextMonthEnd).length * taskRentalPrice;
-    const plan = this.db.prepare('SELECT tier,ends FROM milk_monthly_periods WHERE account=? AND starts<=? AND ends>?').get(account, now, now);
-    const nextPlan = this.db.prepare('SELECT max(ends) AS ends FROM milk_monthly_periods WHERE account=?').get(account);
-    const planDue = plan ? Number(nextPlan?.ends) < nextMonthEnd ? Number(plan.tier) * 100 : 0 : null;
-    const forecast = { fixed: planDue === null ? null : planDue + taskDue + runtimeDue, idle, daily: runtime.idleDaily,
+    const plans = `SELECT tier,starts,ends FROM milk_monthly_periods p WHERE account=?
+      AND NOT EXISTS (SELECT 1 FROM milk_cash_refunds r WHERE r.reference=p.reference AND r.period=p.period)`;
+    const plan = this.db.prepare(plans + ' AND starts<=? AND ends>? ORDER BY starts DESC LIMIT 1').get(account, now, now);
+    const nextPlan = this.db.prepare(plans + ' AND starts<? AND ends>? ORDER BY starts LIMIT 1')
+      .get(account, nextMonthEnd, nextMonth);
+    const planDue = nextPlan ? 0 : null;
+    const forecast = { fixed: taskDue + runtimeDue, idle, daily: runtime.idleDaily,
       idleNext: idle * runtime.idleDaily * nextDays, runtimeDue, taskDue, planDue, runtimeSlots: runtime.current,
-      runtimeRenewalNeeded, runtimeUntil, rented, plan, capacity: customer.storage_quota };
+      runtimeRenewalNeeded, runtimeUntil, rented, plan, nextPlan, capacity: customer.storage_quota };
     const net = Number(core.debit) - Number(core.refund);
-    const daily = Number(monthNet) / Math.max(1, Math.ceil((now - thisMonth) / day));
+    const daily = activeDays ? monthNet / activeDays : 0;
     return { customer, core: { recharge: Number(core.recharge), debit: Number(core.debit), refund: Number(core.refund),
-      adjustments: Number(core.adjustments), net, monthNet, days: daily > 0 ? Math.max(0, Math.floor(Number(customer.milk) / daily)) : null },
+      adjustments: Number(core.adjustments), net, monthNet, activeDays, days: daily > 0 ? Math.max(0, Math.floor(Number(customer.milk) / daily)) : null },
       composition, trend, balance, ledger, total, page, size, purposes, forecast, rental };
   }
   csv(account: number, query: Record<string, string>) {

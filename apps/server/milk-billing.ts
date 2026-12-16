@@ -69,6 +69,10 @@ export class MilkBilling {
         PRIMARY KEY(reference,period));
       CREATE INDEX IF NOT EXISTS milk_monthly_due ON milk_monthly_periods(released,starts);
       CREATE INDEX IF NOT EXISTS milk_monthly_customer ON milk_monthly_periods(account,starts);
+      CREATE TABLE IF NOT EXISTS milk_cash_refunds(
+        reference TEXT NOT NULL REFERENCES milk_payment_receipts(reference), period INTEGER NOT NULL,
+        account INTEGER NOT NULL, grams INTEGER NOT NULL, cents INTEGER NOT NULL, occurred INTEGER NOT NULL,
+        ledger_entry INTEGER REFERENCES milk_entries(id), PRIMARY KEY(reference,period));
       CREATE TABLE IF NOT EXISTS milk_activity_rewards(
         account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, starts INTEGER NOT NULL, PRIMARY KEY(account,starts));
       CREATE TABLE IF NOT EXISTS milk_activity_award_amounts(
@@ -108,12 +112,69 @@ export class MilkBilling {
     return { ...rechargeCatalog, expiresAt: owner.expires_at };
   }
   monthlyPeriods(account: number) {
-    return this.db.prepare('SELECT tier,starts,ends,milk,released FROM milk_monthly_periods WHERE account=? AND ends>? ORDER BY starts')
+    return this.db.prepare(`SELECT tier,starts,ends,milk,released FROM milk_monthly_periods p WHERE account=? AND ends>?
+      AND NOT EXISTS (SELECT 1 FROM milk_cash_refunds r WHERE r.reference=p.reference AND r.period=p.period) ORDER BY starts`)
       .all(account, Date.now());
+  }
+  refundRecords(account: number, now = Date.now()) {
+    this.wallet(account);
+    const monthly = this.db.prepare(`SELECT p.reference,p.period,p.tier,p.starts,p.ends,p.milk,p.released,r.cents,r.grams
+      FROM milk_monthly_periods p LEFT JOIN milk_cash_refunds r ON r.reference=p.reference AND r.period=p.period
+      WHERE p.account=? AND p.ends>? ORDER BY p.starts LIMIT 1200`).all(account, now);
+    const recharge = this.db.prepare(`SELECT m.reference,m.yuan,m.issued,m.occurred,r.cents,r.grams FROM milk_payment_receipts m
+      LEFT JOIN milk_cash_refunds r ON r.reference=m.reference AND r.period=-1 WHERE m.account=? AND m.kind='recharge'
+      ORDER BY m.occurred DESC`).all(account);
+    return { monthly, recharge };
+  }
+  refundQuote(account: number, reference: unknown, period: unknown, now = Date.now()) {
+    requireValue(typeof reference === 'string' && /^[a-zA-Z0-9_.:-]{3,100}$/.test(reference) &&
+      typeof period === 'number' && Number.isInteger(period) && period >= -1 && period < 1200, '请选择有效的原收款记录');
+    const balance = this.wallet(account);
+    if (this.db.prepare('SELECT 1 FROM milk_cash_refunds WHERE reference=? AND period=?').get(reference, period))
+      throw new AppError(409, '这笔收款或套餐周期已经登记退款');
+    if (period === -1) {
+      const receipt = this.db.prepare("SELECT yuan,issued FROM milk_payment_receipts WHERE reference=? AND account=? AND kind='recharge'")
+        .get(reference, account);
+      requireValue(receipt && Number(receipt.issued) > 0, '原充值记录不存在', 404);
+      const grams = Math.min(Math.max(0, balance.balance), Number(receipt.issued));
+      return { reference, period, grams, cents: 100 * Math.ceil(Number(receipt.yuan) * grams / Number(receipt.issued)), frozen: balance.frozen };
+    }
+    const row = this.db.prepare(`SELECT p.tier,p.milk,p.starts,p.released FROM milk_monthly_periods p JOIN milk_payment_receipts m ON m.reference=p.reference
+      WHERE p.reference=? AND p.period=? AND p.account=? AND m.account=p.account AND m.kind='monthly' AND p.ends>?`)
+      .get(reference, period, account, now);
+    requireValue(row, '未查到仍可取消的套餐月份', 404);
+    if (Number(row.starts) > now) return { reference, period, grams: 0, cents: 100 * Number(row.tier), frozen: balance.frozen };
+    requireValue(row.released !== null, '套餐奶粉正在发放，请稍后重新核对退款', 409);
+    const grams = Math.min(Math.max(0, balance.balance), Number(row.milk));
+    return { reference, period, grams, cents: Math.ceil(100 * Number(row.tier) * grams / Number(row.milk)), frozen: balance.frozen };
+  }
+  refund(account: number, input: { reference?: unknown; period?: unknown; grams?: unknown; cents?: unknown }) {
+    return this.atomically(() => {
+      const now = Date.now(), quote = this.refundQuote(account, input.reference, input.period, now);
+      requireValue(input.grams === quote.grams && input.cents === quote.cents, '退款金额已变化，请重新核对', 409);
+      let entry: number | bigint | null = null;
+      if (quote.grams) {
+        requireValue(this.wallet(account).available >= quote.grams, '余额有未结算冻结，请待释放后重新核对退款', 409);
+        const row = this.db.prepare('UPDATE accounts SET milk=milk-? WHERE id=? RETURNING username,milk').get(quote.grams, account)!;
+        entry = this.recordAdjustment(account, String(row.username), -quote.grams,
+          quote.period === -1 ? '充值退款奶粉收回' : '月费取消奶粉收回', Number(row.milk));
+      }
+      this.db.prepare('INSERT INTO milk_cash_refunds VALUES(?,?,?,?,?,?,?)')
+        .run(quote.reference, quote.period, account, quote.grams, quote.cents, now, entry);
+      return { ...quote, ...this.wallet(account), occurred: now };
+    });
+  }
+  private monthlyStart(account: number, expiresAt: number, now: number) {
+    const cancelledEnd = this.db.prepare(`SELECT 1 FROM milk_monthly_periods p
+      JOIN milk_cash_refunds r ON r.reference=p.reference AND r.period=p.period WHERE p.account=? AND p.ends=?`).get(account, expiresAt);
+    if (!cancelledEnd) return Math.max(now, expiresAt);
+    const remaining = this.db.prepare(`SELECT max(p.ends) AS expiry FROM milk_monthly_periods p WHERE p.account=?
+      AND NOT EXISTS (SELECT 1 FROM milk_cash_refunds r WHERE r.reference=p.reference AND r.period=p.period)`).get(account);
+    return Math.max(now, Number(remaining?.expiry ?? 0));
   }
   monthlyQuote(account: number, yuan: number, months: number, now = Date.now()) {
     requireValue(monthlyRates.has(yuan) && Number.isInteger(months) && months >= 1 && months <= 1200, '请选择有效月费档位及月数');
-    const starts = Math.max(now, Number(this.paymentOptions(account).expiresAt ?? 0));
+    const starts = this.monthlyStart(account, Number(this.paymentOptions(account).expiresAt ?? 0), now);
     return { starts, ends: addSingaporeMonths(starts, months), yuan: yuan * months, milk: monthlyRates.get(yuan)! * months };
   }
   private credit(account: number, amount: number, note: string) {
@@ -125,8 +186,10 @@ export class MilkBilling {
   }
   private releaseDuePeriods(now: number, account?: number) {
     const due = account === undefined
-      ? this.db.prepare('SELECT * FROM milk_monthly_periods WHERE released IS NULL AND starts<=? ORDER BY starts LIMIT 100').all(now)
-      : this.db.prepare('SELECT * FROM milk_monthly_periods WHERE account=? AND released IS NULL AND starts<=? ORDER BY starts').all(account, now);
+      ? this.db.prepare(`SELECT * FROM milk_monthly_periods p WHERE released IS NULL AND starts<=?
+        AND NOT EXISTS (SELECT 1 FROM milk_cash_refunds r WHERE r.reference=p.reference AND r.period=p.period) ORDER BY starts LIMIT 100`).all(now)
+      : this.db.prepare(`SELECT * FROM milk_monthly_periods p WHERE account=? AND released IS NULL AND starts<=?
+        AND NOT EXISTS (SELECT 1 FROM milk_cash_refunds r WHERE r.reference=p.reference AND r.period=p.period) ORDER BY starts`).all(account, now);
     for (const row of due) {
       if (!this.credit(Number(row.account), Number(row.milk), '基础月费套餐到账')) continue;
       this.db.prepare('UPDATE milk_monthly_periods SET released=? WHERE reference=? AND period=?').run(now, row.reference, row.period);
@@ -191,8 +254,8 @@ export class MilkBilling {
         return { ...this.wallet(account), issued: previous.issued, fee: previous.fee, expiresAt: previous.end_at, repeated: true };
       }
       const current = this.paymentOptions(account), fee = 0, now = Date.now();
-      const starts = Math.max(now, Number(current.expiresAt ?? 0));
       const quote = kind === 'monthly' && months !== undefined ? this.monthlyQuote(account, yuan, months, now) : undefined;
+      const starts = quote?.starts ?? (kind === 'monthly' ? this.monthlyStart(account, Number(current.expiresAt ?? 0), now) : now);
       const expiry = kind === 'monthly' ? quote?.ends ?? Number(endAt) : null;
       requireValue(expiry === null || expiry > starts,
         '请确认套餐续费后的实际到期时间，已登记周期不能重复续费', 409);
@@ -204,7 +267,7 @@ export class MilkBilling {
           insert.run(reference, period, account, yuan, addSingaporeMonths(starts, period),
             quote ? addSingaporeMonths(starts, period + 1) : expiry, amount);
         }
-        this.db.prepare('UPDATE accounts SET expires_at=? WHERE id=?').run(expiry, account);
+        this.db.prepare('UPDATE accounts SET expires_at=max(?,COALESCE(expires_at,0)) WHERE id=?').run(expiry, account);
         this.releaseDuePeriods(now, account);
       } else requireValue(this.credit(account, amount, '普通充值到账'), '收款后账面余额超出上限', 409);
       after?.();
@@ -380,6 +443,8 @@ export class MilkBilling {
         WHEN '普通充值到账' THEN note
         WHEN '并行任务槽位租用' THEN note
         WHEN '客户额外运行环境月费' THEN note
+        WHEN '充值退款奶粉收回' THEN note
+        WHEN '月费取消奶粉收回' THEN note
         WHEN '每日活跃奖励' THEN note
         ELSE '人工调整' END AS purpose, delta, balance, occurred FROM milk_entries WHERE account_id=?
       UNION ALL

@@ -4,14 +4,14 @@ import { mkdir, lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { Codex, CodexRpcError, cliError, quotaView, type ServerRequest } from './codex.js';
 import { AppError, requireValue, type WorkerConfig } from './common.js';
-import { assistantMarker, Rollouts } from './rollouts.js';
+import { assistantMarker, contextUsagePercent, Rollouts } from './rollouts.js';
 import { Approvals } from './approvals.js';
 import { UserInputs } from './user-input.js';
 import { applyProgress, type Progress } from './turn-progress.js';
 import { composeRules, Rules, type AppliedRule, type RuleMessage, type RuleSnapshot } from './rules.js';
 import type { WorkMeter } from './work-meter.js';
 import { checkModelPolicy, openModelPolicy, type ModelPolicy } from './model-policy.js';
-type Thread = { id: string; nativeId: string; title: string; modified: string; pinned: boolean; pendingFirstTurn?: number | null };
+type Thread = { id: string; nativeId: string; title: string; modified: string; pinned: boolean; pendingFirstTurn?: number | null; rolloutId?: string; webOnly?: boolean };
 type Followup = { id: string; text: string; order: number; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage; awaitingNativeId?: true };
 type SteerReceipt = { text: string; images: string[]; row: Followup };
 type Live = {
@@ -45,6 +45,7 @@ export class Conversations {
   private slotLimit = 2;
   private accountChanging = false;
   private auxiliaryJobs = 0;
+  private compactions = new Map<string, { owner: string; percent?: number; cli?: Codex }>();
   private maintaining = false;
   beforeNativeDelete?: (threads: Set<string>) => Promise<void>;
   deletedNativeThreads(owner: string) {
@@ -189,7 +190,7 @@ export class Conversations {
         createHash('sha256').update(row.parentNativeId + ':agent:' + row.nativeId).digest('hex') === id))
       throw new AppError(409, '子代理会话仅供查看，请从所属主会话打开。', 'SUBAGENT_READ_ONLY');
     const t = this.index.get(id); requireValue(t, '会话不存在', 404);
-    return t as Thread & { rolloutId?: string; webOnly?: boolean };
+    return t;
   }
   async subagents(id: string, childId?: string, before?: number, generation?: string) {
     const parent = await this.thread(id);
@@ -217,6 +218,13 @@ export class Conversations {
     for (const [nativeId, agent] of references ?? []) if (!rows.some(row => row.nativeId === nativeId))
       rows.push({ id: childKey(nativeId), nativeId, title: agent.name || '子代理 ' + nativeId.slice(0, 6), state: agent.state, marker: '', revision: '' });
     return { children: rows };
+  }
+  async subagentReadMarker(id: string, childId: string) {
+    const parent = await this.thread(id);
+    const child = this.childThreads.find(row => row.parentNativeId === parent.nativeId && !!row.nativeId &&
+      createHash('sha256').update(parent.nativeId + ':agent:' + row.nativeId).digest('hex') === childId);
+    requireValue(child, '未找到该会话的子代理', 404);
+    return { marker: await this.rollouts.latestPublic(child.id, child.generation + ':' + child.size + ':' + child.modified) };
   }
   async ruleSession(id: unknown) {
     if (id === undefined || id === '') return;
@@ -366,7 +374,7 @@ export class Conversations {
   async hide(id: string) {
     const t = await this.thread(id);
     requireValue(!this.deleting.has(id), '会话正在删除', 409);
-    requireValue(!this.jobs.get(id)?.live.busy, '会话仍在处理中，请先停止', 409);
+    requireValue(!this.jobs.get(id)?.live.busy && !this.compactions.has(id), '会话仍在处理中，请先停止', 409);
     this.db.prepare('INSERT OR IGNORE INTO hidden_threads(id,native_id) VALUES(?,?)').run(t.id, t.nativeId || null);
     return { ok: true };
   }
@@ -392,7 +400,7 @@ export class Conversations {
     if (saved?.phase === 'done') return { ok: true };
     const t = saved ? undefined : await this.thread(id);
     requireValue(!this.deleting.has(id), '会话正在删除', 409);
-    requireValue(!this.jobs.get(id)?.live.busy && !this.queued.get(id)?.length && !this.draining.has(id), '会话仍在处理中或有排队消息，请先停止并清空队列', 409);
+    requireValue(!this.jobs.get(id)?.live.busy && !this.compactions.has(id) && !this.queued.get(id)?.length && !this.draining.has(id), '会话仍在处理中或有排队消息，请先停止并清空队列', 409);
     const nativeId = String(saved?.native_id ?? t?.nativeId ?? '');
     requireValue(nativeId, '旧会话缺少原生 ID。可以从 Web 列表移除，原始记录会保留。', 409);
     const descendants = saved ? JSON.parse(String(saved.descendants)) as string[] : [];
@@ -488,7 +496,57 @@ export class Conversations {
         job.listeners.add(done);
       });
     }
-    return this.live(id, owner);
+    const current = this.live(id, owner), compaction = this.compactions.get(id);
+    if (compaction?.owner === owner) return { ...current, contextCompacting: true, contextPercent: compaction.percent ?? ('contextPercent' in current ? current.contextPercent : undefined) };
+    if ('contextPercent' in current && current.contextPercent !== undefined) return current;
+    const thread = this.index.get(id);
+    if (!thread || thread.webOnly) return current;
+    const contextPercent = await this.rollouts.contextPercent(thread.rolloutId || id).catch(() => undefined);
+    return { ...current, contextPercent };
+  }
+  async compact(id: string, owner: string) {
+    const thread = await this.thread(id);
+    requireValue(thread.nativeId && !thread.webOnly, '该会话还没有可压缩的上下文', 409);
+    requireValue(!this.deleting.has(id) && !this.compactions.has(id) && !this.jobs.get(id)?.live.busy &&
+      !this.queued.get(id)?.length && !this.draining.has(id) && !this.maintaining, '请等待当前会话处理完毕后再压缩', 409);
+    const state: { owner: string; percent?: number; cli?: Codex } = { owner };
+    this.compactions.set(id, state);
+    try {
+      return await this.runAuxiliary(async () => {
+        const cwd = await this.cwd(), cli = this.open(cwd);
+        state.cli = cli;
+        let finish: ((error?: Error) => void) | undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let compacted = false;
+        const completion = new Promise<void>((resolve, reject) => { finish = error => error ? reject(error) : resolve(); });
+        void completion.catch(() => {});
+        try {
+          await cli.ready;
+          await cli.request('thread/resume', { threadId: thread.nativeId, cwd, excludeTurns: true, approvalPolicy: 'never', sandbox: 'read-only' });
+          cli.once('disconnect', error => finish?.(error));
+          cli.on('notification', ({ method, params }) => {
+            if (params?.threadId !== thread.nativeId) return;
+            if (method === 'thread/tokenUsage/updated') {
+              const usage = params.tokenUsage;
+              state.percent = contextUsagePercent(usage?.last?.totalTokens, usage?.modelContextWindow);
+            }
+            if (method === 'thread/compacted' || method === 'item/completed' && params.item?.type === 'contextCompaction') compacted = true;
+            if (method === 'turn/completed') {
+              if (params.turn?.status === 'completed' && compacted) finish?.();
+              else finish?.(new AppError(422, 'Codex 未能确认上下文压缩完成'));
+            }
+          });
+          timer = setTimeout(() => finish?.(new AppError(504, '上下文压缩尚未确认完成')), 105_000);
+          await cli.request('thread/compact/start', { threadId: thread.nativeId });
+          await completion;
+          const job = this.jobs.get(id);
+          const contextPercent = state.percent ?? await this.rollouts.contextPercent(thread.rolloutId || id).catch(() => undefined);
+          if (job?.owner === owner) { job.live.contextPercent = contextPercent; this.update(job); }
+          return { ok: true, contextPercent };
+        } finally { clearTimeout(timer); cli.close(); }
+      });
+    } catch (error) { throw cliError(error); }
+    finally { this.compactions.delete(id); }
   }
   private update(job: { live: Live; listeners: Set<() => void> }) {
     job.live.revision = ++this.revision;
@@ -520,6 +578,7 @@ export class Conversations {
     const requested = Date.now();
     requireValue(!this.accountChanging, '当前运行环境正在切换 Codex 账号，请稍后重试', 409);
     const t = await this.thread(id); requireValue(t.nativeId, '此会话尚未识别原生ID，不能发送', 409);
+    requireValue(!this.compactions.has(id), '正在压缩上下文，请稍后发送', 409);
     requireValue(typeof body?.text === 'string' && body.text.length <= 32_000 && (body.text.trim() || images.length), '请输入消息或选择图片');
     requireValue(body.mode === undefined || body.mode === 'queue' || body.mode === 'steer', '消息发送方式无效');
     const policy = body.policy ?? 'request';
@@ -576,7 +635,7 @@ export class Conversations {
       this.update(running);
       return { accepted: true, queued: true, state: this.live(id, owner) };
     }
-    requireValue(!this.jobs.get(id)?.live.busy, '该会话正在回复，请稍后或停止后再发送', 409);
+    requireValue(!this.jobs.get(id)?.live.busy && !this.compactions.has(id), '该会话正在处理，请稍后再发送', 409);
     const preference = this.modelPreference(id), rules = this.modelPolicies.get(owner) ?? openModelPolicy;
     const selectedModel = preference?.model || body.model || undefined;
     const effort = preference ? preference.effort ?? undefined : body.effort;
@@ -593,7 +652,7 @@ export class Conversations {
     if (effectiveRules.disabled.length) requireValue(model && effectiveEffort, '该账号需要选择明确的模型和推理强度', 403);
     requireValue(!this.deleting.has(id) && this.index.has(id) &&
       !this.db.prepare('SELECT id FROM hidden_threads WHERE id=?').get(id), '会话已移除或正在删除', 409);
-    requireValue(!this.jobs.get(id)?.live.busy, '该会话正在回复，请稍后或停止后再发送', 409);
+    requireValue(!this.jobs.get(id)?.live.busy && !this.compactions.has(id), '该会话正在处理，请稍后再发送', 409);
     requireValue(!this.maintaining, '该运行环境正在维护，请稍后重试', 409);
     this.checkCapacity(Boolean(paid));
     const cli = this.open(cwd);
@@ -842,5 +901,5 @@ export class Conversations {
     return { ok: true };
   }
   async stop(id: string, owner = '') { const job = this.jobs.get(id); if (job?.owner === owner && job.live.busy && job.live.turnId) await job.cli.request('turn/interrupt', { threadId: (await this.thread(id)).nativeId, turnId: job.live.turnId }); return { ok: true }; }
-  close() { for (const { cli } of this.jobs.values()) cli.close(); this.jobs.clear(); this.db.close(); }
+  close() { for (const { cli } of this.jobs.values()) cli.close(); for (const { cli } of this.compactions.values()) cli?.close(); this.jobs.clear(); this.db.close(); }
 }

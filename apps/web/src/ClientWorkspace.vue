@@ -357,13 +357,8 @@ const agentFollowing = ref(true);
 const agentsRead = ref<Record<string, string>>({});
 const pendingAgentReads = new Map<string, string>();
 let agentReadRevision = 0;
-const agentTabNotice = ref(false);
-watch(subagents, (current, previous) => {
-  if (panelMode.value === 'subagents') return;
-  const markers = new Map(previous.map(agent => [agent.id, agent.marker]));
-  if (current.some(agent => agent.marker && agent.marker !== markers.get(agent.id) && agent.marker !== agentsRead.value[agent.id]))
-    agentTabNotice.value = true;
-});
+const agentTabNotice = computed(() => panelMode.value !== 'subagents' && subagents.value.some(agent =>
+  agent.marker && agent.marker !== agentsRead.value[agent.id]));
 let agentsPollRunning = false, agentPollAt = 0;
 let agentLoaded = '', agentContentRevision = '';
 function saveAgentRead(session: string, child: string, marker: string) {
@@ -385,14 +380,9 @@ async function refreshAgentList(id: string, revision: number, children: any[]) {
   if (readVersion === agentReadRevision) agentsRead.value = saved.read;
   const legacy = remembered<Record<string, string>>(storageKey + ':agents-read:' + id, {});
   for (const agent of children) {
-    if (!agentsRead.value[agent.id] && legacy[agent.id] === agent.marker && agent.marker) {
-      agentsRead.value[agent.id] = agent.marker;
-      saveAgentRead(id, agent.id, agent.marker);
-    }
+    if (!agentsRead.value[agent.id] && legacy[agent.id] === agent.marker && agent.marker) saveAgentRead(id, agent.id, agent.marker);
   }
   subagents.value = children;
-  if (panelMode.value !== 'subagents' && !children.some(agent => agent.marker && agentsRead.value[agent.id] !== agent.marker))
-    agentTabNotice.value = false;
 }
 function markAgentSeen() {
   if (!currentAgent.value || !agentLoaded || panelMode.value !== 'subagents' || props.covered ||
@@ -420,11 +410,9 @@ watch(selected, () => {
   if (panelMode.value === 'subagents') panelMode.value = 'files';
   subagents.value = []; subagentMessages.value = []; currentAgent.value = ''; agentError.value = ''; agentPending.value = false;
   agentsRead.value = {}; agentPollAt = 0; agentLoaded = agentContentRevision = '';
-  agentTabNotice.value = false;
 });
 async function openSubagents(child?: string, older = false) {
   panelMode.value = 'subagents';
-  agentTabNotice.value = false;
   const id = selected.value, version = ++agentRevision;
   agentPending.value = true; agentError.value = '';
   if (child && !older) { currentAgent.value = child; subagentMessages.value = []; agentBefore.value = null; agentFollowing.value = true; agentLoaded = agentContentRevision = ''; }
@@ -458,7 +446,11 @@ async function refreshAgentUpdates() {
     await refreshAgentList(id, revision, response.children);
     if (revision !== agentRevision) return;
     const agent = subagents.value.find(item => item.id === currentAgent.value);
-    if (!agent || (agent.revision ?? agent.marker) === agentContentRevision || panelMode.value !== 'subagents') return;
+    if (!agent || panelMode.value !== 'subagents') return;
+    if ((agent.revision ?? agent.marker) === agentContentRevision) {
+      if (agentFollowing.value) markAgentSeen();
+      return;
+    }
     const page = await api('/sessions/' + id + '/subagents?' + new URLSearchParams({ child: agent.id }));
     if (revision !== agentRevision) return;
     if (!subagentMessages.value.length || page.generation !== agentGeneration.value) {
@@ -734,6 +726,26 @@ function setLive(result: LiveTurn) {
     finishedTurns.value = [...finishedTurns.value.slice(-31), result];
     void readHistory(true);
   }
+}
+
+const manualCompaction = ref('');
+const contextCompacting = computed(() => Boolean(live.value?.contextCompacting || selected.value && manualCompaction.value === selected.value));
+const contextLabel = computed(() => contextCompacting.value ? '正在压缩上下文' : live.value?.contextPercent === undefined ? '上下文占用暂不可用' : '上下文已使用 ' + live.value.contextPercent + '%');
+async function compactContext() {
+  const id = selected.value, percent = live.value?.contextPercent;
+  if (!id || percent === undefined || contextCompacting.value || live.value?.busy) return;
+  try {
+    await ElMessageBox.confirm(`当前上下文空间剩余 ${100 - percent}%，是否执行压缩？`, '压缩会话上下文',
+      { confirmButtonText: '执行压缩', cancelButtonText: '取消' });
+  } catch { return; }
+  if (selected.value !== id || contextCompacting.value) return;
+  manualCompaction.value = id;
+  try {
+    const result = await api('/sessions/' + id + '/compact', 'POST');
+    if (selected.value === id && live.value) live.value = { ...live.value, contextCompacting: false, contextPercent: result.contextPercent };
+  } catch (failure: any) {
+    if (selected.value === id && !cancelled(failure)) composerError.value = failure.message;
+  } finally { if (manualCompaction.value === id) manualCompaction.value = ''; }
 }
 
 async function openLog() {
@@ -1082,6 +1094,7 @@ function paste(event: ClipboardEvent) {
 function resumeUpdates() {
   if (!isActive.value || document.hidden || !available.value) return;
   void readHistory(true);
+  void refreshAgentUpdates();
   watchLive();
 }
 onMounted(() => {
@@ -1280,14 +1293,12 @@ onUnmounted(() => {
         {{ availableMilk < 15 ? '可用奶粉不足 15g，请充值后发送新消息。' : '奶粉余额不足 200g，请及时充值。' }}
       </p>
       <form v-if="available" class="composer" @submit.prevent="sendMessage()" @input="activity" @dragover="dragComposerFiles" @drop.stop="dropComposerFiles">
-        <span v-if="live?.contextPercent !== undefined || live?.contextCompacting" class="composer-context"
-          :class="{ 'context-compacting': live.contextCompacting }" role="img"
-          :title="live.contextCompacting ? '正在压缩上下文' : '上下文已使用 ' + live.contextPercent + '%'"
-          :aria-label="live.contextCompacting ? '正在压缩上下文' : '上下文已使用 ' + live.contextPercent + '%'">
+        <button type="button" class="composer-context" :class="{ 'context-compacting': contextCompacting }"
+          :disabled="contextCompacting || live?.busy || live?.contextPercent === undefined" :title="contextLabel" :aria-label="contextLabel" @click="compactContext">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--app-line)" stroke-width="2" />
-            <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" pathLength="100" :stroke-dasharray="(live.contextCompacting ? 28 : live.contextPercent) + ' 100'" transform="rotate(-90 12 12)" />
+            <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" pathLength="100" :stroke-dasharray="(contextCompacting ? 28 : live?.contextPercent ?? 0) + ' 100'" transform="rotate(-90 12 12)" />
           </svg>
-        </span>
+        </button>
         <button type="button" class="composer-speed" :disabled="loadingPreferences || savingPreferences" :aria-pressed="fastTurn" :title="fastTurn ? '加速推理' : '普通推理速度'" :aria-label="fastTurn ? '切换为普通推理速度' : '切换为加速推理'" @click="fastTurn = !fastTurn; savePreference()">
           <svg viewBox="0 0 24 24" :fill="fastTurn ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M13.4 2.5 5.5 13h5.3l-1 8.5L18.5 11H13z" /></svg>
         </button>

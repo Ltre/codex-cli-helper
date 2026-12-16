@@ -1181,6 +1181,9 @@ func (ui *desktopUI) runQueue() {
 					return
 				}
 				task.cancel, task.state = nil, "已完成"
+				if err == nil && task.progress.skippedLinks > 0 {
+					task.problem = fmt.Sprintf("已下载普通文件，跳过 %d 个链接或特殊文件。", task.progress.skippedLinks)
+				}
 				if err != nil {
 					task.state, task.problem = "失败", err.Error()
 					if errors.Is(err, context.Canceled) {

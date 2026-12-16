@@ -1,0 +1,60 @@
+{
+  "verifiedAt": "2026-12-16T22:29:13+08:00",
+  "production": {
+    "assets": [
+      "/assets/index-DMDcUKma.css",
+      "/assets/index-DpZOu4wa.js"
+    ],
+    "checks": 16,
+    "desktop": "d747c106857e59d4abaa458e6d2ba6911ca88b319a5d9ce46f19efdb1e1a9da1",
+    "files": 207,
+    "http": {
+      "admin": 200,
+      "client": 200
+    },
+    "release": "f7b54a97552649c7a58219b2e1dc99a6",
+    "services": {
+      "codex-web-gateway.service": "active",
+      "codex-web-manager.socket": "active"
+    },
+    "sha256": "4d3c08479b5f73cc17209071f7fd187f681ab699d27d735535ff833028a94220"
+  },
+  "node": {
+    "pass": 107,
+    "fail": 0,
+    "skipped": 3
+  },
+  "desktop": {
+    "go": "1.27.4",
+    "nestedFiles": 3500,
+    "linksExcluded": 1,
+    "downloaded": 40,
+    "postFailureDirectoryRead": "PASS"
+  },
+  "browser": {
+    "front": [
+      "ticket list",
+      "49 CNY ticket with settled 4 CNY rental",
+      "context 94 used, 6 remaining"
+    ],
+    "admin": [
+      "no recorded next-month plan",
+      "1000g refund quote and confirmation",
+      "runtime quote monthly details"
+    ],
+    "authenticated": "user normal sign-in",
+    "productionBusinessTransactions": 0
+  },
+  "codex": {
+    "version": "0.174.0",
+    "model": "gpt-6-luna",
+    "effort": "high",
+    "fixtureVerdicts": [
+      "safe",
+      "risk"
+    ],
+    "compaction": "item/completed then turn/completed",
+    "windowsExec": "timeout",
+    "productionSkillInstall": "NOT_RUN"
+  }
+}

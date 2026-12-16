@@ -13,6 +13,7 @@ import { gibibyte, mebibyte } from '../../../packages/storage-units';
 import TaskSlotSummary from './TaskSlotSummary.vue';
 import RuntimeSlotManagement from './RuntimeSlotManagement.vue';
 import ClientRecharge from './ClientRecharge.vue';
+import MyRechargeTickets from './MyRechargeTickets.vue';
 import MarkdownIt from 'markdown-it';
 import DOMPurify from 'dompurify';
 import ruleDocument from '../../../doc/biz/奶粉罐 · 计费规则.md?raw';
@@ -362,6 +363,7 @@ async function submitPassword() {
       <div class="milk-actions">
         <el-button @click="openPlans">月费套餐</el-button>
         <ClientRecharge :request="request" />
+        <MyRechargeTickets :request="request" />
         <el-button @click="milkHistoryOpen = true">奶粉流水</el-button>
         <el-button @click="rulesOpen = true">计费规则</el-button>
       </div>

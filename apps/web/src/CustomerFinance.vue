@@ -121,7 +121,8 @@ const balancePlot = computed(() => {
         </section>
         <section><h3>已购资源及未来费用</h3>
           <el-table :data="[
-            { label: '基础月费', spec: data.forecast.plan ? data.forecast.plan.tier + ' 元/月' : '—', until: data.forecast.plan?.ends, due: data.forecast.planDue },
+            { label: '基础月费', spec: data.forecast.plan ? data.forecast.plan.tier + ' 元/月' : '—', until: data.forecast.plan?.ends,
+              due: data.forecast.planDue, dueLabel: data.forecast.nextPlan ? '下月已有 ' + data.forecast.nextPlan.tier + ' 元套餐' : '下月未登记套餐' },
             { label: '附加运行环境槽位', spec: data.forecast.runtimeSlots + ' 个', until: data.forecast.runtimeUntil,
               due: data.forecast.runtimeDue, renewalNeeded: data.forecast.runtimeRenewalNeeded },
             ...data.forecast.rented.map((row: any) => ({ label: '附加并行任务槽位 #' + row.slot, spec: '500g/月', until: row.expires })),
@@ -130,12 +131,12 @@ const balancePlot = computed(() => {
             <el-table-column prop="label" label="收费项目" /><el-table-column prop="spec" label="当前规格" />
             <el-table-column label="当前有效期"><template #default="{ row }">{{ row.until ? displayTime(row.until) : '—' }}</template></el-table-column>
             <el-table-column label="预计下月固定续费"><template #default="{ row }">
-              {{ fmt(row.due) }} <small v-if="row.renewalNeeded">· 需确认续期</small>
+              {{ row.dueLabel ?? fmt(row.due) }} <small v-if="row.renewalNeeded">· 需确认续期</small>
             </template></el-table-column>
           </el-table>
           <p>并行任务槽位预计续费 {{ fmt(data.forecast.taskDue) }} · 闲置环境 {{ data.forecast.idle }} 个 · 每环境 {{ fmt(data.forecast.daily) }}/天</p>
           <p>预计下月闲置费用 {{ fmt(data.forecast.idleNext) }} · 预计下月合计 {{ fmt(data.forecast.fixed === null ? null : data.forecast.fixed + data.forecast.idleNext) }}</p>
-          <small>按当前资源和预付有效期估算。余额可用天数按本月平均净消费估算。</small>
+          <small>按当前资源和预付有效期估算。余额可用天数按本月 {{ data.core.activeDays ?? 0 }} 个有扣费记录的日期计算日均净消费。</small>
         </section>
         <section v-if="data.rental?.periods.length" class="finance-rental-periods">
           <h3>运行环境槽位租期</h3>
