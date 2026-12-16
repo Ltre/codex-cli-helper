@@ -43,7 +43,7 @@ test('milk holds are atomic, scoped and settle once per operation', async () => 
     const id = await db.create('billing-user', 'fixture wallet password');
     db.adjustMilk(id, 4000, 'fixture');
     const ledger = new MilkBilling(db.db), request = randomUUID();
-    assert.equal(trafficBlockBytes, 5_242_880);
+    assert.equal(trafficBlockBytes, 10_485_760);
     assert.equal(messagePrice, 1);
     assert.equal(storageQuote(defaultStorageQuota, 1.5 * gibibyte), 1800);
     assert.equal(storageQuote(1.5 * gibibyte, 2.5 * gibibyte), 2700);

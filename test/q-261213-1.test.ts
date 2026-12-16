@@ -45,6 +45,8 @@ test('reserve holds are charged on assignment, immediate slots stay separate, ca
   try {
     billing.setReserveSlotCap(1);
     const first = submit('1', 'reserve'), waiting = submit('2', 'reserve'), instant = submit('3', 'immediate');
+    // Give the bookings different timestamps so they cannot tie on a fast test run.
+    accounts.db.prepare('UPDATE paid_slots SET requested=? WHERE id=?').run(first.requested + 1, waiting.id);
     assert.equal(billing.wallet(id).balance, 5000);
     await queue.tick();
     assert.equal(billing.wallet(id).balance, 4918);
@@ -104,7 +106,7 @@ test('native acceptance and completed replies are idempotent and turns within 30
     meter.record(owner, session, 't2', undefined, 'finish', 't2:finish', first + 11_000);
     const events = meter.list(owner, 0) as unknown as WorkEvent[];
     for (const event of [...events, ...events]) tasks.apply(source, event, false);
-    assert.equal(billing.wallet(id).balance, 4993);
+    assert.equal(billing.wallet(id).balance, 4994);
     assert.equal(billing.wallet(id).frozen, 0);
     assert.equal(tasks.overview().accounts[0].total, 1);
     assert.equal(tasks.overview().accounts[0].duration, 11_000);

@@ -1,0 +1,44 @@
+{
+  "checkedAt": "2026-12-16T06:58:29+08:00",
+  "baseline": "dev/2612-s2-SERVERTRY / d80ab3e8fef41da73d42f36fad3159f30143002c",
+  "release": "b3b1118dcd374064bf5d7511a5222ff9",
+  "files": 207,
+  "permissionChecks": 25,
+  "http": {
+    "client": 200,
+    "admin": 200
+  },
+  "typecheck": "PASS",
+  "tests": {
+    "passed": 99,
+    "failed": 0,
+    "skippedLinux": 3
+  },
+  "chrome": [
+    "client-320",
+    "client-1366",
+    "admin-390",
+    "support-1366"
+  ],
+  "rental": {
+    "ledgerGrams": [
+      5600,
+      2800,
+      2800
+    ],
+    "legacyGrams": 2800,
+    "activeMonth": "2026-12",
+    "activeGrams": 2800,
+    "prepaidMonths": [
+      "2027-01",
+      "2027-02",
+      "2027-03",
+      "2027-04",
+      "2027-05",
+      "2027-06",
+      "2027-07"
+    ],
+    "prepaidGrams": 19600,
+    "individualPaymentToPeriod": "not_verified"
+  }
+}

@@ -1,0 +1,105 @@
+{
+  "tests": {
+    "tests": 102,
+    "pass": 99,
+    "fail": 0,
+    "skipped": 3
+  },
+  "typecheck": "PASS",
+  "build": "PASS",
+  "node": "v22.23.5",
+  "browser": {
+    "client-320": {
+      "reminderDefault": true,
+      "laterReappears": true,
+      "snoozedAndBinding": true,
+      "rewardSchedule": true,
+      "pageTwo": true,
+      "composerClear": true,
+      "quietOffByDefault": true,
+      "scrolled": true,
+      "highlightStops": true,
+      "quietPreservesError": true,
+      "messageToastWithGuide": true,
+      "toastClearOfGuide": true,
+      "guideDefaultAndDraft": true,
+      "jarScrolled": true,
+      "jarHighlightTimed": true,
+      "uploadToastWithGuide": true,
+      "downloadToastWithGuide": true,
+      "sevenDaySnooze": true,
+      "snoozePreservesToast": true,
+      "pendingGlow": true,
+      "failureRestores": true,
+      "successRemoves": true
+    },
+    "client-1366": {
+      "reminderDefault": true,
+      "laterReappears": true,
+      "snoozedAndBinding": true,
+      "rewardSchedule": true,
+      "pageTwo": true,
+      "composerClear": true,
+      "quietOffByDefault": true,
+      "scrolled": true,
+      "highlightStops": true,
+      "quietPreservesError": true,
+      "messageToastWithGuide": true,
+      "toastClearOfGuide": true,
+      "guideDefaultAndDraft": true,
+      "jarScrolled": true,
+      "jarHighlightTimed": true,
+      "uploadToastWithGuide": true,
+      "downloadToastWithGuide": true,
+      "sevenDaySnooze": true,
+      "snoozePreservesToast": true,
+      "pendingGlow": true,
+      "failureRestores": true,
+      "successRemoves": true
+    },
+    "admin-390": {
+      "detailFits": true,
+      "buttonsDoNotOverlap": true,
+      "rentalStates": true,
+      "frontendSupport": true,
+      "policySaved": true
+    },
+    "support-1366": {
+      "workbench": true,
+      "tokenRemoved": true,
+      "redeemed": true
+    }
+  },
+  "release": {
+    "assets": [
+      "/assets/index-BClQUj7G.js",
+      "/assets/index-BfbPRjD2.css"
+    ],
+    "checks": 25,
+    "desktop": "59db5752b61e5174c055b52453757d3d4fc74a984ce60333dce0c8bf9702f381",
+    "files": 207,
+    "http": {
+      "admin": 200,
+      "client": 200
+    },
+    "release": "b3b1118dcd374064bf5d7511a5222ff9",
+    "services": {
+      "codex-web-gateway.service": "active",
+      "codex-web-manager.socket": "active"
+    },
+    "sha256": "16d975a3c99cd619a79568f39a98b1ccde36a3745f16bc31a6403031e59faff1"
+  },
+  "initialRelease": "76e12c344f53434ba27d77b7d90e11d5",
+  "localhost": {
+    "admin": {
+      "anonymousProtectedRoutes": 3,
+      "http": 200,
+      "totpConfigured": true
+    },
+    "client": {
+      "http": 200,
+      "supportLanding": true
+    }
+  },
+  "productionFinance": "blocked_by_admin_auth"
+}

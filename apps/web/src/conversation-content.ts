@@ -22,6 +22,8 @@ export type LiveTurn = {
   ruleMessage?: RuleMessage;
   followups?: { id: string; text: string; order: number; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage; awaitingNativeId?: true }[];
   nativeUserItems?: true;
+  contextPercent?: number;
+  contextCompacting?: boolean;
 };
 
 export function sessionTitlePreview(title: string) {

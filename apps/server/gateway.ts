@@ -1,7 +1,7 @@
 import cookie from '@fastify/cookie';
 import { Server as SocketServer } from 'socket.io';
-import { request as httpRequest } from 'node:http';
-import type { Readable } from 'node:stream';
+import { request as httpRequest, type IncomingMessage } from 'node:http';
+import { Readable } from 'node:stream';
 import { readFile, readdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -20,6 +20,8 @@ import { CustomerTasks, type WorkEvent } from './work-meter.js';
 import { TransferBilling, type MeteredTransfer } from './transfer-billing.js';
 import { TaskSlots } from './task-slots.js';
 import { milkPerYuan, RechargeTickets } from './recharge-tickets.js';
+import { CustomerFinance } from './customer-finance.js';
+import { SqliteBackupArchive, isNativeDatabase } from './sqlite-maintenance.js';
 import { SupportLinks } from './support-links.js';
 
 // A tunnel preserves a literal loopback Host. Reverse proxies must not qualify for enrollment.
@@ -37,9 +39,15 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const tasks = new CustomerTasks(accounts.db, milkBilling);
   const transfers = new TransferBilling(accounts.db, milkBilling);
   const taskSlots = new TaskSlots(accounts.db);
+  accounts.db.exec(`CREATE TABLE IF NOT EXISTS subagent_read_marks(
+    account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    environment TEXT NOT NULL REFERENCES environment_bindings(id) ON DELETE CASCADE,
+    session TEXT NOT NULL, child TEXT NOT NULL, marker TEXT NOT NULL, PRIMARY KEY(account,environment,session,child));`);
   const runtimeSlots = accounts.runtimeSlots;
-  const recharge = new RechargeTickets(accounts.db, runtimeSlots);
-  const support = new SupportLinks(accounts.db);
+  const finance = new CustomerFinance(accounts.db, runtimeSlots);
+  const sqliteBackups = new SqliteBackupArchive(config.stateDir);
+  const recharge = new RechargeTickets(accounts.db, runtimeSlots, milkBilling, taskSlots);
+  const support = new SupportLinks(accounts);
   const usableEnvironments = (accountId: number) => {
     const allowed = runtimeSlots.active(accountId);
     return accounts.environments(accountId).filter(environment => allowed.has(environment.id));
@@ -57,6 +65,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
           const paid = event.kind === 'start' && event.bytes === 1;
           const slotSource = event.kind === 'start' && event.bytes === 2 ? 'rented'
             : paid ? paidSlots.source(source.account, source.environment, event.session, event.operation ?? undefined) : undefined;
+          if (event.kind === 'sent') milkBilling.rewardActivity(source.account, event.at);
           tasks.apply(source, event, paid || slotSource === 'rented', slotSource);
           if (event.operation && (event.kind === 'finish' || event.kind === 'release'))
             taskSlots.release(source.account, source.environment, event.operation);
@@ -83,6 +92,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   transferTimer?.unref();
   const runtimeBilling = audience === 'client' ? setInterval(() => {
     try { runtimeSlots.tick(); } catch { /* Keep the durable billing cursor available for retry. */ }
+    try { milkBilling.releaseMonthly(); } catch { /* Retry due credits on the next tick. */ }
   }, 60_000) : undefined;
   runtimeBilling?.unref();
   const rechargeNotify = audience === 'client' ? setInterval(() => { void recharge.notify().catch(() => {}); }, 8000) : undefined;
@@ -119,7 +129,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       const origin = request.headers.origin;
       requireValue((config.allowedOrigins ?? [(directLoopback(request) ? 'http://' : 'https://') + request.headers.host]).includes(origin), '请求来源不允许', 403);
     }
-    if (request.method === 'POST' && (['/api/login', '/api/bootstrap'].includes(route) || route.includes('/totp/'))) {
+    if (request.method === 'POST' && (['/api/login', '/api/bootstrap', '/api/support/redeem'].includes(route) || route.includes('/totp/'))) {
       const now = Date.now(), key = request.ip, prior = buckets.get(key), b = !prior || prior.until < now ? { n: 0, until: now + 60_000 } : prior;
       requireValue(++b.n <= 10, '尝试过于频繁，请稍后重试', 429); buckets.set(key, b);
       if (buckets.size > 5000) for (const [k, v] of buckets) if (v.until < now) buckets.delete(k);
@@ -140,7 +150,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     }
     requireValue(!a.admin || a.mfa || allowSetup, '请先通过SSH隧道完成TOTP绑定', 403);
     if (admin) requireValue(a.admin, '需要管理员权限', 403);
-    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) requireValue(typeof request.headers['x-csrf-token'] === 'string' && equal(request.headers['x-csrf-token'], a.csrf), '请求校验失败', 403);
+    const csrf = request.headers['x-csrf-token'];
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) requireValue(typeof csrf === 'string' && equal(csrf, a.csrf), '请求校验失败', 403);
+    else if (!a.admin && request.routeOptions.url !== '/api/me' && typeof csrf === 'string' && csrf && !equal(csrf, a.csrf))
+      throw new AppError(409, '当前浏览器的登录账号已切换', 'WEB_IDENTITY_CHANGED');
     const reason = !a.admin && !allowUnavailable ? unavailableReason(a) : '';
     if (reason) throw new AppError(403, reason, 'ACCOUNT_UNAVAILABLE');
     return a;
@@ -176,9 +189,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   }
   const uploadCleanup = audience === 'client' ? setInterval(() => { void cleanUploadChunks().catch(() => {}); }, 24 * 60 * 60_000) : undefined;
   uploadCleanup?.unref();
-  async function upstream(socketPath: string, method: string, url: string, body?: unknown, headers: Record<string, string> = {}, stream?: Readable) {
-    return new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
-      const req = httpRequest({ socketPath, method, path: url, headers, timeout: 120_000 }, resolve);
+  async function upstream(socketPath: string, method: string, url: string, body?: unknown, headers: Record<string, string> = {},
+    stream?: Readable, timeout = 120_000) {
+    return new Promise<IncomingMessage>((resolve, reject) => {
+      const req = httpRequest({ socketPath, method, path: url, headers, timeout }, resolve);
       req.on('error', error => reject(error instanceof AppError ? error : new AppError(503, '目标服务未就绪')));
       req.on('timeout', () => req.destroy(new Error('timeout')));
       if (stream) { stream.on('error', error => req.destroy(error)); stream.pipe(req); }
@@ -186,15 +200,18 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       else req.end();
     });
   }
-  async function jsonUpstream(socket: string, method: string, url: string, body?: unknown, headers?: Record<string, string>) {
-    const response = await upstream(socket, method, url, body, headers); let data = '';
+  async function jsonUpstream(socket: string, method: string, url: string, body?: unknown, headers?: Record<string, string>, timeout?: number) {
+    return readUpstreamJson(await upstream(socket, method, url, body, headers, undefined, timeout));
+  }
+  async function readUpstreamJson(response: IncomingMessage) {
+    let data = '';
     for await (const chunk of response) { data += chunk.toString(); requireValue(data.length <= 2 * 1024 ** 2, '上游响应过大', 502); }
     let parsed; try { parsed = JSON.parse(data); } catch { throw new AppError(502, '服务响应无效'); }
     if (response.statusCode! >= 400) throw new AppError(response.statusCode || 502, parsed.error || '服务操作失败', parsed.code);
     return parsed;
   }
-  const health = async (uid: number) => {
-    const w = await registered(uid), result = await jsonUpstream(w.socket, 'GET', '/health');
+  const health = async (uid: number, timeout?: number) => {
+    const w = await registered(uid), result = await jsonUpstream(w.socket, 'GET', '/health', undefined, undefined, timeout);
     requireValue(result.ok && result.uid === uid, 'Worker实际UID不匹配', 503); return w;
   };
   function readActivityCursor(query: any): ActivityCursor | undefined {
@@ -236,8 +253,23 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     return { ...milkBilling.wallet(a.id), entries: milkBilling.statement(a.id), ...milkBilling.storageOptions(a.id),
       storage: [...storagePrices.entries()].map(([bytes, amount]) => ({ bytes, amount })) };
   });
+  app.get('/api/account/milk/statement', async request => {
+    const account = auth(request), { page } = request.query as { page?: string };
+    return milkBilling.statementPage(account.id, Number(page));
+  });
   app.get('/api/account/balance', async request => milkBilling.wallet(auth(request).id));
   app.get('/api/account/task-slots', async request => taskSlots.view(auth(request).id));
+  app.get('/api/account/monthly-plans', async request => milkBilling.monthlyPeriods(auth(request).id));
+  app.get('/api/account/activity-rewards', async request => milkBilling.activity(auth(request).id));
+  app.post('/api/account/totp-reminder', async request => {
+    const account = auth(request), { snooze, later } = (request.body ?? {}) as Record<string, unknown>;
+    requireValue(snooze === undefined || snooze === true, '提醒设置无效');
+    if (later !== undefined) {
+      requireValue(snooze === undefined && typeof later === 'number' && Number.isSafeInteger(later) && later > 0, '提醒设置无效');
+      return accounts.totpReminder(account.id, { later });
+    }
+    return accounts.totpReminder(account.id, snooze === true ? { snooze: true } : undefined);
+  });
   app.get('/api/account/recharge', async request => { auth(request); return recharge.publicConfig(); });
   app.post('/api/account/recharge/slot-quote', async request => {
     const customer = auth(request), body = request.body as any;
@@ -256,9 +288,25 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const actor = auth(request, true);
     return audit.start(actor.id, '运营信息', {}).run('更新收款码及通知配置', () => recharge.configure((request.body as any) ?? {}));
   });
+  app.get('/api/admin/operations/activity-rewards', async request => { auth(request, true); return milkBilling.activityPolicy(); });
+  app.put('/api/admin/operations/activity-rewards', async request => {
+    const admin = auth(request, true), { hours, amount } = (request.body ?? {}) as Record<string, unknown>;
+    return audit.start(admin.id, '运营信息', {}).run('更新活跃奖励发放策略', () => milkBilling.setActivityPolicy(hours, amount));
+  });
   app.get('/api/admin/recharge-tickets', async request => { auth(request, true); return recharge.list(); });
   app.get('/api/admin/recharge-tickets/:id', async request => {
     auth(request, true); return recharge.detail((request.params as any).id);
+  });
+  app.get('/api/admin/recharge-tickets/:id/projects/:kind', async request => {
+    auth(request, true);
+    const { id, kind } = request.params as { id: string; kind: string };
+    return recharge.project(id, kind);
+  });
+  app.post('/api/admin/recharge-tickets/:id/projects/:kind', async request => {
+    const actor = auth(request, true), { id, kind } = request.params as { id: string; kind: string };
+    const order = recharge.project(id, kind);
+    return audit.start(actor.id, '充值工单', accountTarget(order.account)).run('核对收款并代办充值项目',
+      async () => recharge.fulfill(id, kind, request.body));
   });
   app.get('/api/admin/recharge-tickets/:id/runtime-quote', async request => {
     auth(request, true);
@@ -270,9 +318,11 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const actor = auth(request, true), id = (request.params as any).id, body = request.body as any;
     const order = recharge.runtimeOrder(id);
     requireValue(typeof body?.reference === 'string' && typeof body?.yuan === 'number', '请核对槽位租用实收金额及转账参考号');
-    return audit.start(actor.id, '充值工单', accountTarget(order.account)).run('确认到账并代办运行环境槽位',
-      () => runtimeSlots.purchase(order.account, { operation: id, slots: order.slots, months: order.months, expected: body.expected },
-        { reference: body.reference.trim(), yuan: body.yuan, milkPerYuan }));
+    requireValue(body.note === undefined || typeof body.note === 'string' && body.note.length <= 1500, '处理备注不能超过 1500 字');
+    return audit.start(actor.id, '充值工单', accountTarget(order.account)).run('确认到账并代办运行环境槽位', () => {
+      return runtimeSlots.purchase(order.account, { operation: id, slots: order.slots, months: order.months, expected: body.expected },
+        { reference: body.reference.trim(), yuan: body.yuan, milkPerYuan }, () => recharge.saveHandling(id, 'runtime', body.note ?? ''));
+    });
   });
   app.put('/api/admin/recharge-tickets/:id', async request => {
     const actor = auth(request, true), body = request.body as any;
@@ -326,16 +376,97 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     auth(request, true);
     return milkBilling.paymentOptions(Number((request.params as any).id));
   });
+  app.get('/api/admin/accounts/:id/finance', async request => {
+    auth(request, true);
+    return finance.view(Number((request.params as any).id), request.query as Record<string, string>);
+  });
+  app.get('/api/admin/accounts/:id/finance/runtime-settlement/:entry', async (request, reply) => {
+    auth(request, true);
+    const { id, entry } = request.params as { id: string; entry: string };
+    requireValue([id, entry].every(value => /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))), '交易编号无效');
+    return reply.header('Cache-Control', 'private, no-store').send({ settlement: runtimeSlots.ledgerSettlement(Number(id), Number(entry)) });
+  });
+  app.get('/api/admin/accounts/:id/finance.csv', async (request, reply) => {
+    auth(request, true);
+    const id = Number((request.params as any).id);
+    return reply.header('Cache-Control', 'private, no-store').header('Content-Disposition', 'attachment; filename="finance-' + id + '.csv"')
+      .type('text/csv; charset=utf-8').send(Readable.from(finance.csv(id, request.query as Record<string, string>)));
+  });
+  const homeOperations = [['GET', '', ''], ['GET', '/history', '/history'], ['POST', '/plan', '/plan'], ['POST', '/execute', '/execute'],
+    ['POST', '/database', '/database'], ['GET', '/images', '/images'], ['POST', '/images/plan', '/images/plan'],
+    ['POST', '/images/execute', '/images/execute']] as const;
+  for (const [method, route, workerRoute] of homeOperations) {
+    app.route({ method, url: '/api/admin/accounts/:id/home-storage/:environment' + route, handler: async request => {
+      const actor = auth(request, true), params = request.params as { id: string; environment: string }, id = Number(params.id);
+      const environment = accounts.environments(id).find(item => item.id === params.environment);
+      requireValue(environment && !deletingCustomers.has(environment.uid), '客户运行环境不可用', 404);
+      const worker = await registered(environment.uid);
+      requireValue(accounts.environments(id).some(item => item.id === environment.id) && !deletingCustomers.has(environment.uid),
+        '客户运行环境已变化，请刷新', 409);
+      const headers = { 'x-codex-environment': environment.id };
+      const work = async () => {
+        const url = '/internal/home-storage' + workerRoute;
+        if (workerRoute !== '/database') return jsonUpstream(worker.socket, method, url, request.body, headers);
+        const { name, confirmation } = (request.body ?? {}) as Record<string, unknown>;
+        requireValue(isNativeDatabase(name) && confirmation === '确认回收', '请选择已识别的数据库并确认回收');
+        const operation = randomUUID();
+        const response = await upstream(worker.socket, 'POST', url, { id: operation, name, confirmation }, headers);
+        if (response.statusCode !== 200) return readUpstreamJson(response);
+        const key = response.headers['x-codex-backup-key'];
+        const finish = (archived: boolean) => jsonUpstream(worker.socket, 'POST', url + '/' + operation + '/finish', { key, archived }, headers);
+        try {
+          requireValue(typeof key === 'string' && response.headers['content-type'] === 'application/octet-stream', '数据库备份响应无效', 502);
+          await sqliteBackups.save(environment.uid, operation, name, response, Number(response.headers['content-length']), response.headers['x-codex-backup-sha256']);
+          auth(request, true);
+          requireValue(accounts.environments(id).some(item => item.id === environment.id) && !deletingCustomers.has(environment.uid),
+            '客户运行环境已变化，请刷新', 409);
+        } catch (error) {
+          response.destroy();
+          if (typeof key === 'string') await finish(false).catch(() => {});
+          throw error;
+        }
+        return finish(true);
+      };
+      return workerRoute === '/execute' || workerRoute === '/database' || workerRoute === '/images/execute'
+        ? audit.start(actor.id, '客户 HOME 存储维护', { accountId: id, uid: environment.uid })
+          .run(workerRoute === '/execute' ? '执行已确认会话清理计划'
+            : workerRoute === '/database' ? '回收已确认数据库空间' : '清理已确认无引用的生图副本', work)
+        : work();
+    } });
+  }
   app.post('/api/admin/accounts/:id/payment', async request => {
     const actor = auth(request, true), id = Number((request.params as any).id);
     return audit.start(actor.id, '奶粉账户', { accountId: id }).run('登记人工收款并结算',
-      async () => milkBilling.receivePayment(id, (request.body as any) ?? {}));
+      async () => {
+        const { kind, yuan, reference, endAt } = (request.body as any) ?? {};
+        return milkBilling.receivePayment(id, { kind, yuan, reference, endAt });
+      });
   });
   function paidContext(request: any) {
     const account = auth(request), environment = clientEnvironment(account.id, request.query?.environment), session = request.params.id;
     requireValue(environment && typeof session === 'string' && /^[a-f0-9]{64}$/.test(session), '预约会话无效');
     return { account, environment, session };
   }
+  app.get('/api/sessions/:id/subagent-read', async request => {
+    const { account, environment, session } = paidContext(request);
+    return { read: Object.fromEntries(accounts.db.prepare('SELECT child,marker FROM subagent_read_marks WHERE account=? AND environment=? AND session=?')
+      .all(account.id, environment.id, session).map(row => [row.child, row.marker])) };
+  });
+  app.put('/api/sessions/:id/subagent-read', async request => {
+    const { account, environment, session } = paidContext(request);
+    const { child, marker } = (request.body as any) ?? {};
+    requireValue(typeof child === 'string' && /^[a-f0-9]{64}$/.test(child) && typeof marker === 'string' &&
+      marker.startsWith('answer:') && marker.length <= 160, '子代理已读标识无效');
+    const worker = await registered(environment.uid);
+    const native = await jsonUpstream(worker.socket, 'GET', '/sessions/' + session + '/subagents?' + new URLSearchParams({ child }),
+      undefined, { 'x-codex-environment': environment.id });
+    requireValue(native.marker === marker, '子代理已产生新消息', 409);
+    requireValue(auth(request).id === account.id && clientEnvironment(account.id, environment.id), '该运行环境已解绑', 403);
+    accounts.db.prepare(`INSERT INTO subagent_read_marks VALUES(?,?,?,?,?)
+      ON CONFLICT(account,environment,session,child) DO UPDATE SET marker=excluded.marker`)
+      .run(account.id, environment.id, session, child, marker);
+    return { marker };
+  });
   app.get('/api/sessions/:id/paid-slot', async request => {
     const { account, environment, session } = paidContext(request);
     return { slot: paidSlots.list(account.id, environment.id, session) };
@@ -560,31 +691,29 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const deletingCustomers = new Set<number>();
   app.post('/api/admin/accounts/:id/support-link', async request => {
     const actor = auth(request, true), id = Number((request.params as any).id);
-    const target = accounts.get(id);
-    requireValue(target && !target.admin, '客户账号不存在', 404);
     return audit.start(actor.id, '客户技术支持', accountTarget(id)).run('生成一次性支持链接',
-      () => support.create(id, actor.csrf));
+      () => support.create(id, request.cookies[cookieName]!));
   });
-  app.post('/api/admin/support', async request => {
-    const actor = auth(request, true), result = support.redeem(actor.csrf, (request.body as any)?.token);
-    const account = accounts.get(result.account);
-    requireValue(account && !account.admin, '客户账号不存在', 404);
-    return audit.start(actor.id, '客户技术支持', accountTarget(account.id)).run('打开只读支持会话',
-      () => ({ grant: result.grant, account: publicAccount(account) }));
-  });
-  app.get('/api/admin/support/sessions', async request => {
-    const actor = auth(request, true), query = request.query as any;
-    const account = support.read(actor.csrf, request.headers['x-codex-support-grant']);
-    const environment = clientEnvironment(account, query?.environment), customer = accounts.get(account);
-    requireValue(customer && !unavailableReason(customer) && environment, '客户运行环境不可用', 403);
-    const worker = await registered(environment.uid);
-    return audit.start(actor.id, '客户技术支持', accountTarget(account)).run('查看客户会话列表',
-      async () => {
-        const result = await jsonUpstream(worker.socket, 'GET', '/sessions', undefined, { 'x-codex-environment': environment.id });
-        return { sessions: result.sessions.map((row: any) => ({ id: row.id, title: row.title, modified: row.modified, busy: row.busy })) };
-      });
+  app.post('/api/support/redeem', async (request, reply) => {
+    requireValue(audience === 'client', '接口不存在', 404);
+    requireValue(typeof request.headers.origin === 'string' &&
+      (!request.headers['sec-fetch-site'] || request.headers['sec-fetch-site'] === 'same-origin'), '请求来源不允许', 403);
+    const result = support.redeem((request.body as { token?: unknown } | undefined)?.token, (actor, customer) => {
+      audit.start(actor, '客户技术支持', accountTarget(customer)).record('通过一次性链接登录客户工作台', 'succeeded');
+      activity.record(String(customer), 'web_login', '');
+    });
+    return setSession(request, reply, result);
   });
   const provisioningAccounts = new Set<number>();
+  app.get('/api/admin/accounts/:id/model-catalog', async request => {
+    auth(request, true);
+    const id = Number((request.params as any).id);
+    requireValue(accounts.get(id), '客户账号不存在', 404);
+    const environment = usableEnvironments(id)[0];
+    requireValue(environment, '请先绑定可用运行环境以读取 Codex 模型列表', 409);
+    const worker = await registered(environment.uid);
+    return jsonUpstream(worker.socket, 'GET', '/models', undefined, { 'x-codex-environment': environment.id });
+  });
   app.put('/api/admin/accounts/:id/model-policy', async request => {
     const actor = auth(request, true), id = Number((request.params as any).id);
     return audit.start(actor.id, 'Web 客户账号管理', accountTarget(id)).run('修改模型限制', () => accounts.setModelPolicy(id, request.body));
@@ -685,12 +814,12 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     requireValue(user && !deletingCustomers.has(uid), '目标受管 Linux 客户不可用', 404);
     const group = audit.start(actor.id, '管理客户终端', { uid, linuxUser: user.username });
     return group.run('打开客户终端', async () => {
-      const worker = await health(uid);
+      const worker = await health(uid, 8000);
       requireValue(!deletingCustomers.has(uid), '该 Linux 客户正在清理', 409);
       const response = await jsonUpstream(worker.socket, 'POST', '/terminal', {
         owner: createHash('sha256').update(actor.csrf).digest('hex'),
         replace: (request.body as any)?.replace === true,
-      });
+      }, undefined, 12_000);
       requireValue(typeof response.id === 'string' && /^[a-f0-9]{32}$/.test(response.id), 'Worker 终端标识无效', 502);
       terminalLeases.set(response.id, { uid, owner: actor.csrf, touched: Date.now() });
       return { id: response.id };
@@ -710,7 +839,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       route += '?cursor=' + cursor;
     }
     if (method === 'DELETE') terminalLeases.delete(id);
-    return jsonUpstream(w.socket, method, route, method === 'POST' ? request.body : undefined);
+    return jsonUpstream(w.socket, method, route, method === 'POST' ? request.body : undefined, undefined, 8000);
   } });
   app.get('/api/admin/linux-users/operations/:id', async request => {
     auth(request, true);
@@ -812,7 +941,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['GET', '/api/files/text', '/files/text'], ['PUT', '/api/files/text', '/files/text'],
     ['GET', '/api/files/media', '/files/media'], ['GET', '/api/files/capacity', '/files/capacity'], ['POST', '/api/files/batch', '/files/batch'],
     ['PUT', '/api/files/content', '/files/content'],
-    ['GET', '/api/trash', '/trash'], ['POST', '/api/trash/restore', '/trash/restore'], ['GET', '/api/sessions', '/sessions'],
+    ['GET', '/api/trash', '/trash'], ['POST', '/api/trash/restore', '/trash/restore'], ['POST', '/api/trash/empty', '/trash/empty'],
+    ['POST', '/api/files/directory-sizes', '/files/directory-sizes'], ['GET', '/api/sessions', '/sessions'],
     ['GET', '/api/sessions/:id/events', '/sessions/:id/events'],
     ['GET', '/api/sessions/:id/subagents', '/sessions/:id/subagents'],
     ['GET', '/api/sessions/:id/log', '/sessions/:id/log'],
@@ -852,6 +982,15 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const chunkFinish = target === '/uploads/chunks/:transfer/finish';
     const chunkPart = target === '/uploads/chunks/:transfer';
     const download = method === 'GET' && ['/files/download', '/desktop/file', '/files/folder-download'].includes(target);
+    function notifyDownloadShortage(error: unknown) {
+      if (!download || target === '/desktop/file' || typeof query.downloadSocket !== 'string' ||
+          !(error instanceof AppError) || error.code !== 'MILK_INSUFFICIENT') return false;
+      const socket = io.sockets.sockets.get(query.downloadSocket);
+      if (!socket || socket.data.token !== request.cookies[cookieName] || socket.data.id !== a.id ||
+          socket.data.environment !== environment.id) return false;
+      socket.emit('download.insufficient', error.message);
+      return true;
+    }
     const chunkFile = chunkStart ? (request.body as any)?.id : (request.params as any)?.transfer;
     const explicitTask = query.transferTask ?? (chunkStart ? (request.body as any)?.transferTask : undefined);
     let transfer: MeteredTransfer | undefined;
@@ -872,8 +1011,14 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         meteredUpload = (request.body as Readable).pipe(transfers.stream(transfer, part + ':' + query.offset));
       }
     } else if (uploading || download) {
-      transfer = explicitTask === undefined ? transfers.start(randomUUID(), a.id, environment.id, download ? 'down' : 'up', 1)
-        : transfers.check(explicitTask, a.id, environment.id, download ? 'down' : 'up');
+      try {
+        transfer = explicitTask === undefined ? transfers.start(randomUUID(), a.id, environment.id, download ? 'down' : 'up', 1)
+          : transfers.check(explicitTask, a.id, environment.id, download ? 'down' : 'up');
+      } catch (error) {
+        // Keep the initiating workspace open when it receives the native download error.
+        if (notifyDownloadShortage(error)) return reply.code(204).send();
+        throw error;
+      }
       transfers.requireOpen(transfer);
       if (binaryUpload) meteredUpload = (request.body as Readable).pipe(transfers.stream(transfer, part));
     }
@@ -927,6 +1072,20 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const resetApplied = target === '/quota/reset-card' && response.headers['x-codex-reset-applied'] === '1';
     const kind = uploadFinished ? 'upload' : resetApplied ? 'consume_reset_card' : kinds[method + ' ' + target];
     const transferSuccess = response.statusCode! >= 200 && response.statusCode! < 300;
+    if (target === '/files/folder-download' && transferSuccess) {
+      const price = Number(response.headers['x-codex-zip-price']), operation = randomUUID();
+      try {
+        requireValue(Number.isSafeInteger(price) && price > 0 && price <= 82, 'ZIP 打包报价无法确认', 502);
+        milkBilling.hold(a.id, operation, 'zip_pack', price);
+        try { milkBilling.settle(a.id, operation, price); }
+        catch (error) { milkBilling.release(a.id, operation); throw error; }
+      } catch (error) {
+        response.destroy();
+        if (transfer) transfers.finish(transfer);
+        if (notifyDownloadShortage(error)) return reply.code(204).send();
+        throw error;
+      }
+    }
     if (chunkStart && transferSuccess) {
       try {
         transfer ??= transfers.start(chunkFile, a.id, environment.id, 'up', 1);
@@ -939,6 +1098,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
           if (Number.isSafeInteger(bytes)) transfers.progress(transfer, part, bytes);
         }
         transfers.finishPart(transfer, part);
+        if (uploadFinished) milkBilling.rewardActivity(a.id);
       } else if (!transferSuccess && explicitTask === undefined && !chunkPart && !chunkFinish && !chunkStart) transfers.finish(transfer);
     }
     if (kind && response.statusCode && response.statusCode >= 200 && response.statusCode < 300) {
@@ -961,11 +1121,12 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       else {
         let finished = false;
         const stream = transfers.stream(metered, part);
+        stream.on('error', notifyDownloadShortage);
         response.on('error', error => stream.destroy(error));
         reply.raw.once('finish', () => {
           if (!stream.readableEnded) return;
           finished = true;
-          try { transfers.finishPart(metered, part); }
+          try { transfers.finishPart(metered, part); milkBilling.rewardActivity(a.id); }
           catch { request.log.error('Download settlement requires reconciliation'); }
         });
         reply.raw.once('close', () => {
@@ -1037,11 +1198,15 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       requireValue(audience === 'client', '页面不存在', 404);
     }
     requireValue(web, '前端尚未构建', 503);
-    const name = customerPage ? 'index.html' : route;
+    const supportPage = route === 'support' || route === 'support/';
+    if (supportPage) {
+      requireValue(audience === 'client', '页面不存在', 404);
+    }
+    const name = customerPage || supportPage ? 'index.html' : route;
     if (name === 'index.html') reply.header('Cache-Control', 'no-store');
     const handle = await web.read(name);
     const ext = path.extname(name), types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
-    reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self'; connect-src 'self' wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
+    reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
     reply.type(types[ext] || 'application/octet-stream'); return reply.send(handle.createReadStream());
   });
   app.addHook('onClose', async () => { closing = true; clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer); clearInterval(runtimeBilling); clearInterval(rechargeNotify); io.disconnectSockets(true); io.removeAllListeners(); accounts.close(); await web?.close(); });

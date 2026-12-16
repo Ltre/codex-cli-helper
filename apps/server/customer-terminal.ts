@@ -21,6 +21,8 @@ export class CustomerTerminal {
 
   constructor(private config: WorkerConfig, private checkIsolation = verifyOuterIsolation) {}
 
+  isRunning() { return this.opening || !!this.current && !this.current.ended; }
+
   async open(owner: string, replace = false) {
     requireValue(!this.opening, '管理终端正在打开，请稍后重试', 409);
     if (this.current && !this.current.ended) {

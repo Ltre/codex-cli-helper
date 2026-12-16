@@ -1,0 +1,38 @@
+{
+  "verifiedAt": "2026-12-16T09:12:56+08:00",
+  "release": {
+    "assets": [
+      "/assets/index-B4RcWAgg.js",
+      "/assets/index-BfbPRjD2.css"
+    ],
+    "checks": 27,
+    "desktop": "59db5752b61e5174c055b52453757d3d4fc74a984ce60333dce0c8bf9702f381",
+    "files": 207,
+    "http": {
+      "admin": 200,
+      "client": 200
+    },
+    "release": "611971dd0ac147848dbdebb89aa3f26d",
+    "services": {
+      "codex-web-gateway.service": "active",
+      "codex-web-manager.socket": "active"
+    },
+    "sha256": "47c81613756ac50d905d612b45f907e53fce5f0e2701a894e473d1dfa75a06b0"
+  },
+  "tests": {
+    "pass": 101,
+    "fail": 0,
+    "skipped": 3
+  },
+  "typecheck": "PASS",
+  "build": "PASS",
+  "browser": "NOT_RUN_USER_REQUEST",
+  "scope": [
+    "direct_link",
+    "legacy_sequence",
+    "refund",
+    "replay",
+    "rollback",
+    "admin_account_isolation"
+  ]
+}

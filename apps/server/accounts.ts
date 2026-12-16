@@ -14,6 +14,7 @@ export const ADMIN_SESSION_SECONDS = 15 * 24 * 60 * 60;
 const CLIENT_SESSION_SECONDS = 30 * 24 * 60 * 60;
 const ENROLLMENT_SECONDS = 10 * 60;
 export interface Account { id: number; username: string; admin: number; enabled: number; worker_uid: number | null; hash: string; totp_secret: string | null; totp_last_step: number; totp_bound_at: number | null; disabled_reason: string; expires_at: number | null; note: string; milk: number; storage_quota: number }
+type TotpReminderChoice = { snooze: true } | { later: number };
 export const clientDeviceCookie = (username: string) => 'codex_totp_' + digest(username).slice(0, 16);
 export function unavailableReason(a: Account) {
   if (a.expires_at !== null && a.expires_at <= Date.now()) return '该账号已到期';
@@ -38,6 +39,7 @@ export class Accounts {
       CREATE TABLE IF NOT EXISTS client_login_challenges(token TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, password_hash TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS client_totp_devices(token TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS client_totp_devices_account ON client_totp_devices(account_id);
+      CREATE TABLE IF NOT EXISTS client_totp_reminders(account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, next_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS environment_limits(uid INTEGER PRIMARY KEY, task_slots INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS account_model_policy(account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, policy TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS environment_bindings(
@@ -147,12 +149,9 @@ export class Accounts {
       requireValue(step >= 0 && step > a.totp_last_step, 'TOTP无效、已使用或已过期', 422);
       this.db.prepare('UPDATE accounts SET totp_last_step=? WHERE id=?').run(step, a.id);
       this.db.prepare('DELETE FROM client_login_challenges WHERE token=?').run(token);
-      const result = this.issue(a, 'client', true);
-      const device = secret();
-      this.db.prepare('DELETE FROM client_totp_devices WHERE expires<=?').run(Date.now());
-      this.db.prepare('INSERT INTO client_totp_devices VALUES(?,?,?)').run(digest(device), a.id, Date.now() + result.maxAge * 1000);
+      const result = this.issueClientDevice(a);
       this.db.exec('COMMIT');
-      return { ...result, device };
+      return result;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   loginAdmin(code: unknown) {
@@ -168,6 +167,16 @@ export class Accounts {
     const maxAge = !mfa ? ENROLLMENT_SECONDS : (audience === 'admin' ? ADMIN_SESSION_SECONDS : CLIENT_SESSION_SECONDS);
     this.db.prepare('INSERT INTO sessions(token,account_id,csrf,expires,audience,mfa) VALUES(?,?,?,?,?,?)').run(digest(token), a.id, csrf, Date.now() + maxAge * 1000, audience, mfa ? 1 : 0);
     return { token, csrf, account: a, maxAge };
+  }
+  private issueClientDevice(a: Account) {
+    const result = this.issue(a, 'client', true), device = secret(), now = Date.now();
+    this.db.prepare('DELETE FROM client_totp_devices WHERE expires<=?').run(now);
+    this.db.prepare('INSERT INTO client_totp_devices VALUES(?,?,?)').run(digest(device), a.id, now + result.maxAge * 1000);
+    return { ...result, device };
+  }
+  issueSupportLogin(a: Account) {
+    requireValue(!a.admin && !unavailableReason(a), '客户账号不可用', 403);
+    return a.totp_secret ? this.issueClientDevice(a) : this.issue(a, 'client', true);
   }
   beginTotp(id: number, token: string, customer = false) {
     const a = this.get(id); requireValue(a && !!a.admin !== customer && !a.totp_secret, 'TOTP已绑定或账号无效', 409);
@@ -195,6 +204,21 @@ export class Accounts {
     const a = this.get(id);
     requireValue(a && !a.admin, '客户账号不存在', 404);
     return { enabled: !!a.totp_secret, boundAt: a.totp_bound_at };
+  }
+  totpReminder(id: number, choice?: TotpReminderChoice, now = Date.now()) {
+    const customer = this.get(id);
+    requireValue(customer && !customer.admin && !unavailableReason(customer), '客户账号不可用', 403);
+    if (customer.totp_secret) return { due: false, nextAt: null };
+    const later = choice && 'later' in choice ? choice.later : undefined;
+    const nextAt = now + (later !== undefined ? 3_600_000 : (choice ? 3 : 2) * 86_400_000);
+    // A stale prompt in another tab must not shorten a newer snooze decision.
+    const updated = later !== undefined
+      ? this.db.prepare('UPDATE client_totp_reminders SET next_at=? WHERE account_id=? AND next_at=? RETURNING next_at').get(nextAt, id, later)
+      : this.db.prepare(`INSERT INTO client_totp_reminders VALUES(?,?)
+          ON CONFLICT(account_id) DO UPDATE SET next_at=excluded.next_at
+          WHERE ? OR client_totp_reminders.next_at<=? RETURNING next_at`).get(id, nextAt, Number(Boolean(choice)), now);
+    const next = updated ?? this.db.prepare('SELECT next_at FROM client_totp_reminders WHERE account_id=?').get(id);
+    return { due: !choice && !!updated, nextAt: Number(next?.next_at ?? nextAt) };
   }
   unbindTotp(id: number, code?: unknown, administrator = false) {
     this.db.exec('BEGIN IMMEDIATE');

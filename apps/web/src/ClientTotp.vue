@@ -28,6 +28,7 @@ async function confirm() {
   finally { pending.value = false; }
 }
 function closed() { revision++; qr.value = code.value = error.value = ''; pending.value = false; }
+defineExpose({ start });
 </script>
 
 <template>

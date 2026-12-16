@@ -4,6 +4,11 @@ import { crc32 } from 'node:zlib';
 import type { FileGuard } from './guard.js';
 import { parts } from './guard.js';
 import { AppError, requireValue } from './common.js';
+import { mebibyte } from '../../packages/storage-units.js';
+
+export function zipPrice(bytes: number, files: number, directories: number) {
+  return Math.ceil(bytes / (40 * mebibyte)) + Math.ceil(files / 100) + Math.ceil(directories / 200);
+}
 
 export const folderDownloadLimit = 20_000_000;
 const maxEntries = 4_000;
@@ -70,5 +75,7 @@ export async function folderArchive(guard: FileGuard, value: unknown, limit = fo
   const footer = Buffer.alloc(22);
   footer.writeUInt32LE(0x06054b50); footer.writeUInt16LE(entries.length, 8); footer.writeUInt16LE(entries.length, 10);
   footer.writeUInt32LE(central.reduce((sum, part) => sum + part.length, 0), 12); footer.writeUInt32LE(offset, 16);
-  return { name: names.at(-1)! + '.zip', data: Buffer.concat([...chunks, ...central, footer]) };
+  const directories = entries.filter(entry => entry.directory).length;
+  return { name: names.at(-1)! + '.zip', data: Buffer.concat([...chunks, ...central, footer]),
+    price: zipPrice(total, entries.length - directories, directories) };
 }

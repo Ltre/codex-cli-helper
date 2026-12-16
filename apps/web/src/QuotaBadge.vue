@@ -19,7 +19,7 @@ const windows = computed(() => [300, 10080].map(minutes => props.value?.windows?
 </script>
 <template>
   <div class="quota-widget">
-    <el-popover :visible="expanded" placement="top-start" width="min(290px, calc(100vw - 24px))" :show-arrow="false" :popper-options="{ strategy: 'fixed' }">
+    <el-popover :visible="expanded" placement="top-start" width="min(290px, calc(100vw - 24px))" popper-class="quota-floating-panel" :show-arrow="false" :popper-options="{ strategy: 'fixed' }">
     <template #reference>
     <button ref="badge" class="quota-badge" aria-label="查看Codex 5小时及每周剩余额度" :aria-expanded="expanded" @click="toggle" @keydown.esc.stop="expanded = false">
       <svg viewBox="0 0 44 44" aria-hidden="true"><path d="M 5 21 A 17 17 0 0 1 39 21" class="quota-track" /><path d="M 39 25 A 17 17 0 0 1 5 25" class="quota-track" /><path v-if="windows[0]" d="M 5 21 A 17 17 0 0 1 39 21" class="quota-fill" pathLength="100" :stroke-dasharray="windows[0].remaining + ' 100'" /><path v-if="windows[1]" d="M 39 25 A 17 17 0 0 1 5 25" class="quota-fill quota-week" pathLength="100" :stroke-dasharray="windows[1].remaining + ' 100'" /><text x="22" y="26" text-anchor="middle">{{ value?.available ? '%' : '?' }}</text></svg>

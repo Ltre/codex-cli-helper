@@ -128,7 +128,7 @@ func (ui *desktopUI) visibleTasks() []*queuedTask {
 	id := ui.current.client.key()
 	var tasks []*queuedTask
 	for _, task := range ui.tasks {
-		if task.client.key() == id {
+		if task.client.key() == id && !task.discarded {
 			tasks = append(tasks, task)
 		}
 	}
@@ -179,4 +179,5 @@ func (ui *desktopUI) drawTaskToolbar() {
 	ui.queueToolbar.AddChild(button("Ⅱ 全部暂停", func() { ui.setQueuePaused(true) }))
 	ui.queueToolbar.AddChild(button("▷ 全部继续", func() { ui.setQueuePaused(false) }))
 	ui.queueToolbar.AddChild(button("清空已完成", ui.clearFinished))
+	ui.queueToolbar.AddChild(button("清空所有", ui.clearAllTransfers))
 }

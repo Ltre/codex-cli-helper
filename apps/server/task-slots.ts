@@ -1,16 +1,25 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { requireValue } from './common.js';
+import { addSingaporeMonths, monthlyTaskSlots, taskRentalPrice } from './milk-billing.js';
 
 export class TaskSlots {
   constructor(private db: DatabaseSync) {
     db.exec(`CREATE TABLE IF NOT EXISTS account_base_task_slots(account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, slots INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS rented_task_slots(
         account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, slot INTEGER NOT NULL, expires INTEGER NOT NULL,
-        operation TEXT UNIQUE, environment TEXT, PRIMARY KEY(account,slot));`);
+        operation TEXT UNIQUE, environment TEXT, PRIMARY KEY(account,slot));
+      CREATE TABLE IF NOT EXISTS task_slot_receipts(
+        reference TEXT PRIMARY KEY, account INTEGER NOT NULL, quantity INTEGER NOT NULL, months INTEGER NOT NULL,
+        yuan INTEGER NOT NULL, expires TEXT NOT NULL, occurred INTEGER NOT NULL);`);
   }
 
   base(account: number) {
-    return Number(this.db.prepare('SELECT slots FROM account_base_task_slots WHERE account=?').get(account)?.slots ?? 2);
+    const manual = this.db.prepare('SELECT slots FROM account_base_task_slots WHERE account=?').get(account);
+    if (manual) return Number(manual.slots);
+    const now = Date.now();
+    const tier = this.db.prepare('SELECT tier FROM milk_monthly_periods WHERE account=? AND starts<=? AND ends>? ORDER BY starts DESC LIMIT 1')
+      .get(account, now, now);
+    return monthlyTaskSlots.get(Number(tier?.tier)) ?? 2;
   }
 
   view(account: number) {
@@ -54,5 +63,33 @@ export class TaskSlots {
   release(account: number, environment: string, operation: string) {
     this.db.prepare('UPDATE rented_task_slots SET operation=NULL,environment=NULL WHERE account=? AND environment=? AND operation=?')
       .run(account, environment, operation);
+  }
+
+  receiveRental(account: number, reference: string, quantity: number, months: number, yuan: number, after?: () => void) {
+    requireValue(Number.isInteger(quantity) && quantity >= 1 && quantity <= 16 && Number.isInteger(months) &&
+      months >= 1 && months <= 1200 && yuan * 100 === quantity * months * taskRentalPrice, '请核对并行任务槽位实收金额');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const prior = this.db.prepare('SELECT * FROM task_slot_receipts WHERE reference=?').get(reference);
+      if (prior) {
+        requireValue(prior.account === account && prior.quantity === quantity && prior.months === months && prior.yuan === yuan,
+          '该转账参考号已登记', 409);
+      } else {
+        const now = Date.now(), expires: number[] = [];
+        const read = this.db.prepare('SELECT expires FROM rented_task_slots WHERE account=? AND slot=?');
+        const update = this.db.prepare(`INSERT INTO rented_task_slots(account,slot,expires) VALUES(?,?,?)
+          ON CONFLICT(account,slot) DO UPDATE SET expires=excluded.expires`);
+        for (let slot = 1; slot <= quantity; slot++) {
+          const end = addSingaporeMonths(Math.max(now, Number(read.get(account, slot)?.expires ?? 0)), months);
+          update.run(account, slot, end);
+          expires.push(end);
+        }
+        this.db.prepare('INSERT INTO task_slot_receipts VALUES(?,?,?,?,?,?,?)')
+          .run(reference, account, quantity, months, yuan, JSON.stringify(expires), now);
+      }
+      after?.();
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    return this.view(account);
   }
 }

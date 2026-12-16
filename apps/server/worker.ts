@@ -1,6 +1,6 @@
 import multipart from '@fastify/multipart';
 import path from 'node:path';
-import { readlink, readdir, stat, statfs } from 'node:fs/promises';
+import { readFile, readlink, readdir, stat, statfs } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { server } from './http.js';
 import { checkVersion, Files, previewLimit, textContent, webUploadLimit } from './files.js';
@@ -25,12 +25,17 @@ import { installSkill } from './skills.js';
 import { PaidTurns } from './paid-turns.js';
 import { isPaidOperation, paidMessageOperation } from './paid-slots.js';
 import { WorkMeter } from './work-meter.js';
+import { HomeStorage } from './home-storage.js';
+import { GeneratedImages } from './generated-images.js';
 async function hasUidCodex(uid: number) {
   if (process.platform !== 'linux') return false;
   for (const pid of await readdir('/proc')) {
     if (!/^\d+$/.test(pid) || Number(pid) === process.pid) continue;
     const base = '/proc/' + pid;
-    try { if ((await stat(base)).uid === uid && path.basename(await readlink(base + '/exe')) === 'codex') return true; }
+    try {
+      if ((await stat(base)).uid !== uid) continue;
+      if ((await readFile(base + '/comm', 'utf8')).trim() === 'codex' || path.basename(await readlink(base + '/exe')) === 'codex') return true;
+    }
     catch (error) {
       if (!['ENOENT', 'EACCES', 'EPERM', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
     }
@@ -55,6 +60,10 @@ export async function worker(config: WorkerConfig) {
   const terminal = new CustomerTerminal(config);
   const desktop = new DesktopFiles(config);
   const homeFiles = await new FileGuard(config.homeDir).init();
+  const homeStorage = new HomeStorage(config, homeFiles, conversations, files, loginDb, () => hasUidCodex(config.uid));
+  const generatedImages = new GeneratedImages(loginDb, homeFiles, files.upload, config.uid,
+    owner => conversations.deletedNativeThreads(owner), () => conversations.imageHistory());
+  conversations.beforeNativeDelete = threads => generatedImages.rememberBeforeDelete(threads);
   await app.register(multipart, { limits: { fileSize: webUploadLimit + 1, files: 1, fields: 0, parts: 1 }, throwFileSizeLimit: false });
   app.addContentTypeParser('application/octet-stream', (_request, payload, done) => done(null, payload));
   app.get('/health', async () => ({ ok: true, uid: config.uid }));
@@ -62,10 +71,42 @@ export async function worker(config: WorkerConfig) {
   const storageLimit = (request: { headers: Record<string, string | string[] | undefined> }) => Number(request.headers['x-codex-storage-quota'] ?? defaultStorageQuota);
   const contentBytes = (value: unknown) => typeof value === 'string' && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0;
   app.addHook('preHandler', async request => {
+    if (conversations.inMaintenance) {
+      const native = /^\/(?:codex|quota|models|terminal|internal\/paid-turns)(?:[/?]|$)/.test(request.url) || request.url.startsWith('/sessions?names=1');
+      const writes = !['GET', 'HEAD'].includes(request.method) && /^\/(?:sessions|files|uploads|trash|desktop|rules)(?:[/?]|$)/.test(request.url);
+      requireValue(!native && !writes, '该运行环境正在维护，请稍后重试', 409);
+    }
     const value = request.headers['x-codex-task-slots'];
     if (value !== undefined) conversations.setSlotLimit(Number(value));
     const rules = request.headers['x-codex-model-policy'];
     if (typeof rules === 'string') conversations.setModelPolicy(owner(request), readModelPolicy(JSON.parse(rules)));
+  });
+  app.get('/internal/home-storage', async () => homeStorage.scan());
+  app.get('/internal/home-storage/history', async request => homeStorage.history(owner(request)));
+  app.get('/internal/home-storage/images', async request => generatedImages.scan(owner(request)));
+  app.post('/internal/home-storage/images/plan', async request => generatedImages.prepare(owner(request), (request.body as any)?.images));
+  app.post('/internal/home-storage/images/execute', async request => {
+    const actor = owner(request), { id, confirmation } = (request.body ?? {}) as any;
+    requireValue(typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id) && confirmation === '清理生图副本', '请确认生图副本清理');
+    return homeStorage.runImageCleanup(actor, id, save => files.quota.run(() =>
+      generatedImages.clean(actor, id, () => terminal.isRunning() ? Promise.resolve(true) : hasUidCodex(config.uid), save)));
+  });
+  app.post('/internal/home-storage/plan', async request => homeStorage.prepare(owner(request), (request.body as any)?.sessions));
+  app.post('/internal/home-storage/execute', async request => {
+    const { id, confirmation } = (request.body as any) ?? {};
+    requireValue(typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id), '清理计划标识无效');
+    return homeStorage.execute(owner(request), id, confirmation);
+  });
+  app.post('/internal/home-storage/database', async (request, reply) => {
+    const { id, name, confirmation } = (request.body ?? {}) as Record<string, unknown>;
+    const backup = await homeStorage.prepareDatabase(owner(request), id, name, confirmation, () => terminal.isRunning());
+    return reply.header('Content-Length', backup.size).header('x-codex-backup-sha256', backup.digest)
+      .header('x-codex-backup-key', backup.key).type('application/octet-stream').send(backup.stream);
+  });
+  app.post('/internal/home-storage/database/:id/finish', async request => {
+    const { id } = request.params as { id: string };
+    const { key, archived } = (request.body ?? {}) as Record<string, unknown>;
+    return homeStorage.finishDatabase(owner(request), id, key, archived);
   });
   app.get('/codex/account', async request => codexAccount.status(owner(request)));
   app.post('/codex/logout', async () => conversations.logout(() => codexAccount.logout()));
@@ -141,6 +182,7 @@ export async function worker(config: WorkerConfig) {
     return files.batch(operation, items, target, storageLimit(request));
   });
   app.get('/files/text', async request => files.readText((request.query as any).path));
+  app.post('/files/directory-sizes', async request => files.directorySizes((request.body as any)?.paths));
   app.put('/files/text', { bodyLimit: 20 * 1024 * 1024 }, async request => {
     const { text, version } = (request.body ?? {}) as any;
     return files.writeText((request.query as any).path, text, version, storageLimit(request));
@@ -161,6 +203,7 @@ export async function worker(config: WorkerConfig) {
     } catch (error) { await handle.close(); throw error; }
   });
   app.get('/trash', async () => ({ entries: files.deleted() }));
+  app.post('/trash/empty', async () => files.emptyTrash());
   app.post('/trash/restore', async request => files.restore((request.body as any)?.id, storageLimit(request)));
   app.post('/uploads', async (request, reply) => {
     const item = await request.file(); requireValue(item, '请选择文件');
@@ -219,6 +262,7 @@ export async function worker(config: WorkerConfig) {
       const result = await folderArchive(files.upload, (request.query as any).path);
       if (!result) return reply.redirect('/desktop-download', 303);
       return reply.type('application/zip').header('Cache-Control', 'private, no-store')
+        .header('X-Codex-Zip-Price', result.price)
         .header('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(result.name)).send(result.data);
     } finally { archiveJobs--; }
   });

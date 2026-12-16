@@ -20,7 +20,7 @@ import { cancelled, remember, remembered, sessionAborted } from './browser-state
 import { uploadChunks, type UploadedFile } from './chunk-transfer';
 import { useMobileTabSwipe } from './mobile-tab-swipe';
 import { imagePreviewLink, localReferenceLink, mergeTranscript, replyImages, sessionTitlePreview, uploadDownloadLink, type ConversationMessage, type ConversationStep, type LiveTurn, type RuleMessage } from './conversation-content';
-const emit = defineEmits<{ wallet: [value: { balance: number; available: number }] }>();
+const emit = defineEmits<{ wallet: [value: { balance: number; available: number }]; storageLimit: []; rechargeNeeded: [] }>();
 const props = defineProps<{
   request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any>;
   csrf: string;
@@ -32,6 +32,13 @@ const props = defineProps<{
 }>();
 const error = ref('');
 const isActive = ref(false);
+function notifyMilkShortage(title: string, message: string, duration = 10000) {
+  if (!isActive.value) return;
+  emit('rechargeNeeded');
+  void nextTick(() => {
+    if (isActive.value) ElNotification({ title, message, type: 'error', position: 'bottom-right', duration, customClass: 'milk-shortage-notification' });
+  });
+}
 let alive = true;
 let opened = false;
 function scoped(url: string) {
@@ -51,7 +58,7 @@ function openComposerMenu(command: 'prompts' | 'rules' | 'file') {
   else fileInput.value?.click();
 }
 const files = ref<any[]>([]), directory = ref(''), sessions = ref<any[]>([]), selected = ref('');
-const previewFile = ref<{ path: string; name: string }>();
+const previewFile = ref<{ path: string; name: string; version?: string }>();
 const batchFile = ref<{ items: any[]; operation: 'copy' | 'move' | 'trash' }>();
 function beginBatch(operation: 'copy' | 'move' | 'trash') {
   const items = files.value.filter(file => checked.value.includes(file.path) && !file.unsupported);
@@ -95,29 +102,40 @@ const queuedLive = computed(() => submissionHere.value ? submissionHere.value.li
 const finishedTurns = ref<LiveTurn[]>([]);
 const rulePreview = ref<{ mode: 'rules' | 'prompt'; message: RuleMessage }>();
 const selectedModel = computed(() => modelList.value.find(m => m.model === model.value));
+const deletingSessions = reactive(new Set<string>());
+const removedSessions = new Set<string>();
 async function loadModels() { try { modelList.value = (await api('/models')).models; if (!model.value) { model.value = modelList.value[0]?.model || ''; effort.value = selectedModel.value?.defaultEffort || ''; } modelError.value = ''; } catch (e: any) { modelError.value = e.message; } }
 async function loadQuota() { try { quota.value = await api('/quota'); quotaError.value = ''; } catch (e: any) { quotaError.value = e.message; } }
 async function newSession() { await run(async () => { const r = await api('/sessions', 'POST', {}); await refreshSessions(); await choose(r.id); sessionNotice.value = '新会话已创建。'; }); }
 async function pinSession(s: any) { await run(async () => { await api('/sessions/' + s.id + '/pin', 'PUT', { pinned: !s.pinned }); await refreshSessions(); sessionNotice.value = s.pinned ? '已取消置顶。' : '会话已置顶。'; }); }
 async function deleteSession(s: any) {
+  if (deletingSessions.has(s.id)) return;
   try { await ElMessageBox.confirm('永久删除“' + s.title + '”及其派生子会话？Codex原始会话记录也会删除，无法恢复。', '删除Codex会话', { type: 'warning', confirmButtonText: '永久删除', cancelButtonText: '取消' }); } catch { return; }
   await run(async () => {
+    if (deletingSessions.has(s.id) || removedSessions.has(s.id)) return;
+    deletingSessions.add(s.id);
     let removed = '会话已删除。';
     try {
-      const result = await api('/sessions/' + s.id, 'DELETE');
-      if (result.warning) removed = result.warning;
-      void clearMediaCache(props.accountId);
-    }
-    catch (e: any) {
-      if (!e.message?.includes('从 Web 列表移除')) throw e;
-      try { await ElMessageBox.confirm(e.message, '移除 Web 列表条目', { confirmButtonText: '仅从列表移除', cancelButtonText: '取消' }); }
-      catch { return; }
-      await api('/sessions/' + s.id + '/hide', 'POST');
-      removed = '已从 Web 列表移除。原始记录保留。';
-    }
-    drafts.delete(s.id); remember(storageKey + ':draft:' + s.id, undefined);
-    if (selected.value === s.id) await choose('');
-    await refreshSessions(); sessionNotice.value = removed;
+      try {
+        const result = await api('/sessions/' + s.id, 'DELETE');
+        if (result.warning) removed = result.warning;
+        void clearMediaCache(props.accountId);
+      } catch (error: any) {
+        if (!error.message?.includes('从 Web 列表移除')) throw error;
+        deletingSessions.delete(s.id);
+        try { await ElMessageBox.confirm(error.message, '移除 Web 列表条目', { confirmButtonText: '仅从列表移除', cancelButtonText: '取消' }); }
+        catch { return; }
+        deletingSessions.add(s.id);
+        await api('/sessions/' + s.id + '/hide', 'POST');
+        removed = '已从 Web 列表移除。原始记录保留。';
+      }
+      removedSessions.add(s.id);
+      sessions.value = sessions.value.filter(session => session.id !== s.id);
+      drafts.delete(s.id); remember(storageKey + ':draft:' + s.id, undefined);
+      sessionNotice.value = removed;
+      if (selected.value === s.id) await choose('');
+      void refreshSessions().catch(() => {});
+    } finally { deletingSessions.delete(s.id); }
   });
 }
 async function sendMessage(steer = false) {
@@ -169,7 +187,8 @@ async function sendMessage(steer = false) {
     }
     if (e.status === 409 && /Codex 登录状态/.test(e.message)) { available.value = false; void signIn.value?.retry(); }
     if (id === selected.value || !selected.value) composerError.value = e.message;
-    if (isActive.value && e.code !== 'TASK_SLOTS_FULL') ElNotification({ title: '消息未发送', message: e.message, type: 'error', position: 'bottom-right', duration: 10000 });
+    if (e.code === 'MILK_INSUFFICIENT') notifyMilkShortage('消息未发送', e.message);
+    else if (isActive.value && e.code !== 'TASK_SLOTS_FULL') ElNotification({ title: '消息未发送', message: e.message, type: 'error', position: 'bottom-right', duration: 10000 });
   }
   finally { pendingSubmission.value = undefined; sending.value = false; }
 }
@@ -219,6 +238,7 @@ async function requestPaidSlot(kind: 'reserve' | 'immediate') {
     if (offer.session === selected.value) { paidSlot.value = result.slot; slotOffer.value = undefined; composerError.value = ''; }
   } catch (error: any) {
     if (error !== 'cancel' && error !== 'close' && !cancelled(error)) composerError.value = error.message;
+    if (error?.code === 'MILK_INSUFFICIENT') notifyMilkShortage('消息未发送', error.message);
   } finally { applyingSlot.value = false; }
 }
 async function cancelPaidSlot() {
@@ -230,17 +250,30 @@ async function cancelPaidSlot() {
 }
 async function stopReply() { await run(async () => { await api('/sessions/' + selected.value + '/stop', 'POST', {}); }); }
 const queueChanging = ref(false);
-async function controlQueue(operation: 'retry' | 'clear' | 'steer', entryId?: string) {
+const withdrawWarning = ref(false), withdrawing = ref(false);
+async function controlQueue(operation: 'retry' | 'clear' | 'steer' | 'withdraw', entryId?: string) {
   if (queueChanging.value) return;
   const id = selected.value;
+  const source = draftFor(id);
+  withdrawWarning.value = false;
+  if (operation === 'withdraw' && (source.text || source.attachments.length || pendingAttachments.value)) {
+    withdrawWarning.value = true;
+    return;
+  }
+  withdrawing.value = operation === 'withdraw';
   queueChanging.value = true;
   try {
     await run(async () => {
-      await api('/sessions/' + id + '/queue', 'POST', { operation, entryId, expectedTurnId: live.value?.turnId });
+      const result = await api('/sessions/' + id + '/queue', 'POST', { operation, entryId, expectedTurnId: live.value?.turnId });
+      if (operation === 'withdraw') {
+        source.text = [result.text, source.text].filter(Boolean).join('\n\n');
+        for (const item of result.attachments ?? []) referenceFile({ ...item, name: item.path.split('/').at(-1) }, id);
+        saveDraft(id);
+      }
       const state = await api('/sessions/' + id + '/live');
       if (id === selected.value) setLive(state);
     });
-  } finally { queueChanging.value = false; }
+  } finally { queueChanging.value = false; withdrawing.value = false; }
 }
 
 const mobileTabs = [
@@ -322,14 +355,10 @@ let agentRevision = 0;
 const agentView = ref<HTMLElement>();
 const agentFollowing = ref(true);
 const agentsRead = ref<Record<string, string>>({});
+const pendingAgentReads = new Map<string, string>();
+let agentReadRevision = 0;
 const agentTabNotice = ref(false);
 watch(subagents, (current, previous) => {
-  for (const agent of current) {
-    const prior = agentsRead.value[agent.id];
-    // Older builds stored rollout offsets, including operation rows, as read markers.
-    if (prior && !prior.startsWith('answer:') && agent.marker) agentsRead.value[agent.id] = agent.marker;
-  }
-  remember(storageKey + ':agents-read:' + selected.value, agentsRead.value);
   if (panelMode.value === 'subagents') return;
   const markers = new Map(previous.map(agent => [agent.id, agent.marker]));
   if (current.some(agent => agent.marker && agent.marker !== markers.get(agent.id) && agent.marker !== agentsRead.value[agent.id]))
@@ -337,11 +366,38 @@ watch(subagents, (current, previous) => {
 });
 let agentsPollRunning = false, agentPollAt = 0;
 let agentLoaded = '', agentContentRevision = '';
+function saveAgentRead(session: string, child: string, marker: string) {
+  const key = session + ':' + child;
+  if (!marker.startsWith('answer:') || pendingAgentReads.get(key) === marker) return;
+  pendingAgentReads.set(key, marker);
+  ++agentReadRevision;
+  void api('/sessions/' + session + '/subagent-read', 'PUT', { child, marker }).then(() => {
+    if (session === selected.value && pendingAgentReads.get(key) === marker) agentsRead.value[child] = marker;
+    ++agentReadRevision;
+  }).catch(() => {}).finally(() => {
+    if (pendingAgentReads.get(key) === marker) pendingAgentReads.delete(key);
+  });
+}
+async function refreshAgentList(id: string, revision: number, children: any[]) {
+  const readVersion = agentReadRevision;
+  const saved = await api('/sessions/' + id + '/subagent-read');
+  if (revision !== agentRevision) return;
+  if (readVersion === agentReadRevision) agentsRead.value = saved.read;
+  const legacy = remembered<Record<string, string>>(storageKey + ':agents-read:' + id, {});
+  for (const agent of children) {
+    if (!agentsRead.value[agent.id] && legacy[agent.id] === agent.marker && agent.marker) {
+      agentsRead.value[agent.id] = agent.marker;
+      saveAgentRead(id, agent.id, agent.marker);
+    }
+  }
+  subagents.value = children;
+  if (panelMode.value !== 'subagents' && !children.some(agent => agent.marker && agentsRead.value[agent.id] !== agent.marker))
+    agentTabNotice.value = false;
+}
 function markAgentSeen() {
   if (!currentAgent.value || !agentLoaded || panelMode.value !== 'subagents' || props.covered ||
       document.hidden || narrow.value && mobileTab.value !== 'files') return;
-  agentsRead.value[currentAgent.value] = agentLoaded;
-  remember(storageKey + ':agents-read:' + selected.value, agentsRead.value);
+  if (agentsRead.value[currentAgent.value] !== agentLoaded) saveAgentRead(selected.value, currentAgent.value, agentLoaded);
 }
 function agentScroll() {
   if (!agentView.value) return;
@@ -363,7 +419,7 @@ watch(selected, () => {
   ++agentRevision;
   if (panelMode.value === 'subagents') panelMode.value = 'files';
   subagents.value = []; subagentMessages.value = []; currentAgent.value = ''; agentError.value = ''; agentPending.value = false;
-  agentsRead.value = remembered(storageKey + ':agents-read:' + selected.value, {}); agentPollAt = 0; agentLoaded = agentContentRevision = '';
+  agentsRead.value = {}; agentPollAt = 0; agentLoaded = agentContentRevision = '';
   agentTabNotice.value = false;
 });
 async function openSubagents(child?: string, older = false) {
@@ -386,7 +442,7 @@ async function openSubagents(child?: string, older = false) {
       }
       if (!older && agentFollowing.value) { markAgentSeen(); void nextTick(() => { if (agentView.value) agentView.value.scrollTop = agentView.value.scrollHeight; }); }
     }
-    else subagents.value = result.children;
+    else await refreshAgentList(id, version, result.children);
   } catch (error: any) { if (!cancelled(error) && version === agentRevision) agentError.value = error.message; }
   finally { if (version === agentRevision) agentPending.value = false; }
 }
@@ -399,7 +455,8 @@ async function refreshAgentUpdates() {
   try {
     const response = await api('/sessions/' + id + '/subagents');
     if (revision !== agentRevision) return;
-    subagents.value = response.children;
+    await refreshAgentList(id, revision, response.children);
+    if (revision !== agentRevision) return;
     const agent = subagents.value.find(item => item.id === currentAgent.value);
     if (!agent || (agent.revision ?? agent.marker) === agentContentRevision || panelMode.value !== 'subagents') return;
     const page = await api('/sessions/' + id + '/subagents?' + new URLSearchParams({ child: agent.id }));
@@ -590,7 +647,14 @@ async function refreshFiles(signal?: AbortSignal) {
   listedDirectory = requested;
   uploadRoot.value = result.uploadRoot || '';
 }
-async function refreshSessions() { sessions.value = (await api('/sessions?names=1')).sessions; }
+function applySessions(rows: typeof sessions.value) {
+  const list = rows.filter(row => !removedSessions.has(row.id));
+  for (const [index, row] of sessions.value.entries()) {
+    if (deletingSessions.has(row.id) && !removedSessions.has(row.id) && !list.some(item => item.id === row.id)) list.splice(index, 0, row);
+  }
+  sessions.value = list;
+}
+async function refreshSessions() { applySessions((await api('/sessions?names=1')).sessions); }
 async function readHistory(immediate = false) {
   const interval = live.value?.busy ? 1800 : socket?.connected ? 8000 : 3500;
   if (!available.value || !selected.value || historyController || !alive || (!immediate && Date.now() - lastHistoryRead < interval)) return;
@@ -817,12 +881,21 @@ function connectWorkspace() {
   socket = io({ transports: ['websocket', 'polling'], tryAllTransports: true, auth: { environment: props.environment } });
   socket.on('connect', () => { if (isActive.value && available.value) void readHistory(true); });
   socket.on('wallet.changed', value => { availableMilk.value = value.available; emit('wallet', value); });
+  socket.on('download.insufficient', (message: string) => notifyMilkShortage('下载失败', message));
   socket.on('sessions.changed', data => {
     if (!isActive.value || !available.value) return;
     const old = sessions.value.find(session => session.id === selected.value)?.modified;
-    sessions.value = data.sessions;
+    applySessions(data.sessions);
     if (old !== sessions.value.find(session => session.id === selected.value)?.modified) void readHistory(true);
   });
+}
+function markDownload(event: MouseEvent) {
+  const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
+  if (!link || link.origin !== location.origin || !['/api/files/download', '/api/files/folder-download'].includes(link.pathname)) return;
+  const url = new URL(link.href);
+  if (socket?.connected && socket.id) url.searchParams.set('downloadSocket', socket.id);
+  else url.searchParams.delete('downloadSocket');
+  link.href = url.href;
 }
 async function start() {
   connectWorkspace();
@@ -848,6 +921,43 @@ async function renameSession(session: { id: string; title: string }) {
 }
 async function remove(file: any) { if (!confirm('将“' + file.name + '”移入回收站？')) return; await run(async () => { try { await api('/files/trash', 'POST', { path: file.path }); await refreshFiles(); fileNotice.value = '“' + file.name + '”已移入回收站。'; } catch (e: any) { fileNotice.value = '“' + file.name + '”回收失败：' + e.message; throw e; } }); }
 async function showTrash() { panelMode.value = 'trash'; await run(async () => { trash.value = (await api('/trash')).entries; }); }
+const trashBusy = ref(false);
+async function emptyTrash() {
+  if (trashBusy.value) return;
+  try {
+    await ElMessageBox.confirm('永久删除回收站内的所有文件和目录？删除后无法恢复。', '清空回收站',
+      { type: 'warning', confirmButtonText: '永久清空', cancelButtonText: '取消' });
+  } catch { return; }
+  trashBusy.value = true;
+  try { await run(async () => {
+    try { await api('/trash/empty', 'POST', {}); }
+    finally { trash.value = (await api('/trash')).entries; }
+  }); } finally { trashBusy.value = false; }
+}
+const directorySizes = ref<Record<string, number | null>>({});
+watch([directory, panelMode, files, isActive], ([_, mode, entries, active], __, cleanup) => {
+  if (!active || mode !== 'files') return;
+  const abort = new AbortController();
+  cleanup(() => abort.abort());
+  const timer = setTimeout(async () => {
+    const folders = entries.filter(file => file.directory && !file.unsupported).map(file => file.path);
+    for (let index = 0; index < folders.length && !abort.signal.aborted; index += 4) {
+      try {
+        const { results } = await api('/files/directory-sizes', 'POST', { paths: folders.slice(index, index + 4) }, abort.signal);
+        if (!abort.signal.aborted) for (const item of results) directorySizes.value[item.path] = item.bytes;
+      } catch { return; }
+    }
+  }, 120);
+  cleanup(() => clearTimeout(timer));
+});
+watch(directory, () => { directorySizes.value = {}; });
+function directorySize(path: string) {
+  const bytes = directorySizes.value[path];
+  if (bytes === null) return '目录 · 大小暂不可用';
+  if (bytes === undefined) return '目录';
+  const unit = bytes < 1024 ? [1, 'B'] as const : bytes < 1024 ** 2 ? [1024, 'KB'] as const : [1024 ** 2, 'MB'] as const;
+  return '目录 · ' + new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(bytes / unit[0]) + ' ' + unit[1];
+}
 async function restore(id: string) { await run(async () => {
   await api('/trash/restore', 'POST', { id });
   if (panelMode.value === 'trash') trash.value = (await api('/trash')).entries;
@@ -936,7 +1046,9 @@ function queueUpload(row: UploadRow) {
       if (cancelled(e)) { row.state = 'failed'; row.error = '上传已取消，可重试'; return; }
       row.state = 'failed'; row.error = e.message || '上传未完成';
       uploadError.value = row.name + '：' + row.error;
-      if (isActive.value) ElNotification({ title: '上传失败', message: uploadError.value, type: 'error', position: 'top-right', duration: 12000 });
+      if (e.code === 'MILK_INSUFFICIENT') notifyMilkShortage('上传失败', uploadError.value, 12000);
+      else if (isActive.value) ElNotification({ title: '上传失败', message: uploadError.value, type: 'error', position: 'top-right', duration: 12000 });
+      if (isActive.value && e.code === 'STORAGE_QUOTA') emit('storageLimit');
     }
   }).catch(() => {});
 }
@@ -1022,7 +1134,7 @@ onUnmounted(() => {
   <template v-if="available">
     <div ref="viewport" class="workbench-viewport" @pointerdown.capture="startSwipe" @pointermove.passive="moveSwipe"
       @pointerup="endSwipe" @pointercancel="endSwipe" @lostpointercapture.self="endSwipe" @click.capture="suppressSwipeClick">
-    <main ref="track" class="workspace" :class="'tab-' + mobileTab" :style="{ '--mobile-page-offset': pageOffset }">
+    <main ref="track" class="workspace" :class="'tab-' + mobileTab" :style="{ '--mobile-page-offset': pageOffset }" @click.capture="markDownload">
     <section class="panel session-list" :inert="narrow && mobileTab !== 'sessions' || undefined">
       <div class="panel-heading"><h2>Codex 会话</h2><el-button text @click="run(refreshSessions)">刷新</el-button></div>
       <el-button class="new-session" type="primary" plain @click="newSession">＋ 新建会话</el-button>
@@ -1031,11 +1143,13 @@ onUnmounted(() => {
         <p v-if="!sessions.length" class="empty-sessions">还没有会话。新建后即可开始，也可在原终端运行 Codex。</p>
         <template v-for="(s, index) in sessions" :key="s.id">
         <hr v-if="index > 0 && sessions[index - 1].pinned && !s.pinned" class="session-pin-divider" />
-        <el-dropdown trigger="contextmenu" placement="bottom-start" popper-class="session-context-menu" class="session-wrap"
+        <el-dropdown trigger="contextmenu" placement="bottom-start" popper-class="session-context-menu" class="session-wrap" :disabled="deletingSessions.has(s.id)"
           @command="(command: string) => command === 'rename' ? renameSession(s) : command === 'pin' ? pinSession(s) : deleteSession(s)">
-          <button class="session" :class="{ active: selected === s.id }"
+          <button class="session" :class="{ active: selected === s.id, 'session-deleting': deletingSessions.has(s.id) }"
+            :aria-busy="deletingSessions.has(s.id)" :disabled="deletingSessions.has(s.id)"
             :title="[s.title, displayTime(s.modified)].filter(Boolean).join('\n')" @click="choose(s.id)">
             <strong><span v-if="s.busy || selected === s.id && live?.busy" class="session-running" aria-label="执行中"></span>{{ s.pinned ? '⌃ ' : '' }}{{ sessionTitlePreview(s.title) }}</strong>
+            <ComposerGlow v-if="deletingSessions.has(s.id)" active :cycle="1150" :halo=".36" />
           </button>
           <template #dropdown><el-dropdown-menu>
             <el-dropdown-item command="rename"><span aria-hidden="true">✎</span> 修改标题</el-dropdown-item>
@@ -1116,7 +1230,7 @@ onUnmounted(() => {
         </div>
         <details v-if="queuedLive?.queued?.length" class="queued-followups" open>
           <summary>排队消息（{{ queuedLive.queued.length }}）</summary>
-          <ol v-if="queuedLive.queueEntries"><li v-for="item in queuedLive.queueEntries" :key="item.id">{{ item.text }} <el-button v-if="live?.busy && live.turnId" text type="success" :disabled="queueChanging || !!submissionHere" @click="controlQueue('steer', item.id)">插队</el-button></li></ol>
+          <ol v-if="queuedLive.queueEntries"><li v-for="item in queuedLive.queueEntries" :key="item.id">{{ item.text }} <el-button v-if="live?.busy && live.turnId" text type="success" :disabled="queueChanging || !!submissionHere" @click="controlQueue('steer', item.id)">插队</el-button><el-button text :disabled="queueChanging || !!submissionHere" @click="controlQueue('withdraw', item.id)">撤回并编辑</el-button></li></ol>
           <ol v-else><li v-for="(text, index) in queuedLive.queued" :key="index">{{ text }}</li></ol>
           <el-button v-if="!live?.busy" text :disabled="queueChanging" @click="controlQueue('retry')">继续发送</el-button>
           <el-button text :disabled="queueChanging" @click="controlQueue('clear')">清空等待消息</el-button>
@@ -1166,14 +1280,22 @@ onUnmounted(() => {
         {{ availableMilk < 15 ? '可用奶粉不足 15g，请充值后发送新消息。' : '奶粉余额不足 200g，请及时充值。' }}
       </p>
       <form v-if="available" class="composer" @submit.prevent="sendMessage()" @input="activity" @dragover="dragComposerFiles" @drop.stop="dropComposerFiles">
+        <span v-if="live?.contextPercent !== undefined || live?.contextCompacting" class="composer-context"
+          :class="{ 'context-compacting': live.contextCompacting }" role="img"
+          :title="live.contextCompacting ? '正在压缩上下文' : '上下文已使用 ' + live.contextPercent + '%'"
+          :aria-label="live.contextCompacting ? '正在压缩上下文' : '上下文已使用 ' + live.contextPercent + '%'">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--app-line)" stroke-width="2" />
+            <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" pathLength="100" :stroke-dasharray="(live.contextCompacting ? 28 : live.contextPercent) + ' 100'" transform="rotate(-90 12 12)" />
+          </svg>
+        </span>
         <button type="button" class="composer-speed" :disabled="loadingPreferences || savingPreferences" :aria-pressed="fastTurn" :title="fastTurn ? '加速推理' : '普通推理速度'" :aria-label="fastTurn ? '切换为普通推理速度' : '切换为加速推理'" @click="fastTurn = !fastTurn; savePreference()">
           <svg viewBox="0 0 24 24" :fill="fastTurn ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M13.4 2.5 5.5 13h5.3l-1 8.5L18.5 11H13z" /></svg>
         </button>
         <ComposerGlow :active="!!submissionHere" />
         <div class="composer-options">
           <el-select v-model="policy" class="composer-policy" aria-label="审批策略"><el-option label="请求批准" value="request" /><el-option label="帮我批准" value="auto" /><el-option label="只读" value="readonly" /></el-select>
-          <el-select v-model="model" :style="{ width: 'calc(' + Math.min(22, String(selectedModel?.label || model || '默认模型').length) + 'ch + 42px)' }" placeholder="默认模型" aria-label="Codex模型" :disabled="!modelList.length || loadingPreferences || savingPreferences" @change="savePreference(true)"><el-option v-for="m in modelList" :key="m.model" :label="m.label" :value="m.model" /></el-select>
-          <el-select v-model="effort" :style="{ width: 'calc(' + Math.max(5, effort.length) + 'ch + 30px)' }" placeholder="强度" aria-label="推理强度" :disabled="!selectedModel?.efforts?.length || loadingPreferences || savingPreferences" @change="savePreference()"><el-option v-for="e in selectedModel?.efforts || []" :key="e" :value="e" :label="e" /></el-select>
+          <el-select v-model="model" :style="{ '--composer-option-width': 'calc(' + Math.min(22, String(selectedModel?.label || model || '默认模型').length) + 'ch + 42px)' }" placeholder="默认模型" aria-label="Codex模型" :disabled="!modelList.length || loadingPreferences || savingPreferences" @change="savePreference(true)"><el-option v-for="m in modelList" :key="m.model" :label="m.label" :value="m.model" /></el-select>
+          <el-select v-model="effort" :style="{ '--composer-option-width': 'calc(' + Math.max(5, effort.length) + 'ch + 30px)' }" placeholder="强度" aria-label="推理强度" :disabled="!selectedModel?.efforts?.length || loadingPreferences || savingPreferences" @change="savePreference()"><el-option v-for="e in selectedModel?.efforts || []" :key="e" :value="e" :label="e" /></el-select>
         </div>
         <el-alert v-if="composerError" :title="composerError" type="error" show-icon @close="composerError = ''" />
         <div v-if="attachments.length" class="composer-attachments">
@@ -1183,7 +1305,8 @@ onUnmounted(() => {
             <button type="button" :aria-label="'移除' + item.name" @click="removeAttachment(index)">×</button>
           </span>
         </div>
-        <el-input v-model="draft" class="composer-editor" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" placeholder="向 Codex 发送消息，可粘贴图片；Enter 换行，Ctrl+Enter 发送" aria-label="发送给Codex的消息" @input="resetRecall" @keydown="recallMessage" @keydown.ctrl.enter.prevent="sendMessage()" />
+        <el-alert v-if="withdrawWarning" title="请先备份并清空下方输入框的内容，才可撤回" type="warning" show-icon @close="withdrawWarning = false" />
+        <el-input v-model="draft" :disabled="withdrawing" class="composer-editor" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" placeholder="向 Codex 发送消息，可粘贴图片；Enter 换行，Ctrl+Enter 发送" aria-label="发送给Codex的消息" @input="resetRecall" @keydown="recallMessage" @keydown.ctrl.enter.prevent="sendMessage()" />
         <div class="composer-tools">
           <div class="composer-attachments-tools">
             <PromptLibrary ref="promptLibrary" :request="request" :active="isActive" />
@@ -1251,6 +1374,7 @@ onUnmounted(() => {
         </div>
       </template>
       <template v-else-if="panelMode === 'trash'">
+        <div v-if="trash.length" class="toolbar"><el-button type="danger" plain :loading="trashBusy" @click="emptyTrash">清空</el-button></div>
         <div class="side-scroll"><p v-if="!trash.length">回收站为空。</p>
           <div v-for="item in trash" :key="item.id" class="trash-row"><span>{{ item.path }}</span><el-button @click="restore(item.id)">恢复文件</el-button></div>
         </div>
@@ -1316,7 +1440,7 @@ onUnmounted(() => {
               <svg v-else viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.5h7l3 3v12H5z M12 2.5v4h3" /></svg>
               <span>{{ f.name }}</span>
             </button>
-            <small>{{ f.unsupported ? '不支持链接' : f.directory ? '目录' : Math.ceil(f.size / 1024) + ' KB' }}</small>
+            <small>{{ f.unsupported ? '不支持链接' : f.directory ? directorySize(f.path) : Math.ceil(f.size / 1024) + ' KB' }}</small>
           </div>
           <div v-if="!f.unsupported" class="file-actions">
             <el-button text @click="copy(f.realPath)">路径</el-button><el-button text @click="showPrompts(f)">提示词</el-button>
@@ -1339,7 +1463,7 @@ onUnmounted(() => {
     </button>
   </nav>
   <BatchFileDialog v-if="batchFile" v-bind="batchFile" :request="api" @close="batchFile = undefined" @done="batchFinished" />
-  <UploadFilePreview v-if="previewFile" :file="previewFile" :environment="environment" :request="api"
+  <UploadFilePreview v-if="previewFile" :file="previewFile" :account="accountId" :environment="environment" :request="api"
     :previous="previewPosition > 0" :next="previewPosition >= 0 && previewPosition + 1 < previewableFiles.length" @navigate="switchPreview"
     @close="previewFile = undefined" @saved="run(refreshFiles)" />
   <el-dialog v-model="showingPrompts" :title="promptItem?.directory ? '目录提示词' : '文件提示词'" width="min(680px, 94vw)">

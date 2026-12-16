@@ -3,10 +3,11 @@ import { Transform } from 'node:stream';
 import { AppError, requireValue } from './common.js';
 import { MilkBilling, trafficBlockBytes } from './milk-billing.js';
 import { isPaidOperation } from './paid-slots.js';
+import { mebibyte } from '../../packages/storage-units.js';
 
 type Direction = 'up' | 'down';
 export type MeteredTransfer = { id: string; account: number; environment: string; direction: Direction; expected: number;
-  bytes: number; charged: number; state: 'open' | 'success' | 'failed'; touched: number };
+  bytes: number; charged: number; state: 'open' | 'success' | 'failed'; touched: number; block_bytes: number };
 export class TransferBilling {
   constructor(private db: DatabaseSync, private billing: MilkBilling) {
     db.exec(`CREATE TABLE IF NOT EXISTS transfer_billing_tasks(
@@ -19,6 +20,12 @@ export class TransferBilling {
       task TEXT NOT NULL,part TEXT NOT NULL,PRIMARY KEY(task,part));
       CREATE TABLE IF NOT EXISTS customer_traffic(
         id TEXT PRIMARY KEY,account INTEGER NOT NULL,environment TEXT NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,bytes INTEGER NOT NULL);`);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!db.prepare('PRAGMA table_info(transfer_billing_tasks)').all().some(column => column.name === 'block_bytes'))
+        db.exec('ALTER TABLE transfer_billing_tasks ADD COLUMN block_bytes INTEGER NOT NULL DEFAULT ' + 5 * mebibyte);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
   check(id: unknown, account: number, environment: string, direction?: Direction) {
     requireValue(isPaidOperation(id), '传输任务标识无效');
@@ -35,8 +42,8 @@ export class TransferBilling {
       return task;
     }
     this.billing.hold(account, id, direction === 'up' ? 'transfer_up' : 'transfer_down', 2, () =>
-      this.db.prepare('INSERT INTO transfer_billing_tasks(id,account,environment,direction,expected,touched) VALUES(?,?,?,?,?,?)')
-        .run(id, account, environment, direction, expected, Date.now()));
+      this.db.prepare('INSERT INTO transfer_billing_tasks(id,account,environment,direction,expected,touched,block_bytes) VALUES(?,?,?,?,?,?,?)')
+        .run(id, account, environment, direction, expected, Date.now(), trafficBlockBytes));
     return this.check(id, account, environment, direction);
   }
   bind(file: string, task: MeteredTransfer) {
@@ -61,12 +68,12 @@ export class TransferBilling {
       const current = this.check(task.id, task.account, task.environment);
       const prior = Number(this.db.prepare('SELECT bytes FROM transfer_billing_ranges WHERE task=? AND range=?').get(task.id, range)?.bytes ?? 0);
       const received = Math.max(0, bytes - prior), total = current.bytes + received;
-      const charged = Math.floor(total / trafficBlockBytes), amount = charged - current.charged;
+      const charged = Math.floor(total / current.block_bytes), amount = charged - current.charged;
       this.db.prepare('INSERT INTO transfer_billing_ranges VALUES(?,?,?) ON CONFLICT(task,range) DO UPDATE SET bytes=max(bytes,excluded.bytes)').run(task.id, range, bytes);
       this.db.prepare('UPDATE transfer_billing_tasks SET bytes=?,charged=?,touched=? WHERE id=?').run(total, charged, Date.now(), task.id);
       if (received > 0) this.db.prepare('INSERT INTO customer_traffic VALUES(?,?,?,?,?,?)')
         .run(task.id + ':' + total, task.account, task.environment, task.direction === 'up' ? 'upload' : 'download', Date.now(), received);
-      return { amount, reserve: 2 + Math.ceil(total / trafficBlockBytes) - charged, event: task.id + ':bytes:' + charged };
+      return { amount, reserve: 2 + Math.ceil(total / current.block_bytes) - charged, event: task.id + ':bytes:' + charged };
     });
   }
   finishPart(task: MeteredTransfer, part: string) {
@@ -79,7 +86,7 @@ export class TransferBilling {
     if (this.check(task.id, task.account, task.environment).state !== 'open') return;
     this.billing.advanceTraffic(task.account, task.id, () => {
       const current = this.check(task.id, task.account, task.environment);
-      const amount = Math.ceil(current.bytes / trafficBlockBytes) - current.charged;
+      const amount = Math.ceil(current.bytes / current.block_bytes) - current.charged;
       this.db.prepare('UPDATE transfer_billing_tasks SET state=?,touched=? WHERE id=?').run(success ? 'success' : 'failed', Date.now(), task.id);
       return { amount, baseFee: success ? 2 : 0, reserve: 0, event: task.id + ':finish', close: true };
     });

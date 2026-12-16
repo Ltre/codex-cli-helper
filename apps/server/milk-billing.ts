@@ -3,13 +3,28 @@ import { AppError, requireValue } from './common.js';
 import { defaultStorageQuota } from './storage-quota.js';
 import { gibibyte, mebibyte } from '../../packages/storage-units.js';
 
-export const trafficBlockBytes = 5 * mebibyte;
+export const trafficBlockBytes = 10 * mebibyte;
 export const messagePrice = 1;
 export const storagePrices = new Map([[defaultStorageQuota, 0], [1.5 * gibibyte, 1800], [2 * gibibyte, 3200], [2.5 * gibibyte, 4500], [3 * gibibyte, 6700]]);
 export const storagePriceVersion = 3;
 const rechargeRates = new Map([[10, 1000], [20, 2050], [50, 5200], [100, 10500], [200, 21200], [300, 31850], [500, 53200]]);
 const monthlyRates = new Map([[30, 3000], [50, 5100], [80, 8500]]);
+export const monthlyTaskSlots = new Map([[30, 1], [50, 2], [80, 3]]);
+export const taskRentalPrice = 500;
 export const rechargeCatalog = { recharge: [...rechargeRates], monthly: [...monthlyRates] };
+const singaporeOffset = 8 * 3600_000;
+const hour = 3600_000, day = 24 * hour;
+export const activityIntervals = [4, 6, 8, 12];
+const defaultActivityPolicy = { hours: 8, amount: 15 };
+const activityDay = (at: number) => Math.floor((at + singaporeOffset) / day) * day;
+export function addSingaporeMonths(timestamp: number, months: number) {
+  const date = new Date(timestamp + singaporeOffset), day = date.getUTCDate();
+  date.setUTCDate(1);
+  date.setUTCMonth(date.getUTCMonth() + months);
+  const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+  date.setUTCDate(Math.min(day, lastDay));
+  return date.getTime() - singaporeOffset;
+}
 const operationKey = /^[a-f0-9-]{36}$/i;
 type Hold = { account_id: number; purpose: string; amount: number; state: 'open' | 'settled' | 'released'; amount_settled: number };
 
@@ -48,6 +63,19 @@ export class MilkBilling {
       CREATE UNIQUE INDEX IF NOT EXISTS milk_payment_period ON milk_payment_receipts(account,end_at) WHERE kind='monthly';
       CREATE TABLE IF NOT EXISTS milk_environment_entitlements(
         account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,slots INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS milk_monthly_periods(
+        reference TEXT NOT NULL, period INTEGER NOT NULL, account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        tier INTEGER NOT NULL, starts INTEGER NOT NULL, ends INTEGER NOT NULL, milk INTEGER NOT NULL, released INTEGER,
+        PRIMARY KEY(reference,period));
+      CREATE INDEX IF NOT EXISTS milk_monthly_due ON milk_monthly_periods(released,starts);
+      CREATE INDEX IF NOT EXISTS milk_monthly_customer ON milk_monthly_periods(account,starts);
+      CREATE TABLE IF NOT EXISTS milk_activity_rewards(
+        account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, starts INTEGER NOT NULL, PRIMARY KEY(account,starts));
+      CREATE TABLE IF NOT EXISTS milk_activity_award_amounts(
+        account INTEGER NOT NULL, starts INTEGER NOT NULL, amount INTEGER NOT NULL CHECK(amount>0), PRIMARY KEY(account,starts),
+        FOREIGN KEY(account,starts) REFERENCES milk_activity_rewards(account,starts) ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS milk_activity_policies(
+        starts INTEGER PRIMARY KEY, hours INTEGER NOT NULL CHECK(hours IN (4,6,8,12)), amount INTEGER NOT NULL CHECK(amount>0));
     `);
     for (const [table, changes] of Object.entries({
       milk_entries: { account_id: 'INTEGER', balance: 'INTEGER' },
@@ -79,33 +107,108 @@ export class MilkBilling {
     requireValue(owner, '客户账号不存在', 404);
     return { ...rechargeCatalog, expiresAt: owner.expires_at };
   }
-  receivePayment(account: number, input: { kind?: unknown; yuan?: unknown; reference?: unknown; endAt?: unknown }) {
-    const { kind, yuan, reference, endAt } = input;
+  monthlyPeriods(account: number) {
+    return this.db.prepare('SELECT tier,starts,ends,milk,released FROM milk_monthly_periods WHERE account=? AND ends>? ORDER BY starts')
+      .all(account, Date.now());
+  }
+  monthlyQuote(account: number, yuan: number, months: number, now = Date.now()) {
+    requireValue(monthlyRates.has(yuan) && Number.isInteger(months) && months >= 1 && months <= 1200, '请选择有效月费档位及月数');
+    const starts = Math.max(now, Number(this.paymentOptions(account).expiresAt ?? 0));
+    return { starts, ends: addSingaporeMonths(starts, months), yuan: yuan * months, milk: monthlyRates.get(yuan)! * months };
+  }
+  private credit(account: number, amount: number, note: string) {
+    const customer = this.db.prepare('UPDATE accounts SET milk=milk+? WHERE id=? AND milk+?<=1000000000 RETURNING username,milk')
+      .get(amount, account, amount);
+    if (!customer) return false;
+    this.recordAdjustment(account, String(customer.username), amount, note, Number(customer.milk));
+    return true;
+  }
+  private releaseDuePeriods(now: number, account?: number) {
+    const due = account === undefined
+      ? this.db.prepare('SELECT * FROM milk_monthly_periods WHERE released IS NULL AND starts<=? ORDER BY starts LIMIT 100').all(now)
+      : this.db.prepare('SELECT * FROM milk_monthly_periods WHERE account=? AND released IS NULL AND starts<=? ORDER BY starts').all(account, now);
+    for (const row of due) {
+      if (!this.credit(Number(row.account), Number(row.milk), '基础月费套餐到账')) continue;
+      this.db.prepare('UPDATE milk_monthly_periods SET released=? WHERE reference=? AND period=?').run(now, row.reference, row.period);
+    }
+  }
+  releaseMonthly() { this.atomically(() => this.releaseDuePeriods(Date.now())); }
+  private activityPolicyAt(at: number) {
+    const policy = this.db.prepare('SELECT hours,amount FROM milk_activity_policies WHERE starts<=? ORDER BY starts DESC LIMIT 1').get(at);
+    return policy ? { hours: Number(policy.hours), amount: Number(policy.amount) } : defaultActivityPolicy;
+  }
+  activityPolicy(now = Date.now()) {
+    const next = this.db.prepare('SELECT starts,hours,amount FROM milk_activity_policies WHERE starts>? ORDER BY starts LIMIT 1').get(now);
+    return { options: activityIntervals, current: this.activityPolicyAt(now),
+      next: next ? { starts: Number(next.starts), hours: Number(next.hours), amount: Number(next.amount) } : null };
+  }
+  setActivityPolicy(hours: unknown, amount: unknown, now = Date.now()) {
+    requireValue(typeof hours === 'number' && activityIntervals.includes(hours), '请选择 4、6、8 或 12 小时');
+    requireValue(typeof amount === 'number' && Number.isSafeInteger(amount) && amount >= 1 && amount <= 1_000_000_000,
+      '每次发放数量须为 1～1,000,000,000 的整数克数');
+    const starts = activityDay(now) + day - singaporeOffset, current = this.activityPolicyAt(now);
+    if (hours === current.hours && amount === current.amount) this.db.prepare('DELETE FROM milk_activity_policies WHERE starts=?').run(starts);
+    else this.db.prepare(`INSERT INTO milk_activity_policies VALUES(?,?,?)
+      ON CONFLICT(starts) DO UPDATE SET hours=excluded.hours,amount=excluded.amount`).run(starts, hours, amount);
+    return this.activityPolicy(now);
+  }
+  activity(account: number, at = Date.now()) {
+    const start = activityDay(at), { hours, amount } = this.activityPolicyAt(at);
+    const awards = new Map(this.db.prepare(`SELECT r.starts,a.amount FROM milk_activity_rewards r
+      LEFT JOIN milk_activity_award_amounts a USING(account,starts) WHERE r.account=? AND r.starts>=? AND r.starts<?`)
+      .all(account, start, start + day).map(row => [Number(row.starts), Number(row.amount ?? defaultActivityPolicy.amount)]));
+    return Array.from({ length: 24 / hours }, (_, index) => {
+      const received = awards.get(start + index * hours * hour);
+      return { startHour: index * hours, endHour: (index + 1) * hours, earned: received !== undefined, amount: received ?? amount };
+    });
+  }
+  rewardActivity(account: number, at = Date.now()) {
+    const { hours, amount } = this.activityPolicyAt(at), interval = hours * hour;
+    const starts = Math.floor((at + singaporeOffset) / interval) * interval;
+    this.atomically(() => {
+      const eligible = this.db.prepare('SELECT 1 FROM accounts WHERE id=? AND admin=0 AND milk+?<=1000000000').get(account, amount);
+      if (eligible && this.db.prepare('INSERT OR IGNORE INTO milk_activity_rewards VALUES(?,?)').run(account, starts).changes) {
+        this.db.prepare('INSERT INTO milk_activity_award_amounts VALUES(?,?,?)').run(account, starts, amount);
+        this.credit(account, amount, '每日活跃奖励');
+      }
+    });
+  }
+  receivePayment(account: number, input: { kind?: unknown; yuan?: unknown; reference?: unknown; endAt?: unknown; months?: number }, after?: () => void) {
+    const { kind, yuan, reference, endAt, months } = input;
     requireValue((kind === 'recharge' || kind === 'monthly') && typeof yuan === 'number', '请选择收款用途和档位');
     requireValue(typeof reference === 'string' && /^[a-zA-Z0-9_.:-]{3,100}$/.test(reference),
       '转账参考号须为 3～100 位英文字母、数字或 _.:-，不能含空格');
     const amount = (kind === 'monthly' ? monthlyRates : rechargeRates).get(yuan);
-    requireValue(amount !== undefined && (kind === 'recharge' || typeof endAt === 'number' && Number.isSafeInteger(endAt)),
+    requireValue(amount !== undefined && (kind === 'recharge' || months !== undefined || typeof endAt === 'number' && Number.isSafeInteger(endAt)),
       '未确认的收款档位或有效期');
-    const expiry = kind === 'monthly' ? Number(endAt) : null;
     return this.atomically(() => {
       const previous = this.db.prepare('SELECT * FROM milk_payment_receipts WHERE reference=?').get(reference);
       if (previous) {
-        requireValue(previous.account === account && previous.kind === kind && previous.yuan === yuan && previous.end_at === expiry,
+        requireValue(previous.account === account && previous.kind === kind && previous.yuan === yuan * (months ?? 1) &&
+          (months !== undefined || previous.end_at === (kind === 'monthly' ? endAt : null)),
           '该转账参考号已登记', 409);
-        return { ...this.wallet(account), issued: previous.issued, fee: previous.fee, expiresAt: expiry, repeated: true };
+        after?.();
+        return { ...this.wallet(account), issued: previous.issued, fee: previous.fee, expiresAt: previous.end_at, repeated: true };
       }
-      const current = this.paymentOptions(account), fee = 0;
-      requireValue(expiry === null || expiry > Date.now() && (current.expiresAt == null || expiry > Number(current.expiresAt)),
+      const current = this.paymentOptions(account), fee = 0, now = Date.now();
+      const starts = Math.max(now, Number(current.expiresAt ?? 0));
+      const quote = kind === 'monthly' && months !== undefined ? this.monthlyQuote(account, yuan, months, now) : undefined;
+      const expiry = kind === 'monthly' ? quote?.ends ?? Number(endAt) : null;
+      requireValue(expiry === null || expiry > starts,
         '请确认套餐续费后的实际到期时间，已登记周期不能重复续费', 409);
-      requireValue(this.wallet(account).balance + amount - fee <= 1_000_000_000, '收款后账面余额超出上限', 409);
-      const now = Date.now();
-      this.db.prepare('INSERT INTO milk_payment_receipts VALUES(?,?,?,?,?,?,?,?)').run(reference, account, kind, yuan, amount, fee, expiry, now);
-      this.db.prepare('UPDATE accounts SET milk=milk+?,expires_at=COALESCE(?,expires_at) WHERE id=?').run(amount - fee, expiry, account);
-      const customer = this.db.prepare('SELECT username,milk FROM accounts WHERE id=?').get(account)!;
-      this.recordAdjustment(account, String(customer.username), amount, kind === 'monthly' ? '基础月费套餐到账' : '普通充值到账', Number(customer.milk) + fee);
-      if (fee > 0) this.recordAdjustment(account, String(customer.username), -fee, '客户额外运行环境月费', Number(customer.milk));
-      return { ...this.wallet(account), issued: amount, fee, expiresAt: expiry, repeated: false };
+      this.db.prepare('INSERT INTO milk_payment_receipts VALUES(?,?,?,?,?,?,?,?)')
+        .run(reference, account, kind, quote?.yuan ?? yuan, quote?.milk ?? amount, fee, expiry, now);
+      if (expiry !== null) {
+        const insert = this.db.prepare('INSERT INTO milk_monthly_periods VALUES(?,?,?,?,?,?,?,NULL)');
+        for (let period = 0; period < (months ?? 1); period++) {
+          insert.run(reference, period, account, yuan, addSingaporeMonths(starts, period),
+            quote ? addSingaporeMonths(starts, period + 1) : expiry, amount);
+        }
+        this.db.prepare('UPDATE accounts SET expires_at=? WHERE id=?').run(expiry, account);
+        this.releaseDuePeriods(now, account);
+      } else requireValue(this.credit(account, amount, '普通充值到账'), '收款后账面余额超出上限', 409);
+      after?.();
+      return { ...this.wallet(account), issued: quote?.milk ?? amount, fee, expiresAt: expiry, repeated: false };
     });
   }
   private atomically<T>(operation: () => T) {
@@ -192,7 +295,7 @@ export class MilkBilling {
         return;
       }
       this.db.prepare('UPDATE accounts SET milk=milk-? WHERE id=?').run(amount, account);
-      const capture = Math.min(amount, kind === 'commentary' ? Math.max(remaining - 5, 0) : remaining);
+      const capture = Math.min(amount, kind === 'commentary' ? Math.max(remaining - 4, 0) : remaining);
       this.db.prepare('UPDATE milk_holds SET amount_settled=amount_settled+?,updated=? WHERE id=?').run(capture, Date.now(), hold);
       this.db.prepare(`INSERT INTO milk_billing_ledger(account_id,username,operation_id,purpose,amount,balance,occurred)
         SELECT id,username,?,?,?,milk,? FROM accounts WHERE id=?`).run(event, purpose, amount, at, account);
@@ -263,15 +366,32 @@ export class MilkBilling {
       .all(account, before ?? Number.MAX_SAFE_INTEGER);
   }
   recordAdjustment(account: number, username: string, delta: number, note: string, balance: number) {
-    this.db.prepare('INSERT INTO milk_entries(account_id,username,delta,note,balance,occurred) VALUES(?,?,?,?,?,?)')
-      .run(account, username, delta, note, balance, Date.now());
+    return this.db.prepare('INSERT INTO milk_entries(account_id,username,delta,note,balance,occurred) VALUES(?,?,?,?,?,?)')
+      .run(account, username, delta, note, balance, Date.now()).lastInsertRowid;
   }
-  statement(account: number) {
+  statement(account: number, limit = 100, offset = 0) {
     return this.db.prepare(`
-      SELECT 'manual:' || id AS id, '人工调整' AS purpose, delta, balance, occurred FROM milk_entries WHERE account_id=?
+      SELECT id,purpose,delta,balance,occurred FROM (
+      SELECT 'manual:' || id AS id, 0 AS source, id AS sequence, CASE note
+        WHEN '运行环境槽位结算' THEN '运行环境槽位租用'
+        WHEN '运行环境槽位租用' THEN '运行环境槽位租用'
+        WHEN '闲置运行环境存储费' THEN note
+        WHEN '基础月费套餐到账' THEN note
+        WHEN '普通充值到账' THEN note
+        WHEN '并行任务槽位租用' THEN note
+        WHEN '客户额外运行环境月费' THEN note
+        WHEN '每日活跃奖励' THEN note
+        ELSE '人工调整' END AS purpose, delta, balance, occurred FROM milk_entries WHERE account_id=?
       UNION ALL
-      SELECT 'billing:' || sequence, purpose, -amount, balance, occurred FROM milk_billing_ledger WHERE account_id=? AND username IS NOT NULL
-      ORDER BY occurred DESC, id DESC LIMIT 100`).all(account, account);
+      SELECT 'billing:' || sequence, 1, sequence, purpose, -amount, balance, occurred FROM milk_billing_ledger WHERE account_id=? AND username IS NOT NULL
+      ) ORDER BY occurred DESC, source DESC, sequence DESC LIMIT ? OFFSET ?`).all(account, account, limit, offset);
+  }
+  statementPage(account: number, requested: number) {
+    const size = 50;
+    const total = Number(this.db.prepare(`SELECT (SELECT count(*) FROM milk_entries WHERE account_id=?) +
+      (SELECT count(*) FROM milk_billing_ledger WHERE account_id=? AND username IS NOT NULL) AS total`).get(account, account)!.total);
+    const page = Math.min(Math.max(1, Math.ceil(total / size)), Number.isSafeInteger(requested) && requested > 0 ? requested : 1);
+    return { ...this.wallet(account), entries: this.statement(account, size, (page - 1) * size), page, size, total };
   }
   adminHistory(page: number, size: number) {
     const total = this.db.prepare('SELECT (SELECT count(*) FROM milk_entries)+(SELECT count(*) FROM milk_billing_ledger) AS total').get()!.total;

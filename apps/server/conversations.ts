@@ -21,6 +21,8 @@ type Live = {
   ruleMessage?: RuleMessage;
   followups?: Followup[];
   nativeUserItems?: true;
+  contextPercent?: number;
+  contextCompacting?: boolean;
 };
 type MessageAttachment = { path: string; image: boolean };
 type QueuedMessage = { id: string; owner: string; body: { text: string; model?: string; effort?: string; policy?: string; messageText?: string; references?: string[]; fast?: boolean; operation?: string }; images: string[]; rules?: RuleSnapshot };
@@ -43,6 +45,23 @@ export class Conversations {
   private slotLimit = 2;
   private accountChanging = false;
   private auxiliaryJobs = 0;
+  private maintaining = false;
+  beforeNativeDelete?: (threads: Set<string>) => Promise<void>;
+  deletedNativeThreads(owner: string) {
+    const rows = this.db.prepare("SELECT native_id,descendants FROM web_thread_cleanup WHERE owner=? AND phase='done'").all(owner);
+    return new Set<string>(rows.flatMap(row => [String(row.native_id), ...JSON.parse(String(row.descendants))]).map(id => id.toLowerCase()));
+  }
+  *imageHistory() {
+    for (const row of this.db.prepare('SELECT snapshot FROM web_turns').iterate()) yield String(row.snapshot);
+  }
+  get inMaintenance() { return this.maintaining; }
+  async runMaintenance<T>(action: () => Promise<T>) {
+    requireValue(!this.maintaining && !this.accountChanging && !this.auxiliaryJobs && !this.draining.size &&
+      ![...this.jobs.values()].some(job => job.live.busy) && !this.queued.size, '运行环境仍有活动或排队任务', 409);
+    this.maintaining = true;
+    try { return await action(); }
+    finally { this.maintaining = false; }
+  }
   private modelPolicies = new Map<string, ModelPolicy>();
   setModelPolicy(owner: string, rules: ModelPolicy) { this.modelPolicies.set(owner, rules); }
   constructor(private config: WorkerConfig, private rollouts: Rollouts, private open = (cwd: string) => new Codex(config.homeDir, cwd), private rules?: Rules,
@@ -351,6 +370,23 @@ export class Conversations {
     this.db.prepare('INSERT OR IGNORE INTO hidden_threads(id,native_id) VALUES(?,?)').run(t.id, t.nativeId || null);
     return { ok: true };
   }
+  async storageSessions() {
+    const sessions = await this.list();
+    return sessions.map(session => {
+      const family = new Set<string>(session.nativeId ? [session.nativeId] : []);
+      const descendants: typeof this.childThreads = [];
+      for (const nativeId of family) {
+        for (const child of this.childThreads) if (child.parentNativeId === nativeId && child.nativeId && !family.has(child.nativeId)) {
+          family.add(child.nativeId); descendants.push(child);
+        }
+      }
+      const bytes = Number(session.size ?? 0) + descendants.reduce((sum, child) => sum + child.size, 0);
+      return { id: session.id as string, title: session.title as string, nativeId: session.nativeId as string,
+        modified: session.modified as string, bytes, eligible: !!session.nativeId && !session.webOnly && !session.busy && !this.queued.get(session.id)?.length,
+        version: createHash('sha256').update(JSON.stringify([session.generation, session.modified, bytes, descendants.map(child => [child.id, child.generation, child.modified, child.size])])).digest('hex'),
+        descendants: descendants.map(child => ({ id: child.nativeId, title: child.agentName || child.nativeId, bytes: child.size })) };
+    });
+  }
   async remove(id: string, owner = '') {
     const saved = this.db.prepare('SELECT * FROM web_thread_cleanup WHERE id=? AND owner=?').get(id, owner);
     if (saved?.phase === 'done') return { ok: true };
@@ -373,6 +409,9 @@ export class Conversations {
     let cli: Codex | undefined;
     try {
       if (saved?.phase !== 'native-deleted') {
+        // Session deletion can proceed when image provenance could not be
+        // recorded. Such files then remain ineligible for the image cleanup.
+        await this.beforeNativeDelete?.(new Set([nativeId, ...descendants].map(id => id.toLowerCase()))).catch(() => {});
         cli = this.open(await this.cwd());
         await cli.ready;
         this.db.prepare("UPDATE web_thread_cleanup SET phase='calling' WHERE id=?").run(id);
@@ -487,12 +526,16 @@ export class Conversations {
     requireValue(body.fast === undefined || typeof body.fast === 'boolean', '推理速度无效');
     requireValue(['request', 'auto', 'readonly'].includes(policy), '审批策略无效');
     const prepared = snapshot ?? await this.rules?.snapshot(id);
+    requireValue(!this.maintaining, '该运行环境正在维护，请稍后重试', 409);
     const inputs = (metadata?: RuleMessage) => [
       ...(metadata || body.text ? [{ type: 'text', text: metadata?.composedPrompt ?? body.text }] : []),
       ...images.map(image => ({ type: 'localImage', path: image })),
     ];
     const userText = body.messageText ?? body.text;
     const running = this.jobs.get(id);
+    const requestedFast = body.fast ?? Boolean(this.modelPreference(id)?.fast);
+    if (body.mode === 'queue' || body.mode === 'steer')
+      checkModelPolicy(this.modelPolicies.get(owner) ?? openModelPolicy, undefined, undefined, requestedFast);
     if (body.mode === 'steer') {
       requireValue(running?.live.busy && running.owner === owner && running.live.turnId && running.live.turnId === body.expectedTurnId,
         '当前回合已变化，可以改为排队或重新发送', 409);
@@ -551,6 +594,7 @@ export class Conversations {
     requireValue(!this.deleting.has(id) && this.index.has(id) &&
       !this.db.prepare('SELECT id FROM hidden_threads WHERE id=?').get(id), '会话已移除或正在删除', 409);
     requireValue(!this.jobs.get(id)?.live.busy, '该会话正在回复，请稍后或停止后再发送', 409);
+    requireValue(!this.maintaining, '该运行环境正在维护，请稍后重试', 409);
     this.checkCapacity(Boolean(paid));
     const cli = this.open(cwd);
     let nativeId = t.nativeId;
@@ -615,7 +659,11 @@ export class Conversations {
         this.recordNativeName(nativeId, p.threadName);
       const turnId = p?.turnId ?? p?.turn?.id;
       if (!live.busy || p?.threadId !== nativeId || (live.turnId && turnId && turnId !== live.turnId)) return;
-      if (method === 'serverRequest/resolved') { job.approvals.resolved(p.requestId); job.questions.resolved(p.requestId); }
+      if (method === 'thread/tokenUsage/updated') {
+        const usage = p.tokenUsage, budget = usage?.modelContextWindow, used = usage?.last?.totalTokens;
+        if (Number.isSafeInteger(budget) && budget > 0 && Number.isSafeInteger(used) && used >= 0)
+          live.contextPercent = Math.min(100, Math.round(100 * used / budget));
+      } else if (method === 'serverRequest/resolved') { job.approvals.resolved(p.requestId); job.questions.resolved(p.requestId); }
       else if (method === 'turn/started') { live.status = '正在处理'; live.turnId = p.turn?.id; meterStart(); }
       else if (method === 'item/agentMessage/delta' && typeof p.delta === 'string') {
         live.status = '正在回复';
@@ -673,6 +721,8 @@ export class Conversations {
         }
         if (progress.label) live.status = '正在处理';
       }
+      if (p.item?.type === 'contextCompaction' && (method === 'item/started' || method === 'item/completed'))
+        live.contextCompacting = method === 'item/started';
       this.update(job);
     });
     cli.on('serverRequest', (request: ServerRequest) => {
@@ -764,6 +814,17 @@ export class Conversations {
     } else if (operation === 'retry') {
       requireValue(!job.live.busy, '当前回合仍在执行', 409);
       await this.drain(id);
+    } else if (operation === 'withdraw') {
+      const pending = this.queued.get(id);
+      const entry = pending?.find(item => item.owner === owner && item.id === entryId);
+      requireValue(entry, '排队消息已变化或开始发送', 409);
+      pending!.splice(pending!.indexOf(entry), 1);
+      if (!pending!.length) this.queued.delete(id);
+      const key = entry.body.operation;
+      if (key) this.meter?.record(owner, id, '', key, 'release', key + ':release');
+      this.update(job);
+      const attachments = this.uploadAttachments(entry.images, entry.body.references);
+      return { text: entry.body.messageText ?? entry.body.text, attachments };
     } else if (operation === 'steer') {
       const pending = this.queued.get(id);
       const entry = pending?.find(item => item.owner === owner && item.id === entryId);

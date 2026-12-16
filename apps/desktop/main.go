@@ -62,6 +62,7 @@ type queuedTask struct {
 	state, problem string
 	cancel         context.CancelFunc
 	manualPause    bool
+	discarded      bool
 	started        time.Time
 }
 
@@ -82,6 +83,8 @@ type desktopUI struct {
 	contents, header, body, loginForm, fileView, queueView, remoteSlot, queueRows, queueSummary *unison.Panel
 	username, password                                                                          *unison.Field
 	loginNote, notice                                                                           *unison.Label
+	noticeDetails                                                                               *unison.Button
+	directoryProblem                                                                            string
 	loginHeading                                                                                *unison.Label
 	loginButton                                                                                 *unison.Button
 	accounts                                                                                    []*accountView
@@ -349,7 +352,12 @@ func startUI(address string) (*desktopUI, error) {
 	panes.AddChild(arrows)
 	panes.AddChild(ui.remoteSlot)
 	ui.fileView.AddChild(panes)
-	ui.fileView.AddChild(ui.notice)
+	fileNotice := row(2)
+	fileNotice.AddChild(ui.notice)
+	ui.noticeDetails = button("查看完整错误", func() { ui.showTransferProblem(ui.directoryProblem) })
+	ui.noticeDetails.SetEnabled(false)
+	fileNotice.AddChild(ui.noticeDetails)
+	ui.fileView.AddChild(fileNotice)
 	queueHeading := row(6)
 	queueHeaderSpacer := row(1)
 	fill(queueHeaderSpacer, false)
@@ -371,6 +379,7 @@ func startUI(address string) (*desktopUI, error) {
 	ui.compactToolbar.AddChild(button("Ⅱ 全部暂停", func() { ui.setQueuePaused(true) }))
 	ui.compactToolbar.AddChild(button("▷ 全部继续", func() { ui.setQueuePaused(false) }))
 	ui.compactToolbar.AddChild(button("清空已完成", ui.clearFinished))
+	ui.compactToolbar.AddChild(button("清空所有", ui.clearAllTransfers))
 	queueHeading.AddChild(flatButton("", "M5 12h14", func() { ui.setQueueCollapsed(true) }))
 	ui.queueSummary = row(1)
 	summaryCard := row(1)
@@ -556,6 +565,41 @@ func (ui *desktopUI) clearFinished() {
 		return ui.current != nil && task.client.key() == ui.current.client.key() && task.state == "已完成"
 	})
 	ui.drawQueue()
+}
+
+func (ui *desktopUI) clearAllTransfers() {
+	if ui.current == nil || len(ui.visibleTasks()) == 0 {
+		return
+	}
+	account := ui.current.client.key()
+	ui.openDialog("清空所有传输任务", "将取消尚未完成的传输并清空该账号的任务记录。\n已成功传输的文件会保留。", nil, "清空所有", func() {
+		ui.tasks = slices.DeleteFunc(ui.tasks, func(task *queuedTask) bool {
+			if task.client.key() != account {
+				return false
+			}
+			task.discarded = true
+			if task.cancel != nil {
+				task.cancel()
+				return false
+			}
+			return true
+		})
+		delete(ui.pausedAccounts, account)
+		ui.drawQueue()
+	})
+}
+
+func (ui *desktopUI) showTransferProblem(problem string) {
+	lines := row(1)
+	for _, part := range strings.Split(problem, "\n") {
+		characters := []rune(part)
+		for start := 0; start < len(characters); start += 35 {
+			lines.AddChild(label(string(characters[start:min(start+35, len(characters))])))
+		}
+	}
+	view := scroll(lines)
+	view.SetLayoutData(&unison.FlexLayoutData{MinSize: geom.NewSize(100, 160), SizeHint: geom.NewSize(100, 200)})
+	ui.openDialog("传输错误详情", "", view, "复制完整错误", func() { unison.ClipboardSetText(problem) })
 }
 
 func (ui *desktopUI) addAccount(client *webClient) {
@@ -881,15 +925,19 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 				return
 			}
 			if err != nil {
+				ui.directoryProblem = err.Error()
+				ui.noticeDetails.SetEnabled(true)
 				var networkError net.Error
 				if account != nil && errors.As(err, &networkError) {
 					ui.showDirectoryNetworkError(pane, err)
 				} else {
-					ui.notice.SetTitle(err.Error())
+					ui.notice.SetTitle(shorten(err.Error(), 36))
 				}
 				return
 			}
 			ui.clearDirectoryNetworkError(pane)
+			ui.directoryProblem = ""
+			ui.noticeDetails.SetEnabled(false)
 			if directory == pane.directory && pane.loaded && equalPaneEntries(pane.entries, entries) {
 				return
 			}
@@ -1107,9 +1155,15 @@ func (ui *desktopUI) runQueue() {
 		running[accountID] = true
 		task.started = time.Now()
 		go func() {
+			lastUpdate := time.Time{}
 			err := task.run(ctx, func(progress transferProgress) {
+				complete := progress.files == progress.totalFiles && progress.directories == progress.totalDirectories
+				if !complete && time.Since(lastUpdate) < 100*time.Millisecond {
+					return
+				}
+				lastUpdate = time.Now()
 				unison.InvokeTask(func() {
-					if ui.window.IsValid() {
+					if ui.window.IsValid() && !task.discarded {
 						task.progress = progress
 						ui.drawQueue()
 					}
@@ -1118,6 +1172,12 @@ func (ui *desktopUI) runQueue() {
 			cancel()
 			unison.InvokeTask(func() {
 				if !ui.window.IsValid() {
+					return
+				}
+				if task.discarded {
+					ui.tasks = slices.DeleteFunc(ui.tasks, func(item *queuedTask) bool { return item == task })
+					ui.runQueue()
+					ui.drawQueue()
 					return
 				}
 				task.cancel, task.state = nil, "已完成"
@@ -1138,7 +1198,7 @@ func (ui *desktopUI) runQueue() {
 				} else if ui.local.directory == task.local {
 					ui.loadPane(ui.local, nil, environment{}, task.local, true)
 				}
-				ui.notice.SetTitle(task.state + "：" + task.entry.Name)
+				ui.notice.SetTitle(task.state + "：" + shorten(task.entry.Name, 40))
 				ui.runQueue()
 				ui.drawQueue()
 			})
@@ -1358,7 +1418,10 @@ func (ui *desktopUI) drawQueue() {
 		addCells(line, cells)
 		targetRows.AddChild(line)
 		if task.problem != "" {
-			targetRows.AddChild(label(task.problem))
+			details := row(2)
+			details.AddChild(label(shorten(task.problem, 36)))
+			details.AddChild(button("查看完整错误", func() { ui.showTransferProblem(task.problem) }))
+			targetRows.AddChild(details)
 		}
 	}
 	targetRows.MarkForLayoutAndRedraw()

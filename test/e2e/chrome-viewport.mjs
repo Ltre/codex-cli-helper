@@ -959,7 +959,8 @@ try {
       document.querySelector('.recharge-slot-breakdown')?.scrollIntoView({block:'center'});
       return results;`;
     const admin = `const results={};
-      click('客户详情'); results.details=await awaitText('禁用模型')&&has('财务汇总')&&has('每运行环境的基础任务槽位数');
+      await awaitText('客户详情'); click('客户详情');
+      results.details=await awaitText('禁用模型')&&has('财务汇总')&&await awaitText('每运行环境的基础任务槽位数');
       click('返回客户列表'); await pause(); click('运营信息配置');
       results.paymentConfiguration=await awaitText('微信收款码')&&has('Bot API Token');
       click('充值工单'); await awaitText('待处理'); click('查看');
@@ -971,6 +972,221 @@ try {
     if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Q-261215 fixture: ' + JSON.stringify(result));
   }
   if (process.argv.some(arg => arg.startsWith('--check-q261215-'))) await wait(400);
+  if (process.argv.includes('--check-q261215-5')) {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async()=>{
+      const pause=()=>new Promise(resolve=>setTimeout(resolve,95));
+      const until=async(fn)=>{for(let i=0;i<70;i++){const value=fn();if(value)return value;await pause();}return false;};
+      const button=name=>[...document.querySelectorAll('button')].find(el=>el.getClientRects().length&&el.textContent.trim()===name);
+      const close=async()=>{[...document.querySelectorAll('.el-dialog__headerbtn')].find(el=>el.getClientRects().length)?.click();await pause();};
+      const visible=selector=>[...document.querySelectorAll(selector)].find(el=>el.getClientRects().length);
+      const checks={};
+      document.querySelector('[aria-label="设置"]').click();
+      checks.collapsed=!!await until(()=>document.querySelector('.slot-settings summary'))&&!document.querySelector('.slot-settings').open;
+      checks.milkJar=!!await until(()=>document.body.innerText.includes('奶粉罐')&&document.body.innerText.includes('已到账 15g'));
+      button('提示词').click();
+      checks.prompts=!!await until(()=>visible('.el-dialog.is-fullscreen')?.innerText.includes('常用提示词'));
+      await close();
+      button('规则').click();
+      checks.rules=!!await until(()=>visible('.el-dialog.is-fullscreen')?.innerText.includes('规则管理'));
+      await close();
+      button('月费套餐').click();
+      checks.plans=!!await until(()=>visible('.el-dialog')?.innerText.includes('待发放 5100g'));
+      await close();
+      button('返回工作台').click();
+      if (innerWidth<640) button('文件')?.click();
+      checks.directory=!!await until(()=>document.body.innerText.includes('目录 · 2 KB'));
+      (await until(()=>button('缓存样本.png')))?.click();
+      const image=()=>visible('.upload-file-preview img[src^="blob:"]');
+      checks.preview=!!await until(()=>image()?.complete&&image()?.naturalWidth);
+      await close();
+      await until(()=>!visible('.upload-file-preview'));
+      button('缓存样本.png')?.click();
+      checks.reopened=!!await until(()=>image()?.complete&&image()?.naturalWidth);
+      checks.cache=(await (await fetch('/api/q15/preview-count')).json()).previewRequests===1;
+      document.querySelector('.upload-file-preview button[aria-label="下一个文件"]')?.click();
+      checks.next=!!await until(()=>image()?.alt==='切换样本.png'&&image().naturalWidth>0);
+      return checks;
+    })()` });
+    featureChecks = result.result.value;
+    if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Q-261215-5 browser fixture: ' + JSON.stringify(result));
+  }
+  if (process.argv.includes('--check-image-cleanup')) {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: '(async()=>{' + [
+      "const wait=async fn=>{for(let i=0;i<65;i++){const found=fn();if(found)return found;await new Promise(resolve=>setTimeout(resolve,65));}return false;};",
+      "const click=async name=>{const button=await wait(()=>[...document.querySelectorAll('button,[role=tab]')].find(e=>e.getClientRects().length&&e.textContent.trim()===name));if(!button)throw new Error(name);button.click();};",
+      "await click('客户详情');await click('HOME 存储维护');await click('分类清理');await click('扫描生图副本');",
+      "const rows=await wait(()=>{const matches=document.querySelectorAll('.generated-cleanup .el-table__body tr');return matches.length===2?matches:false;});",
+      "const protectedReference=rows[1].querySelector('input[type=checkbox]').disabled;",
+      "rows[0].querySelector('input[type=checkbox]').click();await click('预览清理计划');",
+      "const preview=!!await wait(()=>document.querySelector('[aria-label=\"生图副本清理计划\"]')?.innerText.includes('成品/海报.png'));",
+      "await click('确认清理副本');const prompt=await wait(()=>document.querySelector('.el-message-box input'));",
+      "prompt.value='清理生图副本';prompt.dispatchEvent(new Event('input',{bubbles:true}));await click('清理');",
+      "const finished=!!await wait(()=>document.body.innerText.includes('已清理 1 张，跳过 0 张'));return {protectedReference,preview,finished};",
+    ].join('') + '})()' });
+    featureChecks = result.result.value;
+    if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Image cleanup browser fixture: ' + JSON.stringify(result));
+  }
+  const q216Surface = process.argv.find(arg => arg.startsWith('--check-q261216='))?.split('=')[1];
+  if (q216Surface) {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      const mode = ${JSON.stringify(q216Surface)};
+      const visible = el => Boolean(el?.getClientRects().length) && getComputedStyle(el).visibility !== 'hidden';
+      const pause = (ms=45) => new Promise(resolve => setTimeout(resolve,ms));
+      const until = async (predicate, title) => {
+        for(let i=0;i<140;i++){const item=predicate();if(item)return item;await pause();}
+        throw Error(title);
+      };
+      const element = (selector, root=document) => [...(root?.querySelectorAll(selector) || [])].find(visible);
+      const button = (name, root=document) => [...(root?.querySelectorAll('button,[role=tab]') || [])]
+        .find(el => visible(el) && el.textContent.trim()===name);
+      const click = async (name, root=document) => (await until(()=>button(name,root),name)).click();
+      const dialog = title => [...document.querySelectorAll('.el-dialog')].find(el => visible(el) &&
+        [el.querySelector('.el-dialog__title')?.textContent.trim(),el.getAttribute('aria-label')].includes(title));
+      const state = () => fetch('/api/q216/state').then(result=>result.json());
+      if (mode==='support') {
+        await until(()=>element('.workspace'),'support login did not open ordinary workbench');
+        return { workbench: element('.header-user').textContent.includes('alice') && !element('.customer-card'),
+          tokenRemoved:location.pathname==='/' && !location.hash, redeemed:(await state()).supportRedeemed };
+      }
+      const checks = {};
+      if (mode==='admin') {
+        await click('客户详情');
+        const panel = await until(()=>element('.customer-details'),'customer detail');
+        const box = panel.getBoundingClientRect();
+        const actions=[...panel.querySelectorAll('.customer-details-nav button,.customer-details-actions button')].map(el=>el.getBoundingClientRect());
+        checks.detailFits = actions.length===9 && document.documentElement.scrollWidth<=innerWidth+1 && (innerWidth>640 || box.width>=innerWidth-25) &&
+          actions.every(rect=>rect.width>0 && rect.left>=box.left && rect.right<=box.right);
+        checks.buttonsDoNotOverlap = actions.every((a,i)=>actions.slice(i+1).every(b=>!(a.left<b.right && b.left<a.right && a.top<b.bottom && b.top<a.bottom)));
+        await click('财务汇总',panel);
+        const finance=await until(()=>dialog('客户财务汇总'),'finance');
+        const rental=await until(()=>element('.finance-rental-periods',finance),'rental periods');
+        checks.rentalStates=rental.innerText.includes('当月生效 2,800g') && rental.innerText.includes('未来预付 8,400g') && finance.innerText.includes('旧版登记基础月费时一并扣收');
+        finance.querySelector('.el-dialog__headerbtn').click();
+        await click('生成一次性支持链接',panel);
+        const share=await until(()=>dialog('一次性支持链接'),'support path');
+        checks.frontendSupport=share.innerText.includes('Web 前台域名') && share.querySelector('input').value.startsWith('/support/#');
+        share.querySelector('.el-dialog__headerbtn').click();
+        await click('返回客户列表',panel);
+        await click('运营信息配置');
+        const config=await until(()=>element('.reward-policy'),'reward controls');
+        config.querySelector('.el-select__wrapper').click();
+        const option=await until(()=>[...document.querySelectorAll('.el-select-dropdown__item')].find(el=>visible(el)&&el.textContent.trim()==='6 小时'),'6-hour choice');
+        option.click();
+        const amount=config.querySelector('input[role=spinbutton], input[type=number], .el-input-number input');
+        amount.value='22';amount.dispatchEvent(new Event('input',{bubbles:true}));amount.dispatchEvent(new Event('change',{bubbles:true}));
+        await click('保存活跃奖励策略',config);
+        checks.policySaved=!!await until(()=>config.querySelector('[role=status]')?.textContent.includes('每 6 小时') && config.querySelector('[role=status]').textContent.includes('22g'),'policy was not saved');
+        return checks;
+      }
+      const reminder = await until(()=>dialog('两步验证'),'totp reminder');
+      const snooze = reminder.querySelector('input[type=checkbox]');
+      checks.reminderDefault=reminder.innerText.includes('你还没有绑定两步验证密钥，现在要吗？') && !snooze.checked;
+      await click('稍后',reminder);
+      await until(()=>!dialog('两步验证'),'Later did not close the reminder');
+      await pause(350);
+      window.dispatchEvent(new Event('online'));
+      const repeatedReminder=await until(()=>dialog('两步验证'),'Later did not allow a reminder after the delay');
+      checks.laterReappears=(await state()).reminderLater && !repeatedReminder.querySelector('input[type=checkbox]').checked;
+      repeatedReminder.querySelector('input[type=checkbox]').click();
+      await click('现在绑定',repeatedReminder);
+      const enrollment = await until(()=>dialog('TOTP 两步验证码绑定'),'binding flow');
+      await until(()=>enrollment.querySelector('img[alt="TOTP 绑定二维码"]'),'QR code');
+      checks.snoozedAndBinding=(await state()).reminderSnoozed;
+      enrollment.querySelector('.el-dialog__headerbtn').click();
+      const settings=await until(()=>element('.settings-overlay'),'settings');
+      checks.rewardSchedule=!!await until(()=>settings.innerText.includes('00:00–06:00') && settings.innerText.includes('已到账 22g'),'active reward schedule');
+      await click('奶粉流水',settings);
+      const statement=await until(()=>dialog('奶粉流水'),'milk history');
+      await until(()=>statement.innerText.includes('流水夹具-1'),'statement page 1');
+      (await until(()=>element('.milk-history-pages .btn-next',statement),'next page')).click();
+      checks.pageTwo=!!await until(()=>statement.innerText.includes('流水夹具-2'),'statement page 2');
+      statement.querySelector('.el-dialog__headerbtn').click();
+      await click('返回工作台',settings);
+      if (innerWidth<=640) element('.mobile-tabs button[data-tab="conversation"]')?.click();
+      const context=await until(()=>element('.composer-context'),'context ring');
+      const controls=[...document.querySelectorAll('.composer-options .el-select')].map(el=>el.getBoundingClientRect());
+      checks.composerClear=controls.length===3 && controls.every(rect=>rect.right<=context.getBoundingClientRect().left+1);
+      const upload = (name='quota.txt') => {
+        const input=document.querySelector('.composer input[type=file]'), files=new DataTransfer();
+        files.items.add(new File(['sample'],name,{type:'text/plain'}));
+        input.files=files.files;input.dispatchEvent(new Event('change',{bubbles:true}));
+      };
+      upload();
+      const guide=await until(()=>dialog('网盘容量超限'),'capacity guide');
+      checks.quietOffByDefault=!guide.querySelector('input[type=checkbox]').checked;
+      await click('查看扩容',guide);
+      const card=await until(()=>element('#storage-management .composer-glow.tracing')?.closest('#storage-management'),'capacity highlight');
+      const cardBounds=card.getBoundingClientRect();
+      checks.scrolled=cardBounds.top>=settings.getBoundingClientRect().top-1 && cardBounds.top<innerHeight-40;
+      checks.highlightStops=!!await until(()=>!card.querySelector('.tracing'),'highlight lasted beyond 5 seconds');
+      await click('返回工作台',settings);
+      upload();
+      const second=await until(()=>dialog('网盘容量超限'),'second capacity guide');
+      second.querySelector('input[type=checkbox]').click();await click('暂不扩容',second);
+      upload();await pause(500);
+      checks.quietPreservesError=!dialog('网盘容量超限') && (await state()).quotaAttempts===3 && document.body.innerText.includes('网盘配额超限');
+      const toast = (title, message) => [...document.querySelectorAll('.el-notification.right')].find(el =>
+        visible(el) && el.style.bottom && el.querySelector('.el-notification__title')?.textContent.trim()===title && el.innerText.includes(message));
+      const composer=element('.composer');
+      const draft=composer.querySelector('textarea');
+      draft.value='未发送草稿';draft.dispatchEvent(new Event('input',{bubbles:true}));
+      await click('发送',composer);
+      const recharge=await until(()=>dialog('奶粉不足'),'message recharge dialog');
+      const sendToast=await until(()=>toast('消息未发送','可用奶粉余额不足'),'message failure toast');
+      checks.messageToastWithGuide=Number(getComputedStyle(sendToast).zIndex)>Number(getComputedStyle(recharge.closest('.el-overlay')).zIndex);
+      checks.toastClearOfGuide=!!await until(()=>{
+        const toastBox=sendToast.getBoundingClientRect(), guideBox=recharge.getBoundingClientRect();
+        return toastBox.left>=0 && toastBox.right<=innerWidth && toastBox.top>=guideBox.bottom;
+      },'notification overlaps the dialog or viewport');
+      checks.guideDefaultAndDraft=recharge.innerText.includes('7天内不再提醒') && !recharge.querySelector('input[type=checkbox]').checked && draft.value==='未发送草稿';
+      await click('前往充值',recharge);
+      const jar=await until(()=>element('#milk-jar .composer-glow.tracing')?.closest('#milk-jar'),'milk jar highlight');
+      const jarBounds=jar.getBoundingClientRect();
+      checks.jarScrolled=visible(settings) && jarBounds.top>=settings.getBoundingClientRect().top-1 && jarBounds.top < innerHeight-40;
+      await pause(1000);
+      checks.jarHighlightTimed=!!jar.querySelector('.tracing') && !!await until(()=>!jar.querySelector('.tracing'),'milk jar highlight did not stop');
+      await click('返回工作台',settings);
+      upload('milk.txt');
+      const uploadGuide=await until(()=>dialog('奶粉不足'),'upload metering recharge dialog');
+      checks.uploadToastWithGuide=!!await until(()=>toast('上传失败','milk.txt'),'upload failure toast');
+      await click('稍后',uploadGuide);
+      if(innerWidth<=640) element('.mobile-tabs button[data-tab="files"]')?.click();
+      await click('返回文件夹');
+      const downloadLink=await until(()=>element('a[href*="path=README.md"]'),'download link');
+      downloadLink.click();
+      const downloadGuide=await until(()=>dialog('奶粉不足'),'download recharge dialog');
+      checks.downloadToastWithGuide=!!await until(()=>toast('下载失败','可用奶粉余额不足'),'download failure toast');
+      downloadGuide.querySelector('input[type=checkbox]').click();
+      const snoozedAt=Date.now();
+      await click('稍后',downloadGuide);
+      await until(()=>!dialog('奶粉不足'),'recharge dialog did not close');
+      const quietUntil=JSON.parse(localStorage.getItem('codex-web:milk-guide:1:alice'));
+      checks.sevenDaySnooze=quietUntil>=snoozedAt+7*86400000 && quietUntil<=Date.now()+7*86400000;
+      upload('milk-again.txt');
+      checks.snoozePreservesToast=!!await until(()=>toast('上传失败','milk-again.txt'),'snoozed failure toast') &&
+        !dialog('奶粉不足') && (await state()).uploadShortages===2 && (await state()).downloadShortages===1;
+      if(innerWidth<=640) element('.mobile-tabs button[data-tab="sessions"]')?.click();
+      await pause(350);
+      const row=()=>[...document.querySelectorAll('.session-wrap .session')].find(el=>el.textContent.includes('检查文件上传'));
+      const remove=async()=>{
+        const item=await until(row,'session'); const r=item.getBoundingClientRect();
+        item.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:r.left+10,clientY:r.top+10}));
+        (await until(()=>element('.session-context-delete'),'delete menu')).click();
+        const confirm=await until(()=>element('.el-message-box'),'delete confirmation');
+        await click('永久删除',confirm);
+      };
+      await remove();
+      const deleting=await until(()=>row()?.matches('.session-deleting') && row(),'deletion pending');
+      checks.pendingGlow=!!deleting.querySelector('.tracing') && getComputedStyle(deleting.querySelector('strong')).textDecorationLine.includes('line-through');
+      checks.failureRestores=!!await until(()=>row() && !row().matches('.session-deleting') && document.body.innerText.includes('会话删除失败样本'),'failure did not restore session row');
+      await remove();
+      checks.successRemoves=!!await until(()=>!row(),'deleted session did not disappear');
+      return checks;
+    })()` });
+    featureChecks = result.result.value;
+    if (!featureChecks || !Object.keys(featureChecks).length || !Object.values(featureChecks).every(Boolean))
+      throw Error('Q-261216-1 browser fixture: ' + JSON.stringify(result));
+  }
   if (process.argv.includes('--check-session-timestamps')) {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
       let rows = [];

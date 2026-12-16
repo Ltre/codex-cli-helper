@@ -30,25 +30,29 @@ export async function pruneMediaCache(account: number) {
   if (cache) await prune(cache, Date.now(), maxEntries);
 }
 
-export async function cachedImage(source: string, account: number, version: string | undefined, signal: AbortSignal) {
+export async function cachedMedia(source: string, account: number, version: string | undefined, signal: AbortSignal) {
   const url = new URL(source, location.origin);
-  if (url.origin !== location.origin || url.pathname !== '/api/files/preview' || !url.searchParams.get('environment')) return;
-  const generated = url.searchParams.get('source') === 'generated';
+  const original = url.pathname === '/api/files/media';
+  if (url.origin !== location.origin || (!original && url.pathname !== '/api/files/preview') || !url.searchParams.get('environment')) return;
+  const generated = !original && url.searchParams.get('source') === 'generated';
   if (!generated && !version) return;
-  const cache = await storage()?.open(cachePrefix + account);
-  if (!cache) return;
+  const cache = await storage()?.open(cachePrefix + account).catch(() => undefined);
+  if (!cache && !original) return;
   const key = new URL(url);
   if (version) key.searchParams.set('__file_version', version);
-  const prior = await cache.match(key.href), now = Date.now();
+  const prior = await cache?.match(key.href).catch(() => undefined), now = Date.now();
   if (prior && Number(prior.headers.get(expiryHeader)) > now) return prior.blob();
-  if (prior) await cache.delete(key.href);
+  if (prior) await cache?.delete(key.href).catch(() => {});
   const response = await fetch(url, { cache: 'no-store', credentials: 'same-origin', signal, redirect: 'error' });
   const type = response.headers.get('content-type')?.split(';')[0];
-  if (!response.ok || !type || !/^image\/(?:png|jpeg|webp|gif|avif|bmp)$/.test(type)) return;
+  if (!response.ok || !type || !/^(?:image\/(?:png|jpeg|webp|gif|avif|bmp)|(?:audio|video)\/[a-z\d.+-]+)$/i.test(type)) {
+    if (original) throw new Error('文件无法预览，请刷新文件列表后重试');
+    return;
+  }
   if (Number(response.headers.get('content-length')) > maxImageBytes) return;
   const body = await response.blob();
   if (body.size > maxImageBytes) return;
-  if (!signal.aborted) {
+  if (cache && !signal.aborted) {
     await prune(cache, now, maxEntries - 1).catch(() => {});
     await cache.put(key.href, new Response(body, { headers: { 'content-type': type, [expiryHeader]: String(now + ttlMs) } })).catch(() => {});
   }

@@ -2,6 +2,7 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { Server as SocketServer } from 'socket.io';
 const web = path.resolve('dist/web');
 const key = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
 const adminView = process.argv.includes('--admin-view');
@@ -15,7 +16,12 @@ const fileViewReview = process.argv.includes('--q209-1');
 const settingsReview = process.argv.includes('--q209-2');
 const q210Review = process.argv.includes('--q210');
 const q215Review = process.argv.includes('--q261215');
+const q2155Review = process.argv.includes('--q261215-5');
+const q216Review = process.argv.includes('--q261216-1');
+const q216Support = process.argv.includes('--q261216-support');
+const imageCleanupFixture = process.argv.includes('--image-cleanup');
 let q215Qr = false;
+let previewRequests = 0;
 const slotFees = [0, 1200, 2000, 2800];
 const slotSettlementRequests = [];
 function fixtureSlotQuote(slots, months, currentSlots, prepaidMonths) {
@@ -39,29 +45,139 @@ const turns = [];
 let persist = false;
 let hiddenOlder = false;
 const bootstrapDelay = Number(process.argv.find(arg => arg.startsWith('--bootstrap-delay='))?.split('=')[1] || 0);
-let bound = process.argv.includes('--login') || adminView || clientWorkspace, loggedIn = adminView || clientWorkspace;
+let bound = process.argv.includes('--login') || adminView || clientWorkspace, loggedIn = (adminView || clientWorkspace) && !q216Support;
 const environments = [{ id: '00000000000000000000000000000001', label: '开发环境' }, { id: '00000000000000000000000000000002', label: '复核环境' }];
-const account = () => ({ id: 1, username: clientWorkspace ? 'alice' : '管理员', admin: !clientWorkspace, enabled: true, milk: 450, environments: clientWorkspace ? environments : [], totpSetupRequired: !bound });
+const account = () => ({ id: 1, username: clientWorkspace ? 'alice' : '管理员', admin: !clientWorkspace, enabled: true, milk: 450, environments: clientWorkspace ? environments : [],
+  totpSetupRequired: !bound, ...(q216Review && clientWorkspace && { totpEnabled: q216Support }) });
 const customers = process.argv.includes('--with-accounts') ? [{ id: 2, username: 'alice', enabled: true, admin: false, worker_uid: 1000,
-  ...(settingsReview && { environments: [{ id: environments[0].id, uid: 1000, username: 'codex-user-alice', label: '开发环境', taskSlots: 2 }] }) },
+  ...((settingsReview || imageCleanupFixture || q216Review) && { environments: [{ id: environments[0].id, uid: 1000, username: 'codex-user-alice', label: '开发环境', taskSlots: 2 }] }) },
 { id: 3, username: 'bob', enabled: false, admin: false, worker_uid: null }] : [];
 let accountPosts = 0;
 let prompts = [], pendingLogin = false, workbenchRequests = 0, delayed = 0, usedCards = 0;
 const fixtureUploads = new Map();
 const fixtureRules = new Map();
 const preferences = new Map();
+let rewardSettings = { options: [4, 6, 8, 12], current: { hours: 8, amount: 15 }, next: null };
+let reminderRequested = false, reminderSnoozed = false, reminderLater = false, reminderShownAgain = false;
+let deleteAttempts = 0, quotaAttempts = 0, uploadShortages = 0, downloadShortages = 0, supportRedeemed = false;
 const app = http.createServer(async (request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1');
   const alternate = url.searchParams.get('environment') === environments[1].id;
   const read = async () => { let text = ''; for await (const chunk of request) text += chunk; return JSON.parse(text || '{}'); };
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
+  if (q216Review) {
+    if (url.pathname === '/api/q216/state') return json({ reminderRequested, reminderSnoozed, reminderLater, deleteAttempts, quotaAttempts, uploadShortages, downloadShortages, supportRedeemed });
+    if (url.pathname === '/api/account/totp-reminder') {
+      const { snooze, later } = await read();
+      if (Number.isSafeInteger(later)) { reminderLater = true; return json({ due: false, nextAt: Date.now() + 250 }); }
+      const due = !reminderRequested || reminderLater && !reminderShownAgain;
+      reminderRequested = true;
+      if (reminderLater) reminderShownAgain = true;
+      if (snooze) reminderSnoozed = true;
+      return json({ due: due && !snooze, nextAt: Date.now() + (snooze ? 3 : 2) * 86400_000 });
+    }
+    if (url.pathname === '/api/account/totp/start') return json({ uri: 'otpauth://totp/Fixture?secret=' + key });
+    if (url.pathname === '/api/support/redeem') {
+      const { token } = await read();
+      if (token !== 'a'.repeat(43) || supportRedeemed) throw Error('Invalid fixture support token');
+      supportRedeemed = loggedIn = true;
+      return json({ account: account(), csrf: 'fixture-only' });
+    }
+    if (url.pathname === '/api/admin/accounts/2/support-link') return json({ path: '/support/#' + 'a'.repeat(43), expires: Date.now() + 120_000 });
+    if (url.pathname === '/api/admin/operations/activity-rewards') {
+      if (request.method === 'PUT') rewardSettings.next = { ...(await read()), starts: Date.parse('2026-12-17T00:00:00+08:00') };
+      return json(rewardSettings);
+    }
+    if (url.pathname === '/api/account/activity-rewards') return json([0, 6, 12, 18].map(startHour => ({ startHour, endHour: startHour + 6, earned: startHour === 0, amount: 22 })));
+    if (url.pathname === '/api/account/milk/statement') {
+      const page = Number(url.searchParams.get('page')) || 1;
+      return json({ balance: 450, frozen: 0, available: 450, page, size: 50, total: 51,
+        entries: [{ id: 'fixture-page-' + page, purpose: '流水夹具-' + page, delta: 15, balance: 450, occurred: Date.now() }] });
+    }
+    if (url.pathname === '/api/uploads/chunks' && request.method === 'POST') {
+      const { name } = await read();
+      if (name.startsWith('milk')) return json({ received: 0, chunkSize: 1024 });
+      quotaAttempts++;
+      response.writeHead(413, { 'content-type': 'application/json' });
+      return response.end(JSON.stringify({ error: '网盘配额超限，请释放空间或扩容后再上传', code: 'STORAGE_QUOTA' }));
+    }
+    if (url.pathname.startsWith('/api/uploads/chunks/') && request.method === 'PUT') {
+      for await (const _chunk of request) { /* Read the upload before returning the metering error. */ }
+      uploadShortages++;
+      response.writeHead(409, { 'content-type': 'application/json' });
+      return response.end(JSON.stringify({ error: '可用奶粉不足，已暂停传输', code: 'MILK_INSUFFICIENT' }));
+    }
+    if (url.pathname === '/api/sessions/demo-session/messages' && request.method === 'POST') {
+      await read();
+      response.writeHead(409, { 'content-type': 'application/json' });
+      return response.end(JSON.stringify({ error: '可用奶粉余额不足', code: 'MILK_INSUFFICIENT' }));
+    }
+    if (url.pathname === '/api/files/download' && url.searchParams.get('path') === 'README.md') {
+      const downloadSocket = sockets?.sockets.sockets.get(url.searchParams.get('downloadSocket'));
+      if (!downloadSocket) { response.writeHead(409); return response.end(); }
+      downloadShortages++;
+      downloadSocket.emit('download.insufficient', '可用奶粉余额不足');
+      response.writeHead(204);
+      return response.end();
+    }
+    if (url.pathname === '/api/sessions/demo-older' && request.method === 'DELETE') {
+      const success = ++deleteAttempts > 1;
+      await new Promise(resolve => setTimeout(resolve, 1100));
+      if (success) { hiddenOlder = true; return json({ ok: true }); }
+      response.writeHead(409, { 'content-type': 'application/json' });
+      return response.end(JSON.stringify({ error: '会话删除失败样本' }));
+    }
+    if (url.pathname.endsWith('/live')) return json({ ...idleTurn, contextPercent: 64, revision: 2 });
+    if (url.pathname === '/api/admin/accounts/2/finance') return json({ customer: { username: 'alice', milk: 450 },
+      core: { net: 14000 }, composition: [{ purpose: '运行环境槽位租用', net: 11200 }, { purpose: '客户额外运行环境月费', net: 2800 }],
+      rental: { active: 2800, prepaid: 8400, periods: [{ starts: 1796054400000, end: 1798732800000, slots: 3, paid: 2800, status: '当月生效' },
+        { starts: 1798732800000, end: 1801411200000, slots: 3, paid: 2800, status: '未来预付' }] },
+      forecast: { rented: [], capacity: 1073741824 }, balance: [], trend: [], ledger: [], purposes: [], total: 0, size: 80 });
+  }
+  if (imageCleanupFixture && url.pathname.includes('/home-storage/')) {
+    const candidate = { id: 'a'.repeat(64), image: '原始副本.png', bytes: 1024, duplicate: '成品/海报.png', state: '已确认无引用，可清理副本', selectable: true };
+    if (url.pathname.endsWith('/images')) return json({ entries: [candidate,
+      { id: 'b'.repeat(64), image: '留存.png', bytes: 1024, state: '仍有会话引用或归属会话仍保留', selectable: false }] });
+    if (url.pathname.endsWith('/images/plan')) {
+      const data = await read();
+      if (data.images?.length !== 1 || data.images[0] !== candidate.id) throw new Error('Invalid image plan');
+      return json({ id: 'fixture', expires: Date.now() + 120000, entries: [{ image: candidate.image, export: candidate.duplicate, bytes: 1024 }] });
+    }
+    if (url.pathname.endsWith('/images/execute')) {
+      const data = await read();
+      if (data.id !== 'fixture' || data.confirmation !== '清理生图副本') throw new Error('Missing cleanup confirmation');
+      return json({ results: [{ status: '完成' }] });
+    }
+    if (url.pathname.endsWith('/history')) return json([]);
+    return json({ home: '/home/test', scanned: Date.now(), skipped: { inaccessible: 0, mounts: 0 }, size: { allocated: 2000 },
+      groups: {}, largest: [], sessions: [], databases: [], trash: 0 });
+  }
   if (q215Review && url.pathname === '/api/account/milk') return json({ balance: 450, frozen: 0, available: 450,
     quota: 2 * 1024 ** 3, version: 3, entries: [{ purpose: 'transfer_up_base', delta: -2, occurred: Date.now() }, { purpose: 'transfer_up_tail', delta: -1, occurred: Date.now() }],
     options: [{ bytes: 2.5 * 1024 ** 3, amount: 1300 }, { bytes: 3 * 1024 ** 3, amount: 3500 }] });
   if (q215Review && url.pathname === '/api/account/balance') return json({ balance: 450, available: 450 });
   if (q215Review && url.pathname === '/api/q15/qr') { q215Qr = url.searchParams.get('enabled') !== '0'; return json({ ok: true }); }
   if (q215Review && url.pathname === '/api/account/recharge') return json({ qr: q215Qr ? q215Image : null,
-    monthly: [[30, 3000]], recharge: [[10, 1000], [20, 2050]], slotPrices: [0, 1200, 2000, 2800], slotYuanPrices: [0, 12, 20, 28] });
+    monthly: [[30, 3000]], recharge: [[10, 1000], [20, 2050]], slotPrices: [0, 1200, 2000, 2800], slotYuanPrices: [0, 12, 20, 28], taskSlotYuan: 5 });
+  if (q2155Review && url.pathname === '/api/account/monthly-plans')
+    return json([{ tier: 50, starts: Date.now(), ends: Date.now() + 86400000, milk: 5100, released: null }]);
+  if (q2155Review && url.pathname === '/api/account/activity-rewards') return json([{ startHour: 0, endHour: 8, earned: true, amount: 15 }]);
+  if (q2155Review && url.pathname === '/api/q15/preview-count') return json({ previewRequests });
+  if (q2155Review && url.pathname === '/api/files/media') {
+    previewRequests++;
+    const image = Buffer.from(q215Image.split(',')[1], 'base64');
+    response.writeHead(200, { 'content-type': 'image/png', 'content-length': image.length, 'cache-control': 'no-store' });
+    return response.end(image);
+  }
+  if (q2155Review && url.pathname === '/api/files') return json({ files: [
+    { name: '缓存样本.png', path: '缓存样本.png', size: 71, version: 'fixture-1', modified: '2026-12-15T23:59:00Z', realPath: '/fixture/缓存样本.png' },
+    { name: '切换样本.png', path: '切换样本.png', size: 71, version: 'fixture-2', modified: '2026-12-15T23:58:00Z', realPath: '/fixture/切换样本.png' },
+    { name: '统计目录', path: '统计目录', directory: true, version: 'directory-fixture', realPath: '/fixture/统计目录' },
+  ] });
+  if (q2155Review && url.pathname === '/api/files/directory-sizes')
+    return json({ results: [{ path: '统计目录', bytes: 2048 }] });
+  if (q2155Review && url.pathname.endsWith('/model-catalog'))
+    return json({ models: [{ model: 'fixture-model', label: '模型样本', efforts: ['low', 'high'] }] });
   if (q215Review && url.pathname === '/api/account/recharge/slot-quote') {
     const { slots, months } = await read();
     const quote = fixtureSlotQuote(slots, months, 2, 3);
@@ -87,7 +203,7 @@ const app = http.createServer(async (request, response) => {
     }
     return json({ balance: 5000 });
   }
-  if (q215Review && url.pathname === '/api/admin/operations') return json({ qr: q215Image, telegramConfigured: false, chat: null });
+  if ((q215Review || q216Review) && url.pathname === '/api/admin/operations') return json({ qr: q215Image, telegramConfigured: false, chat: null });
   if (q215Review && url.pathname === '/api/admin/recharge-tickets') return json([{ id: 'fixture-payment', username: 'alice', created: Date.now(), yuan: 92, status: 'pending', notified: 0 }]);
   if (q215Review && url.pathname === '/api/admin/recharge-tickets/fixture-payment') return json({
     username: 'alice', yuan: 92, status: 'pending', items: { slotYuan: 12, monthlyYuan: 60, exchange: 20, exchangeMilk: 2050, slots: 1, slotMonths: 1, months: 2, monthly: 30 }, proof: [q215Image] });
@@ -331,7 +447,7 @@ const app = http.createServer(async (request, response) => {
   }
   if (clientWorkspace && url.pathname.includes('/events')) return json({ events: Number(url.searchParams.get('cursor')) ? [] : [{ id: 'message-1', role: 'user', text: '请检查项目结构，并优化页面在手机上的使用体验。', time: '10:30' }, { id: 'message-2', role: 'assistant', text: '已检查项目结构。接下来会统一表单间距，保留清晰的操作入口。\n\n```ts\nconst ready = await initialize();\n```', time: '10:31' }], cursor: 2, generation: '1:1' });
   if (url.pathname.startsWith('/api/')) { response.writeHead(404); response.end(); return; }
-  const file = path.resolve(web, '.' + (url.pathname === '/' || fileViewReview && url.pathname === '/desktop-download' ? '/index.html' : url.pathname));
+  const file = path.resolve(web, '.' + (url.pathname === '/' || q216Support && url.pathname === '/support/' || fileViewReview && url.pathname === '/desktop-download' ? '/index.html' : url.pathname));
   if (!file.startsWith(web + path.sep)) { response.writeHead(403); response.end(); return; }
   try {
     let body = await readFile(file); const ext = path.extname(file);
@@ -342,6 +458,8 @@ const app = http.createServer(async (request, response) => {
     response.writeHead(200, { 'content-type': ext === '.js' ? 'text/javascript' : ext === '.css' ? 'text/css' : ext === '.png' ? 'image/png' : 'text/html; charset=utf-8', 'cache-control': 'no-store' }); response.end(body);
   } catch { response.writeHead(404); response.end(); }
 });
+const sockets = q216Review && clientWorkspace ? new SocketServer(app, { serveClient: false }) : undefined;
 app.listen(0, '127.0.0.1', () => console.log(JSON.stringify({ frontendFixture: true, url: 'http://127.0.0.1:' + app.address().port, pid: process.pid, sshTunnel: false })));
-process.once('SIGINT', () => app.close());
-process.once('SIGTERM', () => app.close());
+function close() { if (sockets) void sockets.close(); else app.close(); }
+process.once('SIGINT', close);
+process.once('SIGTERM', close);

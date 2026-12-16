@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { ElNotification } from 'element-plus';
 import AdminConsole from './AdminConsole.vue';
 import ClientWorkspace from './ClientWorkspace.vue';
@@ -10,10 +10,8 @@ import FileReferencePage from './FileReferencePage.vue';
 import { cancelled, remember, remembered, sessionAborted } from './browser-state';
 import QRCode from 'qrcode';
 import { totpUriWithName } from './totp-label';
-import { displayTime } from './display-time';
 import { clearMediaCache, pruneMediaCache } from './media-cache';
-import { milkRecordLabel } from './milk-records';
-import SupportWorkspace from './SupportWorkspace.vue';
+import MilkHistory from './MilkHistory.vue';
 import saverOne from '../../../prompt/resource/托儿索/1.svg?url';
 import saverTwo from '../../../prompt/resource/托儿索/2.svg?url';
 import saverThree from '../../../prompt/resource/托儿索/3.svg?url';
@@ -39,18 +37,46 @@ const username = ref(''), password = ref('');
 const loginChallenge = ref(''), loginCode = ref(''), loginCodeError = ref('');
 const desktopPage = typeof window !== 'undefined' && window.location.pathname === '/desktop-download';
 const referencePage = typeof window !== 'undefined' && window.location.pathname === '/file-reference';
-const supportPage = typeof window !== 'undefined' && /^\/support(?:\/|$)/.test(window.location.pathname);
+const supportPage = typeof window !== 'undefined' && /^\/support\/?$/.test(window.location.pathname);
+let supportToken = supportPage ? window.location.hash.slice(1) : '';
+if (supportPage) window.history.replaceState(null, '', '/');
 const separatePage = desktopPage || referencePage;
 const settings = ref(false), signingOut = ref(false);
-const walletOpen = ref(false), walletError = ref(''), wallet = ref<any>();
+const settingsPanel = ref<InstanceType<typeof ClientSettings>>();
+const walletOpen = ref(false);
+type BillingGuide = 'storage' | 'milk';
+const billingGuide = ref<BillingGuide>('storage'), billingGuideOpen = ref(false), quietBillingGuide = ref(false);
+const totpReminder = ref(false), snoozeTotp = ref(false), savingReminder = ref(false), reminderError = ref('');
+let reminderNext = 0, reminderFlight: number | undefined;
+const guideDismissals = new Map<string, string | number>();
 let balanceTimer: ReturnType<typeof setTimeout> | undefined;
 function applyWallet(value: { balance: number; available: number }) {
   if (account.value && !account.value.admin && Number.isFinite(value.balance)) account.value.milk = value.balance;
 }
-async function openWallet() {
-  walletOpen.value = true; walletError.value = '';
-  try { wallet.value = await api('/account/milk'); applyWallet(wallet.value); }
-  catch (reason: any) { if (!cancelled(reason)) walletError.value = reason.message; }
+function openWallet() { walletOpen.value = true; }
+function billingGuideKey(guide: BillingGuide) { return guide + '-guide:' + account.value.id + ':' + account.value.username; }
+function singaporeDate() { return new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10); }
+function offerBillingGuide(guide: BillingGuide) {
+  if (billingGuideOpen.value || separatePage || !account.value?.enabled || account.value.admin || signingOut.value) return;
+  const key = billingGuideKey(guide);
+  const dismissals = [guideDismissals.get(key), remembered<string | number>(key, '')];
+  if (dismissals.some(dismissal => guide === 'storage' ? dismissal === singaporeDate() : Number(dismissal) > Date.now())) return;
+  billingGuide.value = guide;
+  quietBillingGuide.value = false;
+  billingGuideOpen.value = true;
+}
+async function closeBillingGuide(proceed: boolean) {
+  const guide = billingGuide.value;
+  if (quietBillingGuide.value && account.value) {
+    const key = billingGuideKey(guide), dismissal = guide === 'storage' ? singaporeDate() : Date.now() + 7 * 86400_000;
+    remember(key, dismissal);
+    guideDismissals.set(key, dismissal);
+  }
+  billingGuideOpen.value = false;
+  if (!proceed || !account.value?.enabled) return;
+  settings.value = true;
+  await nextTick();
+  await settingsPanel.value?.focusBillingCard(guide);
 }
 function refreshBalance() {
   clearTimeout(balanceTimer);
@@ -109,6 +135,11 @@ async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal
   });
   if (epoch !== identityEpoch || signingOut.value && url !== '/logout') throw sessionAborted();
   if (!response.ok) {
+    if (value.code === 'STORAGE_QUOTA') offerBillingGuide('storage');
+    if (value.code === 'WEB_IDENTITY_CHANGED') {
+      void refreshEnvironments().catch(() => {});
+      throw sessionAborted();
+    }
     if (response.status === 401 && account.value && url !== '/login' && url !== '/logout' &&
         ['WEB_SESSION_EXPIRED', 'WEB_SESSION_MISSING'].includes(value.code)) {
       const state = await confirmExpiredSession();
@@ -123,7 +154,7 @@ async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal
     }
     throw Object.assign(new Error(value.error || '请求失败'), { status: response.status, code: value.code });
   }
-  if (account.value && !account.value.admin && method !== 'GET' && !['/login', '/logout'].includes(url)) {
+  if (account.value && !account.value.admin && method !== 'GET' && !['/login', '/logout', '/account/totp-reminder'].includes(url)) {
     if (typeof value.balance === 'number') applyWallet(value);
     else refreshBalance();
   }
@@ -151,10 +182,46 @@ function acceptIdentity(result: any) {
   sessionMissing.value = false;
   const changedAccount = account.value?.id !== result.account.id;
   if (csrf.value !== result.csrf) identityEpoch++;
+  if (changedAccount) { settings.value = false; walletOpen.value = billingGuideOpen.value = totpReminder.value = false; }
   account.value = result.account; csrf.value = result.csrf;
   if (changedAccount && !account.value.admin) void pruneMediaCache(account.value.id).catch(() => {});
   if (!account.value.admin) remember('last-web-account', account.value.username);
 }
+async function checkTotpReminder() {
+  const epoch = identityEpoch;
+  if (initializing.value || separatePage || document.hidden || signingOut.value || !account.value?.enabled || account.value.admin ||
+      account.value.totpEnabled !== false || reminderFlight === epoch || totpReminder.value || Date.now() < reminderNext) return;
+  reminderFlight = epoch;
+  try {
+    const reminder = await api('/account/totp-reminder', 'POST', {});
+    if (epoch !== identityEpoch || account.value?.totpEnabled) return;
+    reminderNext = reminder.nextAt ?? Date.now() + 60_000;
+    if (reminder.due) { snoozeTotp.value = false; reminderError.value = ''; totpReminder.value = true; }
+  } catch { /* Refresh the reminder after the connection recovers. */ }
+  finally { if (reminderFlight === epoch) reminderFlight = undefined; }
+}
+async function dismissTotpReminder(bind: boolean) {
+  if (savingReminder.value) return;
+  const epoch = identityEpoch;
+  const choice = snoozeTotp.value ? { snooze: true } : !bind ? { later: reminderNext } : undefined;
+  if (choice) {
+    savingReminder.value = true; reminderError.value = '';
+    try { reminderNext = (await api('/account/totp-reminder', 'POST', choice)).nextAt ?? 0; }
+    catch (reason: any) { if (!cancelled(reason)) reminderError.value = reason.message; return; }
+    finally { savingReminder.value = false; }
+  }
+  if (epoch !== identityEpoch) return;
+  totpReminder.value = false;
+  if (!bind || !account.value?.enabled || account.value.totpEnabled) return;
+  settings.value = true;
+  await nextTick();
+  await settingsPanel.value?.startTotpBinding();
+}
+watch([() => account.value?.id, () => account.value?.totpEnabled, () => account.value?.enabled], () => {
+  reminderNext = 0;
+  if (!account.value?.enabled || account.value.totpEnabled) totpReminder.value = false;
+  void checkTotpReminder();
+}, { flush: 'post' });
 async function login() {
   if (busy.value) return;
   busy.value = true;
@@ -209,7 +276,7 @@ async function logout() {
 }
 function clearAccount() {
   if (account.value && !account.value.admin) void clearMediaCache(account.value.id);
-  clearTimeout(balanceTimer); walletOpen.value = false; wallet.value = undefined;
+  clearTimeout(balanceTimer); walletOpen.value = billingGuideOpen.value = totpReminder.value = false;
   sessionMissing.value = false;
   identityEpoch++;
   account.value = undefined; activeEnvironment.value = ''; csrf.value = ''; settings.value = false;
@@ -225,20 +292,33 @@ async function initialize() {
     surface.value = state.surface; enrollmentAllowed.value = state.enrollmentAllowed; bootstrap.value = state.required;
     if (surface.value === 'client') username.value = remembered('last-web-account', '');
     document.title = surface.value === 'client' ? 'Codex 托儿所' : 'Codex 管理后台';
+    if (supportPage) {
+      const token = supportToken; supportToken = '';
+      try {
+        if (surface.value !== 'client') throw new Error('请使用 Web 前台域名打开一次性支持链接');
+        if (!token) throw new Error('一次性支持链接无效，请重新生成完整链接');
+        acceptIdentity(await api('/support/redeem', 'POST', { token }));
+        await start();
+        return;
+      } catch (reason: any) { error.value = reason.message || '支持链接无法使用'; }
+    }
     try { const r = await api('/me'); acceptIdentity(r); await start(); }
     catch (e: any) {
       if (e.status !== 401) throw e;
       if (surface.value === 'admin' && bootstrap.value && enrollmentAllowed.value) await beginTotp();
     }
   } catch (e: any) { surface.value = undefined; account.value = undefined; csrf.value = ''; error.value = '页面加载失败：' + (e.message || '请重试'); }
-  finally { initializing.value = false; }
+  finally { initializing.value = false; void checkTotpReminder(); }
 }
 onMounted(initialize);
 onMounted(() => {
   window.addEventListener('keydown', closeSettingsOnEscape);
+  document.addEventListener('visibilitychange', checkTotpReminder);
+  window.addEventListener('online', checkTotpReminder);
   statusTimer = setInterval(() => {
     if (!document.hidden && account.value && !account.value.admin && !signingOut.value) {
       void refreshEnvironments().catch(() => {});
+      void checkTotpReminder();
       if (Date.now() >= nextMediaSweep) {
         nextMediaSweep = Date.now() + 30 * 60_000;
         void pruneMediaCache(account.value.id).catch(() => {});
@@ -251,7 +331,12 @@ function closeSettingsOnEscape(event: KeyboardEvent) {
       document.querySelector('.el-overlay:not([style*="display: none"]) [aria-modal="true"], .rules-overlay[aria-modal="true"]')) return;
   settings.value = false;
 }
-onUnmounted(() => { clearInterval(statusTimer); clearTimeout(balanceTimer); window.removeEventListener('keydown', closeSettingsOnEscape); });
+onUnmounted(() => {
+  clearInterval(statusTimer); clearTimeout(balanceTimer);
+  window.removeEventListener('keydown', closeSettingsOnEscape);
+  document.removeEventListener('visibilitychange', checkTotpReminder);
+  window.removeEventListener('online', checkTotpReminder);
+});
 </script>
 
 <template>
@@ -293,31 +378,38 @@ onUnmounted(() => { clearInterval(statusTimer); clearTimeout(balanceTimer); wind
       <el-form @submit.prevent="confirmTotp"><el-form-item label="身份验证器动态码"><el-input v-model="totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code" /></el-form-item><el-button native-type="submit" type="primary" :disabled="!totpQr">验证并完成绑定</el-button></el-form>
     </template>
   </main>
-  <SupportWorkspace v-else-if="account.admin && supportPage" :request="api" :csrf="csrf" />
   <AdminConsole v-else-if="account.admin" :request="api" />
   <main v-else-if="!account.enabled" class="login"><h1>账号无效</h1><p>{{ account.reason }}</p></main>
   <DesktopDownload v-else-if="desktopPage" />
   <FileReferencePage v-else-if="referencePage" :request="api" />
-  <ClientSettings v-if="!separatePage && account && !account.admin && account.enabled" v-show="settings" :key="account.id" :active="settings" :request="api" :environment="activeEnvironment" :totp-enabled="account.totpEnabled"
-    @close="settings = false" @identity="acceptIdentity" @codex-logout="codexLoggedOut" @environments="run(refreshEnvironments)" />
+  <ClientSettings v-if="!separatePage && account && !account.admin && account.enabled" v-show="settings" ref="settingsPanel" :key="account.id" :active="settings" :request="api" :environment="activeEnvironment" :totp-enabled="account.totpEnabled"
+    @close="settings = false" @identity="acceptIdentity" @codex-logout="codexLoggedOut" @environments="run(refreshEnvironments)" @wallet="applyWallet" />
   <main v-if="!separatePage && account && !account.admin && account.enabled && !settings && !activeEnvironment" class="login"><h1>环境尚未绑定</h1><p>请管理员准备运行环境并绑定。</p><el-button @click="run(refreshEnvironments)">检查绑定</el-button></main>
   <div v-if="!separatePage && account && !account.admin && account.enabled" :inert="settings || undefined">
     <KeepAlive :key="account.id" :max="8">
       <ClientWorkspace v-if="activeEnvironment" :key="account.id + ':' + activeEnvironment" :request="api" :csrf="csrf" :account-id="account.id" :environment="activeEnvironment"
-        :environment-label="environments.find(item => item.id === activeEnvironment)?.label" :auth-revision="codexAuthRevision[activeEnvironment] || 0" :covered="settings || Boolean(screensaver)" @wallet="applyWallet" />
+        :environment-label="environments.find(item => item.id === activeEnvironment)?.label" :auth-revision="codexAuthRevision[activeEnvironment] || 0" :covered="settings || Boolean(screensaver)"
+        @wallet="applyWallet" @storage-limit="offerBillingGuide('storage')" @recharge-needed="offerBillingGuide('milk')" />
     </KeepAlive>
   </div>
   <button v-if="screensaver" type="button" class="client-screensaver" aria-label="退出屏保" @click="screensaver = ''" @keydown.esc="screensaver = ''">
     <img :src="screensaver" alt="">
   </button>
-  <el-dialog v-model="walletOpen" title="奶粉记录" width="min(660px, 94vw)" append-to-body>
-    <el-alert v-if="walletError" :title="walletError" type="error" />
-    <p v-else-if="wallet">账面 {{ wallet.balance }}g · 冻结 {{ wallet.frozen }}g · 可用 {{ wallet.available }}g</p>
-    <el-table :data="wallet?.entries || []" :empty-text="wallet ? '暂无记录' : '正在读取…'" max-height="55vh">
-      <el-table-column label="活动"><template #default="{ row }">{{ milkRecordLabel(row.purpose) }}</template></el-table-column>
-      <el-table-column label="变动" width="85"><template #default="{ row }">{{ row.delta > 0 ? '+' : '' }}{{ row.delta }}g</template></el-table-column>
-      <el-table-column label="时间"><template #default="{ row }">{{ displayTime(row.occurred) }}</template></el-table-column>
-    </el-table>
+  <MilkHistory v-model="walletOpen" :request="api" @wallet="applyWallet" />
+  <el-dialog v-model="billingGuideOpen" :title="billingGuide === 'storage' ? '网盘容量超限' : '奶粉不足'" append-to-body align-center width="min(430px, 94vw)" :before-close="() => closeBillingGuide(false)">
+    <p>{{ billingGuide === 'storage' ? '要使用奶粉扩容网盘吗？可在设置中查看可用档位和费用。' : '当前可用奶粉不足，要前往充值吗？' }}</p>
+    <el-checkbox v-model="quietBillingGuide">{{ billingGuide === 'storage' ? '今天不再提醒' : '7天内不再提醒' }}</el-checkbox>
+    <template #footer>
+      <el-button @click="closeBillingGuide(false)">{{ billingGuide === 'storage' ? '暂不扩容' : '稍后' }}</el-button>
+      <el-button type="primary" @click="closeBillingGuide(true)">{{ billingGuide === 'storage' ? '查看扩容' : '前往充值' }}</el-button>
+    </template>
+  </el-dialog>
+  <el-dialog :model-value="totpReminder && !billingGuideOpen" title="两步验证" append-to-body align-center width="min(430px, 94vw)"
+    :close-on-click-modal="false" :close-on-press-escape="!savingReminder" :before-close="() => dismissTotpReminder(false)">
+    <p>你还没有绑定两步验证密钥，现在要吗？</p>
+    <el-checkbox v-model="snoozeTotp" :disabled="savingReminder">三天内不再提醒</el-checkbox>
+    <el-alert v-if="reminderError" :title="reminderError" type="error" :closable="false" />
+    <template #footer><el-button :disabled="savingReminder" @click="dismissTotpReminder(false)">稍后</el-button><el-button type="primary" :loading="savingReminder" @click="dismissTotpReminder(true)">现在绑定</el-button></template>
   </el-dialog>
   <el-dialog :model-value="!!loginChallenge" title="TOTP 两步验证" align-center width="min(400px, 92vw)" @close="cancelClientTotp">
     <el-form @submit.prevent="login">
@@ -331,6 +423,7 @@ onUnmounted(() => { clearInterval(statusTimer); clearTimeout(balanceTimer); wind
 </template>
 
 <style scoped>
+:global(.milk-shortage-notification) { max-inline-size: calc(100vw - 32px); }
 .client-screensaver { position: fixed; inset: 0; z-index: 8000; width: 100%; height: 100%; display: block; border: 0; padding: 0; background: #0c1020; cursor: pointer; }
 .client-screensaver img { display: block; width: 100%; height: 100%; object-fit: fill; }
 </style>

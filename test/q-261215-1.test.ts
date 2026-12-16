@@ -7,6 +7,7 @@ import { MilkBilling, storagePriceVersion, trafficBlockBytes } from '../apps/ser
 import { TaskSlots } from '../apps/server/task-slots.js';
 import { RechargeTickets, milkPerYuan } from '../apps/server/recharge-tickets.js';
 import { SupportLinks } from '../apps/server/support-links.js';
+import { totpCode } from '../apps/server/totp.js';
 import { TransferBilling } from '../apps/server/transfer-billing.js';
 import { readModelPolicy, checkModelPolicy } from '../apps/server/model-policy.js';
 import { mergeTranscript, sessionTitlePreview, type ConversationMessage } from '../apps/web/src/conversation-content.js';
@@ -136,7 +137,7 @@ test('slot quotes itemize prepaid upgrades and refund only future months on down
 test('cash recharge requests do not fund or create a rental, and explicit admin settlement leaves wallet funds unchanged', async () => {
   const { book, id } = await fixture();
   try {
-    const recharge = new RechargeTickets(book.db, book.runtimeSlots);
+    const recharge = new RechargeTickets(book.db, book.runtimeSlots, book.milkBilling, new TaskSlots(book.db));
     const png = (await sharp({ create: { width: 10, height: 10, channels: 3, background: '#123456' } }).png().toBuffer()).toString('base64');
     await recharge.configure({ qr: png });
     const ticket = { id: randomUUID(), monthly: 30, months: 2, slots: 1, slotMonths: 1, exchange: 20, expectedSlotYuan: 12, note: 'test', proof: [png] };
@@ -157,14 +158,22 @@ test('cash recharge requests do not fund or create a rental, and explicit admin 
 test('support links are single-use, time-limited and bound to the original administrator session', async () => {
   const { book, id } = await fixture();
   try {
-    const links = new SupportLinks(book.db), now = Date.now();
-    const link = links.create(id, 'admin-session-a', now);
-    const token = link.path.split('/').at(-1);
-    assert.throws(() => links.redeem('admin-session-b', token, now), /无效/);
-    const valid = links.redeem('admin-session-a', token, now + 30_000);
-    assert.throws(() => links.redeem('admin-session-a', token, now + 30_001), /已使用/);
-    assert.equal(links.read('admin-session-a', valid.grant, now + 30_002), id);
-    assert.throws(() => links.read('admin-session-a', valid.grant, now + 630_000), /失效/);
+    const links = new SupportLinks(book), now = Date.now(), step = Math.floor(now / 30_000);
+    const setup = book.startAdminEnrollment();
+    assert.throws(() => links.create(id, setup.token, now), /完成 TOTP/);
+    const administrator = book.confirmTotp(setup.account.id, setup.token, totpCode(setup.secret, step));
+    const token = links.create(id, administrator.token, now).path.split('#')[1];
+    const audit = (actor: number, customer: number) => assert.deepEqual([actor, customer], [administrator.account.id, id]);
+    assert.throws(() => links.redeem(token, audit, now + 120_000), /过期/);
+    const valid = links.redeem(token, audit, now + 30_000);
+    assert.equal(book.session(valid.token)?.id, id);
+    assert.throws(() => links.redeem(token, audit, now + 30_001), /已使用/);
+    const oldCredentials = links.create(id, administrator.token, now).path.split('#')[1];
+    await book.update(id, undefined, 'updated fixture password 123');
+    assert.throws(() => links.redeem(oldCredentials, audit, now + 35_000), /无效/);
+    const revoked = links.create(id, administrator.token, now).path.split('#')[1];
+    book.logout(administrator.token);
+    assert.throws(() => links.redeem(revoked, audit, now + 35_001), /无效/);
   } finally { book.close(); }
 });
 

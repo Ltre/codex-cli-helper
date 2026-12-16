@@ -5,15 +5,21 @@ import { cancelled } from './browser-state';
 import { displayTime } from './display-time';
 import QuotaWindows from './QuotaWindows.vue';
 import RuleLibrary from './RuleLibrary.vue';
+import PromptLibrary from './PromptLibrary.vue';
 import ClientTotp from './ClientTotp.vue';
+import ComposerGlow from './ComposerGlow.vue';
+import MilkHistory from './MilkHistory.vue';
 import { gibibyte, mebibyte } from '../../../packages/storage-units';
-import { milkRecordLabel } from './milk-records';
 import TaskSlotSummary from './TaskSlotSummary.vue';
 import RuntimeSlotManagement from './RuntimeSlotManagement.vue';
 import ClientRecharge from './ClientRecharge.vue';
+import MarkdownIt from 'markdown-it';
+import DOMPurify from 'dompurify';
+import ruleDocument from '../../../doc/biz/奶粉罐 · 计费规则.md?raw';
 
 const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; environment: string; totpEnabled?: boolean; active: boolean }>();
-const emit = defineEmits<{ close: []; identity: [result: any]; codexLogout: [environment: string]; environments: [] }>();
+const emit = defineEmits<{ close: []; identity: [result: any]; codexLogout: [environment: string]; environments: [];
+  wallet: [value: { balance: number; available: number }] }>();
 type Card = { id: string | null; title: string | null; expiresAt: number | null };
 const cards = ref<{ count: number; cards: Card[] | null }>();
 const identity = ref<{ email?: string; name?: string; workspaceName?: string; type: string }>();
@@ -27,8 +33,18 @@ const oldPassword = ref(''), password = ref(''), repeat = ref('');
 const closeButton = ref<{ ref?: HTMLElement }>();
 const skill = ref(''), skillBusy = ref(false), skillResult = ref(''), skillError = ref('');
 const logoutBusy = ref(false), logoutError = ref(''), logoutResult = ref('');
-const milkWallet = ref<{ balance: number; frozen: number; available: number; quota: number; version: number; options: { bytes: number; amount: number }[]; entries: any[] }>();
+const milkWallet = ref<{ balance: number; frozen: number; available: number; quota: number; version: number; options: { bytes: number; amount: number }[] }>();
 const milkError = ref(''), milkHistoryOpen = ref(false);
+const rulesOpen = ref(false), plansOpen = ref(false), plansError = ref('');
+const plans = ref<{ tier: number; starts: number; ends: number; milk: number; released: number | null }[]>([]);
+const rewards = ref<{ startHour: number; endHour: number; earned: boolean; amount: number }[]>([]);
+const rewardHour = (hour: number) => String(hour).padStart(2, '0') + ':00';
+const billingRules = DOMPurify.sanitize(new MarkdownIt({ html: false }).render(ruleDocument));
+async function openPlans() {
+  plansOpen.value = true; plansError.value = '';
+  try { plans.value = await props.request('/account/monthly-plans'); }
+  catch (error: any) { plansError.value = error.message; }
+}
 const taskSlots = ref();
 watch(() => props.active, async (active, _old, cleanup) => {
   if (!active) return;
@@ -39,6 +55,8 @@ watch(() => props.active, async (active, _old, cleanup) => {
     try {
       const value = await props.request('/account/task-slots');
       if (current) taskSlots.value = value;
+      const earned = await props.request('/account/activity-rewards');
+      if (current) rewards.value = earned;
     } catch { /* Keep the last confirmed display during a connection failure. */ }
     finally { pending = false; }
   }
@@ -47,6 +65,42 @@ watch(() => props.active, async (active, _old, cleanup) => {
   await refresh();
 });
 const expanding = ref(false);
+const settingsOverlay = ref<HTMLElement>(), storageCard = ref<HTMLElement>(), milkCard = ref<HTMLElement>();
+const totpCard = ref<HTMLElement>(), totpForm = ref<InstanceType<typeof ClientTotp>>();
+type BillingCard = 'storage' | 'milk';
+const highlightedCard = ref<BillingCard>();
+let scrollRevision = 0, highlightTimer: ReturnType<typeof setTimeout> | undefined;
+function clearCardHighlight() {
+  scrollRevision++;
+  clearTimeout(highlightTimer);
+  highlightedCard.value = undefined;
+}
+watch(() => props.active, active => { if (!active) clearCardHighlight(); });
+async function focusBillingCard(section: BillingCard) {
+  clearCardHighlight();
+  const revision = scrollRevision;
+  await nextTick();
+  const panel = settingsOverlay.value, card = section === 'storage' ? storageCard.value : milkCard.value;
+  if (!panel || !card || revision !== scrollRevision || !props.active) return;
+  const target = () => Math.max(0, Math.min(panel.scrollHeight - panel.clientHeight,
+    panel.scrollTop + card.getBoundingClientRect().top - panel.getBoundingClientRect().top - 12));
+  const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  panel.scrollTo({ top: target(), behavior: smooth ? 'smooth' : 'instant' });
+  const deadline = performance.now() + 850;
+  while (revision === scrollRevision && Math.abs(panel.scrollTop - target()) > 2 && performance.now() < deadline)
+    await new Promise(requestAnimationFrame);
+  if (revision !== scrollRevision || !props.active) return;
+  if (Math.abs(panel.scrollTop - target()) > 2) panel.scrollTo({ top: target(), behavior: 'instant' });
+  highlightedCard.value = section;
+  highlightTimer = setTimeout(() => { if (revision === scrollRevision) highlightedCard.value = undefined; }, 5000);
+}
+async function startTotpBinding() {
+  await nextTick();
+  if (!props.active || props.totpEnabled) return;
+  totpCard.value?.scrollIntoView({ block: 'start' });
+  await totpForm.value?.start();
+}
+defineExpose({ focusBillingCard, startTotpBinding });
 async function loadWallet() {
   try { milkWallet.value = await props.request('/account/milk'); }
   catch (error: any) { if (!cancelled(error)) milkError.value = '奶粉或配额暂时无法读取。'; }
@@ -134,7 +188,7 @@ async function rulesOpening() {
     if (environment === props.environment) sessions.value = result.sessions;
   } catch { /* Rules for the environment are still available. */ }
 }
-onBeforeUnmount(() => { epoch++; clearInterval(bindingTimer); });
+onBeforeUnmount(() => { epoch++; clearInterval(bindingTimer); clearCardHighlight(); });
 async function readSkill(event: Event) {
   const input = event.target as HTMLInputElement, file = input.files?.[0];
   input.value = '';
@@ -218,7 +272,7 @@ async function submitPassword() {
 </script>
 
 <template>
-  <div class="settings-overlay" role="dialog" aria-modal="true" aria-label="设置" @keydown.esc.self="emit('close')">
+  <div ref="settingsOverlay" class="settings-overlay" role="dialog" aria-modal="true" aria-label="设置" @keydown.esc.self="emit('close')">
   <section class="client-settings">
     <header class="panel-heading"><h1>设置</h1><el-button ref="closeButton" @click="emit('close')">返回工作台</el-button></header>
     <el-alert v-if="logoutResult" :title="logoutResult" type="success" :closable="false" />
@@ -247,9 +301,13 @@ async function submitPassword() {
       <p v-if="cards && cards.count > (cards.cards?.length || 0)">OpenAI 仅返回了部分卡片明细。</p>
       <el-alert v-if="quotaError || quotaResult" :title="quotaError || quotaResult" :type="quotaError ? 'error' : 'info'" :closable="false" show-icon />
     </section>
-    <section v-if="environment" class="settings-card">
-      <h2>规则</h2>
-      <RuleLibrary :environment="environment" :sessions="sessions" session="" label="规则管理" :request="ruleRequest" @opened="rulesOpening" />
+    <section class="settings-card">
+      <h2>提示词与规则</h2>
+      <div class="milk-actions">
+        <PromptLibrary :request="request" :active="active" fullscreen />
+        <RuleLibrary v-if="environment" :environment="environment" :sessions="sessions" session="" label="规则" :request="ruleRequest" @opened="rulesOpening" />
+        <el-button v-else disabled title="绑定运行环境后可管理规则">规则</el-button>
+      </div>
     </section>
     <section v-if="environment" class="settings-card">
       <h2>安装技能</h2>
@@ -271,11 +329,12 @@ async function submitPassword() {
         <el-button type="primary" native-type="submit" :loading="saving">提交</el-button>
       </el-form>
     </section>
-    <section class="settings-card">
+    <section ref="totpCard" class="settings-card">
       <h2>登录验证</h2>
-      <ClientTotp :request="request" :enabled="totpEnabled" @bound="emit('identity', $event)" />
+      <ClientTotp ref="totpForm" :request="request" :enabled="totpEnabled" @bound="emit('identity', $event)" />
     </section>
-    <section class="settings-card">
+    <section id="storage-management" ref="storageCard" class="settings-card billing-card">
+      <ComposerGlow :active="highlightedCard === 'storage'" :cycle="1150" />
       <div class="panel-heading"><h2>网盘管理</h2>
         <el-popover trigger="click" placement="bottom-end" :width="250" content="服务器资源有限，扩容需要每月负担更多升级成本。此处一次性扩容定价合理。">
           <template #reference><el-button text circle aria-label="网盘扩容费用说明">ⓘ</el-button></template>
@@ -288,28 +347,40 @@ async function submitPassword() {
       </div>
       <el-alert v-if="milkError" :title="milkError" type="error" />
     </section>
-    <section class="settings-card">
-      <div class="panel-heading"><h2>奶粉账户</h2><el-button text :disabled="!milkWallet" @click="milkHistoryOpen = true; loadWallet()">奶粉流水</el-button></div>
-    </section>
-    <section class="settings-card">
-      <h2>并行任务槽位</h2>
-      <TaskSlotSummary :value="taskSlots" />
-    </section>
+    <details class="settings-card slot-settings">
+      <summary><h2>并行任务槽位</h2></summary>
+      <div class="slot-settings-content"><TaskSlotSummary :value="taskSlots" /></div>
+    </details>
     <section class="settings-card">
       <h2>运行环境槽位管理</h2>
       <RuntimeSlotManagement :request="request" endpoint="/account/runtime-slots" @changed="emit('environments')" />
     </section>
-    <section class="settings-card">
-      <h2>充值</h2>
-      <ClientRecharge :request="request" />
+    <MilkHistory v-model="milkHistoryOpen" fullscreen :request="request" @wallet="emit('wallet', $event)" />
+    <section id="milk-jar" ref="milkCard" class="settings-card billing-card">
+      <ComposerGlow :active="highlightedCard === 'milk'" :cycle="1150" :fade-out="0" />
+      <h2>奶粉罐</h2>
+      <div class="milk-actions">
+        <el-button @click="openPlans">月费套餐</el-button>
+        <ClientRecharge :request="request" />
+        <el-button @click="milkHistoryOpen = true">奶粉流水</el-button>
+        <el-button @click="rulesOpen = true">计费规则</el-button>
+      </div>
+      <div v-if="rewards.length" class="reward-list">
+        <strong>今日活跃奖励</strong>
+        <span v-for="reward in rewards" :key="reward.startHour">{{ rewardHour(reward.startHour) }}–{{ rewardHour(reward.endHour) }} · {{ reward.earned ? '已到账' : '待获得' }} {{ reward.amount }}g</span>
+        <small>每段首次成功发送消息或完成有效文件传输时发放。</small>
+      </div>
     </section>
-    <el-dialog v-model="milkHistoryOpen" append-to-body fullscreen title="奶粉流水">
-      <p v-if="milkWallet">账面 {{ milkWallet.balance }}g · 冻结 {{ milkWallet.frozen }}g · 可用 {{ milkWallet.available }}g</p>
-      <el-table :data="milkWallet?.entries || []" empty-text="暂无奶粉流水">
-        <el-table-column label="活动"><template #default="{ row }">{{ milkRecordLabel(row.purpose) }}</template></el-table-column>
-        <el-table-column label="变动"><template #default="{ row }">{{ row.delta > 0 ? '+' : '' }}{{ row.delta }}g</template></el-table-column>
-        <el-table-column label="变动后余额"><template #default="{ row }">{{ row.balance }}g</template></el-table-column>
-        <el-table-column label="时间"><template #default="{ row }">{{ displayTime(row.occurred) }}</template></el-table-column>
+    <el-dialog v-model="rulesOpen" append-to-body align-center title="计费规则" width="min(760px, 94vw)">
+      <article class="milk-rule-document" v-html="billingRules"></article>
+    </el-dialog>
+    <el-dialog v-model="plansOpen" append-to-body align-center title="月费套餐" width="min(830px, 94vw)">
+      <el-alert v-if="plansError" :title="plansError" type="error" />
+      <el-table :data="plans" empty-text="暂无已安排的月费套餐">
+        <el-table-column label="套餐"><template #default="{ row }">{{ row.tier }} 元/月</template></el-table-column>
+        <el-table-column label="生效时间" min-width="140"><template #default="{ row }">{{ displayTime(row.starts) }}</template></el-table-column>
+        <el-table-column label="到期时间" min-width="140"><template #default="{ row }">{{ displayTime(row.ends) }}</template></el-table-column>
+        <el-table-column label="奶粉到账"><template #default="{ row }">{{ row.released ? '已到账' : '待发放' }} {{ row.milk }}g</template></el-table-column>
       </el-table>
     </el-dialog>
     <section class="settings-card settings-download">
@@ -326,6 +397,17 @@ async function submitPassword() {
 .settings-overlay { position: fixed; inset: var(--app-header-height) 0 0; z-index: 50; overflow: auto; overscroll-behavior: contain; background: var(--app-bg, #f4f6fb); }
 .client-settings h1 { font-size: 24px; margin: 0; }
 .settings-card { margin: 12px 0; padding: 16px; border: 1px solid var(--app-line); border-radius: 8px; background: var(--app-surface); }
+.billing-card { position: relative; }
+.slot-settings summary { cursor: pointer; }
+.slot-settings summary h2 { display: inline; margin-inline-start: 4px; }
+.slot-settings-content { color: var(--app-muted); font-size: .88rem; margin-block-start: 8px; }
+.slot-settings-content :deep(h3) { font-size: 1em; color: inherit; }
+.milk-actions, .reward-list { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.milk-actions :deep(.el-button) { margin: 0; }
+.reward-list { margin-block-start: 14px; color: var(--app-muted); font-size: 13px; gap: 8px 12px; }
+.milk-rule-document { max-height: 65dvh; overflow: auto; padding-inline-end: 12px; line-height: 1.7; }
+.milk-rule-document :deep(table) { border-collapse: collapse; margin-block: 12px; width: 100%; }
+.milk-rule-document :deep(th), .milk-rule-document :deep(td) { border: 1px solid var(--app-line); padding: 6px 10px; text-align: start; }
 .settings-card h2 { font-size: 16px; margin: 0 0 10px; }
 .settings-card .el-alert { margin: 8px 0; }
 .settings-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--app-line); }

@@ -1,35 +1,49 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import { createHash, randomBytes } from 'node:crypto';
+import { unavailableReason, type Account, type Accounts } from './accounts.js';
 import { requireValue } from './common.js';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+const version = (account: Account) => hash(JSON.stringify([account.username, account.hash, account.totp_secret, account.totp_bound_at]));
+
 export class SupportLinks {
-  constructor(private db: DatabaseSync) {
-    db.exec(`CREATE TABLE IF NOT EXISTS customer_support_links(
+  constructor(private accounts: Accounts) {
+    const { db } = accounts;
+    db.exec(`CREATE TABLE IF NOT EXISTS customer_support_logins(
       token TEXT PRIMARY KEY, admin_session TEXT NOT NULL, account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-      expires INTEGER NOT NULL, grant TEXT UNIQUE, grant_expires INTEGER);`);
+      expires INTEGER NOT NULL, target_version TEXT NOT NULL);`);
   }
-  create(account: number, adminSession: string, now = Date.now()) {
-    const token = randomBytes(32).toString('base64url');
-    this.db.prepare('DELETE FROM customer_support_links WHERE COALESCE(grant_expires,expires)<=?').run(now);
-    this.db.prepare('INSERT INTO customer_support_links(token,admin_session,account,expires) VALUES(?,?,?,?)')
-      .run(hash(token), hash(adminSession), account, now + 120_000);
-    return { path: '/support/' + token, expires: now + 120_000 };
+
+  create(account: number, adminToken: string, now = Date.now()) {
+    const admin = this.accounts.session(adminToken), target = this.accounts.get(account);
+    requireValue(admin?.admin && admin.audience === 'admin' && admin.mfa, '需要已完成 TOTP 验证的管理员登录态', 403);
+    requireValue(target && !target.admin, '客户账号不存在', 404);
+    requireValue(!unavailableReason(target), '客户账号不可用', 403);
+    const token = randomBytes(32).toString('base64url'), expires = now + 120_000;
+    const { db } = this.accounts;
+    db.prepare('DELETE FROM customer_support_logins WHERE expires<=?').run(now);
+    db.prepare('INSERT INTO customer_support_logins VALUES(?,?,?,?,?)')
+      .run(hash(token), hash(adminToken), account, expires, version(target));
+    // Keep the one-time credential out of HTTP request URLs, access logs and referrers.
+    return { path: '/support/#' + token, expires };
   }
-  redeem(adminSession: string, token: unknown, now = Date.now()) {
-    requireValue(typeof token === 'string' && /^[a-zA-Z0-9_-]{43}$/.test(token), '支持链接无效或已失效', 404);
-    const grant = randomUUID();
-    const row = this.db.prepare(`UPDATE customer_support_links SET grant=?,grant_expires=?
-      WHERE token=? AND admin_session=? AND expires>? AND grant IS NULL RETURNING account`)
-      .get(hash(grant), now + 10 * 60_000, hash(token), hash(adminSession), now);
-    requireValue(row, '支持链接无效、已使用或已过期', 404);
-    return { grant, account: Number(row.account) };
-  }
-  read(adminSession: string, grant: unknown, now = Date.now()) {
-    requireValue(typeof grant === 'string' && /^[a-f0-9-]{36}$/.test(grant), '支持会话已失效', 404);
-    const row = this.db.prepare('SELECT account FROM customer_support_links WHERE grant=? AND admin_session=? AND grant_expires>?')
-      .get(hash(grant), hash(adminSession), now);
-    requireValue(row, '支持会话已失效', 404);
-    return Number(row.account);
+
+  redeem(token: unknown, audit: (actor: number, customer: number) => void, now = Date.now()) {
+    requireValue(typeof token === 'string' && /^[a-zA-Z0-9_-]{43}$/.test(token), '支持链接无效、已使用或已过期', 404);
+    const key = hash(token), { db } = this.accounts;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = db.prepare(`SELECT link.account,link.target_version,s.account_id AS actor
+        FROM customer_support_logins link JOIN sessions s ON s.token=link.admin_session
+        JOIN accounts a ON a.id=s.account_id WHERE link.token=? AND link.expires>? AND s.expires>?
+        AND s.audience='admin' AND s.mfa=1 AND a.admin=1 AND a.enabled=1`).get(key, now, now);
+      const target = row && this.accounts.get(Number(row.account));
+      requireValue(row && target && !target.admin && !unavailableReason(target) && row.target_version === version(target),
+        '支持链接无效、已使用或已过期', 404);
+      const login = this.accounts.issueSupportLogin(target);
+      audit(Number(row.actor), target.id);
+      db.prepare('DELETE FROM customer_support_logins WHERE token=?').run(key);
+      db.exec('COMMIT');
+      return login;
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
 }

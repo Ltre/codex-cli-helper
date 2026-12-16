@@ -3,16 +3,17 @@ import { computed, reactive, ref, useId, watch } from 'vue';
 import { ElNotification } from 'element-plus';
 import { readRechargeImage } from './recharge-image';
 const props = defineProps<{ request: (url: string, method?: string, body?: unknown) => Promise<any> }>();
-type Prices = { qr: string | null; monthly: [number, number][]; recharge: [number, number][]; slotPrices: number[]; slotYuanPrices: number[] };
+type Prices = { qr: string | null; monthly: [number, number][]; recharge: [number, number][]; slotPrices: number[]; slotYuanPrices: number[]; taskSlotYuan: number };
 type SlotQuote = {
   slots: number; months: number; currentSlots: number; yuan: number; milkPerYuan: number;
   details: { month: number; starts: number; before: number; slots: number; amount: number }[];
 };
 const show = ref(false), waiting = ref(false), sent = ref(false), error = ref(''), prices = ref<Prices>(), proof = ref<string[]>([]);
-const form = reactive({ plan: false, rent: false, exchange: false, monthly: 30, months: 1, slots: 1, slotMonths: 1, exchangeYuan: 10, note: '' });
+const form = reactive({ plan: false, rent: false, exchange: false, parallel: false, monthly: 30, months: 1, slots: 1, slotMonths: 1,
+  taskSlots: 1, taskMonths: 1, exchangeYuan: 10, note: '' });
 let operation = '';
 const quotedRent = ref<SlotQuote>(), quoteError = ref('');
-const membershipMonthsId = useId(), rentalMonthsId = useId();
+const membershipMonthsId = useId(), rentalMonthsId = useId(), taskMonthsId = useId();
 const monthText = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Singapore', year: 'numeric', month: 'long' });
 const amountText = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
 const quote = computed(() => {
@@ -35,7 +36,8 @@ const monthlyYuan = computed(() => form.plan ? form.monthly * form.months : 0);
 const slotYuan = computed(() => quote.value?.yuan ?? 0);
 const exchangeYuan = computed(() => form.exchange ? form.exchangeYuan : 0);
 const exchangeMilk = computed(() => prices.value?.recharge.find(([price]) => price === exchangeYuan.value)?.[1] ?? 0);
-const total = computed(() => monthlyYuan.value + slotYuan.value + exchangeYuan.value);
+const taskYuan = computed(() => form.parallel ? form.taskSlots * form.taskMonths * (prices.value?.taskSlotYuan ?? 0) : 0);
+const total = computed(() => monthlyYuan.value + slotYuan.value + exchangeYuan.value + taskYuan.value);
 const payable = computed(() => !form.rent || !!quote.value && slotYuan.value > 0);
 function slotAmount(amount: number) { return amountText.format(Math.abs(amount) / quote.value!.milkPerYuan); }
 watch(() => [show.value, form.rent, form.slots, form.slotMonths] as const, ([active, rent, slots, months], _, cleanup) => {
@@ -60,7 +62,7 @@ async function open() {
     if (!prices.value?.qr) { window.alert('该功能未开放'); return; }
     if (sent.value || !operation) {
       operation = crypto.randomUUID(); sent.value = false; proof.value = [];
-      Object.assign(form, { plan: false, rent: false, exchange: false, months: 1, slotMonths: 1, note: '' });
+      Object.assign(form, { plan: false, rent: false, exchange: false, parallel: false, months: 1, slotMonths: 1, taskSlots: 1, taskMonths: 1, note: '' });
     }
     show.value = true;
   } catch (reason: any) { error.value = reason.message; }
@@ -80,7 +82,8 @@ async function submit() {
   try {
     const result = await props.request('/account/recharge', 'POST', { id: operation, monthly: form.plan ? form.monthly : 0,
       months: form.months, slots: form.rent ? form.slots : 0, slotMonths: form.slotMonths, exchange: exchangeYuan.value,
-      expectedSlotYuan: slotYuan.value, note: form.note, proof: proof.value.map(image => image.slice(image.indexOf(',') + 1)) });
+      expectedSlotYuan: slotYuan.value, taskSlots: form.parallel ? form.taskSlots : 0, taskMonths: form.taskMonths,
+      note: form.note, proof: proof.value.map(image => image.slice(image.indexOf(',') + 1)) });
     sent.value = true;
     show.value = false;
     ElNotification({ title: '充值工单已提交', message: '工单 ' + result.id + ' · 等待人工核对', type: 'success', position: 'bottom-right' });
@@ -97,7 +100,7 @@ async function submit() {
         <div class="recharge-qr"><img :src="prices.qr" alt="微信收款二维码"><strong>微信扫码支付</strong></div>
         <div class="recharge-prices">
           <h3>奶粉兑换</h3><ul><li v-for="[yuan, milk] in prices.recharge" :key="yuan">{{ yuan }} 元 · {{ milk }}g</li></ul>
-          <h3>基础月费</h3><ul><li v-for="[yuan, milk] in prices.monthly" :key="yuan">{{ yuan }} 元/月 · {{ milk }}g · 1 个永久保留运行环境槽位</li></ul>
+          <h3>基础月费</h3><ul><li v-for="([yuan, milk], index) in prices.monthly" :key="yuan">{{ yuan }} 元/月 · {{ milk }}g · 1 个永久保留运行环境槽位 · 每环境 {{ index + 1 }} 个基础并行任务槽位</li></ul>
           <h3>附加运行环境槽位</h3><ul><li v-for="slot in 3" :key="slot">{{ slot }} 个 · {{ prices.slotYuanPrices[slot] }} 元/月（{{ prices.slotPrices[slot] }}g）</li></ul>
         </div>
       </div>
@@ -129,6 +132,15 @@ async function submit() {
           <el-checkbox v-model="form.exchange">兑换奶粉</el-checkbox>
           <el-select v-if="form.exchange" v-model="form.exchangeYuan" aria-label="奶粉兑换档位"><el-option v-for="[price, milk] in prices.recharge" :key="price" :value="price" :label="price + ' 元兑 ' + milk + 'g'" /></el-select>
         </div>
+        <div class="recharge-line">
+          <el-checkbox v-model="form.parallel">并行任务槽位租用</el-checkbox>
+          <template v-if="form.parallel">
+            <el-input-number v-model="form.taskSlots" :min="1" :max="16" :precision="0" aria-label="并行任务槽位数量" />
+            <div class="recharge-months"><label :for="taskMonthsId">选择月数</label>
+              <el-input-number :id="taskMonthsId" v-model="form.taskMonths" :min="1" :max="1200" :precision="0" />
+            </div>
+          </template>
+        </div>
         <section v-if="quote && breakdown" class="recharge-slot-breakdown" aria-label="槽位结算明细">
           <h3>槽位结算明细 <span>{{ quote.currentSlots }} 个 → {{ quote.slots }} 个</span></h3>
           <div class="recharge-slot-totals">
@@ -153,7 +165,7 @@ async function submit() {
           </div>
           <p class="recharge-slot-net"><strong>{{ slotYuan < 0 ? '槽位净应退' : '槽位净应付' }} {{ amountText.format(Math.abs(slotYuan)) }} 元</strong></p>
         </section>
-        <p>运行环境槽位租用 {{ form.rent && !quote ? '待核算' : amountText.format(slotYuan) + ' 元' }} · 基础月费 {{ monthlyYuan }} 元 · 奶粉兑换 {{ exchangeYuan }} 元（{{ exchangeMilk }}g）</p>
+        <p>运行环境槽位租用 {{ form.rent && !quote ? '待核算' : amountText.format(slotYuan) + ' 元' }} · 基础月费 {{ monthlyYuan }} 元 · 奶粉兑换 {{ exchangeYuan }} 元（{{ exchangeMilk }}g） · 并行任务槽位租用 {{ taskYuan }} 元</p>
         <p v-if="form.rent && !quote && !quoteError" role="status">正在核算槽位费用…</p>
         <el-alert v-if="quoteError" :title="quoteError" type="error" />
         <el-alert v-if="quote && !payable" title="当前方案没有应收槽位费用，请到「购买与升降级」调整。" type="info" :closable="false" />

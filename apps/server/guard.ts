@@ -45,5 +45,18 @@ export class FileGuard {
       catch (error) { await handle.close(); throw error; }
     });
   }
+  async directory<T>(relative: string, action: (directory: string) => Promise<T>) {
+    return this.parent(relative, async file => {
+      const stat = await lstat(file);
+      requireValue(stat.isDirectory() && !stat.isSymbolicLink(), '目录身份已变化', 409);
+      if (process.platform !== 'linux') return action(file);
+      const handle = await open(file, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      try {
+        const opened = await handle.stat();
+        requireValue(opened.dev === stat.dev && opened.ino === stat.ino, '目录身份已变化', 409);
+        return await action('/proc/self/fd/' + handle.fd + '/.');
+      } finally { await handle.close(); }
+    }, true);
+  }
   async close() { await this.rootHandle?.close(); }
 }

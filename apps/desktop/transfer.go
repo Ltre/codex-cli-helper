@@ -94,8 +94,15 @@ func (task transferTask) plan(ctx context.Context, root *os.Root) ([]fileInfo, e
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !portable(item.Path) || item.Unsupported || len(plan) >= maxFiles || !item.Directory && (item.Size < 0 || item.Size > maxFileSize) {
-			return fmt.Errorf("不支持传输 %s（路径、链接、单文件或队列大小限制）", item.Path)
+		switch {
+		case !portable(item.Path):
+			return fmt.Errorf("路径无法在本机安全使用：%s", item.Path)
+		case item.Unsupported:
+			return fmt.Errorf("不能传输链接或特殊文件：%s", item.Path)
+		case len(plan) >= maxFiles:
+			return fmt.Errorf("任务超过 %d 个文件或目录，请分批传输：%s", maxFiles, item.Path)
+		case !item.Directory && (item.Size < 0 || task.upload && item.Size > maxFileSize):
+			return fmt.Errorf("上传文件大小不符合限制：%s", item.Path)
 		}
 		plan = append(plan, item)
 		if !item.Directory {
@@ -126,7 +133,9 @@ func (task transferTask) plan(ctx context.Context, root *os.Root) ([]fileInfo, e
 				}
 			}
 		} else {
-			children, err := task.client.files(ctx, task.environment, path.Join(task.remote, item.Path))
+			request, cancel := context.WithTimeout(ctx, 12*time.Second)
+			children, err := task.client.files(request, task.environment, path.Join(task.remote, item.Path))
+			cancel()
 			if err != nil {
 				return err
 			}

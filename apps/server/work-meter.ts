@@ -102,7 +102,7 @@ export class CustomerTasks {
     if (event.at >= source.since) {
       if (event.operation && ['sent', 'commentary', 'final'].includes(event.kind)) {
         this.billing.chargeMessage(source.account, event.operation, source.environment + ':' + event.key,
-          event.kind, event.kind === 'final' ? 5 : 1, event.at);
+          event.kind, event.kind === 'final' ? 4 : 1, event.at);
       } else if (event.kind === 'release' && event.operation) this.billing.release(source.account, event.operation);
     }
     this.db.exec('BEGIN IMMEDIATE');

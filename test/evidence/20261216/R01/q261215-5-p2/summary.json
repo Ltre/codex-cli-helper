@@ -1,0 +1,70 @@
+{
+  "local": {
+    "node": "v22.23.5",
+    "typecheck": "pass",
+    "build": "pass",
+    "tests": 96,
+    "passed": 93,
+    "skipped": 3,
+    "failed": 0
+  },
+  "sqliteOnVps": {
+    "beforeBytes": 1097728,
+    "afterBytes": 8192,
+    "backupRestorable": true,
+    "contentInWalPreserved": true,
+    "archivePermission": "0600",
+    "activeAndFailedBackupBlocked": true,
+    "customerBackupFiles": 0
+  },
+  "nativeCodexOnVps": {
+    "genuineRollouts": 2,
+    "imagesWithPositiveNativeProvenance": 1,
+    "withCurrentReferences": 1,
+    "nativeHistoryIndexRead": true
+  },
+  "imagesOnVps": {
+    "version": "0.174.0",
+    "verified_owner_matches_record": true,
+    "referenced_in_retained_rollout": true,
+    "real_image_bytes_copied_to_isolated_fixture": true,
+    "original_image_intact": true,
+    "production_customer_home": "isolated_from_deploy_user",
+    "test_results": "pass"
+  },
+  "indexOnVps": {
+    "inputMiB": 64,
+    "responsiveHeartbeatsDuringSubprocess": 37,
+    "foundReference": true,
+    "timedOutFailClosed": true
+  },
+  "chrome": {
+    "protectedReference": true,
+    "preview": true,
+    "finished": true
+  },
+  "release": {
+    "assets": [
+      "/assets/index-Bc2X1FMp.js",
+      "/assets/index-DQAkrjDq.css"
+    ],
+    "checks": 16,
+    "desktop": "59db5752b61e5174c055b52453757d3d4fc74a984ce60333dce0c8bf9702f381",
+    "files": 207,
+    "http": {
+      "admin": 200,
+      "client": 200
+    },
+    "release": "51248ea7276a41c9ac33d6526b00bf00",
+    "services": {
+      "codex-web-gateway.service": "active",
+      "codex-web-manager.socket": "active"
+    },
+    "sha256": "30dd7939106ac23a2bef01e1c024371706c16d15c07109de61b9497b82a887bb",
+    "worker_sockets": 6
+  },
+  "workerSockets": {
+    "listening": 6,
+    "running": 1
+  }
+}

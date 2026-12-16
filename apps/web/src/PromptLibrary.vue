@@ -2,7 +2,7 @@
 import { nextTick, ref, watch } from 'vue';
 import uploadDirectoryPrompt from '../../../doc/usage/web-codex-prompt/path-base-on-CODEX_UPLOAD/path-base-on-CODEX_UPLOAD.install?raw';
 
-const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; active: boolean }>();
+const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; active: boolean; fullscreen?: boolean }>();
 const builtIn = [
   uploadDirectoryPrompt,
   '请在 `~/mydir/codex/upload/` 下新建目录 `aaa`。',
@@ -51,7 +51,7 @@ watch(() => props.active, active => { if (!active) { open.value = false; cancel(
 
 <template>
   <el-button class="composer-prompts" @click="show">提示词</el-button>
-  <el-dialog v-model="open" title="常用提示词" width="min(620px, 94vw)" append-to-body @closed="cancel">
+  <el-dialog v-model="open" title="常用提示词" width="min(620px, 94vw)" :fullscreen="fullscreen" append-to-body @closed="cancel">
     <div class="snippet-list">
       <div v-for="text in builtIn" :key="text" class="snippet-row">
         <button type="button" class="snippet-icon" title="点击复制提示词" aria-label="复制提示词" @click="copy(text)">⧉</button>

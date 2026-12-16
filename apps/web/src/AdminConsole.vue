@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref } from 'vue';
+import { computed, defineAsyncComponent, h, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { ElMessageBox, ElNotification } from 'element-plus';
 import { displayTime } from './display-time';
 import { cancelled } from './browser-state';
@@ -10,11 +10,19 @@ import TaskSlotSummary from './TaskSlotSummary.vue';
 import { milkRecordLabel } from './milk-records';
 import RuntimeSlotManagement from './RuntimeSlotManagement.vue';
 import AdminRecharge from './AdminRecharge.vue';
+const CustomerFinance = defineAsyncComponent(() => import('./CustomerFinance.vue'));
+const HomeStorage = defineAsyncComponent(() => import('./HomeStorage.vue'));
+const homeOpen = ref(false);
 const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any> }>();
 const accounts = ref<any[]>([]), workers = ref<any[]>([]), users = ref<any[]>([]), audit = ref<any[]>([]), tab = ref('accounts');
 const name = ref(''), password = ref(''), linuxName = ref(''), linuxPassword = ref(''), forAccount = ref<number>();
 const pending = reactive<Record<string, boolean>>({}), notices = reactive<Record<string, { text: string; type: 'success' | 'error' }>>({});
-const AdminTerminal = defineAsyncComponent(() => import('./AdminTerminal.vue'));
+const AdminTerminal = defineAsyncComponent({
+  loader: () => import('./AdminTerminal.vue'),
+  loadingComponent: () => h('p', { role: 'status' }, '正在加载 Linux 终端…'),
+  errorComponent: () => h('p', { role: 'alert' }, '终端组件加载失败。请刷新后台页面后重试。'),
+  timeout: 12_000,
+});
 const terminalUser = ref<{uid: number; username: string}>(), terminalOpen = ref(false);
 const terminalMinimized = ref(false), terminalFullscreen = ref(false);
 const codexStates = reactive<Record<number, string>>({});
@@ -32,7 +40,8 @@ const activityKinds: Record<string, string> = { question: '提问', upload: '上
 const formatTime = (value: number | null) => value ? displayTime(value) : '暂无记录';
 const editingAccount = ref<any>(), accountOpen = ref(false);
 const supportPath = ref('');
-const modelPolicy = reactive({ pairs: '', fastDisabled: false });
+const modelPolicy = reactive({ pairs: [] as { model: string; effort: string }[], fastDisabled: false });
+const modelCatalog = ref<{ model: string; label: string; efforts: string[] }[]>([]);
 const accountForm = reactive({ enabled: true, reason: '', expires: '', note: '', storageMb: gibibyte / mebibyte });
 const taskSlots = ref(), baseSlots = ref(2), rentalExpiries = ref<string[]>([]);
 const adjustingAccount = ref<any>(), milkOpen = ref(false);
@@ -146,7 +155,13 @@ async function readPage(kind: keyof typeof pageVersions, reset = false) {
 function editAccount(account: any) {
   delete notices['account-edit'];
   editingAccount.value = account;
-  modelPolicy.pairs = (account.modelPolicy?.disabled ?? []).map((pair: { model: string; effort: string }) => pair.model + ' ' + pair.effort).join('\n');
+  modelPolicy.pairs = (account.modelPolicy?.disabled ?? []).map((pair: { model: string; effort: string }) => ({ ...pair }));
+  modelCatalog.value = [];
+  void props.request('/admin/accounts/' + account.id + '/model-catalog').then(result => {
+    if (editingAccount.value?.id === account.id) modelCatalog.value = result.models;
+  }).catch((error: any) => {
+    if (editingAccount.value?.id === account.id) notice('model-policy', error.message, 'error');
+  });
   modelPolicy.fastDisabled = account.modelPolicy?.fastDisabled ?? false;
   const expires = account.expires_at ? new Date(account.expires_at) : null;
   Object.assign(accountForm, { enabled: !!account.enabled, reason: account.disabled_reason || '', note: account.note || '',
@@ -166,7 +181,8 @@ async function refreshAccountDetails() {
     else { accountOpen.value = false; editingAccount.value = undefined; }
   });
 }
-function openFinancialSummary() { window.alert('功能规划中'); }
+const financeAccount = ref<number>();
+function openFinancialSummary() { financeAccount.value = editingAccount.value?.id; }
 async function createSupportLink() {
   const id = editingAccount.value.id;
   await action('support-link', async () => {
@@ -178,12 +194,8 @@ function copySupportLink() { return action('support-link', async () => navigator
 async function saveModelPolicy() {
   const target = editingAccount.value;
   await action('model-policy', async () => {
-    const lines = modelPolicy.pairs.split('\n').map(line => line.trim()).filter(Boolean);
-    const disabled = lines.map(line => {
-      const [model, effort, extra] = line.split(/\s+/);
-      if (!model || !effort || extra) throw new Error('每行填写一组模型和推理强度，以空格分隔。');
-      return { model, effort };
-    });
+    if (modelPolicy.pairs.some(pair => !pair.model || !pair.effort)) throw new Error('请为每组限制选择模型和推理强度。');
+    const disabled = modelPolicy.pairs;
     const saved = await props.request('/admin/accounts/' + target.id + '/model-policy', 'PUT', { disabled, fastDisabled: modelPolicy.fastDisabled });
     target.modelPolicy = saved;
     notice('model-policy', '模型限制已保存。', 'success');
@@ -549,10 +561,25 @@ onUnmounted(() => clearInterval(webStatesTimer));
       <template #header="{ titleId }"><div class="terminal-header"><strong :id="titleId" class="el-dialog__title">{{ terminalUser?.username }} · Linux 终端</strong><div><el-button text @click="terminalMinimized = true">最小化</el-button><el-button text @click="terminalFullscreen = !terminalFullscreen">{{ terminalFullscreen ? '退出全屏' : '全屏' }}</el-button></div></div></template>
       <AdminTerminal v-if="terminalOpen && terminalUser" :key="terminalUser.uid" :uid="terminalUser.uid" :request="request" />
     </el-dialog>
-    <section v-if="accountOpen && editingAccount" class="admin-panel">
-      <div class="page-heading"><div><h1>{{ editingAccount.username }}</h1><p>客户详情 · 最后访问 {{ formatTime(editingAccount.lastAccess) }}</p></div><div><el-button :loading="pending['account-details']" @click="refreshAccountDetails">刷新</el-button><el-button @click="accountOpen = false">返回客户列表</el-button></div></div>
-      <div class="binding-row"><el-button @click="editMilk(editingAccount)">调整奶粉</el-button><el-button @click="showPayment(editingAccount)">登记收款</el-button><el-button @click="openFinancialSummary">财务汇总</el-button><el-button @click="reset(editingAccount)">修改 Web 密码</el-button><el-button @click="openCustomerTotp(editingAccount)">管理TOTP密钥</el-button></div>
-      <el-button :loading="pending['support-link']" @click="createSupportLink">生成一次性支持链接</el-button>
+    <section v-if="accountOpen && editingAccount" class="admin-panel customer-details">
+      <div class="page-heading">
+        <div><h1>{{ editingAccount.username }}</h1><p>客户详情 · 最后访问 {{ formatTime(editingAccount.lastAccess) }}</p></div>
+        <div class="customer-details-nav">
+          <el-button :loading="pending['account-details']" @click="refreshAccountDetails">刷新</el-button>
+          <el-button @click="accountOpen = false">返回客户列表</el-button>
+        </div>
+      </div>
+      <div class="customer-details-actions">
+        <el-button @click="editMilk(editingAccount)">调整奶粉</el-button>
+        <el-button @click="showPayment(editingAccount)">登记收款</el-button>
+        <el-button @click="openFinancialSummary">财务汇总</el-button>
+        <el-button @click="reset(editingAccount)">修改 Web 密码</el-button>
+        <el-button @click="openCustomerTotp(editingAccount)">管理 TOTP 密钥</el-button>
+        <el-button v-if="editingAccount.environments?.length" @click="homeOpen = true">HOME 存储维护</el-button>
+        <el-button :loading="pending['support-link']" @click="createSupportLink">生成一次性支持链接</el-button>
+      </div>
+      <HomeStorage v-if="homeOpen" :id="editingAccount.id" :username="editingAccount.username"
+        :environments="editingAccount.environments" :request="request" @close="homeOpen = false" />
       <el-form label-position="top" @submit.prevent="saveAccount">
         <el-form-item label="有效状态"><el-switch v-model="accountForm.enabled" active-text="有效" inactive-text="无效" /></el-form-item>
         <el-form-item label="无效理由" v-if="!accountForm.enabled">
@@ -569,9 +596,18 @@ onUnmounted(() => clearInterval(webStatesTimer));
       </el-form>
       <h2>禁用模型</h2>
       <el-form label-position="top" @submit.prevent="saveModelPolicy">
-        <el-form-item label="每行填写模型名称和推理强度，例如 gpt-6 high。强度填 * 表示禁用该模型。">
-          <el-input v-model="modelPolicy.pairs" type="textarea" :rows="3" />
-        </el-form-item>
+        <div v-for="(pair, index) in modelPolicy.pairs" :key="index" class="binding-row">
+          <el-select v-model="pair.model" aria-label="模型" placeholder="模型" style="width: min(15rem, 100%)" @change="pair.effort = ''">
+            <el-option v-for="entry in modelCatalog" :key="entry.model" :value="entry.model" :label="entry.label" />
+          </el-select>
+          <el-select v-model="pair.effort" aria-label="推理强度" placeholder="推理强度" :disabled="!pair.model" style="width: min(12rem, 100%)">
+            <el-option value="*" label="全部推理强度" />
+            <el-option v-for="effort in modelCatalog.find(model => model.model === pair.model)?.efforts ?? []" :key="effort" :value="effort" :label="effort" />
+          </el-select>
+          <el-button text type="danger" @click="modelPolicy.pairs.splice(index, 1)">移除</el-button>
+        </div>
+        <p v-if="notices['model-policy']" class="row-result">{{ notices['model-policy'].text }}</p>
+        <el-button text :disabled="!modelCatalog.length || modelPolicy.pairs.length >= 30" @click="modelPolicy.pairs.push({ model: '', effort: '' })">添加禁用组合</el-button>
         <el-checkbox v-model="modelPolicy.fastDisabled">禁用闪电加速</el-checkbox>
         <el-button type="primary" native-type="submit" :loading="pending['model-policy']">保存</el-button>
       </el-form>
@@ -589,8 +625,9 @@ onUnmounted(() => clearInterval(webStatesTimer));
       <RuntimeSlotManagement :key="editingAccount.id" :request="request" :customer-name="editingAccount.username"
         :endpoint="'/admin/accounts/' + editingAccount.id + '/runtime-slots'" />
     </section>
+    <CustomerFinance v-if="financeAccount" :id="financeAccount" :request="request" @close="financeAccount = undefined" />
     <el-dialog :model-value="!!supportPath" append-to-body title="一次性支持链接" @close="supportPath = ''" width="min(560px, 94vw)">
-      <p>请在当前已登录的后台浏览器中打开。链接 120 秒内有效。</p>
+      <p>将下方路径拼接到 Web 前台域名，在自己的浏览器中打开，即可进入该客户的工作台。链接 120 秒内有效，仅限使用一次。</p>
       <el-input :model-value="supportPath" readonly />
       <el-button text @click="copySupportLink">复制路径</el-button>
     </el-dialog>
@@ -638,6 +675,18 @@ onUnmounted(() => clearInterval(webStatesTimer));
 </template>
 
 <style scoped>
+.customer-details { width: 100%; min-width: 0; }
+.customer-details .page-heading { flex-wrap: wrap; overflow-wrap: anywhere; }
+.customer-details-actions, .customer-details-nav { display: flex; flex-wrap: wrap; gap: 8px; }
+.customer-details-actions { margin-bottom: 20px; }
+.customer-details-actions .el-button, .customer-details-nav .el-button { margin: 0; }
+.customer-details input[type='datetime-local'] { min-width: 0; max-width: 100%; }
+@media (max-width: 640px) {
+  .customer-details .page-heading { display: grid; grid-template-columns: minmax(0, 1fr); margin-bottom: 10px; }
+  .customer-details-actions, .customer-details-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .customer-details-actions .el-button, .customer-details-nav .el-button { min-width: 0; min-height: 34px; height: auto; padding: 6px; white-space: normal; line-height: 1.25; }
+  .customer-details :deep(.binding-row) { flex-wrap: wrap; }
+}
 .environment-label { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; }
 .environment-label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .environment-edit { flex: none; border: 0; border-radius: 4px; padding: 2px 5px; color: inherit; background: transparent; cursor: pointer; }

@@ -1,4 +1,4 @@
-import { mkdir, readdir, lstat, rename, rmdir, unlink, statfs, readFile, link, open, rm } from 'node:fs/promises';
+import { mkdir, opendir, readdir, lstat, rename, rmdir, unlink, statfs, readFile, link, open, rm } from 'node:fs/promises';
 import { constants, createReadStream } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Stats } from 'node:fs';
@@ -134,6 +134,28 @@ export class Files {
   }
   async mkdir(relative: string) {
     return this.upload.parent(relative, async file => { await mkdir(file, { mode: 0o700 }); return { ok: true }; });
+  }
+  async directorySizes(paths: unknown) {
+    requireValue(Array.isArray(paths) && paths.length <= 12 && paths.every(item => typeof item === 'string'), '目录统计请求无效');
+    const results: { path: string; bytes: number | null }[] = [];
+    const deadline = Date.now() + 2500;
+    const walk = async (relative: string, device?: number): Promise<number> => this.upload.directory(relative, async directory => {
+      const root = await lstat(directory);
+      requireValue(root.isDirectory() && (!device || root.dev === device), '目录已变化');
+      let bytes = 0;
+      for await (const entry of await opendir(directory)) {
+        requireValue(Date.now() < deadline, '目录统计尚未完成');
+        if (entry.isSymbolicLink() || entry.name.startsWith('.upload-')) continue;
+        if (entry.isDirectory()) bytes += await walk(relative + '/' + entry.name, root.dev);
+        else if (entry.isFile()) {
+          const stat = await lstat(path.join(directory, entry.name));
+          if (stat.isFile()) bytes += stat.size;
+        }
+      }
+      return bytes;
+    });
+    for (const relative of paths) results.push({ path: relative, bytes: await walk(relative).catch(() => null) });
+    return { results };
   }
   async readText(relative: string) {
     const names = parts(relative);
@@ -366,6 +388,34 @@ export class Files {
     });
   }
   deleted() { return this.db.prepare('SELECT id,path,deleted_at FROM trash ORDER BY deleted_at DESC LIMIT 1000').all(); }
+  async emptyTrash() {
+    return this.quota.run(async () => {
+      const entries = this.db.prepare('SELECT id FROM trash').all();
+      const remove = this.db.prepare('DELETE FROM trash WHERE id=?');
+      let deleted = 0;
+      const device = (await lstat(this.trash.root)).dev;
+      const erase = async (relative: string): Promise<void> => this.trash.parent(relative, async file => {
+        const stat = await lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
+        if (!stat) return;
+        requireValue(stat.dev === device, '回收内容包含跨挂载目录，未清空', 409);
+        if (!stat.isDirectory()) { await unlink(file); return; }
+        await this.trash.directory(relative, async directory => {
+          for await (const entry of await opendir(directory)) await erase(relative + '/' + entry.name);
+          const current = await lstat(file), opened = await lstat(directory);
+          requireValue(current.dev === opened.dev && current.ino === opened.ino, '回收目录已变化', 409);
+          await rmdir(file);
+        });
+      });
+      for (const row of entries) {
+        const id = String(row.id);
+        requireValue(/^[a-f0-9-]{36}$/.test(id), '回收条目标识无效', 409);
+        await erase(id);
+        remove.run(id);
+        deleted++;
+      }
+      return { deleted };
+    });
+  }
   async restore(id: string, quota = defaultStorageQuota) {
     requireValue(/^[a-f0-9-]{36}$/.test(id), '回收条目无效');
     const row = this.db.prepare('SELECT path FROM trash WHERE id=?').get(id) as any; requireValue(row, '回收条目不存在', 404);
