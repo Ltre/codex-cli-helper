@@ -164,11 +164,9 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
   .client-header { gap: 8px; padding-inline: 12px; }
   .client-header .brand-home, .client-header .header-user { min-width: 0; gap: 4px; }
   .client-header .client-brand-icon { flex: none; width: 28px; height: 28px; }
-  .client-header .brand strong { font-size: 13px; }
-  .client-header .brand strong, .client-header .header-user > span:not(.session-dot) {
-    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
-  .client-header .environment-switch { flex: 0 1 100px; min-width: 64px; }
+  .client-header .brand strong { display: none; }
+  .client-header .header-user { flex: 0 0 auto; white-space: nowrap; }
+  .client-header .environment-switch { flex: 0 1 80px; min-width: 48px; }
   .client-header .header-user > .el-button { flex: none; margin: 0; padding-inline: 6px; }
 }
 

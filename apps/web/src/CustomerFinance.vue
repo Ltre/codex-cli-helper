@@ -26,7 +26,7 @@ const monthLabel = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Singapore'
 type RentalSettlement = { source: 'recorded' | 'reconciled'; periods: { starts: number; before: number; slots: number; amount: number }[] };
 const settlement = ref<RentalSettlement | null>();
 const settlementPending = ref(false), settlementError = ref('');
-const isRuntimeRental = (row: { id: string; purpose: string }) => row.purpose === '运行环境槽位租用' && row.id.startsWith('manual:');
+const isRuntimeRental = (row: { id: string; purpose: string }) => row.purpose.startsWith('运行环境槽位租用') && row.id.startsWith('manual:');
 async function openDetail(row: { id: string; purpose: string }) {
   detail.value = row;
   settlement.value = undefined; settlementError.value = ''; settlementPending.value = false;

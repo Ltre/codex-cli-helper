@@ -10,7 +10,7 @@ export const storagePriceVersion = 3;
 const rechargeRates = new Map([[10, 1000], [20, 2050], [50, 5200], [100, 10500], [200, 21200], [300, 31850], [500, 53200]]);
 const monthlyRates = new Map([[30, 3000], [50, 5100], [80, 8500]]);
 export const monthlyTaskSlots = new Map([[30, 1], [50, 2], [80, 3]]);
-export const taskRentalPrice = 500;
+export { taskRentalPrice } from '../../packages/task-rental.js';
 export const rechargeCatalog = { recharge: [...rechargeRates], monthly: [...monthlyRates] };
 const singaporeOffset = 8 * 3600_000;
 const hour = 3600_000, day = 24 * hour;
@@ -73,6 +73,9 @@ export class MilkBilling {
         reference TEXT NOT NULL REFERENCES milk_payment_receipts(reference), period INTEGER NOT NULL,
         account INTEGER NOT NULL, grams INTEGER NOT NULL, cents INTEGER NOT NULL, occurred INTEGER NOT NULL,
         ledger_entry INTEGER REFERENCES milk_entries(id), PRIMARY KEY(reference,period));
+      CREATE TABLE IF NOT EXISTS milk_refund_verifications(
+        reference TEXT NOT NULL, period INTEGER NOT NULL, verified INTEGER NOT NULL, admin INTEGER NOT NULL,
+        PRIMARY KEY(reference,period), FOREIGN KEY(reference,period) REFERENCES milk_cash_refunds(reference,period));
       CREATE TABLE IF NOT EXISTS milk_activity_rewards(
         account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, starts INTEGER NOT NULL, PRIMARY KEY(account,starts));
       CREATE TABLE IF NOT EXISTS milk_activity_award_amounts(
@@ -88,7 +91,10 @@ export class MilkBilling {
       const columns = new Set(db.prepare('PRAGMA table_info(' + table + ')').all().map(column => column.name));
       for (const [column, type] of Object.entries(changes)) if (!columns.has(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
-    db.exec('CREATE INDEX IF NOT EXISTS milk_entries_customer ON milk_entries(account_id, occurred); CREATE INDEX IF NOT EXISTS milk_billing_customer ON milk_billing_ledger(account_id, occurred)');
+    db.exec(`CREATE INDEX IF NOT EXISTS milk_entries_customer ON milk_entries(account_id, occurred);
+      CREATE INDEX IF NOT EXISTS milk_billing_customer ON milk_billing_ledger(account_id, occurred);
+      CREATE INDEX IF NOT EXISTS milk_entries_timeline ON milk_entries(occurred DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS milk_billing_timeline ON milk_billing_ledger(occurred DESC, sequence DESC);`);
     this.migrateStorage();
   }
   private migrateStorage() {
@@ -118,11 +124,13 @@ export class MilkBilling {
   }
   refundRecords(account: number, now = Date.now()) {
     this.wallet(account);
-    const monthly = this.db.prepare(`SELECT p.reference,p.period,p.tier,p.starts,p.ends,p.milk,p.released,r.cents,r.grams
+    const monthly = this.db.prepare(`SELECT p.reference,p.period,p.tier,p.starts,p.ends,p.milk,p.released,r.cents,r.grams,r.occurred AS requested,v.verified
       FROM milk_monthly_periods p LEFT JOIN milk_cash_refunds r ON r.reference=p.reference AND r.period=p.period
-      WHERE p.account=? AND p.ends>? ORDER BY p.starts LIMIT 1200`).all(account, now);
-    const recharge = this.db.prepare(`SELECT m.reference,m.yuan,m.issued,m.occurred,r.cents,r.grams FROM milk_payment_receipts m
-      LEFT JOIN milk_cash_refunds r ON r.reference=m.reference AND r.period=-1 WHERE m.account=? AND m.kind='recharge'
+      LEFT JOIN milk_refund_verifications v ON v.reference=r.reference AND v.period=r.period
+      WHERE p.account=? AND (p.ends>? OR r.reference IS NOT NULL) ORDER BY p.starts DESC`).all(account, now);
+    const recharge = this.db.prepare(`SELECT m.reference,m.yuan,m.issued,m.occurred,r.cents,r.grams,r.occurred AS requested,v.verified FROM milk_payment_receipts m
+      LEFT JOIN milk_cash_refunds r ON r.reference=m.reference AND r.period=-1
+      LEFT JOIN milk_refund_verifications v ON v.reference=r.reference AND v.period=r.period WHERE m.account=? AND m.kind='recharge'
       ORDER BY m.occurred DESC`).all(account);
     return { monthly, recharge };
   }
@@ -130,7 +138,7 @@ export class MilkBilling {
     requireValue(typeof reference === 'string' && /^[a-zA-Z0-9_.:-]{3,100}$/.test(reference) &&
       typeof period === 'number' && Number.isInteger(period) && period >= -1 && period < 1200, '请选择有效的原收款记录');
     const balance = this.wallet(account);
-    if (this.db.prepare('SELECT 1 FROM milk_cash_refunds WHERE reference=? AND period=?').get(reference, period))
+    if (this.db.prepare('SELECT 1 FROM milk_cash_refunds WHERE account=? AND reference=? AND period=?').get(account, reference, period))
       throw new AppError(409, '这笔收款或套餐周期已经登记退款');
     if (period === -1) {
       const receipt = this.db.prepare("SELECT yuan,issued FROM milk_payment_receipts WHERE reference=? AND account=? AND kind='recharge'")
@@ -161,8 +169,18 @@ export class MilkBilling {
       }
       this.db.prepare('INSERT INTO milk_cash_refunds VALUES(?,?,?,?,?,?,?)')
         .run(quote.reference, quote.period, account, quote.grams, quote.cents, now, entry);
-      return { ...quote, ...this.wallet(account), occurred: now };
+      return { ...quote, ...this.wallet(account), occurred: now, status: 'pending' };
     });
+  }
+  verifyRefund(account: number, input: { reference?: unknown; period?: unknown; cents?: unknown }, admin: number) {
+    const { reference, period, cents } = input;
+    requireValue(typeof reference === 'string' && typeof period === 'number' && Number.isInteger(period) &&
+      typeof cents === 'number' && Number.isSafeInteger(cents), '请核对退款单及实退金额');
+    const refund = this.db.prepare('SELECT cents FROM milk_cash_refunds WHERE account=? AND reference=? AND period=?').get(account, reference, period);
+    requireValue(refund, '退款单不存在', 404);
+    requireValue(refund.cents === cents, '退款金额已变化，请重新核对', 409);
+    this.db.prepare('INSERT OR IGNORE INTO milk_refund_verifications VALUES(?,?,?,?)').run(reference, period, Date.now(), admin);
+    return this.db.prepare('SELECT verified FROM milk_refund_verifications WHERE reference=? AND period=?').get(reference, period);
   }
   private monthlyStart(account: number, expiresAt: number, now: number) {
     const cancelledEnd = this.db.prepare(`SELECT 1 FROM milk_monthly_periods p
@@ -435,17 +453,11 @@ export class MilkBilling {
   statement(account: number, limit = 100, offset = 0) {
     return this.db.prepare(`
       SELECT id,purpose,delta,balance,occurred FROM (
-      SELECT 'manual:' || id AS id, 0 AS source, id AS sequence, CASE note
-        WHEN '运行环境槽位结算' THEN '运行环境槽位租用'
-        WHEN '运行环境槽位租用' THEN '运行环境槽位租用'
-        WHEN '闲置运行环境存储费' THEN note
-        WHEN '基础月费套餐到账' THEN note
-        WHEN '普通充值到账' THEN note
-        WHEN '并行任务槽位租用' THEN note
-        WHEN '客户额外运行环境月费' THEN note
-        WHEN '充值退款奶粉收回' THEN note
-        WHEN '月费取消奶粉收回' THEN note
-        WHEN '每日活跃奖励' THEN note
+      SELECT 'manual:' || id AS id, 0 AS source, id AS sequence, CASE
+        WHEN note = '运行环境槽位结算' THEN '运行环境槽位租用'
+        WHEN note IN ('运行环境槽位租用','闲置运行环境存储费','基础月费套餐到账','普通充值到账','并行任务槽位租用',
+          '附加租用任务槽位调整（多退少补）','运行环境槽位租用(多退少补)','运行环境槽位租用(退订)',
+          '客户额外运行环境月费','充值退款奶粉收回','月费取消奶粉收回','每日活跃奖励') THEN note
         ELSE '人工调整' END AS purpose, delta, balance, occurred FROM milk_entries WHERE account_id=?
       UNION ALL
       SELECT 'billing:' || sequence, 1, sequence, purpose, -amount, balance, occurred FROM milk_billing_ledger WHERE account_id=? AND username IS NOT NULL

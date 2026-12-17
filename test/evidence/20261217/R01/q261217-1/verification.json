@@ -1,0 +1,48 @@
+{
+  "verifiedAt": "2026-12-17T07:24:08+08:00",
+  "production": {
+    "assets": [
+      "/assets/index-B6amY6F-.css",
+      "/assets/index-iw4u15m-.js"
+    ],
+    "checks": 14,
+    "desktop": "484fc3b3be4e53a475cdefdb85a5c83ec63fc0ae97dde057557e40da5822b248",
+    "files": 207,
+    "http": {
+      "admin": 200,
+      "client": 200
+    },
+    "release": "fcd8474f95a743d7989acfab3691ce99",
+    "services": {
+      "codex-web-gateway.service": "active",
+      "codex-web-manager.socket": "active"
+    },
+    "sha256": "cc8d746159222ff3c64ff7591c623767a144988b1bff45d4c8c4b11022dbe4f8"
+  },
+  "node": {
+    "pass": 113,
+    "fail": 0,
+    "skipped": 3
+  },
+  "windowsDesktopTests": 9,
+  "s3": {
+    "destinations": 2,
+    "operations": [
+      "PUT",
+      "GET and decrypt",
+      "DELETE",
+      "GET 404"
+    ],
+    "productionObjectsWritten": 0
+  },
+  "windowsPorts": {
+    "13577": {
+      "listeners": 0,
+      "curlExit": 7
+    },
+    "24688": {
+      "listeners": 0,
+      "curlExit": 7
+    }
+  }
+}

@@ -414,7 +414,19 @@ func (ui *desktopUI) checkSessions() {
 		if _, err := os.Stat(storage); errors.Is(err, os.ErrNotExist) {
 			storage = filepath.Join(ui.dataDir, "sessions.dat")
 		}
-		clients, checked := readSessions(storage, origin)
+		checked := readSessions(storage, origin, func(client *webClient) {
+			unison.InvokeTask(func() {
+				if !ui.window.IsValid() || origin != ui.address {
+					return
+				}
+				current := ui.current
+				ui.addAccount(client)
+				if current != nil {
+					ui.current = current
+				}
+				ui.display()
+			})
+		})
 		unison.InvokeTask(func() {
 			if !ui.window.IsValid() || origin != ui.address {
 				return
@@ -424,9 +436,6 @@ func (ui *desktopUI) checkSessions() {
 			ui.loginNote.SetTitle("")
 			if !checked {
 				ui.loginNote.SetTitle("有会话暂时无法验证，请检查前台地址或重新登录。")
-			}
-			for _, client := range clients {
-				ui.addAccount(client)
 			}
 			ui.display()
 		})
@@ -612,6 +621,10 @@ func (ui *desktopUI) addAccount(client *webClient) {
 			}
 			view.client = client
 			view.panes = make(map[string]*filePane)
+			view.selected = environment{}
+			if len(client.account.Environments) != 0 {
+				view.selected = client.account.Environments[0]
+			}
 			ui.current = view
 			return
 		}
@@ -733,7 +746,9 @@ func (ui *desktopUI) logout() {
 	if len(ui.accounts) > 0 {
 		ui.current = ui.accounts[0]
 	}
-	ui.persistSessions()
+	if err := removeSavedSession(ui.config, filepath.Join(ui.dataDir, "sessions.dat"), account.client); err != nil {
+		ui.notice.SetTitle("未能移除本地会话记录：" + err.Error())
+	}
 	ui.display()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -906,7 +921,9 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 	}
 	pane.loading = true
 	pane.navigationVersion++
+	var client *webClient
 	if account != nil {
+		client = account.client
 		animateRefresh(pane)
 	}
 	go func() {
@@ -917,11 +934,11 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 		} else {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
-			entries, err = account.client.files(ctx, env.ID, directory)
+			entries, err = client.files(ctx, env.ID, directory)
 		}
 		unison.InvokeTask(func() {
 			pane.loading = false
-			if !ui.window.IsValid() {
+			if !ui.window.IsValid() || account != nil && account.client != client {
 				return
 			}
 			if err != nil {
@@ -932,6 +949,12 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 					ui.showDirectoryNetworkError(pane, err)
 				} else {
 					ui.notice.SetTitle(shorten(err.Error(), 36))
+				}
+				if account != nil && !pane.loaded {
+					pane.rows.RemoveAllChildren()
+					pane.rows.AddChild(label("服务器目录暂时无法加载"))
+					pane.rows.AddChild(button("重试", func() { ui.loadPane(pane, account, env, directory, preserveHistory) }))
+					pane.rows.MarkForLayoutAndRedraw()
 				}
 				return
 			}

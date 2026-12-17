@@ -33,6 +33,34 @@ const saving = ref(false), passwordError = ref(''), passwordResult = ref('');
 const oldPassword = ref(''), password = ref(''), repeat = ref('');
 const closeButton = ref<{ ref?: HTMLElement }>();
 const skill = ref(''), skillBusy = ref(false), skillResult = ref(''), skillError = ref('');
+const skillListOpen = ref(false), skillListBusy = ref(false), skillListError = ref('');
+const skillList = ref<{ user: { name: string; removable: boolean }[]; system: { name: string }[] }>();
+async function loadSkills() {
+  const environment = props.environment;
+  if (!environment || skillListBusy.value) return;
+  skillListOpen.value = true;
+  skillListBusy.value = true;
+  skillListError.value = '';
+  try {
+    const list = await props.request(scoped('/codex/skills', environment));
+    if (environment === props.environment) skillList.value = list;
+  } catch (error: any) { if (environment === props.environment) skillListError.value = error.message; }
+  finally { skillListBusy.value = false; }
+}
+async function removeSkill(name: string) {
+  const environment = props.environment;
+  if (!environment || skillListBusy.value) return;
+  try { await ElMessageBox.confirm(`卸载技能「${name}」？`, '确认卸载技能', { type: 'warning', confirmButtonText: '卸载', cancelButtonText: '取消' }); }
+  catch { return; }
+  if (environment !== props.environment) return;
+  skillListBusy.value = true; skillListError.value = '';
+  try {
+    await props.request(scoped('/codex/skills/' + encodeURIComponent(name), environment), 'DELETE');
+    const list = await props.request(scoped('/codex/skills', environment));
+    if (environment === props.environment) skillList.value = list;
+  } catch (error: any) { if (environment === props.environment) skillListError.value = error.message; }
+  finally { skillListBusy.value = false; }
+}
 const logoutBusy = ref(false), logoutError = ref(''), logoutResult = ref('');
 const milkWallet = ref<{ balance: number; frozen: number; available: number; quota: number; version: number; options: { bytes: number; amount: number }[] }>();
 const milkError = ref(''), milkHistoryOpen = ref(false);
@@ -168,6 +196,7 @@ async function loadCards(refreshQuota = true) {
 }
 watch(() => props.environment, () => {
   epoch++;
+  skillListOpen.value = false; skillList.value = undefined; skillListError.value = '';
   const cached = bindingCache.get(props.environment);
   signedIn.value = cached?.bound ?? false; identity.value = cached?.identity; quota.value = cached?.quota;
   cards.value = cached?.quota?.resetCredits ?? undefined; sessions.value = []; capacity.value = undefined;
@@ -311,7 +340,7 @@ async function submitPassword() {
       </div>
     </section>
     <section v-if="environment" class="settings-card">
-      <h2>安装技能</h2>
+        <div class="installed-skill-heading"><h2>安装技能</h2><el-button @click="loadSkills">已安装的技能</el-button></div>
       <p>选择 SKILL.md 或粘贴正文。当前运行环境的 Codex 会先检查风险。</p>
       <el-form label-position="top" @submit.prevent="submitSkill">
         <label>选择 SKILL.md <input type="file" accept=".md,text/markdown" :disabled="skillBusy" @change="readSkill"></label>
@@ -319,7 +348,23 @@ async function submitPassword() {
         <el-alert v-if="skillResult || skillError" :title="skillError || skillResult" :type="skillError ? 'error' : 'success'" :closable="false" />
         <el-button type="primary" native-type="submit" :disabled="!skill.trim()" :loading="skillBusy">{{ skillBusy ? '正在检查技能' : '检查并安装' }}</el-button>
       </el-form>
-    </section>
+        <el-dialog v-if="skillListOpen" v-model="skillListOpen" fullscreen append-to-body title="已安装的技能">
+          <div v-loading="skillListBusy" class="installed-skill-list">
+            <el-alert v-if="skillListError" :title="skillListError" type="error" />
+            <el-button v-if="skillListError" text @click="loadSkills">重试</el-button>
+            <template v-if="skillList">
+              <h3>自行安装的技能</h3>
+              <el-empty v-if="!skillList.user.length" description="暂无自行安装的技能" :image-size="48" />
+              <div v-for="entry in skillList.user" :key="entry.name" class="installed-skill-row">
+                <span>{{ entry.name }}</span><el-button v-if="entry.removable" text type="danger" :disabled="skillListBusy" @click="removeSkill(entry.name)">卸载</el-button>
+              </div>
+              <h3>系统保留的技能</h3>
+              <el-empty v-if="!skillList.system.length" description="当前环境未发现系统保留技能" :image-size="48" />
+              <div v-for="entry in skillList.system" :key="entry.name" class="installed-skill-row">{{ entry.name }}</div>
+            </template>
+          </div>
+        </el-dialog>
+      </section>
     <section class="settings-card">
       <h2>修改客户密码</h2>
       <el-form label-position="top" @submit.prevent="submitPassword">
@@ -395,6 +440,9 @@ async function submitPassword() {
 </template>
 
 <style scoped>
+.installed-skill-heading,.installed-skill-row { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+.installed-skill-list { min-height:150px; max-width:920px; margin:auto; }
+.installed-skill-row { padding:12px 0; border-bottom:1px solid var(--el-border-color-lighter); overflow-wrap:anywhere; }
 .client-settings { max-width: 760px; margin: 24px auto; padding: 0 16px 32px; }
 .settings-overlay { position: fixed; inset: var(--app-header-height) 0 0; z-index: 50; overflow: auto; overscroll-behavior: contain; background: var(--app-bg, #f4f6fb); }
 .client-settings h1 { font-size: 24px; margin: 0; }

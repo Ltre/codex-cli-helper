@@ -1,20 +1,24 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { ElMessageBox } from 'element-plus';
 import { displayTime } from './display-time';
 
 const props = defineProps<{ endpoint: string; customerName?: string; request: (url: string, method?: string, body?: unknown) => Promise<any> }>();
 const emit = defineEmits<{ changed: [] }>();
 type Environment = { id: string; label: string; username?: string; slot: number | null };
-type Plan = { environments: Environment[]; current: number; leases: { slot: number; expires: number }[]; periods: { month: number; starts: number }[]; fees: number[]; idleDaily: number };
-type Quote = { total: number; details: { month: number; starts: number; before: number; slots: number; amount: number }[] };
+type Plan = { environments: Environment[]; current: number; leases: { slot: number; expires: number }[]; periods: { month: number; starts: number }[]; fees: number[]; idleDaily: number; cancellableFrom: number };
+type QuoteRow = { month: number; starts: number; before: number; slots: number; amount: number; cancelled?: boolean };
+type Quote = { total: number; details: QuoteRow[]; cancelFrom?: number };
 type SettlementQuote = Quote & { slots: number; months: number; operation: string };
 const page = ref<'overview' | 'purchase'>();
 const plan = ref<Plan>(), quote = ref<SettlementQuote>(), error = ref(''), pending = ref(false);
 const count = ref(1), months = ref(1), disabledSlots = computed(() => plan.value?.environments.filter(row => row.slot === null).length ?? 0);
 const review = ref<SettlementQuote>(), reviewOpen = ref(false), reviewError = ref('');
+const cancelFrom = ref<number>();
+const term = computed(() => cancelFrom.value === undefined ? months.value : 0);
 const readyQuote = computed(() => {
   const current = quote.value;
-  if (current && current.slots === count.value && current.months === months.value) return current;
+  if (current && current.slots === count.value && current.months === term.value && current.cancelFrom === cancelFrom.value) return current;
 });
 const amountLabel = computed(() => {
   const total = review.value?.total ?? 0;
@@ -23,6 +27,7 @@ const amountLabel = computed(() => {
   return '本次结算';
 });
 const monthText = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Singapore', year: 'numeric', month: 'long' });
+const compactMonth = (month: number) => String(Math.floor(month / 12)) + String(month % 12 + 1).padStart(2, '0');
 const formatAmount = new Intl.NumberFormat('zh-CN');
 const activeCount = computed(() => (plan.value?.environments.length ?? 0) - disabledSlots.value);
 async function load() {
@@ -31,20 +36,20 @@ async function load() {
   return result;
 }
 async function open(kind: 'overview' | 'purchase') {
-  page.value = kind; error.value = ''; plan.value = undefined; quote.value = undefined;
+  page.value = kind; error.value = ''; plan.value = undefined; quote.value = undefined; cancelFrom.value = undefined;
   try {
     const latest = await load();
     if (kind === 'purchase') { count.value = latest.current || 1; months.value = 1; }
   } catch (reason: any) { error.value = reason.message; }
 }
-watch([page, plan, count, months], ([tab, data, slots, term], _, cleanup) => {
+watch([page, plan, count, term, cancelFrom], ([tab, data, slots, duration, cancellation], _, cleanup) => {
   if (tab !== 'purchase' || !data) return;
   let current = true;
   const timer = setTimeout(async () => {
     try {
-      const result = await props.request(props.endpoint + '/quote', 'POST', { slots, months: term });
+      const result = await props.request(props.endpoint + '/quote', 'POST', { slots, months: duration, cancelFrom: cancellation });
       if (current) {
-        quote.value = { ...result, slots, months: term, operation: crypto.randomUUID() };
+        quote.value = { ...result, slots, months: duration, operation: crypto.randomUUID() };
         error.value = '';
       }
     } catch (reason: any) { if (current) error.value = reason.message; }
@@ -52,6 +57,19 @@ watch([page, plan, count, months], ([tab, data, slots, term], _, cleanup) => {
   quote.value = undefined;
   cleanup(() => { current = false; clearTimeout(timer); });
 });
+function canCancel(row: QuoteRow) {
+  return !!plan.value && row.month >= plan.value.cancellableFrom && plan.value.periods.some(period => period.month === row.month);
+}
+async function markCancellation(row: QuoteRow) {
+  const later = plan.value?.periods.filter(period => period.month > row.month).map(period => compactMonth(period.month)) ?? [];
+  try {
+    await ElMessageBox.confirm(later.length ?
+      `退订此月（${compactMonth(row.month)}）租用，将连带退订后续 ${later.join('、')} 月份的租用，是否确定？` :
+      `将 ${compactMonth(row.month)} 标记为待退订，是否确定？`,
+      '核对退订月份', { confirmButtonText: '确定', cancelButtonText: '返回' });
+    cancelFrom.value = row.month;
+  } catch { /* Dismissal leaves the quote unchanged. */ }
+}
 async function assign(environment: Environment, slot: number) {
   if (slot > (plan.value?.current ?? 0)) { await open('purchase'); count.value = slot; return; }
   pending.value = true; error.value = '';
@@ -72,8 +90,9 @@ async function purchase() {
   if (!reviewOpen.value || !confirmed || pending.value) return;
   pending.value = true; reviewError.value = '';
   try {
-    const { operation, slots, months, total } = confirmed;
-    await props.request(props.endpoint + '/purchase', 'POST', { operation, slots, months, expected: total });
+    const { operation, slots, months, total, cancelFrom: cancellation, details } = confirmed;
+    await props.request(props.endpoint + '/purchase', 'POST', { operation, slots, months, expected: total, cancelFrom: cancellation,
+      ...(cancellation === undefined ? {} : { expectedDetails: details }) });
     reviewOpen.value = false;
     await open('overview'); emit('changed');
   } catch (reason: any) { reviewError.value = reason.message; }
@@ -125,17 +144,22 @@ async function purchase() {
         </div>
         <div class="runtime-slot-columns purchase">
           <article><h3>调整方案</h3><p>目标附加租用槽位数量</p>
-            <el-radio-group v-model="count" :disabled="pending || reviewOpen" class="runtime-slot-rates">
+            <el-radio-group v-model="count" :disabled="pending || reviewOpen || cancelFrom !== undefined" class="runtime-slot-rates">
               <el-radio v-for="slot in 3" :key="slot" :value="slot" border>{{ slot }} 个附加槽位 · {{ plan.fees[slot] }}g / 月</el-radio>
             </el-radio-group>
-            <p>新增租用月数</p><el-input-number v-model="months" :min="plan.periods.length ? 0 : 1" :max="1200" :precision="0" :disabled="pending || reviewOpen" />
+            <p>新增租用月数</p><el-input-number v-model="months" :min="plan.periods.length ? 0 : 1" :max="1200" :precision="0" :disabled="pending || reviewOpen || cancelFrom !== undefined" />
           </article>
           <article><h3>费用结算明细</h3>
-            <el-table :data="quote?.details ?? []" max-height="420" empty-text="等待有效报价">
+            <el-table :data="quote?.details ?? []" :row-class-name="({ row }: { row: QuoteRow }) => row.cancelled ? 'rental-cancelled' : ''" max-height="420" empty-text="等待有效报价">
               <el-table-column label="月份" min-width="115"><template #default="{ row }">{{ monthText.format(row.starts) }}</template></el-table-column>
               <el-table-column label="原槽位" prop="before" /><el-table-column label="调整后" prop="slots" />
               <el-table-column label="差额"><template #default="{ row }">{{ row.amount > 0 ? '+' : '' }}{{ row.amount }}g</template></el-table-column>
+              <el-table-column label="租期操作" min-width="135"><template #default="{ row }">
+                <span v-if="row.cancelled">待退订</span>
+                <el-button v-else-if="canCancel(row)" text type="danger" :disabled="pending || reviewOpen" @click="markCancellation(row)">撤销此月租用</el-button>
+              </template></el-table-column>
             </el-table>
+            <el-button v-if="cancelFrom !== undefined" :disabled="pending || reviewOpen" text @click="cancelFrom = undefined">取消待退订</el-button>
             <p v-if="quote"><strong>{{ quote.total < 0 ? '合计应退' : '合计应付' }} {{ Math.abs(quote.total) }}g</strong></p>
           </article>
         </div>
@@ -156,8 +180,9 @@ async function purchase() {
       </div>
       <dl class="runtime-settlement-details">
         <div v-if="customerName"><dt>客户账号</dt><dd>{{ customerName }}</dd></div>
-        <div><dt>调整后附加租用槽位</dt><dd>{{ review.slots }} 个</dd></div>
-        <div><dt>新增租期</dt><dd>{{ review.months ? review.months + ' 个月' : '不延长' }}</dd></div>
+        <div v-if="review.cancelFrom !== undefined"><dt>退订月份</dt><dd>{{ review.details.filter(row => row.cancelled).map(row => compactMonth(row.month)).join('、') }}</dd></div>
+        <template v-else><div><dt>调整后附加租用槽位</dt><dd>{{ review.slots }} 个</dd></div>
+          <div><dt>新增租期</dt><dd>{{ review.months ? review.months + ' 个月' : '不延长' }}</dd></div></template>
       </dl>
       <el-alert v-if="reviewError" :title="reviewError" type="error" :closable="false" show-icon />
     </div>
@@ -200,6 +225,7 @@ async function purchase() {
 .runtime-settlement .el-alert { margin-top: 12px; }
 .runtime-settlement-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .runtime-settlement-actions .el-button { margin: 0; }
+.runtime-slots :deep(.rental-cancelled .cell) { color: #b62938; text-decoration: line-through; }
 @media (max-width: 680px) {
   .runtime-slot-kpis, .runtime-slot-kpis.purchase { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .runtime-slot-columns, .runtime-slot-columns.purchase { grid-template-columns: 1fr; }

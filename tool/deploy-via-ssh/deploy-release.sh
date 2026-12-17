@@ -1,10 +1,12 @@
 #!/bin/sh
-# 由本机部署脚本上传到本次私有stage后执行；不接收目录、服务名或Shell命令。
+# Windows 上传和 VPS 源码发布共用的切换入口。
 set -eu
 PATH=/usr/local/bin:/usr/bin:/bin
 export PATH
 fail() { printf '%s\n' "$1" >&2; exit 1; }
-[ "$#" -eq 1 ] || fail '只接受发布ID。'
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] || fail '只接受发布ID和可选的 --from-source。'
+case "${2-}" in ''|--from-source) ;; *) fail '未知发布模式。' ;; esac
+source_mode=${2-}
 [ "${#1}" -eq 32 ] || fail '发布ID无效。'
 case "$1" in *[!0-9a-f]*) fail '发布ID无效。' ;; esac
 [ "$(id -un)" = codex-web-deploy ] && [ "$(id -u)" -ne 0 ] || fail '请使用Deploy身份部署。'
@@ -41,7 +43,7 @@ check_root_helpers() {
 }
 release_tools='manage-server.sh upgrade-codex.sh README.md'
 check_release_files() {
-    for entry in dist/server/entry.js dist/web/index.html package.json package-lock.json tool/create-deploy-user/manage-services.sh; do
+    for entry in package.json package-lock.json scripts/check-node-version.mjs tool/create-deploy-user/manage-services.sh; do
         [ -f "$stage/$entry" ] && [ ! -L "$stage/$entry" ] && [ -s "$stage/$entry" ] || fail "发布包缺少有效文件：$entry"
     done
     for entry in tool tool/manage-service; do
@@ -54,12 +56,21 @@ check_release_files() {
         [ ! -L "$target" ] && { [ ! -e "$target" ] || [ -f "$target" ]; } ||
             fail "服务工具目标路径冲突：$entry"
     done
+}
+check_build_outputs() {
+    for entry in dist/server/entry.js dist/web/index.html; do
+        [ -f "$stage/$entry" ] && [ ! -L "$stage/$entry" ] && [ -s "$stage/$entry" ] || fail "发布包缺少有效文件：$entry"
+    done
+    [ ! -L "$stage/dist/desktop" ] || fail '发布包桌面目录为链接。'
     desktop=dist/desktop/CodexDesktop.exe
     if [ ! -e "$stage/$desktop" ] && [ ! -L "$stage/$desktop" ]; then
+        if [ ! -e "$project/$desktop" ] && [ ! -L "$project/$desktop" ] && [ -n "$source_mode" ]; then
+            printf '%s\n' '本次源码发布未提供桌面客户端 EXE。'
+            return
+        fi
         [ ! -L "$project/dist/desktop" ] && [ ! -L "$project/$desktop" ] &&
             [ -f "$project/$desktop" ] && [ -s "$project/$desktop" ] ||
             fail '缺少桌面客户端 EXE，且服务器没有可沿用的版本。请先运行 tool/build-desktop/build.ps1 再发布。'
-        [ ! -L "$stage/dist/desktop" ] || fail '发布包桌面目录为链接。'
         mkdir -p "$stage/dist/desktop"
         cp -- "$project/$desktop" "$stage/$desktop"
     fi
@@ -69,6 +80,7 @@ check_release_files() {
 umask 022
 check_root_helpers
 check_release_files
+if [ -z "$source_mode" ]; then check_build_outputs; fi
 if [ ! -e "$project/runtime" ]; then
     [ "$(uname -m)" = x86_64 ] || fail '自动安装私有Node当前只支持已验证的Linux x86_64。'
     command -v curl >/dev/null || fail '缺少curl，未安装Node；请管理员提供下载工具。'
@@ -82,9 +94,20 @@ if [ ! -e "$project/runtime" ]; then
 fi
 [ -x "$project/runtime/bin/node" ] && [ -x "$project/runtime/bin/npm" ] ||
     fail '项目 runtime 缺少可用的 Node 或 npm，未覆盖未知内容。'
-case "$("$project/runtime/bin/node" --version)" in v22.*) ;; *) fail '项目运行时需要Node22，未覆盖现有版本。' ;; esac
+"$project/runtime/bin/node" "$stage/scripts/check-node-version.mjs" || fail '项目私有 Node.js 版本校验失败，尚未切换版本。'
 PATH=$project/runtime/bin:$PATH
 export PATH
+if [ -n "$source_mode" ]; then
+    printf '%s\n' '在服务器暂存目录构建 Web 和服务端。'
+    (
+        cd "$stage/source"
+        npm ci --include=dev --no-audit --no-fund
+        npm run build
+    )
+    mv -T -- "$stage/source/dist/server" "$stage/dist/server"
+    mv -T -- "$stage/source/dist/web" "$stage/dist/web"
+    check_build_outputs
+fi
 cd "$stage"
 printf '%s\n' '在暂存目录安装生产依赖；失败时尚未停止已运行服务。'
 "$project/runtime/bin/npm" ci --omit=dev --no-audit --no-fund

@@ -142,7 +142,7 @@ async function resolve(status: 'processed' | 'returned') {
       <el-table-column prop="username" label="客户" />
       <el-table-column label="提交时间" min-width="160"><template #default="{ row }">{{ displayTime(row.created) }}</template></el-table-column>
       <el-table-column label="申报金额" width="110"><template #default="{ row }">{{ row.yuan }} 元</template></el-table-column>
-      <el-table-column label="状态" width="105"><template #default="{ row }">{{ statuses[row.status] }}</template></el-table-column>
+      <el-table-column label="状态" width="105"><template #default="{ row }"><span :style="{ color: row.status === 'pending' ? 'var(--el-color-primary)' : row.status === 'returned' ? '#a95a10' : undefined }">{{ statuses[row.status] }}</span></template></el-table-column>
       <el-table-column label="通知" width="100"><template #default="{ row }">{{ row.notified ? '已发送' : '待发送' }}</template></el-table-column>
       <el-table-column label="操作" width="90"><template #default="{ row }"><el-button text @click="read(row.id)">查看</el-button></template></el-table-column>
     </el-table>

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { supportsNodeVersion } from '../../scripts/check-node-version.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const release = fs.readFileSync(path.join(root, 'tool/deploy-via-ssh/deploy-release.sh'), 'utf8').replace(/\r\n/g, '\n');
@@ -13,6 +14,19 @@ const check = release.split("<<'CHECK_SERVICES'\n")[1].split('\nCHECK_SERVICES\n
 const helper = fs.readFileSync(path.join(root, 'tool/create-deploy-user/manage-services.sh'), 'utf8').replace(/\r\n/g, '\n');
 const definitions = [...helper.matchAll(/write_managed (?:"\$units\/([^"\n]+)"|(\/etc\/tmpfiles\.d\/codex-web-monitor\.conf)) <<'UNIT'\n([\s\S]*?)\nUNIT\n/g)];
 assert.equal(definitions.length, 6);
+
+test('发布和 npm 统一校验 Node.js 正式版本及 SQLite 备份下限', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+    const range = manifest.engines.node;
+    assert.equal(lock.packages[''].engines.node, range);
+    for (const version of ['22.16.0', '22.23.5', '23.8.0', '24.17.0', '25.9.0', '26.0.0', '26.15.0']) {
+        assert.ok(supportsNodeVersion(version, range), version);
+    }
+    for (const version of ['22.0.0', '22.15.99', '23.0.0', '23.7.99', '26.15.1', '26.16.0', '27.0.0', '26.15.0-rc.1']) {
+        assert.ok(!supportsNodeVersion(version, range), version);
+    }
+});
 
 function fixture(change = () => {}) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-deploy-flow-'));
@@ -80,11 +94,11 @@ test('模板提取失败时停止，不伪称无需prepare', () => {
 
 const bash = process.env.CODEX_TEST_BASH || (process.platform === 'linux' ? '/bin/bash' : undefined);
 const releasePreflight = release.slice(release.indexOf('check_root_helpers() {'), release.indexOf('\numask 022'));
-const preflightCall = release.indexOf('\ncheck_root_helpers\ncheck_release_files\n');
+const preflightCall = release.indexOf('\ncheck_root_helpers\ncheck_release_files\nif [ -z "$source_mode" ]; then check_build_outputs; fi\n');
 assert.ok(releasePreflight.includes('check_release_files() {'));
 assert.ok(preflightCall > 0 && preflightCall < release.indexOf('\nif [ ! -e "$project/runtime" ]'));
 
-function preflightFixture({ omitHelper, sudoDenial, omitTool, desktop, badMode }) {
+function preflightFixture({ omitHelper, sudoDenial, omitTool, desktop, badMode, source = false }) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-package-preflight-'));
     const write = (target, content = 'fixture\n') => {
         const file = path.join(directory, target);
@@ -94,7 +108,7 @@ function preflightFixture({ omitHelper, sudoDenial, omitTool, desktop, badMode }
     try {
         for (const entry of ['create-user', 'manage-services', 'manage-customers'])
             if (entry !== omitHelper) write('helpers/' + entry);
-        for (const entry of ['dist/server/entry.js', 'dist/web/index.html', 'package.json', 'package-lock.json', 'tool/create-deploy-user/manage-services.sh'])
+        for (const entry of ['dist/server/entry.js', 'dist/web/index.html', 'package.json', 'package-lock.json', 'scripts/check-node-version.mjs', 'tool/create-deploy-user/manage-services.sh'])
             write('stage/' + entry);
         for (const entry of ['manage-server.sh', 'upgrade-codex.sh', 'README.md'])
             if (entry !== omitTool) write('stage/tool/manage-service/' + entry);
@@ -105,6 +119,7 @@ function preflightFixture({ omitHelper, sudoDenial, omitTool, desktop, badMode }
 stage=$1/stage
 project=$1/project
 helper_dir=$1/helpers
+source_mode=${source ? '--from-source' : "''"}
 fail() { printf '%s\\n' "$1" >&2; exit 1; }
 stat() {
     case "$2" in
@@ -125,6 +140,7 @@ sudo() {
 ${releasePreflight}
 check_root_helpers
 check_release_files
+check_build_outputs
 `;
         const result = spawnSync(bash, ['--noprofile', '--norc', '-s', '--', directory.replaceAll('\\', '/')], {
             input: script, encoding: 'utf8', env: { ...process.env, SUDO_DENIAL: sudoDenial || '', BAD_MODE: badMode || '' },
@@ -140,6 +156,15 @@ test('首次完整发布携带新 EXE，后续部署可沿用服务端 EXE', { s
         assert.equal(result.status, 0, result.error || result.stderr);
         assert.equal(result.executable, executable);
     }
+});
+
+test('VPS 源码发布可空缺 EXE，已有 EXE 时仍支持下载', { skip: !bash }, () => {
+    const fresh = preflightFixture({ source: true });
+    assert.equal(fresh.status, 0, fresh.error || fresh.stderr);
+    assert.equal(fresh.executable, undefined);
+    const existing = preflightFixture({ source: true, desktop: 'existing' });
+    assert.equal(existing.status, 0, existing.error || existing.stderr);
+    assert.equal(existing.executable, 'previous-binary');
 });
 
 test('发布预检提前报告辅助程序缺项、元数据错误及缺少受限授权', { skip: !bash }, () => {

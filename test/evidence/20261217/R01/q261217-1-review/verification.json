@@ -1,0 +1,63 @@
+{
+  "verifiedAt": "2026-12-17T08:02:53.069049+08:00",
+  "vps": {
+    "assets": [
+      "/assets/index-Cx_Y2x-t.js",
+      "/assets/index-D-1XYe8U.css"
+    ],
+    "checks": 14,
+    "desktop": "0b43394fe538f3360c4f4b4a19fca595f4d84df5c74edf510aa3019973065d38",
+    "files": 207,
+    "http": {
+      "admin": 200,
+      "client": 200
+    },
+    "release": "ff2892a75823467697d9363b98e9d19c",
+    "services": {
+      "codex-web-gateway.service": "active",
+      "codex-web-manager.socket": "active"
+    },
+    "sha256": "fdae2f95e90d4d71f9e5b8aaf79da05502ba5b86d39419235d30014b89fd0353"
+  },
+  "node": {
+    "pass": 116,
+    "fail": 0,
+    "skipped": 3
+  },
+  "windowsGo": 10,
+  "chromeDelayMs": 3200,
+  "before": {
+    "firstSlowResponseRendered": false,
+    "secondSlowResponseRendered": false,
+    "noOverlappingPolls": false
+  },
+  "after": {
+    "firstSlowResponseRendered": true,
+    "secondSlowResponseRendered": true,
+    "noOverlappingPolls": true
+  },
+  "beforeOrphan": {
+    "payloadInTrash": true,
+    "sqliteIndexHasId": false,
+    "originalPathInUpload": false
+  },
+  "afterOrphan": {
+    "operationsComplete": [
+      "delete",
+      "restore",
+      "empty"
+    ],
+    "overlapAborted": true,
+    "retryIndexAndPayloadMatch": true
+  },
+  "windowsPorts": {
+    "13577": {
+      "listeners": 0,
+      "curlExit": 7
+    },
+    "24688": {
+      "listeners": 0,
+      "curlExit": 7
+    }
+  }
+}

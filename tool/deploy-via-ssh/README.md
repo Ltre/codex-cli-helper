@@ -1,36 +1,44 @@
 # 本机构建与完整SSH部署
 
-全新 VPS 先按[首次部署清单](../../doc/r01-build-and-deploy.md#全新-vps-首次部署清单)完成 root 一次性初始化和 Deploy 登录检查，再从 Windows 运行本目录的 SSH 发布入口。
+全新 VPS 先按[首次部署清单](../../doc/r01-build-and-deploy.md#全新-vps-首次部署清单)完成 root 一次性初始化。也可以[登录 VPS 从源码发布](../deploy/README.md)。
 
-Windows个人电脑使用Node22、npm、OpenSSH的ssh/scp及系统tar。优先使用项目已有的`.local/node22/node_modules/node-win-x64/bin/node.exe`，否则检查系统Node；可用`-NodePath`指定Node22可执行文件，构建后恢复原PATH，不修改全局Node。读取项目私有SSH配置，严格主机密钥规则复用[共用配置函数](../ssh-connection.ps1)。
+Windows 发布端使用 PowerShell、Node.js、npm、Go、系统 `tar.exe` 和 OpenSSH 工具。Node.js 支持 22.16.0 到 26.15.0（含两端），其中 23 系列从 23.8.0 起支持。`-NodePath` 可指定符合范围的 `node.exe`，省略时使用 `PATH` 中的 Node.js。新发布方式使用用户的 `~/.ssh/known_hosts` 或 `-KnownHostsFile` 指定的文件。首次连接前请独立核对服务器指纹，再用 OpenSSH 保存该主机密钥。
 
-在项目根运行，默认完成整个部署流程：
+### 按提示发布
+
+在项目根运行，填入 IP 或域名、SSH 端口、认证方式、桌面客户端主线路及其他线路。登录账号固定为 `codex-web-deploy`。选择密码认证会安全提示输入密码，选择密钥认证则填写 OpenSSH 私钥路径。
 
 ```powershell
 .\tool\deploy-via-ssh\deploy.ps1
 ```
 
-也可进入本目录直接执行：
+### 按 profile 发布
+
+将[配置示例](deploy-profiles.example.json)复制到仓库外，再填入各服务器的 `deploy_ssh` 和 `api`。`api` 至少提供 `id` 为 `main` 的线路，每条线路有 `id`、`name` 和 `api` 三项。密码配置留空时会提示输入。密钥认证填写 `authentication: "key"`，相对私钥路径以配置文件目录为基准。
 
 ```powershell
-.\deploy.ps1
+.\tool\deploy-via-ssh\deploy.ps1 -ConfigFile 'D:\Deploy\codexch.json' -Profile profile_TOKYO
 ```
 
-无参数即完成部署：补齐缺少的本机构建依赖 → 构建 → 打包dist/server、dist/web、生产依赖清单和必要部署文件 → SSH检查Deploy身份及发布目录 → SCP上传 → SHA核验 → 暂存目录安装生产依赖 → 比较服务定义及准备条件 → 发布 → 必要时prepare → 重启、显示服务状态并检查两个HTTP入口。不会上传问答、`.local`、SSH配置、客户文件、数据库或真实TOTP密钥。
+省略 `-Profile` 时自动选中唯一配置，有多套时提示选择。密码经进程标准输入交给发布客户端，配置文件和私钥不进发布包。两种新方式都在本次发布时按各自线路编译桌面 EXE，临时发布包使用系统临时目录，无需预置 `.local`。
+
+### 构建、切换与检查
+
+脚本补齐本机构建依赖，构建并打包 Web、服务端和桌面客户端，校验 SSH 服务器密钥及 Deploy 身份，上传并核验 SHA-256，安装生产依赖，再切换版本。按需执行 `prepare`，重启后检查两个 HTTP 入口。
 
 服务定义比较以本次`tool/create-deploy-user/manage-services.sh`中实际的五个固定systemd模板和tmpfiles模板为准，该源码随包提供比较依据，不以root执行或替换服务器受保护helper。定义与现场一致、配置及运行目录齐全时，不调用prepare、不重写systemd；定义变化、文件缺失或首次部署确有准备缺项时，才调用已有受限helper，并复查结果。普通业务代码更新不意味着需要重写服务定义。
 
 若本次版本修改了服务定义或受限辅助程序，VPS 管理员应在 SSH 发布前按[初始化说明](../create-deploy-user/README.md)核对并更新安装内容。Deploy 预检核对安装元数据和授权。服务定义仍会在切换后的 `prepare` 阶段复查，届时发现不兼容会中止发布并保留上一个版本。
 
-已有本次构建且只需发布时可加`-SkipBuild`。服务器端脚本`deploy-release.sh`由本机入口放入本次暂存目录执行，不是任意目录的通用执行器。
+已有本次 Web 和服务端构建时可以加 `-SkipBuild`。按提示或 profile 发布时，EXE 仍按所选线路编译。已有旧版连接文件的部署可以继续用 `-ConnectionFile`，沿用之前准备的桌面 EXE 和主机密钥设置。服务器端脚本 `deploy-release.sh` 在私有发布暂存目录内执行，并由本机 SSH 发布和 VPS 源码发布共用。
 
 SSH 发布使用固定的 `/opt/codex-web-monitor/` 和 Deploy 身份。服务端发布预检在安装生产依赖和停止服务前校验三份受限辅助程序的路径、文件类型、属主和权限，以及 `create-user`、`manage-services` 的受限 sudo 政策。root 初装由[账号准备入口](../create-deploy-user/README.md)单独执行。
 
-首次发布若项目runtime不存在，自动下载并校验已验证的Linux x86_64 Node22.23.5到项目私有runtime；已有Node22继续使用，不覆盖系统Node或未知的部分安装目录。其他架构须先提供兼容的私有Node22。缺少基础下载工具会明确停止，不擅自安装系统软件。
+VPS 使用 `/opt/codex-web-monitor/runtime/bin/node`，版本范围与 Windows 发布端一致。首次发布若私有运行时不存在，Linux x86_64 会自动下载并校验 Node.js 22.23.5。已有兼容的私有运行时继续使用，其他架构需先准备对应架构的私有 Node.js 和 npm。
 
 构建和暂存依赖安装失败时继续运行现有版本。切换、prepare 或启动失败时保留阶段输出和 `.deploy-发布ID/previous`。双入口健康检查通过后给发布目录打标，保留最近两个成功发布形成的回退点。仅清理更早、通过归属和活动引用检查的已标记目录。数据库、客户 HOME 和 TOTP 状态由各自的运行目录保存。
 
-首次完整发布须先通过[桌面构建入口](../build-desktop/build.ps1)生成 `dist/desktop/CodexDesktop.exe`。后续发布包缺少 EXE 时可沿用服务器上的既有 EXE。两处都没有可用 EXE 时，发布预检会停止。下载入口为客户前台的 `/desktop-download`。
+首次 Windows SSH 发布需要提供桌面 EXE。旧版 `-ConnectionFile` 模式可通过[桌面构建入口](../build-desktop/build.ps1)预先生成 `dist/desktop/CodexDesktop.exe`，已有发布也可沿用服务器上的 EXE。客户端在前台 `/desktop-download` 下载。
 
 升级前的历史目录使用 `prune-releases.py --legacy-preview` 核对候选和清单哈希，确认后以 `--legacy-apply <清单哈希>` 清理。操作使用同一发布锁，清单变化时重新核对。两套命令均由 Deploy 在服务器调用当前发布目录中随包提供的脚本。
 

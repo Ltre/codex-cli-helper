@@ -7,7 +7,7 @@ import ClientSettings from './ClientSettings.vue';
 import CustomerLogin from './CustomerLogin.vue';
 import DesktopDownload from './DesktopDownload.vue';
 import FileReferencePage from './FileReferencePage.vue';
-import { cancelled, remember, remembered, sessionAborted } from './browser-state';
+import { cancelled, remember, remembered, retryAdminRead, sessionAborted } from './browser-state';
 import QRCode from 'qrcode';
 import { totpUriWithName } from './totp-label';
 import { clearMediaCache, pruneMediaCache } from './media-cache';
@@ -128,7 +128,16 @@ watch([totpUri, totpName, totpAccountName], async ([uri, name, accountName]) => 
 async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal) {
   const epoch = identityEpoch;
   if (signingOut.value && url !== '/logout') throw sessionAborted();
-  const response = await fetch('/api' + url, { method, signal, cache: 'no-store', credentials: 'same-origin', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), 'x-csrf-token': csrf.value }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const adminRead = method === 'GET' && /^\/admin\/(?:accounts|workers|linux-users|audit|client-activity|milk|system|tasks|recharge-tickets)(?:\?|$)/.test(url);
+  if (adminRead) {
+    const limit = AbortSignal.timeout(12_000);
+    signal = signal ? AbortSignal.any([signal, limit]) : limit;
+  }
+  const send = () => {
+    if (epoch !== identityEpoch || signingOut.value && url !== '/logout') throw sessionAborted();
+    return fetch('/api' + url, { method, signal, cache: 'no-store', credentials: 'same-origin', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), 'x-csrf-token': csrf.value }, body: body === undefined ? undefined : JSON.stringify(body) });
+  };
+  const response = await (adminRead && signal ? retryAdminRead(send, signal) : send());
   const value = await response.json().catch(error => {
     if (cancelled(error) || response.ok) throw error;
     return { error: response.status >= 500 ? '服务暂不可用，请稍后重试' : '请求未完成' };
@@ -341,7 +350,7 @@ onUnmounted(() => {
 
 <template>
   <header class="app-header" :class="{ 'client-header': surface !== 'admin' }" @click="headerClick">
-    <a v-if="surface !== 'admin'" class="brand brand-home" href="/" @click="brandHome"><img class="client-brand-icon" src="/favicon.png" alt="" width="36" height="36"><strong>Codex 托儿所</strong></a>
+    <a v-if="surface !== 'admin'" class="brand brand-home" href="/" aria-label="Codex 托儿所" @click="brandHome"><img class="client-brand-icon" src="/favicon.png" alt="" width="36" height="36"><strong>Codex 托儿所</strong></a>
     <a v-else class="brand brand-home" href="/"><span class="brand-mark" aria-hidden="true">&gt;_</span><div><strong>Codex 辅助工作台</strong><small>管理后台</small></div></a>
     <div v-if="account" class="header-user">
     <el-button v-if="sessionMissing" type="warning" text @click="clearAccount">登录凭据暂不可用，重新登录</el-button>

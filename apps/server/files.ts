@@ -112,6 +112,8 @@ export async function validateUpload(file: string, name: string, mime: string) {
 export class Files {
   upload: FileGuard; trash: FileGuard; db: DatabaseSync;
   quota: StorageQuota;
+  private trashRevision = 0;
+  private trashWrites = 0;
   constructor(public config: WorkerConfig) {
     this.upload = new FileGuard(config.uploadDir); this.trash = new FileGuard(config.trashDir);
     this.quota = new StorageQuota(this.upload, config.homeDir);
@@ -385,17 +387,31 @@ export class Files {
         const current = await lstat(source);
         requireValue(current.isFile() || current.isDirectory(), '不操作链接及特殊文件');
         checkVersion(current, expected);
-        this.db.prepare('INSERT INTO trash VALUES(?,?,?)').run(id, relative, new Date().toISOString());
-        try { await rename(source, destination); }
-        catch (error) { this.db.prepare('DELETE FROM trash WHERE id=?').run(id); throw error; }
+        await this.changeTrash(async () => {
+          this.db.prepare('INSERT INTO trash VALUES(?,?,?)').run(id, relative, new Date().toISOString());
+          try { await rename(source, destination); }
+          catch (error) { this.db.prepare('DELETE FROM trash WHERE id=?').run(id); throw error; }
+        });
       });
       return { id };
     });
+  }
+  // A backup verifies this epoch across the index snapshot and file inventory without holding a lock.
+  trashBackupRevision() {
+    requireValue(!this.trashWrites, '备份采集时网盘回收站正在变化，请重试备份', 409);
+    return this.trashRevision;
+  }
+  private async changeTrash<T>(mutate: () => Promise<T>): Promise<T> {
+    this.trashRevision++;
+    this.trashWrites++;
+    try { return await mutate(); }
+    finally { this.trashWrites--; }
   }
   deleted() { return this.db.prepare('SELECT id,path,deleted_at FROM trash ORDER BY deleted_at DESC LIMIT 1000').all(); }
   async emptyTrash() {
     return this.quota.run(async () => {
       const entries = this.db.prepare('SELECT id FROM trash').all();
+      if (!entries.length) return { deleted: 0 };
       const remove = this.db.prepare('DELETE FROM trash WHERE id=?');
       let deleted = 0;
       const device = (await lstat(this.trash.root)).dev;
@@ -411,13 +427,15 @@ export class Files {
           await rmdir(file);
         });
       });
-      for (const row of entries) {
-        const id = String(row.id);
-        requireValue(/^[a-f0-9-]{36}$/.test(id), '回收条目标识无效', 409);
-        await erase(id);
-        remove.run(id);
-        deleted++;
-      }
+      await this.changeTrash(async () => {
+        for (const row of entries) {
+          const id = String(row.id);
+          requireValue(/^[a-f0-9-]{36}$/.test(id), '回收条目标识无效', 409);
+          await erase(id);
+          remove.run(id);
+          deleted++;
+        }
+      });
       return { deleted };
     });
   }
@@ -430,7 +448,9 @@ export class Files {
       const { link } = await import('node:fs/promises');
       return this.quota.run(async () => {
         await this.quota.requireRoom(info.size, quota);
-        await link(from, to); await unlink(from); this.db.prepare('DELETE FROM trash WHERE id=?').run(id); return { ok: true };
+        return this.changeTrash(async () => {
+          await link(from, to); await unlink(from); this.db.prepare('DELETE FROM trash WHERE id=?').run(id); return { ok: true };
+        });
       });
     }));
   }

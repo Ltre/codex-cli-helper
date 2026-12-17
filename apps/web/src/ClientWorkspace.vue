@@ -730,15 +730,17 @@ function setLive(result: LiveTurn) {
 
 const manualCompaction = ref('');
 const contextCompacting = computed(() => Boolean(live.value?.contextCompacting || selected.value && manualCompaction.value === selected.value));
-const contextLabel = computed(() => contextCompacting.value ? '正在压缩上下文' : live.value?.contextPercent === undefined ? '上下文占用暂不可用' : '上下文已使用 ' + live.value.contextPercent + '%');
+const contextLocked = computed(() => sending.value || live.value?.busy);
+const contextLabel = computed(() => contextCompacting.value ? '正在压缩上下文' : contextLocked.value ? '任务执行期间无法压缩上下文' :
+  live.value?.contextPercent === undefined ? '上下文占用暂不可用' : '上下文已使用 ' + live.value.contextPercent + '%');
 async function compactContext() {
   const id = selected.value, percent = live.value?.contextPercent;
-  if (!id || percent === undefined || contextCompacting.value || live.value?.busy) return;
+  if (!id || percent === undefined || contextCompacting.value || contextLocked.value) return;
   try {
     await ElMessageBox.confirm(`当前上下文空间剩余 ${100 - percent}%，是否执行压缩？`, '压缩会话上下文',
       { confirmButtonText: '执行压缩', cancelButtonText: '取消' });
   } catch { return; }
-  if (selected.value !== id || contextCompacting.value) return;
+  if (selected.value !== id || contextCompacting.value || contextLocked.value) return;
   manualCompaction.value = id;
   try {
     const result = await api('/sessions/' + id + '/compact', 'POST');
@@ -1294,8 +1296,11 @@ onUnmounted(() => {
       </p>
       <form v-if="available" class="composer" @submit.prevent="sendMessage()" @input="activity" @dragover="dragComposerFiles" @drop.stop="dropComposerFiles">
         <button type="button" class="composer-context" :class="{ 'context-compacting': contextCompacting }"
-          :disabled="contextCompacting || live?.busy || live?.contextPercent === undefined" :title="contextLabel" :aria-label="contextLabel" @click="compactContext">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--app-line)" stroke-width="2" />
+          :disabled="contextCompacting || contextLocked || live?.contextPercent === undefined" :title="contextLabel" :aria-label="contextLabel" @click="compactContext">
+          <svg v-if="contextLocked && !contextCompacting" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="var(--app-muted)" stroke-width="2">
+            <circle cx="12" cy="12" r="8" /><path d="m6.4 6.4 11.2 11.2" />
+          </svg>
+          <svg v-else viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--app-line)" stroke-width="2" />
             <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" pathLength="100" :stroke-dasharray="(contextCompacting ? 28 : live?.contextPercent ?? 0) + ' 100'" transform="rotate(-90 12 12)" />
           </svg>
         </button>

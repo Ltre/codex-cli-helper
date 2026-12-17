@@ -9,7 +9,8 @@ const history = `WITH history AS (
   SELECT 'manual:'||id AS id,id AS sequence,0 AS source,occurred,delta,balance,note AS purpose,
     CASE
       WHEN note IN ('基础月费套餐到账','普通充值到账') THEN '充值'
-      WHEN note IN ('运行环境槽位租用','运行环境槽位结算') THEN IIF(delta>0,'退款','扣费')
+      WHEN note IN ('运行环境槽位租用','运行环境槽位结算','运行环境槽位租用(多退少补)','运行环境槽位租用(退订)',
+        '附加租用任务槽位调整（多退少补）') THEN IIF(delta>0,'退款','扣费')
       WHEN note IN ('客户额外运行环境月费','闲置运行环境存储费','并行任务槽位租用') THEN '扣费'
       WHEN note IN ('每日活跃奖励','时段活跃奖励') THEN '奖励'
       ELSE '人工调整' END AS kind

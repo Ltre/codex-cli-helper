@@ -36,6 +36,62 @@ try {
     await wait(50);
   }
   if (!metrics?.result.value) throw Error('UI metrics did not become ready');
+  if (process.argv.includes('--check-admin-history')) {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      const until = async (read, detail) => {
+        const deadline = performance.now() + 5000;
+        while (performance.now() < deadline) {
+          if (read()) return;
+          await new Promise(resolve => setTimeout(resolve, 35));
+        }
+        throw Error(detail);
+      };
+      const pane = name => document.querySelector('#pane-' + name);
+      const rawData = () => fetch('/api/fixture/admin-history').then(response => response.json());
+      document.querySelector('#tab-milk').click();
+      await until(() => pane('milk').textContent.includes('fixture-milk-1'), '奶粉记录第一次 503 后没有恢复');
+      const milkFirstRetry = (await rawData()).milk === 2 && !pane('milk').querySelector('.el-alert');
+      pane('milk').querySelector('.btn-next').click();
+      await until(() => pane('milk').textContent.includes('fixture-milk-2'), '第二页奶粉记录未显示');
+      const milkNextPage = (await rawData()).milk === 3;
+      document.querySelector('#tab-activity').click();
+      await until(() => pane('activity').textContent.includes('fixture-activity'), '客户审计第一次 503 后没有恢复');
+      const activityFirstRetry = (await rawData()).activity === 2 && !pane('activity').querySelector('.el-alert');
+      const refresh = () => [...pane('activity').querySelectorAll('button')].find(button => button.textContent.trim() === '刷新').click();
+      await fetch('/api/fixture/admin-history?block=1');
+      refresh();
+      await until(() => pane('activity').querySelector('.el-alert')?.textContent.includes('HTTP 503'), '持续失败未显示状态');
+      const savedActivityRemains = pane('activity').textContent.includes('fixture-activity') && (await rawData()).activity === 4;
+      await fetch('/api/fixture/admin-history?block=0');
+      refresh();
+      await until(() => !pane('activity').querySelector('.el-alert') && !pane('activity').querySelector('.is-loading'), '刷新恢复后失败提示仍存在');
+      return { milkFirstRetry, milkNextPage, activityFirstRetry, savedActivityRemains, clearedFailure: (await rawData()).activity === 5 };
+    })()` });
+    featureChecks = result.result.value;
+    if (result.exceptionDetails || Object.keys(featureChecks ?? {}).length !== 5 || !Object.values(featureChecks).every(Boolean))
+      throw Error('Admin history: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
+  }
+  if (process.argv.includes('--check-slow-backup')) {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      const tab = [...document.querySelectorAll('[role=tab]')].find(tab => tab.textContent.trim() === '备份与还原');
+      if (!tab) throw Error('备份选项卡未加载');
+      tab.click();
+      const until = async (selector, text) => {
+        const deadline = performance.now() + 8000;
+        while (performance.now() < deadline) {
+          if (document.querySelector(selector)?.textContent.includes(text)) return true;
+          await new Promise(resolve => setTimeout(resolve, 80));
+        }
+        return false;
+      };
+      const firstSlowResponseRendered = await until('.backup-progress', '示例文件 1');
+      const secondSlowResponseRendered = await until('.backup-panel .el-table', '示例备份清单');
+      const possibleOverlap = await (await fetch('/api/fixture/backup-reads')).json();
+      return { firstSlowResponseRendered, secondSlowResponseRendered, noOverlappingPolls: possibleOverlap.peak === 1 };
+    })()` });
+    featureChecks = result.result.value;
+    if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Slow backup polling: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
+  }
   const composerVariant = process.argv.find(arg => arg.startsWith('--check-composer='))?.split('=')[1];
   if (composerVariant && composerVariant !== 'admin-touch') {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {

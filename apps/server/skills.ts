@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { lstat, mkdtemp, mkdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, readFile, readdir, realpath, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parse } from 'yaml';
@@ -43,6 +43,56 @@ export function classifySkillReviewEvent(event: any) {
 }
 
 class ReviewModelUnavailable extends AppError {}
+
+const userSkillName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+async function skillDirectory(home: string, relative: string, create = false) {
+  const root = path.join(home, relative);
+  if (create) await privateDirectory(root);
+  const actual = await realpath(root).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!actual) return;
+  requireValue(actual === path.join(await realpath(home), relative), '技能目录路径不安全', 409);
+  return new FileGuard(root).init();
+}
+
+export async function installedSkills(home: string) {
+  const scan = async (root: string, user: boolean) => {
+    const guard = await skillDirectory(home, root);
+    if (!guard) return [];
+    try {
+      const entries = await guard.directory('', dir => readdir(dir, { withFileTypes: true }));
+      const skills: { name: string; removable: boolean }[] = [];
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+        const files = await guard.directory(entry.name, dir => readdir(dir, { withFileTypes: true })).catch(() => []);
+        const markdown = files.find(file => file.name === 'SKILL.md' && file.isFile());
+        if (markdown) skills.push({ name: entry.name, removable: user && files.length === 1 && userSkillName.test(entry.name) });
+      }
+      return skills.sort((a, b) => a.name.localeCompare(b.name));
+    } finally { await guard.close(); }
+  };
+  const [user, bundled, legacy] = await Promise.all([
+    scan('.agents/skills', true), scan('.agents/skills/.system', false), scan('.codex/skills/.system', false),
+  ]);
+  const system = Array.from(new Map([...bundled, ...legacy].map(skill => [skill.name, skill])).values());
+  return { user, system };
+}
+
+export async function uninstallSkill(home: string, name: unknown) {
+  requireValue(typeof name === 'string' && name.length <= 64 && userSkillName.test(name), '技能名称无效');
+  const guard = await skillDirectory(home, '.agents/skills');
+  requireValue(guard, '技能不存在', 404);
+  try {
+    await guard.directory(name, async directory => {
+      const files = await readdir(directory, { withFileTypes: true });
+      requireValue(files.length === 1 && files[0].name === 'SKILL.md' && files[0].isFile(), '此技能包含独立资源，无法通过网页卸载', 409);
+      await unlink(path.join(directory, 'SKILL.md'));
+    });
+    await guard.parent(name, directory => rmdir(directory));
+    return { name };
+  } finally { await guard.close(); }
+}
 
 export function skillName(text: unknown) {
   requireValue(typeof text === 'string' && Buffer.byteLength(text) <= 64 * 1024 && !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text), 'SKILL.md 须为不超过 64 KiB 的 UTF-8 文本');
@@ -165,9 +215,8 @@ async function runReview(home: string, text: string, target: ReviewTarget, timeo
 
 export async function installSkill(home: string, text: unknown, review: (home: string, text: string) => Promise<string>) {
   const name = skillName(text);
-  const root = path.join(home, '.agents', 'skills');
-  await privateDirectory(root);
-  const guard = await new FileGuard(root).init();
+  const guard = await skillDirectory(home, '.agents/skills', true);
+  requireValue(guard, '技能目录无法初始化', 500);
   try {
     await guard.parent(name, async folder => {
       const exists = await lstat(folder).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });

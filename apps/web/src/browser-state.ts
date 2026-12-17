@@ -1,6 +1,19 @@
 export const sessionAborted = () => new DOMException('请求已取消', 'AbortError');
 export const cancelled = (error: unknown) => error instanceof Error && error.name === 'AbortError';
 
+export async function retryAdminRead(send: () => Promise<Response>, signal: AbortSignal) {
+  let response: Response | undefined;
+  try { response = await send(); }
+  catch (error) {
+    if (!(error instanceof TypeError) || signal.aborted) throw error;
+  }
+  if (response && ![408, 502, 503, 504].includes(response.status)) return response;
+  void response?.body?.cancel().catch(() => {});
+  await new Promise(resolve => setTimeout(resolve, 180));
+  signal.throwIfAborted();
+  return send();
+}
+
 export function remembered<T>(key: string, fallback: T): T {
   try {
     const value = localStorage.getItem('codex-web:' + key);

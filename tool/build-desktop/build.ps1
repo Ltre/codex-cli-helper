@@ -1,10 +1,13 @@
-[CmdletBinding()]
-param()
+﻿[CmdletBinding()]
+param(
+    [object[]]$EndpointLines,
+    [string]$OutputDirectory
+)
 
 $ErrorActionPreference = 'Stop'
 $workspace = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $source = Join-Path $workspace 'apps/desktop'
-$output = Join-Path $workspace 'dist/desktop'
+$output = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $workspace 'dist/desktop' }
 $program = Join-Path $output 'CodexDesktop.exe'
 $temporary = Join-Path $output ('.CodexDesktop-' + [Guid]::NewGuid().ToString('N') + '.exe')
 $endpointFile = Join-Path $workspace '.local/CodexCH-API.json'
@@ -99,7 +102,12 @@ Push-Location -LiteralPath $source
 try {
     $targetOS = & $go env GOOS
     if ($LASTEXITCODE -ne 0 -or $targetOS -ne 'windows') { throw '桌面客户端的构建目标须为 Windows。' }
-    $lines = @(Initialize-EndpointLines)
+    if ($PSBoundParameters.ContainsKey('EndpointLines')) {
+        $lines = @(Read-EndpointLines (ConvertTo-Json -InputObject $EndpointLines -Compress -Depth 4))
+        if ('main' -cnotin $lines.id) { throw '接口线路须包含 id 为 main 的默认线路。' }
+    } else {
+        $lines = @(Initialize-EndpointLines)
+    }
     [IO.File]::WriteAllText($endpointData, (ConvertTo-Json -InputObject $lines -Compress -Depth 4), $utf8)
     $replacements = @{}
     $replacements[$endpointAsset] = $endpointData

@@ -20,6 +20,11 @@ const q2155Review = process.argv.includes('--q261215-5');
 const q216Review = process.argv.includes('--q261216-1');
 const q216Support = process.argv.includes('--q261216-support');
 const imageCleanupFixture = process.argv.includes('--image-cleanup');
+const slowBackupFixture = process.argv.includes('--slow-backup');
+const backupReads = { started: 0, active: 0, peak: 0 };
+const adminHistoryFixture = process.argv.includes('--admin-history');
+const historyHits = { milk: 0, activity: 0 };
+let activityBlocked = false;
 let q215Qr = false;
 let previewRequests = 0;
 const slotFees = [0, 1200, 2000, 2800];
@@ -65,6 +70,30 @@ const app = http.createServer(async (request, response) => {
   const alternate = url.searchParams.get('environment') === environments[1].id;
   const read = async () => { let text = ''; for await (const chunk of request) text += chunk; return JSON.parse(text || '{}'); };
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
+  if (adminHistoryFixture && url.pathname === '/api/fixture/admin-history') {
+    if (url.searchParams.has('block')) activityBlocked = url.searchParams.get('block') === '1';
+    return json(historyHits);
+  }
+  if (adminHistoryFixture && ['/api/admin/milk', '/api/admin/client-activity'].includes(url.pathname)) {
+    const kind = url.pathname.endsWith('/milk') ? 'milk' : 'activity';
+    if (++historyHits[kind] === 1 || kind === 'activity' && activityBlocked) {
+      response.writeHead(503, { 'content-type': 'application/json' });
+      return response.end(JSON.stringify({ error: '隔离测试暂时无法读取记录' }));
+    }
+    const page = Number(url.searchParams.get('page'));
+    return json({ total: 301, records: [{ id: kind + page, username: kind === 'milk' ? 'fixture-milk-' + page : 'fixture-activity',
+      note: '运行环境槽位租用', kind: 'upload', delta: -2, occurred: Date.now() }] });
+  }
+  if (slowBackupFixture && url.pathname === '/api/fixture/backup-reads') return json(backupReads);
+  if (slowBackupFixture && url.pathname === '/api/admin/backups') {
+    const read = ++backupReads.started;
+    backupReads.peak = Math.max(backupReads.peak, ++backupReads.active);
+    await new Promise(resolve => setTimeout(resolve, 3200));
+    backupReads.active--;
+    const job = { id: 'f'.repeat(32), sequence: 1, kind: 'user', created: Date.now(), status: read === 1 ? 'running' : 'completed',
+      detail: read === 1 ? '示例文件 1' : '示例备份清单', files: read, total_files: 2, bytes: read * 100, total_bytes: 200, residue: 0 };
+    return json({ destinations: [], active: read === 1 ? job : undefined, history: read === 1 ? [] : [job], total: read === 1 ? 0 : 1, page: 1, size: 30 });
+  }
   if (q216Review) {
     if (url.pathname === '/api/q216/state') return json({ reminderRequested, reminderSnoozed, reminderLater, deleteAttempts, quotaAttempts, uploadShortages, downloadShortages, supportRedeemed });
     if (url.pathname === '/api/account/totp-reminder') {

@@ -127,9 +127,9 @@ export class RuntimeSlots {
       }
       return { slot, expires };
     });
-    return { environments, current, leases, periods: periods.map(row => ({ ...row, starts: monthStart(row.month) })), fees, idleDaily: 20 };
+    return { environments, current, leases, periods: periods.map(row => ({ ...row, starts: monthStart(row.month) })), fees, idleDaily: 20, cancellableFrom: now + 2 };
   }
-  quote(account: number, slotValue: unknown, monthValue: unknown, now = Date.now()) {
+  quote(account: number, slotValue: unknown, monthValue: unknown, now = Date.now(), cancelFrom?: unknown) {
     this.account(account);
     requireValue(typeof slotValue === 'number' && Number.isInteger(slotValue) && slotValue >= 1 && slotValue <= 3 &&
       typeof monthValue === 'number' && Number.isInteger(monthValue) && monthValue >= 0 && monthValue <= 1200, '请选择 1～3 个附加槽位及有效租用月数');
@@ -139,6 +139,16 @@ export class RuntimeSlots {
     const currentPeriod = existing.find(row => row.month === month);
     const currentSlots = currentPeriod?.slots ?? 0;
     const activeSlots = currentPeriod?.valid_until != null && currentPeriod.valid_until <= now ? 0 : currentSlots;
+    if (cancelFrom !== undefined) {
+      requireValue(typeof cancelFrom === 'number' && Number.isSafeInteger(cancelFrom) && cancelFrom >= month + 2 &&
+        existing.some(row => row.month === cancelFrom) && monthValue === 0, '只能从未来第二个月起撤销已购买的租期', 409);
+      const details = existing.map(row => {
+        const cancel = row.month >= cancelFrom;
+        return { month: row.month, starts: monthStart(row.month), before: row.slots, slots: cancel ? 0 : row.slots,
+          amount: cancel ? -row.paid : 0, paid: cancel ? 0 : row.paid, cancelled: cancel };
+      });
+      return { currentSlots: activeSlots, details, total: details.reduce((sum, row) => sum + row.amount, 0), cancelFrom };
+    }
     const assigned = Number(this.db.prepare('SELECT count(*) AS total FROM runtime_slot_assignments WHERE account=? AND slot BETWEEN 1 AND ?')
       .get(account, activeSlots)?.total ?? 0);
     requireValue(assigned <= slotValue, '请先腾出足够的附加租用槽位', 409);
@@ -152,9 +162,10 @@ export class RuntimeSlots {
     });
     return { currentSlots: activeSlots, details, total: details.reduce((sum, row) => sum + row.amount, 0) };
   }
-  purchase(account: number, input: { operation?: unknown; slots?: unknown; months?: unknown; expected?: unknown; expectedDetails?: unknown },
+  purchase(account: number, input: { operation?: unknown; slots?: unknown; months?: unknown; expected?: unknown; expectedDetails?: unknown; cancelFrom?: unknown },
     receipt?: { reference: string; yuan: number; milkPerYuan: number }, after?: () => void) {
-    const { operation, slots, months, expected } = input;
+    const { operation, slots, months, expected, cancelFrom } = input;
+    requireValue(cancelFrom === undefined || !receipt && input.expectedDetails !== undefined, '请确认逐月退订明细');
     requireValue(typeof operation === 'string' && /^[a-f0-9-]{36}$/.test(operation) && Number.isSafeInteger(expected), '结算确认无效');
     return this.transaction(() => {
       const username = this.account(account);
@@ -162,12 +173,13 @@ export class RuntimeSlots {
       if (previous) {
         requireValue(previous.account === account && previous.slots === slots && previous.months === months, '结算标识已被使用', 409);
         const confirmed = JSON.parse(String(previous.details));
-        requireValue(confirmed.total === expected && (receipt ? confirmed.reference === receipt.reference : !confirmed.reference), '结算确认与原记录不一致', 409);
+        requireValue(confirmed.total === expected && confirmed.cancelFrom === cancelFrom &&
+          (receipt ? confirmed.reference === receipt.reference : !confirmed.reference), '结算确认与原记录不一致', 409);
         after?.();
         return { ...confirmed, ...this.billing.wallet(account) };
       }
       this.collectIdle(account);
-      const quote = this.quote(account, slots, months);
+      const quote = this.quote(account, slots, months, Date.now(), cancelFrom);
       requireValue(quote.total === expected, '结算金额已变化，请重新核对', 409);
       requireValue(input.expectedDetails === undefined || JSON.stringify(input.expectedDetails) === JSON.stringify(quote.details),
         '逐月结算明细已变化，请重新核对', 409);
@@ -177,20 +189,29 @@ export class RuntimeSlots {
         requireValue(!this.db.prepare('SELECT 1 FROM milk_payment_receipts WHERE reference=?').get(receipt.reference), '该转账参考号已登记', 409);
         this.db.prepare('INSERT INTO milk_payment_receipts VALUES(?,?,?,?,?,?,?,?)')
           .run(receipt.reference, account, 'runtime', receipt.yuan, 0, quote.total, null, Date.now());
-      } else requireValue(quote.total <= 0 || this.billing.wallet(account).available >= quote.total, '可用奶粉不足', 409);
+      } else {
+        const wallet = this.billing.wallet(account);
+        requireValue(quote.total <= 0 || wallet.available >= quote.total, '可用奶粉不足', 409);
+        requireValue(wallet.balance - quote.total <= 1_000_000_000, '退还后奶粉余额超过上限', 409);
+      }
       const save = this.db.prepare(`INSERT INTO runtime_slot_months VALUES(?,?,?,?,NULL)
         ON CONFLICT(account,month) DO UPDATE SET slots=excluded.slots,paid=excluded.paid,valid_until=NULL`);
-      const occupied = this.db.prepare('SELECT slot FROM runtime_slot_assignments WHERE account=? AND slot>0 ORDER BY slot')
-        .all(account).map(row => Number(row.slot));
-      const move = this.db.prepare('UPDATE runtime_slot_assignments SET slot=? WHERE account=? AND slot=?');
-      const gaps = Array.from({ length: Number(slots) }, (_, index) => index + 1).filter(slot => !occupied.includes(slot));
-      occupied.filter(slot => slot > Number(slots)).forEach((slot, index) => move.run(gaps[index], account, slot));
-      for (const row of quote.details) save.run(account, row.month, row.slots, row.paid);
+      if (typeof cancelFrom === 'number') this.db.prepare('DELETE FROM runtime_slot_months WHERE account=? AND month>=?').run(account, cancelFrom);
+      else {
+        const occupied = this.db.prepare('SELECT slot FROM runtime_slot_assignments WHERE account=? AND slot>0 ORDER BY slot')
+          .all(account).map(row => Number(row.slot));
+        const move = this.db.prepare('UPDATE runtime_slot_assignments SET slot=? WHERE account=? AND slot=?');
+        const gaps = Array.from({ length: Number(slots) }, (_, index) => index + 1).filter(slot => !occupied.includes(slot));
+        occupied.filter(slot => slot > Number(slots)).forEach((slot, index) => move.run(gaps[index], account, slot));
+        for (const row of quote.details) save.run(account, row.month, row.slots, row.paid);
+      }
       const details = { ...quote, ...(receipt ? { reference: receipt.reference } : {}) };
       this.db.prepare('INSERT INTO runtime_slot_transactions VALUES(?,?,?,?,?)').run(operation, account, Number(slots), Number(months), JSON.stringify(details));
       if (!receipt && quote.total) {
         const balance = this.db.prepare('UPDATE accounts SET milk=milk-? WHERE id=? RETURNING milk').get(quote.total, account)!;
-        const entry = this.billing.recordAdjustment(account, username, -quote.total, '运行环境槽位租用', Number(balance.milk));
+        const purpose = typeof cancelFrom === 'number' ? '运行环境槽位租用(退订)' :
+          quote.details.some(row => row.amount < 0) ? '运行环境槽位租用(多退少补)' : '运行环境槽位租用';
+        const entry = this.billing.recordAdjustment(account, username, -quote.total, purpose, Number(balance.milk));
         this.db.prepare('INSERT INTO runtime_slot_ledger_entries(operation,entry) VALUES(?,?)').run(operation, entry);
       }
       after?.();
@@ -199,7 +220,7 @@ export class RuntimeSlots {
   }
   ledgerSettlement(account: number, entry: number) {
     const ledger = this.db.prepare(`SELECT delta FROM milk_entries WHERE account_id=? AND id=?
-      AND note IN ('运行环境槽位租用','运行环境槽位结算')`).get(account, entry);
+      AND note IN ('运行环境槽位租用','运行环境槽位结算','运行环境槽位租用(多退少补)','运行环境槽位租用(退订)')`).get(account, entry);
     requireValue(ledger, '运行环境槽位流水不存在', 404);
     const direct = this.db.prepare(`SELECT t.details FROM runtime_slot_ledger_entries l
       JOIN runtime_slot_transactions t ON t.operation=l.operation WHERE t.account=? AND l.entry=?`).get(account, entry);
@@ -214,7 +235,7 @@ export class RuntimeSlots {
     ), ledger AS (
       SELECT id,delta,date((occurred+28800000)/1000,'unixepoch','start of month') AS month,
         row_number() OVER (ORDER BY id) AS position FROM milk_entries
-      WHERE account_id=? AND note IN ('运行环境槽位租用','运行环境槽位结算')
+      WHERE account_id=? AND note IN ('运行环境槽位租用','运行环境槽位结算','运行环境槽位租用(多退少补)','运行环境槽位租用(退订)')
     ) SELECT s.details FROM settlements s JOIN ledger l USING(position) WHERE l.id=?
       AND (SELECT count(*) FROM settlements)=(SELECT count(*) FROM ledger)
       AND NOT EXISTS (SELECT 1 FROM settlements x JOIN ledger y USING(position)

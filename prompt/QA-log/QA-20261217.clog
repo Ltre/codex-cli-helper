@@ -1,0 +1,901 @@
+
+## 2026-12-17 07:24:08 +08:00｜Q-261217-1
+
+R01。首次核对 06:51:54 +08:00。原始用户发送时间未提供。分支 `dev/2612-s2-SERVERTRY`。[开发日志](../../doc/dev-log/dev-20261217.md)。
+
+[用户问题原文]
+【旧】[Q-261217-1]问：
+
+	1、桌面客户端还是不稳定，一个账号之前登录着，不点击退出，直接关闭程序，再打开程序，会看到自动登录过程特别慢，进去主界面后服务器目录加载不出任何东西（实际是有文件的）。在右边的服务器目录内新建文件、新建目录没有反应，还是显示空白列表，从左边本地目录上传文件/目录到右边也没有任何反应。这时，主动点击退出当前账号再重新登录，就又功能正常了。
+
+	2、以后测试就用系统自带的 ssh.exe -L，在看得见的终端里开隧道，别再用 Python 脚本藏在后台跑。测试完自己关掉，再从 Windows 宿主机确认 13577 和 24688 都不能访问。现在别重开。
+	
+	3、后台`套餐取消与退款`中，操作非常反人类！真他妈的你开发怎么方便怎么来了！操你妈的！
+	点击`取消该月`，居然不弹出确认框，而且还他妈的在底部显示"本次收回 0g · 人工实际退款 30 元 登记退款"，一点界面逻辑都不会设计！你妈是傻逼吗？不是应该要把核对结果放到提示对话框中，并在对话框中提供`确定执行退订`吗？等管理员点击了`确定执行退订`后，就执行指定的月费套餐取消，并将流程推进到`待人工退款`状态，允许管理员延后进行人工退款。等管理员线下处理好人工退款后，继续找到这个月费套餐取消单子，点击`已核实退款`。最后要在该单子显示备注例如"已核实退款30元"，不要他妈地显示你那狗操的"已登记 30 元"这种不明不白的文案！
+	同样，`原充值记录`也要支持弹出对话框显示计算退款详情，并在对话框中提供`确定执行退款`，当管理员点击了`确定执行退款`，旧执行奶粉收回，并将流程推进到`待人工退款`状态，允许管理员延后进行人工退款。等管理员线下处理好人工退款后，继续找到这个充值记录，点击`已核实退款`。
+
+	4、后台`客户列表`要支持点击用户名所在的单元格以打开`客户详情`界面。
+	另外要在列表的用户名所在的单元格处添加右键菜单（即鼠标右键点击单元格内任意位置都可触发右键菜单），菜单选项要有：调整奶粉、登记收款、财务汇总、修改Web密码、管理TOTP密钥、HOME存储维护、一次性支持链接、套餐取消与退款。这些选项的功能不要重新开发，而是要复用或直接调用。
+	
+	5、后台充值工单列表中，要把待处理的显示为蓝色，已退单的显示为橙色。
+	
+	6、后台的任何请求，只要闲置页面几分钟，大概率会在下次发起界面跳转请求时出现很久的loading。有时真的请求太慢了！别他妈的说什么网络问题！操你妈！肯定是你个狗操的算法优化太差！
+	
+	7、通过前台`设置`界面的`安装技能`区域，安装了技能，但是没有地方显示已经安装的技能。你应该在该区域的右上角放置一个新按钮`已安装的技能`。点击后即可以全屏浮层，先显示通过该区域安装的技能列表，再显示系统保留的技能列表。要支持卸载自己已安装的技能。
+
+	8、前台web会话界面的输入框的上下文圆弧图标，鼠标偶尔移动到其上时，cursor样式并不会变成pointer，点击了也没有反应。发现这个BUG的复现时机：在成功发送消息后的几秒内。过了一会儿，这个上下文圆弧图标才可以点击。不知道这是BUG还是什么。如果是有意这样，那就应该在从点击`发送`按钮到任务停止之前，将上下文圆弧图标临时替换成`禁止`图标，等任务停止后，恢复上下文圆弧图标的功能。
+	
+	9、后台要支持附加租用任务槽位的调整与退/补费功能。具体这样做，在`客户详情`界面的`并行任务槽位`区域，为每一行`附加租用槽位`表单分别添加一个默认隐藏的控件：
+		- 当前槽位调整后的应退/应扣奶粉数（根据选中的新日期时间的时间戳，减去原设定值的时间戳，得到差距值，再用差距值除以30天的秒数，得到月份倍数，最后用月份倍数乘以500g得到带有小数点的奶粉数差额，当差额为正数，则小数点向上取整，当差额为负数，则小数点向下取整），正整数为应扣奶粉数，负整数为应退奶粉数
+	该控件在槽位的到期时间被改动时会显示。
+	通过点击`添加租用槽位`按钮而新添加的槽位，也要像已有`附加租用槽位`那样显示其设定的有效期距离当前时间的秒差值计算出的应扣奶粉数。
+	在该区域底部的，要显示所有槽位新增/调整后的应退/应扣奶粉合计值。如果最终算出需要扣除奶粉，则检测扣除数跟客户的奶粉余额之差是否小于20g，一旦小于20g，则提示"扣除后用户余额低于20g，将影响客户使用"，并将底部的`保存并结算奶粉`按钮禁用。
+	底部的`保存`按钮改成`保存并结算奶粉`
+	
+	10、移动端窄屏打开前台web，顶栏的系统标题就隐藏掉，只保留LOGO。为顶栏的其它组件腾出空间。把运行环境切换的下拉框再缩短为原来宽度的80%，确保用户名、奶粉数可以完整显示。
+		
+	11、在前/后台的`购买 / 调整运行环境槽位`界面，目前只能一直增加月份续租，不支持退掉已购买的月份。应该要在`费用结算明细`表格中的将来两个月开始的所有月份行的尾部，添加按钮`撤销此月租用`。当点击`退订此月租用`按钮时，要检测有没有后续月份的租用情况，如果有，则弹出询问例如"退订此月(${YYYYMM})租用，将连带退订后续${YYYYMM+1}、${YYYYMM+2}月份的租用，是否确定？"，当选择`确定`，那么此月份所在行以及后续所有月份所在行的所有文字都要被划一条横线并设为红色字体。并在表格的合适位置提供一个`取消`按钮，方便一键将刚才被标记退订的多个月份恢复为原来的租用详情。
+
+	12、奶粉记录中看到一条记录 "运行环境槽位租用 +6800g 2026/12/17 04:28:13"，这其实是一条多退少补的合并计算后的记录。所以应该修正文案为"运行环境槽位租用(多退少补)"。
+	
+	13、在后台新增`备份与还原`选项卡，用于备份本系统的核心数据和用户数据。将利用S3通用API协议接入私人对象存储系统。
+		参考：`doc/third-party/telegram-drive-s3-compatible.md`
+		API地址、Access Key ID、Access Secret Key、Bucket保存在 `.local/S3API.fuck`。（Bucket参数可能不一定用到，你以API接通时的参数使用情况为准）
+		（`.local/S3API.fuck`文件只保存在本地，不要push到github仓库）
+	
+	备份界面要先分成上A、下B两个区域，上A再分为左A1、右边A2。
+	A1区域用于填写系统核心数据备份的S3 API信息，A2区域用于填写用户数据备份的S3 API信息。
+	B区域，先显示当前正在备份任务的进度条及当前正在备份明细，已备份文件个数/总个数，已备份大小/总大小，百分比，备份状态[备份完成/备份失败]；再显示后续备份历史。
+	
+	备份失败的，如果产生临时文件，要在失败的历史记录提供`清理残留垃圾`按钮。	
+	每次备份在根部创建“步进序号-YYYYMMDD”对象前缀，以便区分历史版本。超大文件自动分段，备份清单记录原路径、分段顺序和 SHA-256。恢复前应停止应用写入，并依据清单恢复；
+	本页暂不开发一键恢复功能（以后再做）。
+
+	
+	14、前台web`我的充值单`界面中，要把"未办理"文案字体设置为橙色，把"已办理"文案字体设为绿色，	把"已退单"文案字体设为红色。把`返回列表`按钮靠右上角显示，但不要紧贴右上角的关闭按钮。
+
+
+
+
+# 【新】[Q-261217-1] Web 前后台及桌面客户端功能完善、套餐退款、槽位调整与数据备份
+
+
+	## 1、继续修复桌面客户端自动恢复登录后功能异常的问题
+
+	桌面客户端目前还是很不稳定。
+
+	在某个账号已经登录的情况下，不主动退出账号，直接关闭桌面客户端程序，再重新打开程序，会发现自动恢复登录的过程特别慢。
+
+	进入主界面后，又出现以下异常：
+
+	- 右侧服务器目录无法加载出任何文件或目录，实际上服务器目录中是有文件的。
+	- 在右侧服务器目录中新建文件、新建目录，操作没有任何反应，列表仍然显示为空白。
+	- 从左侧本地目录上传文件或目录至右侧服务器目录，也没有任何反应。
+
+	此时，主动点击「退出当前账号」，再重新登录该账号，上述功能又全部恢复正常。
+
+	需要深入检查桌面客户端启动时的自动登录态恢复、服务器连接初始化及相关业务请求的处理机制，查清楚为什么自动恢复登录后无法正常使用，而手动退出并重新登录后却能够恢复正常。
+
+	## 2、明确 SSH 隧道测试方式及测试结束后的清理要求
+
+	以后进行 SSH 隧道相关测试时，统一使用 Windows 系统自带的 `ssh.exe -L`，在可见的终端窗口中建立隧道，不要再使用 Python 脚本将 SSH 隧道隐藏在后台运行。
+
+	测试完毕后，自行关闭本次测试所建立的 SSH 隧道，并从 Windows 宿主机确认通过隧道映射的本地 `13577` 和 `24688` 端口均已无法访问。
+
+	现在不要重新开启 SSH 隧道。
+
+	## 3、重新调整后台「套餐取消与退款」的操作流程
+
+	后台「套餐取消与退款」中的操作流程非常反人类！
+
+	真他妈的你开发怎么方便怎么来了！操你妈的！
+
+	点击「取消该月」，居然不弹出确认框，而且还他妈的在底部显示：
+
+	「本次收回 0g · 人工实际退款 30 元 登记退款」
+
+	一点界面逻辑都不会设计！你妈是傻逼吗？
+
+	不是应该把核对结果放到提示对话框中，并在对话框中提供「确定执行退订」按钮吗？
+
+	### 3.1、退订确认
+
+	管理员点击「取消该月」后，应弹出确认对话框，在对话框中展示本次套餐取消涉及的奶粉收回数量、应退款金额等核对结果，并提供「确定执行退订」按钮。
+
+	### 3.2、执行退订
+
+	管理员点击「确定执行退订」后，执行指定月份的月费套餐取消操作，并将该套餐取消单的处理状态推进至：
+
+	「待人工退款」
+
+	此时允许管理员延后进行线下人工退款操作，不要求退订与人工退款必须在同一次操作中完成。
+
+	### 3.3、确认人工退款结果
+
+	管理员在线下完成实际退款后，可以重新找到对应的月费套餐取消单，点击：
+
+	「已核实退款」
+
+	确认后，在该单据中记录并显示实际退款结果，例如：
+
+	「已核实退款30元」
+
+	不要他妈地显示你那狗操的「已登记 30 元」这种不明不白的文案！
+
+	需要明确区分套餐取消、等待人工退款及退款核实完成这几个业务阶段。
+
+	### 3.4、原充值记录的退款处理
+
+	同样，`原充值记录`也要支持弹出对话框显示计算退款详情，并在对话框中提供`确定执行退款`，当管理员点击了`确定执行退款`，旧执行奶粉收回，并将流程推进到`待人工退款`状态，允许管理员延后进行人工退款。等管理员线下处理好人工退款后，继续找到这个充值记录，点击`已核实退款`。
+
+	## 4、完善后台客户列表的快捷操作及右键菜单
+
+	后台「客户列表」中，需要支持点击用户名所在的单元格，直接打开对应客户的「客户详情」界面。
+
+	另外，在用户名所在的单元格中增加鼠标右键菜单。
+
+	鼠标右键点击该单元格内的任意位置，均应能够触发右键菜单。
+
+	菜单包含以下选项：
+
+	- 调整奶粉。
+	- 登记收款。
+	- 财务汇总。
+	- 修改 Web 密码。
+	- 管理 TOTP 密钥。
+	- HOME 存储维护。
+	- 一次性支持链接。
+	- 套餐取消与退款。
+
+	上述功能在后台已经存在，不要重新开发一套相同的业务功能，而是复用或直接调用现有功能及相关组件。
+
+	## 5、调整后台充值工单列表的状态文案颜色
+
+	后台「充值工单」列表中，调整以下工单状态的文字颜色：
+
+	- 「待处理」：蓝色。
+	- 「已退单」：橙色。
+
+	其他状态的展示方式保持不变。
+
+	## 6、深入排查后台页面闲置后请求响应缓慢的问题
+
+	后台页面只要闲置几分钟，大概率会在下一次切换界面或发起相关请求时，出现持续很长时间的 Loading 状态。
+
+	有时请求响应真的太慢了！
+
+	别他妈的说什么网络问题！操你妈！肯定是你个狗操的算法优化太差！
+
+	需要深入检查后台页面闲置后的请求处理、接口响应、数据查询及页面状态恢复过程，重点排查是否存在不合理的算法、阻塞逻辑或低效的数据加载机制。
+
+	不要简单地将问题归咎于网络状况，需要查清楚实际导致请求响应缓慢的原因。
+
+	## 7、Web 前台增加已安装技能的查看及卸载功能
+
+	通过 Web 前台「设置」界面中的「安装技能」区域安装了技能，但是目前没有地方能够查看已经安装的技能。
+
+	需要在「安装技能」区域的右上角新增一个按钮：
+
+	「已安装的技能」
+
+	点击后，以全屏浮层形式打开技能管理界面，并按照以下顺序展示：
+
+	1. 用户通过「安装技能」区域自行安装的技能列表。
+	2. 系统保留的技能列表。
+
+	需要支持卸载用户自行安装的技能。
+
+	系统保留的技能不属于用户自行安装的技能，不提供卸载操作。
+
+	## 8、完善会话上下文圆弧图标的可操作状态展示
+
+	Web 前台会话界面中，输入框上的上下文占用百分比圆弧图标，偶尔会出现以下问题：
+
+	- 鼠标移动到图标上方时，光标样式没有变成 `pointer`。
+	- 点击该图标没有任何反应。
+
+	目前发现，该问题的复现时机通常是在成功发送消息后的几秒内。
+
+	过了一段时间后，该上下文圆弧图标又可以正常点击。
+
+	目前尚不清楚这是 BUG，还是有意设置的交互限制。
+
+	如果这是有意限制任务执行期间的上下文压缩操作，那么应当从用户点击「发送」按钮开始，直到本次任务停止之前，将上下文圆弧图标临时替换为「禁止」图标，以明确告知用户当前不可操作。
+
+	任务停止后，再恢复原来的上下文圆弧图标及其交互功能。
+
+	如果并非有意设置的限制，则需要排查并修复导致图标无法正常操作的问题。
+
+	## 9、后台增加附加租用任务槽位调整及奶粉退补费功能
+
+	### 9.1、已有附加租用任务槽位的调整
+
+	后台「客户详情」界面的「并行任务槽位」区域，需要为每一行「附加租用槽位」表单增加一个默认隐藏的控件，用于显示：
+
+	「当前槽位调整后的应退/应扣奶粉数」
+
+	当管理员修改对应槽位的到期日期及时间时，显示该控件，并实时计算本次调整所涉及的奶粉差额。
+
+	### 9.2、退补费计算规则
+
+	附加租用任务槽位的计费标准继续按照 500g 奶粉/月/个执行。
+
+	本次有效期调整的退补费计算方式如下：
+
+	1. 使用新设定的到期时间戳减去原设定的到期时间戳，得到以秒为单位的时间差。
+	2. 将时间差除以 30 天所包含的秒数，得到对应的月份倍数。
+	3. 将月份倍数乘以 500g，得到包含小数部分的奶粉差额。
+	4. 如果差额为正数，则向上取整；如果差额为负数，则向下取整。
+
+	计算公式：
+
+	```javascript
+	const diffSeconds = newExpiresAt - oldExpiresAt;
+	const diffMonths = diffSeconds / (30 * 24 * 60 * 60);
+	const rawMilk = diffMonths * 500;
+
+	const milkDelta = rawMilk >= 0
+	  ? Math.ceil(rawMilk)
+	  : Math.floor(rawMilk);
+	```
+
+	上述时间戳统一以秒为单位。
+
+	计算结果的含义：
+
+	- 正整数：应扣除的奶粉数量。
+	- 负整数：应退还的奶粉数量。
+	- 0：无须扣费或退款。
+
+	### 9.3、新增附加租用任务槽位的费用计算
+
+	通过点击「添加租用槽位」按钮新增的附加租用任务槽位，也需要显示对应的应扣奶粉数量。
+
+	对于新添加的槽位，以当前时间作为计算起点，根据管理员设定的到期时间与当前时间之间的秒数差值，按照第 9.2 条的计算规则计算应扣奶粉数量。
+
+	### 9.4、退补费合计及余额检测
+
+	在「并行任务槽位」区域底部，实时显示所有新增及调整槽位所产生的应退、应扣奶粉合计值。
+
+	将所有槽位的奶粉差额相加后，得到本次操作最终应扣除或应退还的奶粉数量。
+
+	如果最终结算结果为扣费，则需要检测客户当前奶粉余额减去本次应扣奶粉数量后的剩余余额。
+
+	如果扣费后的剩余余额低于 20g，则显示以下提示：
+
+	「扣除后用户余额低于20g，将影响客户使用」
+
+	同时禁用底部的「保存并结算奶粉」按钮。
+
+	### 9.5、保存及结算
+
+	将该区域底部原有的「保存」按钮修改为：
+
+	「保存并结算奶粉」
+
+	点击后，保存本次新增或调整的附加租用任务槽位信息，并完成对应的奶粉退补费结算及流水记录。
+
+	## 10、优化移动端窄屏下 Web 前台顶栏的布局
+
+	移动端窄屏视口下打开 Web 前台时，需要对顶栏进行以下调整：
+
+	- 隐藏系统标题文案，仅保留系统 Logo。
+	- 将运行环境切换下拉框的宽度缩短至原来宽度的 80%。
+
+	通过上述调整，为顶栏其他组件腾出更多横向空间，确保用户名及奶粉余额能够完整显示。
+
+	本条调整仅针对移动端窄屏视口，不影响宽屏视口的现有布局。
+
+	## 11、运行环境槽位购买及调整界面增加未来月份退订功能
+
+	目前在前后台的「购买 / 调整运行环境槽位」界面中，只能不断增加租用月份进行续租，不支持退订已经购买的未来月份。
+
+	需要增加未来月份的租用退订功能。
+
+	### 11.1、增加退订操作入口
+
+	在「费用结算明细」表格中，从未来第二个月开始，为后续所有已经购买的月份所在行的尾部增加按钮：
+
+	「撤销此月租用」
+
+	### 11.2、连续月份退订确认
+
+	当用户点击「撤销此月租用」按钮时，需要检查该月份之后是否还有已经购买的租用月份。
+
+	如果存在后续租用月份，则弹出确认对话框，提示本次退订将同时取消哪些月份的租用。
+
+	提示文案示例：
+
+	「退订此月（202702）租用，将连带退订后续 202703、202704 月份的租用，是否确定？」
+
+	用户确认后，将所选月份及其后续所有租用月份标记为待退订状态。
+
+	### 11.3、待退订状态的视觉展示
+
+	对于已经标记为待退订的月份，将对应表格行中的全部文字：
+
+	- 添加删除线。
+	- 设置为红色字体。
+
+	同时在费用结算明细中体现相应的退订费用调整。
+
+	### 11.4、取消待退订操作
+
+	在表格的合适位置提供一个「取消」按钮。
+
+	点击后，一次性取消刚才对多个月份设置的待退订标记，将相关月份恢复为原来的租用详情及展示样式。
+
+	此前已确认的运行环境槽位租用、升降级、补差价及退款规则继续有效。
+
+	## 12、修正运行环境槽位多退少补结算记录的文案
+
+	在奶粉记录中看到以下一条记录：
+
+	「运行环境槽位租用 +6800g 2026/12/17 04:28:13」
+
+	这实际上是一条经过多退少补合并计算后的结算记录，而不是普通的运行环境槽位租用扣费记录。
+
+	因此，对于此类多退少补的合并结算记录，应将对应的流水项目名称修改为：
+
+	「运行环境槽位租用(多退少补)」
+
+	使用户能够准确辨识该笔奶粉变动所对应的实际业务类型。
+
+	## 13、新增后台「备份与还原」选项卡
+
+	### 13.1、总体需求
+
+	后台新增一个独立选项卡：
+
+	「备份与还原」
+
+	用于备份本系统的核心数据及用户数据。
+
+	通过 S3 兼容 API 协议接入私人对象存储系统。
+
+	相关技术资料参考：
+
+	`doc/third-party/telegram-drive-s3-compatible.md`
+
+	S3 API 地址、Access Key ID、Secret Access Key 及 Bucket 等用于测试的配置信息保存在：
+
+	`.local/S3API.fuck`
+
+	其中，Bucket 参数不一定需要使用，以实际接通 S3 API 时所需的参数为准。
+
+	注意：`.local/S3API.fuck` 文件仅保存在本地，不得提交至 Git 仓库或 Push 至 GitHub。
+
+	### 13.2、备份界面布局
+
+	备份界面整体分为上下两个区域：
+
+	- 上方 A 区域。
+	- 下方 B 区域。
+
+	上方 A 区域进一步分为左右两个部分：
+
+	- 左侧 A1 区域。
+	- 右侧 A2 区域。
+
+	**A1：系统核心数据备份配置**
+
+	用于填写系统核心数据备份所使用的 S3 API 配置信息。
+
+	**A2：用户数据备份配置**
+
+	用于填写用户数据备份所使用的 S3 API 配置信息。
+
+	两类数据分别使用各自配置的 S3 对象存储信息。
+
+	### 13.3、备份任务进度及历史记录
+
+	下方 B 区域优先展示当前正在执行的备份任务，包括：
+
+	- 当前备份进度条。
+	- 当前正在备份的内容明细。
+	- 已备份文件数量 / 文件总数量。
+	- 已备份数据大小 / 数据总大小。
+	- 备份完成百分比。
+	- 备份状态，包括备份中、备份完成、备份失败。
+
+	在当前备份任务展示区域下方，显示历史备份记录。
+
+	### 13.4、失败备份的残留清理
+
+	如果某次备份失败，并且产生了临时文件或其他残留数据，则需要在对应的失败历史记录中提供一个按钮：
+
+	「清理残留垃圾」
+
+	点击后，清理该次失败备份所产生的残留数据，不得影响其他正常备份版本。
+
+	### 13.5、备份版本及分段机制
+
+	每次执行备份时，在对象存储根部创建以下格式的对象键前缀：
+
+	`步进序号-YYYYMMDD`
+
+	用于区分不同的历史备份版本。
+
+	对于超大文件，需要支持自动分段备份。
+
+	备份清单中应记录：
+
+	- 原始文件路径。
+	- 文件分段顺序。
+	- SHA-256 校验信息。
+
+	后续执行数据恢复时，应先停止应用对相关数据的写入，再依据备份清单进行恢复及完整性核对。
+
+	### 13.6、本轮开发范围
+
+	本轮先完成系统核心数据及用户数据的备份功能、备份进度展示、历史记录及失败残留清理功能。
+
+	虽然选项卡名称为「备份与还原」，但本页暂不开发一键恢复功能，以后再做。
+
+	## 14、调整 Web 前台「我的充值单」界面的状态颜色及按钮位置
+
+	Web 前台「我的充值单」界面中，调整以下状态文案的文字颜色：
+
+	- 「未办理」：橙色。
+	- 「已办理」：绿色。
+	- 「已退单」：红色。
+
+	另外，将「返回列表」按钮调整至界面右上方，但不要紧贴右上角的关闭按钮。
+
+	两个按钮之间应保留适当的间距，保持整体布局美观。
+
+[可见分析与操作摘要]
+- 桌面自动恢复原先逐个串行验证会话，异常目录首次读取后没有周期重试路径。现在并行处理至多四个存档会话，首个验证成功的账号可用，后续验证保持当前选择。核对目录请求的环境与 CSRF，排除缓存重用。真实客户重启仍待现场复验。
+- 客户列表原先等待全部 Worker 健康探测。系统页原先等待磁盘使用量扫描。拆开主数据与探测，设置并行上限、超时及旧采样值读取。静态路径和常规启动已核对，后台闲置数分钟后的线上耗时未实测。
+- 套餐和普通充值复用原退款核算与交易事务。新增待人工退款与核实记录，保留原业务计价；旧退款记录没有核实证据时可继续核实。
+- 并行槽位和运行环境槽位分别复用原流水与权益。并行槽位按 30 天 500g 比例取整，确认时查询可用余额；运行环境槽位退款按已付款逐月核算，只清理本月后第二个月起的租期。
+- 备份保持 Gateway 系统权限和 Worker 客户隔离，SQLite 在线快照写入服务私有临时区。S3 配置加密保存，备份逐分段加密，失败精确清理上传对象键。两组测试只发送随机测试对象，未上传生产数据。
+
+[AI正式回答原文]
+[Q-261217-1] 已发布到 VPS，版本 `fcd8474f95a743d7989acfab3691ce99`。前后台健康检查通过，线上文件与本地构建一致。Windows 宿主机确认 `13577` 和 `24688` 均无监听，HTTP 连接失败。本轮未重开 SSH 隧道。
+
+- **桌面客户端**恢复登录时并行验证账号。恢复成功后即可加载运行环境，目录首次加载失败会提示并重试。新版已编译到 [CodexDesktop.exe](<E:/Workspaces/github/Ltre/codex-cli-helper/dist/desktop/CodexDesktop.exe>)。
+- **退款与槽位**先确认退订或收回奶粉，再进入「待人工退款」，管理员线下转账后可标记「已核实退款」。并行任务槽位按秒结算退补费，扣后低于 20g 会拦截。前后台均可预览并撤销未来第二个月起已付的运行环境槽位租期。
+- **前后台界面**补齐了客户列表右键菜单、技能查看与卸载、上下文压缩禁用状态、窄屏顶栏及充值单状态样式。后台客户列表和系统页可先显示主数据，Worker 健康检查和磁盘扫描随后更新。
+- **S3 备份**已接入核心数据和用户数据的两套配置，支持加密分段、SHA-256 清单、进度、历史和失败清理。两套 S3 都通过测试对象的写入、读回解密、删除和删除后复查。[备份与离线恢复说明](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/object-backup.md>)
+
+113 项 Node 测试和 9 项 Windows 桌面测试通过，3 项 Linux 专用测试在 Windows 跳过。真实客户账号的桌面重启和后台闲置后的耗时仍待现场复验。本轮未启动生产数据备份，也未执行真实退款。[逐项验收与证据](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261217-R01-auto-Q-261217-1-桌面恢复退款与备份.md>)
+
+**Git title**
+
+```text
+修复桌面会话恢复，完善退款、槽位结算和 S3 备份
+```
+
+**Git description**
+
+```text
+桌面并行验证存量会话并恢复目录请求，优化后台首屏耗时。
+增加分阶段退款、槽位退补费、技能管理和加密 S3 备份，调整会话及充值单界面。
+类型检查、113 项 Node 测试、9 项 Windows 桌面测试及两套 S3 测试通过，VPS 已核对版本。
+真实客户桌面重启、后台闲置和生产环境全量备份仍待现场复验。
+```
+
+[本次已修改文件与增删行数]
+- `apps/desktop/main.go` +27/-6
+- `apps/desktop/pane_refresh.go` +7/-1
+- `apps/desktop/sessions.go` +40/-18
+- `apps/desktop/transport.go` +8/-1
+- `apps/server/customer-finance.ts` +4/-3
+- `apps/server/gateway.ts` +133/-23
+- `apps/server/milk-billing.ts` +29/-19
+- `apps/server/runtime-slots.ts` +42/-16
+- `apps/server/skills.ts` +53/-4
+- `apps/server/task-slots.ts` +40/-9
+- `apps/server/worker.ts` +24/-3
+- `apps/web/src/AdminConsole.vue` +130/-22
+- `apps/web/src/AdminMilkRefund.vue` +54/-11
+- `apps/web/src/AdminRecharge.vue` +1/-1
+- `apps/web/src/App.vue` +6/-1
+- `apps/web/src/ClientSettings.vue` +50/-2
+- `apps/web/src/ClientWorkspace.vue` +10/-5
+- `apps/web/src/CustomerFinance.vue` +1/-1
+- `apps/web/src/MyRechargeTickets.vue` +15/-4
+- `apps/web/src/RuntimeSlotManagement.vue` +40/-14
+- `apps/web/src/theme/layout.css` +3/-5
+- `test/desktop/transfer_windows_test.go` +5/-1
+- `apps/server/backup-s3.ts` +103/-0
+- `apps/server/backup-sources.ts` +137/-0
+- `apps/server/backups.ts` +218/-0
+- `apps/web/src/AdminBackups.vue` +134/-0
+- `apps/web/src/BackupDestinationForm.vue` +36/-0
+- `doc/object-backup.md` +20/-0
+- `packages/task-rental.ts` +13/-0
+- `prompt/routemap/change-requests/20261217-Q-261217-1-后台结算与备份.md` +8/-0
+- `test/backup-s3-probe.ts` +21/-0
+- `test/desktop/q261217_1_test.go` +66/-0
+- `test/q-261217-1.test.ts` +172/-0
+- `doc/dev-progress/status-snapshot/status-20261217-072408.md` +300/-0
+- `doc/dev-progress/acceptance-snapshot/acceptance-20261217-072408.md` +354/-0
+- `doc/acceptance/20261217-R01-auto-Q-261217-1-桌面恢复退款与备份.md` +24/-0
+- `test/evidence/20261217/R01/q261217-1/verification.json` +48/-0
+- `doc/dev-progress/status.md` +9/-5
+- `doc/dev-progress/acceptance.md` +4/-0
+- `doc/dev-progress/R01.md` +21/-0
+- `doc/tickets/202612/[处理中]0008-桌面恢复登录后网盘不可用.md` +9/-0
+- `doc/tickets/202612/[处理中]0009-后台闲置后请求慢复验.md` +7/-0
+- `doc/dev-log/dev-20261217.md` +70/-0
+- `prompt/QA-log/QA-20261217.clog` +523/-0
+
+## 2026-12-17 08:02:53 +08:00｜Q-261217-1 五项审查修复
+
+用户原始发送时间未提供，首次核对 07:49:43 +08:00。R01，`dev/2612-s2-SERVERTRY`。
+
+[用户问题原文]
+你先亲自复核报告里的 1 个 P1 和 4 个 P2(有一个我钦定你不要处理)，尤其是备份那个，查清楚实际会不会导致恢复后找不到文件。
+
+确认的问题都修掉，别为了修备份影响正常网盘操作。
+
+要复合这几个：
+```
+[P1] 用户备份可能校验通过，但恢复后找不到文件
+[P2] 桌面恢复期间退出一个账号，可能丢失其他账号的保存凭据
+[P2] S3 Secret 轮换后，旧失败任务的残留无法清理
+[P2] 表单打开期间租用槽位到期，会阻止保存其他改动
+[P2] 备份页请求持续超过两秒时，成功响应也会被丢弃
+```
+
+但不要处理这条：
+```
+    [P2] 历史退款单可能被误认为尚未打款 （当前属于测试阶段，旧数据无所谓）
+```
+
+修完跑测试，通过后发布到 VPS。不要切换分支、暂存或提交，也别重开 SSH 隧道。
+
+[可见分析与操作摘要]
+- P1 用真实 `Files.remove` 将测试文件移入回收站，时机卡在 SQLite 已复制且网盘未枚举之间。旧清单读到 `trash/<id>` 的字节，恢复出的 SQLite 查询不到 ID，上传路径也不存在，证实正常界面无法找到。新 Worker 在索引与网盘、回收目录采集区间检查回收站写入。只在备份侧因冲突退出，不阻塞回收操作。测试逐个核对删除、恢复、清空及重新备份后的索引内容。
+- 桌面退出对加密存档做当前会话定点移除，保留仍在验证及暂未载入的其他记录。兼容旧 `sessions.dat`，新增原生回归验证迁移来源和再次重启后的加载。
+- S3 选择同一类型下与原 Endpoint、Bucket、Access Key ID 对应的最新配置版本，任务对象键和 Bucket 沿用原记录。模拟旧 Secret 失效、其他凭据不匹配和轮换后删除；未轮换现网凭据。
+- 并行槽位报价保留数据库实际旧时刻，原值以秒精度匹配，过期时长为零，保存保留原时间戳。拒绝改为另一个过期时刻。备份页有正在进行的请求时略过轮询，手动切页仍用序号保护。
+- 使用独立环回服务和本机 Chrome 检查 3.2 秒响应：旧版首屏和最终进度均丢失，有重叠请求；新版三项判定均通过。历史退款单按用户指定排除。
+
+[AI正式回答原文]
+指定的五项问题均已复核、修复并发布到 VPS，版本 `ff2892a75823467697d9363b98e9d19c`。线上前后台健康检查通过。Windows 宿主机确认 `13577` 和 `24688` 均无监听，本轮未重开 SSH 隧道，也未切换分支、暂存或提交。
+
+**备份 P1 已实际复现。** 在复制 SQLite 后、扫描目录前删除一个测试文件，旧版备份能读出移入回收站的文件，恢复出的数据库却没有对应索引，网盘和回收站都看不到它。修复后，删除、恢复和清空照常执行，遇到这类冲突的备份会报错并提示重试。重试实测读回了匹配的索引和文件内容。 [验收报告](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261217-R01-auto-Q-261217-1-备份一致性与审查修复.md>)
+
+- 桌面退出只移除当前账号的保存凭据，其他正在验证的账号仍可在下次启动时恢复。 [新版桌面客户端](<E:/Workspaces/github/Ltre/codex-cli-helper/dist/desktop/CodexDesktop.exe>)
+- 保存同一 Endpoint、Bucket 和 Access Key ID 的新 Secret 后，后台就能清理旧失败任务留下的对象。
+- 表单打开期间自然到期的槽位按零剩余时长结算，其他改动可正常保存。
+- Chrome 中模拟每次请求耗时 3.2 秒。新版能显示首个进度和后续完成记录，同一时间最多一个轮询请求。
+
+116 项 Node 测试和 10 项 Windows 桌面测试通过，3 项平台相关测试在 Windows 跳过。S3 轮换使用隔离凭据模拟，备份复现使用临时文件和数据库。这轮未在生产客户数据上执行备份或恢复。
+
+**Git title**
+
+```text
+修复用户备份回收索引一致性及四项回归
+```
+
+**Git description**
+
+```text
+备份采集检测回收站写入冲突，顺序验证索引与目录。
+修复桌面退出独立保存、S3 轮换凭据清理、已到期租赁表单保存和慢请求轮询。
+类型检查、116 项 Node、10 项 Windows 桌面及 Chrome 慢请求复验通过，发布到 VPS。
+```
+
+[逐文件差异]
+- `apps/desktop/main.go` +3/-1
+- `apps/desktop/sessions.go` +38/-5
+- `apps/server/backup-sources.ts` +9/-3
+- `apps/server/backups.ts` +11/-1
+- `apps/server/files.ts` +31/-11
+- `apps/server/gateway.ts` +2/-1
+- `apps/server/task-slots.ts` +7/-3
+- `apps/server/worker.ts` +8/-3
+- `apps/web/src/AdminBackups.vue` +4/-3
+- `doc/object-backup.md` +2/-1
+- `test/desktop/transfer_windows_test.go` +31/-0
+- `test/e2e/chrome-viewport.mjs` +21/-0
+- `test/e2e/totp-page-fixture.mjs` +12/-0
+- `test/q-261217-1.test.ts` +119/-2
+- `test/e2e/backup-polling-browser.mjs` +26/-0
+- `doc/dev-progress/status-snapshot/status-20261217-080253.md` +304/-0
+- `doc/dev-progress/acceptance-snapshot/acceptance-20261217-080253.md` +358/-0
+- `doc/acceptance/20261217-R01-auto-Q-261217-1-备份一致性与审查修复.md` +18/-0
+- `test/evidence/20261217/R01/q261217-1-review/verification.json` +63/-0
+- `doc/dev-progress/status.md` +8/-4
+- `doc/dev-progress/acceptance.md` +4/-0
+- `doc/dev-progress/R01.md` +18/-0
+- `doc/dev-log/dev-20261217.md` +50/-0
+- `prompt/QA-log/QA-20261217.clog` +84/-0
+
+## 2026-12-17 09:12:52 +08:00｜Q-261217-1 后台流水读取修复
+
+首次核对 08:57:25 +08:00，原始发送时间未提供。工作区 `dev/2612-s2-SERVERTRY`。
+
+[用户问题原文]
+操你妈！后台奶粉记录转圈几秒后就提示无法加载记录！
+你个狗操的干什么了
+
+现在突然又好了
+
+刚才重试几次都失败
+
+搞的什么鸡巴，不稳定？你开发Q-261217-1之前不会这样！你他妈的别归结于请求超时、网关异常
+
+后台还有好多个页面点击的时候，偶尔弹出“刷新失败，当前显示上次加载的记录”提示
+
+操你妈！谁让你“为了显示「运行环境槽位租用（多退少补）」，后台列表在分页前就逐笔解析历史结算明细。”这样做？太敷衍！这什么破方法！旧奶粉数据就他妈的别处理了！
+
+“为了显示「运行环境槽位租用（多退少补）」，后台列表在分页前就逐笔解析历史结算明细。”
+
+你这种做法会让系统变成屎山代码！
+
+[可见分析与操作摘要]
+- 以用户截图中的两条文案追到 AdminConsole.readPage。奶粉记录和 Web 客户审计是同一读取逻辑。用户追加说明刚才多次失败、现已恢复，随后报告多处也出现旧数据提示。
+- 对比当前和 Q-261217-1 以前的代码，定位新增的逐笔槽位明细 JSON 解析。EXPLAIN 显示在 UNION 左侧按流水逐行相关查询并求值，再用临时 B 树排序。隔离账本复现上游 JSON 损坏或存在标量明细时整页报错。线上只读探针确认服务鉴权正常，部署账号无数据库读取权，故障瞬间的真实 HTTP 响应不可确认。
+- 按用户指令删除历史结算推断逻辑，原始流水备注直接读取。新业务结算继续用现有入账文字。新增时间与序号索引，原分页排序口径及金额数据不变。
+- 后台允许幂等 GET 在同一个超时预算里对明确的临时状态或 Fetch 拒绝补发一次，不重试鉴权失败及写请求。两个流水页合并同一页在途请求，失败时保留上次成功页。首次失败展示加载错误，避免把未加载说成无记录。
+- 旧版 Chrome 隔离测试复现首次 503 后直接失败，新版两页首次 503 后都恢复。持续 503 能显示状态和保留记录，服务恢复后提示清除。认证测试覆盖使用正常 TOTP 签发的隔离管理员会话读取 API，真实账户没有参与测试。
+
+[AI正式回答原文]
+已修复并发布到 VPS，版本 `c5f336238c29427fa880760739a71e33`。
+
+Q-261217-1 里，我加的历史结算解析确实有问题：一条明细解析失败，就能让整页奶粉记录加载失败。现在列表直接按原备注分页读取，历史流水没有改写。「多退少补」由新结算入账时写入。
+
+奶粉记录和 Web 客户审计共用的读取逻辑也已修复。同页重复请求会合并，暂时性读取失败会重试一次，持续失败时保留上次成功加载的记录并显示具体状态。Chrome 隔离测试验证了两个页面首次返回 503 后都能恢复，以及持续失败时旧数据仍可见。
+
+118 项回归通过，3 项平台条件测试跳过。已核对线上版本和服务健康。故障发生时的实际 HTTP 响应未留存，复现和验证使用隔离账本。Windows 的 `13577` 和 `24688` 均无监听，本轮未重开 SSH 隧道。 [验收记录](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261217-R01-auto-Q-261217-1-后台流水读取修复.md>)
+
+**Git title**
+
+```text
+恢复奶粉流水直接分页读取，修复后台列表刷新
+```
+
+**Git description**
+
+```text
+旧流水直接读取原备注，撤除历史结算解析并按时间索引分页。
+后台读取仅对可重试故障补发一次。奶粉记录和 Web 客户审计合并重复的同页请求并保留已加载记录。
+118 项 Node 测试、Chrome 隔离回归、构建和 VPS 健康检查通过。
+```
+
+[逐文件差异]
+- `apps/server/customer-finance.ts` +2/-2
+- `apps/server/milk-billing.ts` +7/-5
+- `apps/server/runtime-slots.ts` +0/-5
+- `apps/web/src/AdminConsole.vue` +21/-12
+- `apps/web/src/App.vue` +6/-2
+- `apps/web/src/browser-state.ts` +13/-0
+- `test/e2e/admin-ui-browser.py` +7/-0
+- `test/e2e/chrome-viewport.mjs` +35/-0
+- `test/e2e/totp-page-fixture.mjs` +17/-0
+- `test/q-261217-1.test.ts` +1/-1
+- `test/admin-history.test.ts` +77/-0
+- `test/evidence/20261217/R01/admin-history-hotfix/admin-ui-browser.json` +48/-0
+- `test/evidence/20261217/R01/admin-history-hotfix/admin-history.png` N/A（二进制）
+- `doc/dev-progress/status-snapshot/status-20261217-091252.md` +308/-0
+- `doc/dev-progress/acceptance-snapshot/acceptance-20261217-091252.md` +362/-0
+- `doc/acceptance/20261217-R01-auto-Q-261217-1-后台流水读取修复.md` +23/-0
+- `test/evidence/20261217/R01/admin-history-hotfix/verification.json` +119/-0
+- `doc/dev-progress/status.md` +8/-4
+- `doc/dev-progress/acceptance.md` +4/-0
+- `doc/dev-progress/R01.md` +18/-0
+- `doc/tickets/202612/[处理中]0009-后台闲置后请求慢复验.md` +4/-0
+- `doc/dev-log/dev-20261217.md` +48/-0
+- `prompt/QA-log/QA-20261217.clog` +77/-0
+
+## 2026-12-17 12:32:40 +08:00｜新 VPS 的 Deploy 与 Gateway 账号初始化
+
+非开发轮次。分支 dev/2612-s2-SERVERTRY。用户原始发送时间未提供，首次源码核对 2026-12-17 12:31:40 +08:00。
+
+[用户问题原文]
+我准备将代码也部署到另一台服务器，现在在做准备工作，我现在把代码拷贝到服务器，以root运行 tool/create-deploy-user/create-deploy-user.sh 脚本，创建codex-web-deploy用户的同时，会创建 codex-web-gateway吗？还是需要我另外创建 codex-web-gateway ?
+
+[可见分析与操作摘要]
+静态核对 root 初始化脚本、受限 manage-services 和 SSH 发布入口。首次发布触发 prepare，创建 Gateway 系统账号。未在新服务器执行命令。
+
+[AI正式回答原文]
+**不用手工创建 `codex-web-gateway`。** 按当前脚本，它会在首次 SSH 发布的 `prepare` 阶段自动创建。
+
+1. **新 VPS 上以 root 初始化。** 把同一版本的整个 `tool/create-deploy-user/` 目录放到 root 管理的路径下，例如 `/root/codex-web-bootstrap/`，从那里执行 `sh create-deploy-user.sh`。这一步创建 `codex-web-deploy`，准备发布目录并安装受限的服务管理程序。 [root 初始化脚本](<E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/create-deploy-user.sh:228>)
+2. **在 Windows 上用 `codex-web-deploy` 做首次 SSH 发布。** `deploy.ps1` 可以通过 `-ConnectionFile` 指向新服务器的独立配置。发布发现 Gateway 账号缺失时，会自动调用 `prepare`，创建禁止登录的 `codex-web-gateway` 系统账号，再配置并启动服务。 [发布脚本](<E:/Workspaces/github/Ltre/codex-cli-helper/tool/deploy-via-ssh/deploy-release.sh:119>) · [Gateway 创建代码](<E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/manage-services.sh:75>)
+
+所以，刚跑完 root 初始化时，`getent passwd codex-web-gateway` 查不到是正常的。首次发布成功后再查即可。 [新 VPS 首次部署清单](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/r01-build-and-deploy.md:13>)
+
+[本次已修改文件与增删行数]
+- `doc/dev-log/dev-20261217.md` +7/-0
+- `prompt/QA-log/QA-20261217.clog` +22/-0
+
+
+## 2026-12-17 12:40:24+08:00｜CodexCH 新 VPS 安装依赖
+
+非开发轮次。分支 dev/2612-s2-SERVERTRY，起始 HEAD e35bd56。用户原始发送时间未提供，首个已记录源码核对时间 2026-12-17 12:38:18 +08:00；本条落盘及答复时间见标题。关联现行部署说明 doc/r01-build-and-deploy.md 及同日开发日志。
+
+[用户问题原文]
+检查以下安装这个CodexCH系统需要哪些依赖
+
+[AI思考输出／可见分析摘要]
+我会对照首次部署脚本和服务启动代码，列出新 VPS 需要预装的依赖、发布时自动安装的部分，以及 Windows 构建端的依赖。
+
+[操作与测试记录]
+只读核对 root 初始化和服务前置检查、SSH 发布与 EXE 预检、生产包锁文件、SQLite 数据库及桌面 Go 模块，并查阅 Debian 包资料和 Node.js 22 平台说明。未安装软件、构建、连接或发布至新 VPS。
+
+[AI正式回答原文]
+按仓库当前的首次部署流程，**新 VPS 需要预装 Linux 系统工具，Node.js、npm 和 Codex CLI 由 SSH 发布脚本准备。** 我核对了脚本和依赖清单，尚未在新 VPS 上实测。
+
+### 新 VPS 上预装
+
+- **由 systemd 管理的 Linux**，启用 **OpenSSH 和 SFTP**，确保 `codex-web-deploy` 可以通过 SSH 登录。前台和后台分别监听 `127.0.0.1:3210` 和 `127.0.0.1:3211`，这两个端口需要空闲。 [首次部署清单](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/r01-build-and-deploy.md:13>)
+- **Bash、Python 3、sudo、OpenSSL 和基础系统工具**，包括账号管理命令、`flock`、`runuser`、`sha256sum`，以及下载、解包用的 `curl`、`tar`、`gzip`、`xz` 和 HTTPS CA 证书。 [root 初始化脚本](<E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/create-deploy-user.sh:27>) · [服务准备脚本](<E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/manage-services.sh:111>)
+
+如果新机是 **Debian 或 Ubuntu 的 systemd 系统**，可以用 root 补齐这些包。 [Debian SFTP 包](https://packages.debian.org/trixie/openssh-sftp-server) · [util-linux 文件清单](https://packages.debian.org/trixie/amd64/util-linux/filelist) · [xz-utils](https://packages.debian.org/trixie/xz-utils)
+
+```bash
+apt-get update
+apt-get install openssh-server openssh-sftp-server sudo bash python3 \
+  openssl ca-certificates curl tar gzip xz-utils util-linux \
+  passwd coreutils diffutils findutils grep libstdc++6
+```
+
+### 发布时自动准备
+
+- **Node.js 22.23.5 和 npm。** 在 Linux x86_64 上，如果项目私有运行时不存在，发布脚本会从 `nodejs.org` 下载并校验。其他架构需要先准备兼容的项目私有 Node 22 和 npm。 [发布脚本](<E:/Workspaces/github/Ltre/codex-cli-helper/tool/deploy-via-ssh/deploy-release.sh:72>) · [Node.js 22 平台要求](https://github.com/nodejs/node/blob/v22.x/BUILDING.md#platform-list)
+- **Codex CLI 及其他生产依赖。** 按锁文件执行 `npm ci --omit=dev`，当前 Codex CLI 固定为 `0.174.0`。VPS 需要能访问 npm 下载源。数据库使用 Node 内置的 SQLite。客户开通运行环境后，还需要在该环境完成 Codex 登录才能执行任务。 [依赖清单](<E:/Workspaces/github/Ltre/codex-cli-helper/package.json:18>) · [数据库代码](<E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/accounts.ts:1>) · [客户开通流程](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/r01-build-and-deploy.md:19>)
+
+### Windows 发布端
+
+从源码构建发布需要 **PowerShell、Node.js 22、npm、`ssh.exe`、`scp.exe` 和 `tar.exe`**。新 VPS 首次完整发布还必须带上 `CodexDesktop.exe`。如果要现编这个 EXE，Windows 上需要 **Go 1.27.3 或更新版本**。 [SSH 发布说明](<E:/Workspaces/github/Ltre/codex-cli-helper/tool/deploy-via-ssh/README.md:5>) · [桌面 EXE 发布检查](<E:/Workspaces/github/Ltre/codex-cli-helper/tool/deploy-via-ssh/deploy-release.sh:57>) · [Go 版本声明](<E:/Workspaces/github/Ltre/codex-cli-helper/apps/desktop/go.mod:3>)
+
+公网访问时再把现有的 HTTPS 反向代理接到上述两个回环地址。Nginx 是项目提供模板的一种接入方式。 [HTTPS 接入说明](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/r01-build-and-deploy.md:20>)
+
+[本次已修改文件与增删行数]
+- doc/dev-log/dev-20261217.md +8/-0
+- prompt/QA-log/QA-20261217.clog +46/-0
+
+
+### 2026-12-17 20:31:01+08:00｜独立 SSH 配置与 VPS 源码发布
+
+R01 无编号部署工具补充。项目分支与起始基线 dev/2612-s2-SERVERTRY @ 61a21b1053342195e7a9b3c18008191a379e0b4c。用户原始时间未提供。同日记录，完成及回复时刻见本条标题。
+
+[用户问题原文及补充]
+# tool/create-deploy-user/create-deploy-user.sh
+请交互设置 Deploy 登录密码；密码不写入脚本或日志：
+New password:
+Retype new password:
+passwd: password updated successfully
+Deploy账号、发布目录及限定sudo已准备；未检查/创建/启动业务服务。
+uid=1000(codex-web-deploy) gid=1000(codex-web-deploy) groups=1000(codex-web-deploy)
+已有账号密码保持不变；Gateway准备、Worker、Node、站点等在部署阶段处理。
+
+以上是我在别的服务器先执行了DEPLOY用户创建的记录，
+
+但是当我想继续部署时，发现：E:\Workspaces\github\Ltre\codex-cli-helper\tool\deploy-via-ssh\deploy.ps1
+
+中居然多处强依赖使用 .local 目录！
+
+我要是把源码放到另一台个人电脑执行远程发布，不就报错了？
+
+需求：
+
+1、改造原有的远程SSH部署脚本，支持填写IP或域名、端口号、账号固定为codex-web-deploy、SSH密码或指定密钥文件路径
+
+2、顺便开发用于直接在服务器内直接在源码包内直接执行 [除了 create-deploy-user.sh职责] 以外所有发布任务 的脚本 ，你看看有没有现成写好的，如果没有，那就放到 tool/deploy 目录内，届时我会以codex-web-deploy身份登录到服务器，直接git clone https://github.com/Ltre/codex-cli-helper 进入tool/deploy执行完整的所有程序内容发布（不必包含编译好的exe）
+
+以上第一个需求，
+
+既要在发布时手动填写IP或域名、端口号、账号固定为codex-web-deploy、SSH密码或指定密钥文件路径，以及 用于桌面客户端编译的接口地址集合
+
+或者 选择依赖一个更加完善，支持多套配置文件自有切换发布， 要求按照此格式填写发布配置文件
+
+```json
+{
+  "profile_SG": {
+    "deploy_ssh": {
+      "host": "",
+      "port": 22,
+      "username": "codex-web-deploy",
+      "authentication": "password",
+      "password": "xxx",
+      "privateKeyPath": ""
+    },
+    "api": [
+      {"id":"localtest","name":"本地SSH隧道测试专用接口","api":"http://127.0.0.1:13577/"},
+      {"id":"main","name":"主线路接口","api":"https://域名.1/"},
+      {"id":"second","name":"备用线路接口","api":"https://域名.2/"}
+    ]
+  },
+  "profile_TOKYO": {
+    "deploy_ssh": {
+      "host": "",
+      "port": 22,
+      "username": "codex-web-deploy",
+      "authentication": "password",
+      "password": "xxx",
+      "privateKeyPath": ""
+    },
+    "api": [
+      {"id":"localtest","name":"本地SSH隧道测试专用接口","api":"http://127.0.0.1:13577/"},
+      {"id":"main","name":"主线路接口","api":"https://域名.1/"},
+      {"id":"second","name":"备用线路接口","api":"https://域名.2/"}
+    ]
+  }
+}
+```
+
+此为两个PROFILE的示例，发布时可以选择需要的PROFILE，例如 profile_TOKYO
+
+以上第二个需求，只需要第一条需求中发布配置文件的api项就行
+
+[后续补充]
+纠正，linux服务器里就不用编译发布exe包了。所以第二需求里也不必搞什么发布配置文件
+
+[AI思考输出／可见分析摘要]
+复用共享发布阶段，Windows 解析配置并编译当前线路的 EXE，Linux 根据用户更正只处理 Web/服务端，不读取发布配置。保留 root 辅助安装和运行隔离边界。
+
+[操作与测试记录]
+Windows PowerShell 配置验证、SSH/SFTP 夹具、实际 Windows EXE 和发布包、Git Bash 发布预检、121 项 Node 回归、类型检查及构建完成。POSIX 权限位实机未验，未登录新 VPS、未重开隧道、未变更分支/暂存区/提交。
+
+[AI正式回答原文]
+已按你的纠正改好。**Windows 支持手动填写和多 profile 发布。Linux 直接从源码发布 Web 和服务端，无需发布配置，也无需编译 EXE。**
+
+### Windows 远程发布
+
+在项目根目录运行下列命令。第一条会提示填写服务器、端口、密码或私钥路径，以及桌面客户端线路。第二条从 JSON 选择 `profile_TOKYO`，并把该 profile 的 `api` 线路编入本次发布的 EXE。SSH 用户固定为 `codex-web-deploy`。两种方式均无需预置 `.local`。
+
+```powershell
+.\tool\deploy-via-ssh\deploy.ps1
+.\tool\deploy-via-ssh\deploy.ps1 -ConfigFile 'D:\Deploy\codexch.json' -Profile profile_TOKYO
+```
+
+[配置模板](<E:/Workspaces/github/Ltre/codex-cli-helper/tool/deploy-via-ssh/deploy-profiles.example.json>) · [Windows 发布说明](<E:/Workspaces/github/Ltre/codex-cli-helper/tool/deploy-via-ssh/README.md>)
+
+### Linux 服务器内发布
+
+完成 root 初始化后，以 `codex-web-deploy` 登录，在源码目录运行发布脚本。
+
+```sh
+cd ~/codex-cli-helper/tool/deploy
+sh deploy.sh
+```
+
+脚本会构建、安装生产依赖、按需准备服务、切换版本并检查前后台。新服务器可以直接发布 Web。已有桌面 EXE 的服务器升级后仍可继续提供下载。 [Linux 发布说明](<E:/Workspaces/github/Ltre/codex-cli-helper/tool/deploy/README.md>)
+
+**验证结果**　Windows 使用本机 SSH/SFTP 夹具验证了密码、主机密钥、发布包哈希和 EXE 内嵌线路。发布专项通过 9 项，Linux 权限实测跳过。全量 Node 回归 121 项、类型检查及构建通过。两个入口尚未在新 VPS 实机发布。这些改动仍在当前工作区，提交并推送到目标分支后才能通过 GitHub 克隆取得。 [验收记录](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261217-R01-auto-独立SSH与VPS源码发布.md>)
+
+**Git title**
+
+```text
+支持独立 SSH 发布配置及 VPS 源码发布
+```
+
+**Git description**
+
+```text
+Windows 支持交互填写或选择发布 profile，按所选线路编译桌面客户端。
+Linux 提供无参源码发布，与 SSH 入口共用服务准备、版本切换及健康检查。
+通过发布专项、121 项 Node 回归、类型检查及构建，VPS 实机验收待执行。
+```
+
+[本次已修改文件与增删行数]
+- doc/r01-build-and-deploy.md +1/-1
+- package-lock.json +79/-0
+- package.json +1/-0
+- test/deploy/deployment-flow.mjs +13/-2
+- tool/build-desktop/build.ps1 +12/-4
+- tool/deploy-via-ssh/README.md +16/-8
+- tool/deploy-via-ssh/deploy-release.sh +27/-4
+- tool/deploy-via-ssh/deploy.ps1 +142/-67
+- tool/ssh-connection.ps1 +1/-1
+- tool/deploy-via-ssh/deploy-config.ps1 +95/-0
+- tool/deploy-via-ssh/deploy-profiles.example.json +30/-0
+- tool/deploy-via-ssh/password-release.mjs +83/-0
+- tool/deploy/README.md +13/-0
+- tool/deploy/deploy.sh +29/-0
+- test/deploy/password-release.mjs +130/-0
+- test/deploy/profile-options.ps1 +48/-0
+- doc/acceptance/20261217-R01-auto-独立SSH与VPS源码发布.md +14/-0
+- prompt/routemap/change-requests/20261217-增加独立SSH配置与VPS源码发布.md +6/-0
+- doc/dev-progress/status.md +5/-0
+- doc/dev-progress/R01.md +19/-0
+- doc/dev-progress/acceptance.md +5/-0
+- doc/dev-log/dev-20261217.md +45/-0
+- prompt/QA-log/QA-20261217.clog +149/-0

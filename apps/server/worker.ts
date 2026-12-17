@@ -18,15 +18,16 @@ import { FileGuard, parts } from './guard.js';
 import { fileTypeFromBuffer } from 'file-type';
 import sharp from 'sharp';
 import { folderArchive } from './folder-archive.js';
-import type { Readable } from 'node:stream';
+import { Readable } from 'node:stream';
 import { defaultStorageQuota } from './storage-quota.js';
 import { Rules } from './rules.js';
-import { installSkill, reviewSkill } from './skills.js';
+import { installSkill, installedSkills, reviewSkill, uninstallSkill } from './skills.js';
 import { PaidTurns } from './paid-turns.js';
 import { isPaidOperation, paidMessageOperation } from './paid-slots.js';
 import { WorkMeter } from './work-meter.js';
 import { HomeStorage } from './home-storage.js';
 import { GeneratedImages } from './generated-images.js';
+import { WorkerBackupSources } from './backup-sources.js';
 async function hasUidCodex(uid: number) {
   if (process.platform !== 'linux') return false;
   for (const pid of await readdir('/proc')) {
@@ -60,6 +61,7 @@ export async function worker(config: WorkerConfig) {
   const terminal = new CustomerTerminal(config);
   const desktop = new DesktopFiles(config);
   const homeFiles = await new FileGuard(config.homeDir).init();
+  const backupSources = new WorkerBackupSources(config, homeFiles, () => files.trashBackupRevision());
   const homeStorage = new HomeStorage(config, homeFiles, conversations, files, loginDb, () => hasUidCodex(config.uid));
   const generatedImages = new GeneratedImages(loginDb, homeFiles, files.upload, config.uid,
     owner => conversations.deletedNativeThreads(owner), () => conversations.imageHistory());
@@ -82,6 +84,28 @@ export async function worker(config: WorkerConfig) {
     if (typeof rules === 'string') conversations.setModelPolicy(owner(request), readModelPolicy(JSON.parse(rules)));
   });
   app.get('/internal/home-storage', async () => homeStorage.scan());
+  app.get<{ Params: { id: string } }>('/internal/backup/:id', async (request, reply) => {
+    async function* inventory() {
+      try {
+        for await (const item of backupSources.inventory(request.params.id)) yield JSON.stringify(item) + '\n';
+        yield '{"complete":true}\n';
+      } catch (error) {
+        if (!(error instanceof AppError)) throw error;
+        yield JSON.stringify({ error: error.message }) + '\n';
+      }
+    }
+    return reply.type('application/x-ndjson').send(Readable.from(inventory()));
+  });
+  app.get<{ Params: { id: string; index: string }; Querystring: { offset: string; length: string } }>(
+    '/internal/backup/:id/file/:index', async (request, reply) => {
+      const { id, index } = request.params, { offset, length } = request.query;
+      const data = await backupSources.read(id, Number(index), Number(offset), Number(length));
+      return reply.type('application/octet-stream').header('Content-Length', data.length).send(data);
+    });
+  app.delete<{ Params: { id: string } }>('/internal/backup/:id', async request => {
+    await backupSources.close(request.params.id);
+    return { ok: true };
+  });
   app.get('/internal/home-storage/history', async request => homeStorage.history(owner(request)));
   app.get('/internal/home-storage/images', async request => generatedImages.scan(owner(request)));
   app.post('/internal/home-storage/images/plan', async request => generatedImages.prepare(owner(request), (request.body as any)?.images));
@@ -114,6 +138,8 @@ export async function worker(config: WorkerConfig) {
     requireValue((await codexAccount.status(owner(request))).status === 'ready', '请先在当前运行环境登录 Codex', 409);
     return installSkill(config.homeDir, (request.body as any)?.text, (home, text) => reviewSkill(home, text, () => conversations.models()));
   }));
+  app.get('/codex/skills', async () => installedSkills(config.homeDir));
+  app.delete('/codex/skills/:name', async request => uninstallSkill(config.homeDir, (request.params as { name: string }).name));
   app.get('/codex/inspect', async () => ({ status: await codexAccount.inspect(() => hasUidCodex(config.uid), conversations.activeClient()) }));
   app.get('/codex/binding', async request => codexAccount.bindingStatus(owner(request)));
   app.get('/activity/logins', async request => {
@@ -415,6 +441,6 @@ export async function worker(config: WorkerConfig) {
     if (result.outcome === 'reset') reply.header('X-Codex-Reset-Applied', '1');
     return result;
   });
-  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); conversations.close(); loginDb.close(); await rules.close(); await chunks.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });
+  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); conversations.close(); loginDb.close(); await backupSources.close(); await rules.close(); await chunks.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });
   return app;
 }

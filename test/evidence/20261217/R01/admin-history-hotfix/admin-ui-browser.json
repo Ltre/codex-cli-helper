@@ -1,0 +1,48 @@
+{
+  "source": "Actual preinstalled headless Chrome with local public fixture",
+  "browser": "chrome.exe",
+  "results": [
+    {
+      "case": "admin-history",
+      "width": 1440,
+      "height": 960,
+      "checks": {
+        "chromeExit": 0,
+        "screenshotCreated": true,
+        "metricsAvailable": true,
+        "noHorizontalOverflow": true,
+        "noLoginPasswordFlash": null,
+        "expectedContent": true,
+        "desktopControlsAligned": true,
+        "requestedViewportApplied": true,
+        "adminHistory": {
+          "milkFirstRetry": true,
+          "milkNextPage": true,
+          "activityFirstRetry": true,
+          "savedActivityRemains": true,
+          "clearedFailure": true
+        }
+      },
+      "metrics": {
+        "width": 1440,
+        "scrollWidth": 1440,
+        "forms": [
+          {
+            "controls": 2,
+            "bottomSpread": 0
+          },
+          {
+            "controls": 3,
+            "bottomSpread": 0
+          }
+        ],
+        "visiblePanels": [],
+        "passwordInputs": 2
+      },
+      "pass": true,
+      "screenshot": "test/evidence/20261217/R01/admin-history-hotfix/admin-history.png"
+    }
+  ],
+  "realCredentialsUsed": false,
+  "sshTunnelCreated": false
+}

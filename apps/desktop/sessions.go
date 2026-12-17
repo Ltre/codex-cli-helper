@@ -56,41 +56,69 @@ func saveDevice(filename string, client *webClient) error {
 	return writeProtected(filename+".totp", devices)
 }
 
-func readSessions(filename, origin string) ([]*webClient, bool) {
+func loadSessionRecords(filename string) ([]storedSession, error) {
 	data, err := os.ReadFile(filename)
 	if err != nil {
-		return nil, true
+		return nil, err
 	}
 	decoded, err := protectSessions(data, true)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	defer clear(decoded)
 	var saved []storedSession
-	if json.Unmarshal(decoded, &saved) != nil {
-		return nil, false
+	err = json.Unmarshal(decoded, &saved)
+	return saved, err
+}
+
+func readSessions(filename, origin string, ready func(*webClient)) bool {
+	saved, err := loadSessionRecords(filename)
+	if err != nil {
+		return os.IsNotExist(err)
 	}
-	var clients []*webClient
+	return restoreSessions(saved, origin, ready)
+}
+
+func restoreSessions(saved []storedSession, origin string, ready func(*webClient)) bool {
+	type checkedSession struct {
+		client *webClient
+		err    error
+	}
 	allChecked := true
+	active := 0
+	results := make(chan checkedSession, 4)
+	collect := func() {
+		result := <-results
+		active--
+		if result.err == nil {
+			ready(result.client)
+		} else if status, ok := result.err.(*webResponseError); !ok || status.code != 401 {
+			allChecked = false
+		}
+	}
 	for _, item := range saved {
 		if item.Origin != origin || item.Cookie == "" {
 			continue
 		}
-		client, err := newWebClient(item.Origin)
-		if err != nil {
-			continue
+		if active == cap(results) {
+			collect()
 		}
-		client.client.Jar.SetCookies(client.origin, []*http.Cookie{{Name: "session", Value: item.Cookie, Path: "/", HttpOnly: true, Secure: client.origin.Scheme == "https"}})
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		err = client.identity(ctx, http.MethodGet, "/api/me", nil)
-		cancel()
-		if err == nil {
-			clients = append(clients, client)
-		} else if status, ok := err.(*webResponseError); !ok || status.code != 401 {
-			allChecked = false
-		}
+		active++
+		go func(item storedSession) {
+			client, err := newWebClient(item.Origin)
+			if err == nil {
+				client.client.Jar.SetCookies(client.origin, []*http.Cookie{{Name: "session", Value: item.Cookie, Path: "/", HttpOnly: true, Secure: client.origin.Scheme == "https"}})
+				ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+				err = client.identity(ctx, http.MethodGet, "/api/me", nil)
+				cancel()
+			}
+			results <- checkedSession{client, err}
+		}(item)
 	}
-	return clients, allChecked
+	for active > 0 {
+		collect()
+	}
+	return allChecked
 }
 
 func saveSessions(filename string, clients []*webClient) error {
@@ -103,6 +131,33 @@ func saveSessions(filename string, clients []*webClient) error {
 		}
 	}
 	return writeProtected(filename, sessions)
+}
+
+func removeSavedSession(filename, legacy string, client *webClient) error {
+	saved, err := loadSessionRecords(filename)
+	if os.IsNotExist(err) {
+		saved, err = loadSessionRecords(legacy)
+	}
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, cookie := range client.client.Jar.Cookies(client.origin) {
+		if cookie.Name != "session" {
+			continue
+		}
+		removed := storedSession{Origin: client.origin.String(), Cookie: cookie.Value}
+		kept := make([]storedSession, 0, len(saved))
+		for _, session := range saved {
+			if session != removed {
+				kept = append(kept, session)
+			}
+		}
+		return writeProtected(filename, kept)
+	}
+	return nil
 }
 
 func writeProtected(filename string, value any) error {

@@ -1,92 +1,167 @@
-﻿param(
-    [string]$ConnectionFile = '',
-    [string]$NodePath = '',
+﻿[CmdletBinding(DefaultParameterSetName='Manual')]
+param(
+    [Parameter(ParameterSetName='Profile', Mandatory)][string]$ConfigFile,
+    [Parameter(ParameterSetName='Profile')][string]$Profile,
+    [Parameter(ParameterSetName='Legacy', Mandatory)][string]$ConnectionFile,
+    [string]$KnownHostsFile,
+    [string]$NodePath,
     [switch]$SkipBuild
 )
 $ErrorActionPreference = 'Stop'
-if ($args.Count) { throw '不接受额外参数。' }
-$previousEncoding = [Console]::OutputEncoding
-[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
-try {
 $workspaceRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-. (Join-Path $workspaceRoot 'tool/ssh-connection.ps1')
-$client = Get-ProjectSshClient -WorkspaceRoot $workspaceRoot -ConnectionFile $ConnectionFile
-$scp = (Get-Command scp.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-$tar = (Get-Command tar.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+. (Join-Path $PSScriptRoot 'deploy-config.ps1')
+
 function Invoke-Remote([string]$Command) {
-    $arguments = @($client.Arguments) + @('--', $client.HostName, $Command)
-    & $client.Executable @arguments
-    if ($LASTEXITCODE -ne 0) { throw "远程部署步骤失败，退出码$LASTEXITCODE；请按上述阶段核查，未自动删除旧版本。" }
+    & $sshExe @sshArguments -- $serverHost $Command
+    if ($LASTEXITCODE -ne 0) { throw "远程部署步骤失败，退出码 $LASTEXITCODE。" }
 }
-if (-not $SkipBuild) {
-    Write-Host '[1/4] 在项目根目录安装缺少的构建依赖并构建。'
-    if (-not $NodePath) {
-        $privateNode = Join-Path $workspaceRoot '.local/node22/node_modules/node-win-x64/bin/node.exe'
-        $NodePath = if (Test-Path -LiteralPath $privateNode -PathType Leaf) { $privateNode } else { (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
-    }
-    $NodePath = (Resolve-Path -LiteralPath $NodePath).Path
-    $npmCommand = Get-Command npm.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1
-    $npmCli = Join-Path (Split-Path -Parent $npmCommand.Source) 'node_modules/npm/bin/npm-cli.js'
-    if (-not (Test-Path -LiteralPath $npmCli -PathType Leaf)) { throw '找不到npm CLI，请检查本机npm安装。' }
-    $previousPath = $env:PATH
+
+function Resolve-DeployNode([string]$Executable) {
+    if (-not $Executable) { $Executable = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
+    $Executable = (Resolve-Path -LiteralPath $Executable).ProviderPath
+    & $Executable (Join-Path $workspaceRoot 'scripts/check-node-version.mjs')
+    if ($LASTEXITCODE -ne 0) { throw '发布端 Node.js 校验失败，请核对 PATH 或传入 -NodePath。' }
+    $Executable
+}
+
+function Invoke-ProjectBuild([string]$Executable, [bool]$NeedsPasswordClient) {
+    $installNeeded = (-not $SkipBuild -and -not (Test-Path -LiteralPath (Join-Path $workspaceRoot 'node_modules/esbuild/package.json'))) -or
+        ($NeedsPasswordClient -and -not (Test-Path -LiteralPath (Join-Path $workspaceRoot 'node_modules/ssh2/package.json')))
+    if ($SkipBuild -and -not $installNeeded) { return }
     Push-Location -LiteralPath $workspaceRoot
+    $previousPath = $env:PATH
     try {
-        $version = & $NodePath --version
-        if ($LASTEXITCODE -ne 0 -or $version -notmatch '^v22\.') { throw '本机构建需要Node22。' }
-        $env:PATH = (Split-Path -Parent $NodePath) + [IO.Path]::PathSeparator + $env:PATH
-        if (-not (Test-Path -LiteralPath 'node_modules/typescript' -PathType Container)) {
-            & $NodePath $npmCli ci
-            if ($LASTEXITCODE -ne 0) { throw '构建依赖安装失败。' }
+        $env:PATH = (Split-Path -Parent $Executable) + [IO.Path]::PathSeparator + $previousPath
+        $npm = (Get-Command npm.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        $npmCli = Join-Path (Split-Path -Parent $npm) 'node_modules/npm/bin/npm-cli.js'
+        if (-not (Test-Path -LiteralPath $npmCli -PathType Leaf)) { throw '找不到 npm CLI，请核对本机 npm 安装。' }
+        if ($installNeeded) {
+            & $Executable $npmCli ci --include=dev --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw '安装发布端依赖失败。' }
         }
-        & $NodePath $npmCli run build
-        if ($LASTEXITCODE -ne 0) { throw '构建失败，未发布。' }
+        if (-not $SkipBuild) {
+            & $Executable $npmCli run build
+            if ($LASTEXITCODE -ne 0) { throw 'Web 或服务端构建失败。' }
+        }
     } finally { $env:PATH = $previousPath; Pop-Location }
 }
-foreach ($entry in @('dist/server/entry.js','dist/web/index.html','package.json','package-lock.json')) {
-    if (-not (Test-Path -LiteralPath (Join-Path $workspaceRoot $entry) -PathType Leaf)) { throw "缺少发布文件：$entry" }
-}
-$id = [Guid]::NewGuid().ToString('N')
-$cache = Join-Path $workspaceRoot '.local/deploy-packages'
-[IO.Directory]::CreateDirectory($cache) | Out-Null
-$archive = Join-Path $cache ("release-$id.tar.gz")
-try {
-    $releaseItems = @('dist/server', 'dist/web', 'package.json', 'package-lock.json', 'tool/manage-service', 'tool/create-deploy-user/manage-services.sh')
-    if (Test-Path -LiteralPath (Join-Path $workspaceRoot 'dist/desktop/CodexDesktop.exe') -PathType Leaf) {
-        $releaseItems += 'dist/desktop/CodexDesktop.exe'
-    }
-    & $tar -czf $archive -C $workspaceRoot @releaseItems -C $PSScriptRoot deploy-release.sh prune-releases.py
-    if ($LASTEXITCODE -ne 0) { throw '发布打包失败。' }
-    $hasher = [Security.Cryptography.SHA256]::Create()
-    $stream = [IO.File]::OpenRead($archive)
-    try { $sha = [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
-    finally { $stream.Dispose(); $hasher.Dispose() }
-    Write-Host '[2/4] 检查Deploy与固定发布目录，建立本次临时发布目录。'
-    Invoke-Remote "set -eu; test `"`$(id -un)`" = codex-web-deploy; test -d /opt/codex-web-monitor; test ! -L /opt/codex-web-monitor; test -w /opt/codex-web-monitor; test `"`$(stat -c %u /opt/codex-web-monitor)`" = `"`$(id -u)`"; umask 077; mkdir /opt/codex-web-monitor/.deploy-$id"
-    Write-Host '[3/4] 上传校验过的发布包；不包含.local、SSH信息或客户数据。'
-    # scp的端口是-P，-T在scp中含义不同，不能照搬SSH的-T/-p/-l。
-    $scpArgs = @()
-    for ($i = 0; $i -lt $client.Arguments.Count; $i++) {
-        $argument = $client.Arguments[$i]
-        switch ($argument) {
+
+$knownHosts = @()
+$passwordAuth = $false
+if ($ConnectionFile) {
+    if ($KnownHostsFile) { throw '旧版 -ConnectionFile 沿用原主机密钥设置。请用 -ConfigFile 指定新的主机密钥记录。' }
+    . (Join-Path $workspaceRoot 'tool/ssh-connection.ps1')
+    $client = Get-ProjectSshClient -WorkspaceRoot $workspaceRoot -ConnectionFile $ConnectionFile
+    if ($client.Username -cne 'codex-web-deploy') { throw '发布账号固定为 codex-web-deploy。' }
+    $serverHost = $client.HostName
+    $sshExe = $client.Executable
+    $sshArguments = $client.Arguments
+    $scpArguments = @()
+    for ($i = 0; $i -lt $sshArguments.Count; $i++) {
+        switch ($sshArguments[$i]) {
             '-T' { }
-            '-p' { $i++; $scpArgs += @('-P', $client.Arguments[$i]) }
-            '-l' { $i++; $scpArgs += @('-o', ('User=' + $client.Arguments[$i])) }
-            default { $scpArgs += $argument }
+            '-p' { $i++; $scpArguments += @('-P', $sshArguments[$i]) }
+            '-l' { $i++; $scpArguments += @('-o', ('User=' + $sshArguments[$i])) }
+            default { $scpArguments += $sshArguments[$i] }
         }
     }
-    $destinationHost = $client.HostName
-    if ($destinationHost.Contains(':')) { $destinationHost = '[' + $destinationHost + ']' }
-    $scpArgs += @($archive, "${destinationHost}:/opt/codex-web-monitor/.deploy-$id/release.tar.gz")
-    & $scp @scpArgs
-    if ($LASTEXITCODE -ne 0) { throw '发布包上传失败；未切换已运行版本。' }
-    Write-Host '[4/4] 核验SHA、准备依赖并发布，按需准备服务定义，最后重启并检查HTTP。'
-    Invoke-Remote "set -eu; cd /opt/codex-web-monitor/.deploy-$id; printf '%s  %s\n' '$sha' release.tar.gz | sha256sum -c -; tar -xzf release.tar.gz; sh ./deploy-release.sh '$id'"
-    Write-Host '部署完成。服务管理连接已退出；浏览器预览请单独运行localtest隧道脚本。'
+} else {
+    $deployment = if ($ConfigFile) { Read-DeployProfile $ConfigFile $Profile } else { Read-ManualDeployment }
+    $connection = Resolve-DeployConnection $deployment
+    $serverHost = $connection.HostName
+    $knownHosts = @(Get-DeployKnownHosts $KnownHostsFile)
+    if (-not $knownHosts.Count) { throw '找不到可信 SSH 主机密钥记录。请先独立核对服务器指纹并用 OpenSSH 保存。' }
+    $passwordAuth = -not $connection.KeyPath
+    if ($passwordAuth) {
+        $sshKeygen = (Get-Command ssh-keygen.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    } else {
+        $sshExe = (Get-Command ssh.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    }
+}
+if (-not $passwordAuth) { $scp = (Get-Command scp.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
+$tar = (Get-Command tar.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+
+$id = [Guid]::NewGuid().ToString('N')
+$serverStage = "/opt/codex-web-monitor/.deploy-$id"
+$temp = Join-Path ([IO.Path]::GetTempPath()) "codexch-deploy-$id"
+$archive = Join-Path $temp 'release.tar.gz'
+$sshConfig = Join-Path $temp 'ssh_config'
+$desktopRoot = if ($ConnectionFile) { $workspaceRoot } else { $temp }
+$desktopOutput = Join-Path $desktopRoot 'dist/desktop'
+$desktopFile = Join-Path $desktopOutput 'CodexDesktop.exe'
+$encoding = [Text.UTF8Encoding]::new($false)
+$previousEncoding = [Console]::OutputEncoding
+$previousPipeEncoding = $OutputEncoding
+$remoteStarted = $false
+[void][IO.Directory]::CreateDirectory($temp)
+try {
+    [Console]::OutputEncoding = $encoding
+    $OutputEncoding = $encoding
+    if (-not $ConnectionFile -and -not $passwordAuth) {
+        Write-DeployHostConfig $sshConfig $knownHosts
+        $sshArguments = Get-DeployOpenSshArguments $connection $sshConfig
+        $scpArguments = Get-DeployOpenSshArguments $connection $sshConfig -Scp
+    }
+    if (-not $SkipBuild -or $passwordAuth) {
+        $NodePath = Resolve-DeployNode $NodePath
+        Invoke-ProjectBuild $NodePath $passwordAuth
+    }
+    foreach ($entry in @('dist/server/entry.js', 'dist/web/index.html', 'package.json', 'package-lock.json')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $workspaceRoot $entry) -PathType Leaf)) { throw "缺少发布文件：$entry" }
+    }
+    if (-not $ConnectionFile) {
+        & (Join-Path $workspaceRoot 'tool/build-desktop/build.ps1') -EndpointLines $deployment.EndpointLines -OutputDirectory $desktopOutput | Out-Null
+    }
+
+    $releaseItems = @('dist/server', 'dist/web', 'package.json', 'package-lock.json', 'scripts/check-node-version.mjs', 'tool/manage-service', 'tool/create-deploy-user/manage-services.sh')
+    $tarArguments = @('-czf', $archive, '-C', $workspaceRoot) + $releaseItems
+    if (Test-Path -LiteralPath $desktopFile -PathType Leaf) { $tarArguments += @('-C', $desktopRoot, 'dist/desktop/CodexDesktop.exe') }
+    $tarArguments += @('-C', $PSScriptRoot, 'deploy-release.sh', 'prune-releases.py')
+    & $tar @tarArguments
+    if ($LASTEXITCODE -ne 0) { throw '发布打包失败。' }
+    $stream = [IO.File]::OpenRead($archive)
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try { $sha = [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+    finally { $stream.Dispose(); $hasher.Dispose() }
+    $prepare = 'set -eu; test "$(id -un)" = codex-web-deploy; test -d /opt/codex-web-monitor; test ! -L /opt/codex-web-monitor; test -w /opt/codex-web-monitor; test "$(stat -c %u /opt/codex-web-monitor)" = "$(id -u)"; umask 077; mkdir ' + $serverStage
+    $release = "set -eu; umask 022; cd $serverStage; printf '%s  %s\n' '$sha' release.tar.gz | sha256sum -c -; tar -xzf release.tar.gz; sh ./deploy-release.sh '$id'"
+    $remoteStarted = $true
+    Write-Host "开始发布到 $serverHost，本次暂存目录 $serverStage。"
+    if ($passwordAuth) {
+        $password = $deployment.Ssh.password
+        if ($null -ne $password -and $password -isnot [string]) { throw '配置中的 SSH 密码必须是字符串。' }
+        if (-not $password) {
+            $secret = Read-Host 'codex-web-deploy 的 SSH 密码' -AsSecureString
+            try { $password = [Net.NetworkCredential]::new('', $secret).Password }
+            finally { $secret.Dispose() }
+        }
+        if (-not $password) { throw 'SSH 密码不能为空。' }
+        try {
+            @{ host = $serverHost; port = $connection.Port; password = $password; sshKeygen = $sshKeygen; knownHosts = $knownHosts;
+               archive = $archive; target = "$serverStage/release.tar.gz"; prepare = $prepare; release = $release } |
+                ConvertTo-Json -Compress | & $NodePath (Join-Path $PSScriptRoot 'password-release.mjs')
+            if ($LASTEXITCODE -ne 0) { throw '密码认证发布失败。' }
+        } finally { $password = $null }
+    } else {
+        Invoke-Remote $prepare
+        $destinationHost = if ($serverHost.Contains(':')) { "[$serverHost]" } else { $serverHost }
+        & $scp @scpArguments -- $archive "${destinationHost}:$serverStage/release.tar.gz"
+        if ($LASTEXITCODE -ne 0) { throw '发布包上传失败，尚未切换已运行版本。' }
+        Invoke-Remote $release
+    }
+    Write-Host '发布完成，前后台健康检查已通过。'
 } catch {
-    Write-Warning "本次服务器暂存目录：/opt/codex-web-monitor/.deploy-$id；若已切换，旧版在其中previous目录。"
+    if ($remoteStarted) { Write-Warning "若服务器已创建本次暂存目录，可在 $serverStage 核查进度和 previous 目录。" }
     throw
 } finally {
-    # 仅清理本次创建的本地包，不递归删除目录或远程旧版本。
-    if ([IO.File]::Exists($archive)) { [IO.File]::Delete($archive) }
+    [Console]::OutputEncoding = $previousEncoding
+    $OutputEncoding = $previousPipeEncoding
+    foreach ($file in @($archive, $sshConfig)) { if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) } }
+    if ($desktopRoot -eq $temp) {
+        if ([IO.File]::Exists($desktopFile)) { [IO.File]::Delete($desktopFile) }
+        foreach ($directory in @($desktopOutput, (Join-Path $temp 'dist'))) {
+            if ([IO.Directory]::Exists($directory)) { [IO.Directory]::Delete($directory) }
+        }
+    }
+    [IO.Directory]::Delete($temp)
 }
-} finally { [Console]::OutputEncoding = $previousEncoding }

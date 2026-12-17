@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AdminMilkRefund from './AdminMilkRefund.vue';
-import { computed, defineAsyncComponent, h, onMounted, onUnmounted, reactive, ref } from 'vue';
+import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { ElMessageBox, ElNotification } from 'element-plus';
 import { displayTime } from './display-time';
 import { cancelled } from './browser-state';
@@ -11,9 +11,11 @@ import TaskSlotSummary from './TaskSlotSummary.vue';
 import { milkRecordLabel } from './milk-records';
 import RuntimeSlotManagement from './RuntimeSlotManagement.vue';
 import AdminRecharge from './AdminRecharge.vue';
+import AdminBackups from './AdminBackups.vue';
+import { taskRentalChanges } from '../../../packages/task-rental';
 const CustomerFinance = defineAsyncComponent(() => import('./CustomerFinance.vue'));
 const HomeStorage = defineAsyncComponent(() => import('./HomeStorage.vue'));
-const homeOpen = ref(false);
+const homeAccount = ref<any>();
 const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any> }>();
 const accounts = ref<any[]>([]), workers = ref<any[]>([]), users = ref<any[]>([]), audit = ref<any[]>([]), tab = ref('accounts');
 const name = ref(''), password = ref(''), linuxName = ref(''), linuxPassword = ref(''), forAccount = ref<number>();
@@ -27,7 +29,7 @@ const AdminTerminal = defineAsyncComponent({
 const terminalUser = ref<{uid: number; username: string}>(), terminalOpen = ref(false);
 const terminalMinimized = ref(false), terminalFullscreen = ref(false);
 const codexStates = reactive<Record<number, string>>({});
-const clientAudit = reactive({ page: 1, size: 150, total: 0, records: [] as any[] });
+const clientAudit = reactive({ page: 1, size: 150, total: 0, records: [] as any[], loaded: false });
 const reserveSlots = ref<{ override: number | null; automatic: number }>();
 const manualSlots = ref(false), slotCap = ref(0);
 async function reserveConfig(save = false) {
@@ -36,7 +38,7 @@ async function reserveConfig(save = false) {
     reserveSlots.value = result; manualSlots.value = result.override !== null; slotCap.value = result.override ?? result.automatic;
   });
 }
-const milkRecords = reactive({ page: 1, size: 150, total: 0, records: [] as any[] });
+const milkRecords = reactive({ page: 1, size: 150, total: 0, records: [] as any[], loaded: false });
 const activityKinds: Record<string, string> = { question: '提问', upload: '上传文件', download: '下载文件', codex_login: '登录 OpenAI 账号', web_login: '登录 Web 账号', create_session: '创建会话', create_folder: '新建目录', rename_file: '移动或重命名', trash_file: '移入回收站', restore_file: '从回收站恢复', rename_session: '修改会话标题', delete_session: '删除会话', change_password: '修改 Web 密码', consume_reset_card: '使用额度重置卡' };
 const formatTime = (value: number | null) => value ? displayTime(value) : '暂无记录';
 const editingAccount = ref<any>(), accountOpen = ref(false);
@@ -121,9 +123,21 @@ async function action(key: string, work: () => Promise<void>) {
   try { await work(); } catch (e: any) { if (!cancelled(e)) notice(key, e.message || '请求未完成，请重试', 'error'); } finally { pending[key] = false; }
 }
 async function refresh() {
-  const [a, w, u] = await Promise.all([props.request('/admin/accounts'), props.request('/admin/workers'), props.request('/admin/linux-users')]);
-  accounts.value = a.accounts; workers.value = w.workers; users.value = u.users;
-  if (tab.value === 'users') void refreshCodexStates();
+  const pendingWorkers = refreshWorkers();
+  const a = await props.request('/admin/accounts');
+  accounts.value = a.accounts;
+  void pendingWorkers;
+  if (tab.value === 'users') void refreshUsers(true);
+}
+let loadingWorkers: Promise<void> | undefined, loadingUsers: Promise<void> | undefined;
+function refreshWorkers() {
+  return loadingWorkers ??= props.request('/admin/workers').then(w => { workers.value = w.workers; })
+    .catch(error => { if (!cancelled(error)) notice('workers', error.message, 'error'); }).finally(() => { loadingWorkers = undefined; });
+}
+async function refreshUsers(inspect = false) {
+  await (loadingUsers ??= props.request('/admin/linux-users').then(u => { users.value = u.users; })
+    .catch(error => { if (!cancelled(error)) notice('users', error.message, 'error'); }).finally(() => { loadingUsers = undefined; }));
+  if (inspect && tab.value === 'users') void refreshCodexStates();
 }
 async function refreshCodexStates() {
   await action('codex-states', async () => {
@@ -139,19 +153,28 @@ async function refreshCodexStates() {
   });
 }
 const pageVersions = { activity: 0, milk: 0 };
+const pagesInFlight: Partial<Record<keyof typeof pageVersions, string>> = {};
 async function readPage(kind: keyof typeof pageVersions, reset = false) {
-  const table = kind === 'activity' ? clientAudit : milkRecords, version = ++pageVersions[kind];
+  const table = kind === 'activity' ? clientAudit : milkRecords;
   if (reset) table.page = 1;
+  const query = new URLSearchParams({ page: String(table.page), size: String(table.size) }).toString();
+  if (pagesInFlight[kind] === query) return;
+  const version = ++pageVersions[kind];
+  pagesInFlight[kind] = query;
   pending[kind] = true; delete notices[kind];
   try {
-    const query = new URLSearchParams({ page: String(table.page), size: String(table.size) });
     const result = await props.request((kind === 'activity' ? '/admin/client-activity' : '/admin/milk') + '?' + query);
-    if (version === pageVersions[kind]) { table.total = result.total; table.records = result.records; }
+    if (version === pageVersions[kind]) { table.total = result.total; table.records = result.records; table.loaded = true; }
   } catch (error: any) {
-    if (!cancelled(error) && version === pageVersions[kind]) notice(kind,
-      table.records.length ? '刷新失败，当前显示上次加载的记录。' : '无法加载记录，请重试。', 'error');
+    if (!cancelled(error) && version === pageVersions[kind]) {
+      const reason = error?.status ? `HTTP ${error.status}` : error?.name === 'TimeoutError' ? '请求超时' : '请求未完成';
+      const message = table.loaded ? '刷新失败，当前显示上次加载的记录' : '无法加载记录';
+      notice(kind, `${message}（${reason}）。`, 'error');
+    }
   }
-  finally { if (version === pageVersions[kind]) pending[kind] = false; }
+  finally {
+    if (version === pageVersions[kind]) { pending[kind] = false; delete pagesInFlight[kind]; }
+  }
 }
 function editAccount(account: any) {
   delete notices['account-edit'];
@@ -184,14 +207,48 @@ async function refreshAccountDetails() {
 }
 const financeAccount = ref<number>();
 const refundAccount = ref<number>();
-function openFinancialSummary() { financeAccount.value = editingAccount.value?.id; }
-async function createSupportLink() {
-  const id = editingAccount.value.id;
+function openFinancialSummary(account = editingAccount.value) { financeAccount.value = account?.id; }
+async function createSupportLink(account = editingAccount.value) {
+  const id = account.id;
   await action('support-link', async () => {
     const result = await props.request('/admin/accounts/' + id + '/support-link', 'POST');
     supportPath.value = result.path;
   });
 }
+const customerMenu = ref<{ account: any; left: number; top: number }>();
+const customerMenuElement = ref<HTMLElement>();
+const customerActions = [
+  { name: '调整奶粉', run: editMilk },
+  { name: '登记收款', run: showPayment },
+  { name: '财务汇总', run: openFinancialSummary },
+  { name: '修改 Web 密码', run: reset },
+  { name: '管理 TOTP 密钥', run: openCustomerTotp },
+  { name: 'HOME 存储维护', run: (account: any) => { homeAccount.value = account; }, disabled: (account: any) => !account.environments?.length },
+  { name: '一次性支持链接', run: createSupportLink },
+  { name: '套餐取消与退款', run: (account: any) => { refundAccount.value = account.id; } },
+];
+function openCustomerMenu(event: MouseEvent, account: any) {
+  event.preventDefault();
+  customerMenu.value = { account, left: Math.max(4, Math.min(event.clientX, innerWidth - 204)),
+    top: Math.max(4, Math.min(event.clientY, innerHeight - 304)) };
+  void nextTick(() => customerMenuElement.value?.querySelector('button')?.focus());
+}
+function customerContext(row: any, column: { property?: string }, _cell: HTMLElement, event: MouseEvent) {
+  if (column.property === 'username') openCustomerMenu(event, row);
+}
+function customerCellClick(row: any, column: { property?: string }) {
+  if (column.property === 'username') editAccount(row);
+}
+function customerKeyboardMenu(event: KeyboardEvent, account: any) {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  openCustomerMenu(new MouseEvent('contextmenu', { clientX: rect.left, clientY: rect.bottom }), account);
+}
+function runCustomerAction(action: typeof customerActions[number]) {
+  const menu = customerMenu.value;
+  customerMenu.value = undefined;
+  if (menu && !action.disabled?.(menu.account)) void action.run(menu.account);
+}
+const closeCustomerMenu = () => { customerMenu.value = undefined; };
 function copySupportLink() { return action('support-link', async () => navigator.clipboard.writeText(supportPath.value)); }
 async function saveModelPolicy() {
   const target = editingAccount.value;
@@ -207,6 +264,8 @@ async function loadTaskSlots(id: number) {
   const result = await props.request('/admin/accounts/' + id + '/task-slots');
   if (editingAccount.value?.id !== id) return;
   taskSlots.value = result;
+  rentalPreviewAt.value = result.now ?? Date.now();
+  rentalAvailable.value = undefined;
   baseSlots.value = result.base;
   const values: string[] = [];
   for (const slot of result.rentals) {
@@ -215,14 +274,44 @@ async function loadTaskSlots(id: number) {
   }
   rentalExpiries.value = Array.from(values, value => value ?? '');
 }
+const rentalPreviewAt = ref(Date.now());
+const rentalAvailable = ref<number>();
+const rentalOriginal = computed(() => {
+  const rows: { slot: number; expires: number }[] = taskSlots.value?.rentals ?? [];
+  return Array.from({ length: rows.at(-1)?.slot ?? 0 }, (_, index) => rows.find(row => row.slot === index + 1)?.expires ?? null);
+});
+const rentalDates = computed(() => rentalExpiries.value.map(expiry => expiry ? new Date(expiry).getTime() : null));
+const rentalAdjustments = computed(() => taskRentalChanges(rentalOriginal.value, rentalDates.value, rentalPreviewAt.value));
+const rentalTotal = computed(() => rentalAdjustments.value.reduce((sum, value) => sum + value, 0));
+const rentalLowBalance = computed(() => rentalTotal.value > 0 && (rentalAvailable.value ?? Number(editingAccount.value?.milk ?? 0)) - rentalTotal.value < 20);
+const rentalAmount = (value: number) => value > 0 ? '应扣 ' + value + 'g' : value < 0 ? '应退 ' + (-value) + 'g' : '差额 0g';
 async function saveSlots() {
   const target = editingAccount.value;
   if (!target) return;
   await action('task-slots', async () => {
-    const expiries = rentalExpiries.value.map(expiry => expiry ? new Date(expiry).getTime() : null);
-    await props.request('/admin/accounts/' + target.id + '/task-slots', 'PUT', { base: baseSlots.value, expiries });
+    const input = { base: baseSlots.value, expiries: rentalDates.value };
+    const endpoint = '/admin/accounts/' + target.id + '/task-slots';
+    const displayed = rentalAdjustments.value;
+    const settlement = await props.request(endpoint + '/quote', 'POST', input);
+    if (editingAccount.value?.id !== target.id) return;
+    rentalPreviewAt.value = settlement.pricedAt;
+    rentalAvailable.value = settlement.available;
+    target.milk = settlement.balance;
+    if (settlement.total > 0 && settlement.available - settlement.total < 20) return;
+    if (settlement.changes.some((value: number, index: number) => value !== (displayed[index] ?? 0)) ||
+      displayed.slice(settlement.changes.length).some(value => value !== 0)) {
+      try {
+        await ElMessageBox.confirm('最新报价已更新。' + rentalAmount(settlement.total), '核对槽位结算', {
+          type: 'warning', confirmButtonText: '确认结算', cancelButtonText: '取消',
+        });
+      } catch { return; }
+    }
+    await props.request(endpoint, 'PUT', { ...input, settlement });
+    target.milk = settlement.balance - settlement.total;
+    const row = accounts.value.find(account => account.id === target.id);
+    if (row) row.milk = target.milk;
     await loadTaskSlots(target.id);
-    notice('task-slots', '并行槽位已保存。', 'success');
+    notice('task-slots', '并行任务槽位已结算。' + rentalAmount(settlement.total), 'success');
   });
 }
 async function saveAccount() {
@@ -387,18 +476,24 @@ async function deleteLinux() {
 let webStatesTimer: ReturnType<typeof setInterval>;
 onMounted(() => {
   void action('accounts', refresh); void reserveConfig();
+  window.addEventListener('click', closeCustomerMenu);
+  window.addEventListener('resize', closeCustomerMenu);
   webStatesTimer = setInterval(() => {
     if (tab.value === 'users' && !document.hidden && !pending.users)
-      void props.request('/admin/linux-users').then(result => { users.value = result.users; }).catch(() => {});
+      void refreshUsers();
   }, 5000);
 });
-onUnmounted(() => clearInterval(webStatesTimer));
+onUnmounted(() => {
+  clearInterval(webStatesTimer);
+  window.removeEventListener('click', closeCustomerMenu);
+  window.removeEventListener('resize', closeCustomerMenu);
+});
 </script>
 
 <template>
   <main class="admin">
     <div v-show="!accountOpen" class="page-heading"><div><span class="eyebrow">管理控制台</span><h1>账号与环境<span class="heading-dot">.</span></h1><p>客户、独立环境与操作轨迹。</p></div><div class="page-meta"><span><b>{{ accounts.length }}</b> 客户账号</span><span><b>{{ accounts.filter(hasBinding).length }}</b> 已绑定</span></div></div>
-    <el-tabs v-show="!accountOpen" v-model="tab" @tab-change="(value: string | number) => value === 'audit' ? readAudit() : value === 'users' ? refreshCodexStates() : value === 'activity' || value === 'milk' ? readPage(value) : value === 'reserve' ? reserveConfig() : undefined">
+    <el-tabs v-show="!accountOpen" v-model="tab" @tab-change="(value: string | number) => value === 'audit' ? readAudit() : value === 'users' ? refreshUsers(true) : value === 'activity' || value === 'milk' ? readPage(value) : value === 'reserve' ? reserveConfig() : undefined">
       <el-tab-pane label="客户账号" name="accounts">
         <section class="admin-panel">
           <div class="section-heading"><span class="section-index">01</span><div><h2>Web 账号</h2><p>创建客户的前台登录账号。</p></div></div>
@@ -410,8 +505,12 @@ onUnmounted(() => clearInterval(webStatesTimer));
           <el-alert v-if="notices.create" :type="notices.create.type" :title="notices.create.text" show-icon :closable="false" class="operation-result" />
           <div class="table-heading"><span>客户列表 <span class="count-badge">{{ accounts.length }}</span></span><el-button text :loading="pending.accounts" @click="action('accounts', refresh)">刷新列表</el-button></div>
           <el-alert v-if="notices.accounts" :type="notices.accounts.type" :title="notices.accounts.text" show-icon :closable="false" />
-          <el-table :data="accounts" class="accounts-table" empty-text="暂无客户账号，请先创建一个 Web 账号。">
-            <el-table-column prop="username" label="Web 账号" min-width="150" />
+          <el-table :data="accounts" class="accounts-table" empty-text="暂无客户账号，请先创建一个 Web 账号。"
+            @cell-contextmenu="customerContext" @cell-click="customerCellClick">
+            <el-table-column prop="username" label="Web 账号" min-width="150" class-name="customer-name-cell">
+              <template #default="{ row }"><button type="button" class="customer-name-link" @click.stop="editAccount(row)"
+                @keydown.shift.f10.prevent="customerKeyboardMenu($event, row)">{{ row.username }}</button></template>
+            </el-table-column>
             <el-table-column label="最后访问" min-width="160"><template #default="s">{{ formatTime(s.row.lastAccess) }}</template></el-table-column>
             <el-table-column label="有效状态" min-width="150"><template #default="s"><el-tag size="small" :type="s.row.unavailableReason ? 'info' : 'success'" effect="plain">{{ s.row.unavailableReason ? '无效' : '有效' }}</el-tag><small class="account-expiration">{{ s.row.unavailableReason || (s.row.expires_at ? formatTime(s.row.expires_at) + ' 到期' : '长期有效') }}</small></template></el-table-column>
             <el-table-column label="奶粉" width="105"><template #default="s">{{ s.row.milk ?? 0 }}g</template></el-table-column>
@@ -495,33 +594,34 @@ onUnmounted(() => clearInterval(webStatesTimer));
         <section class="admin-panel">
           <div class="table-heading"><span>Web 客户审计</span><el-button text :loading="pending.activity" @click="readPage('activity')">刷新</el-button></div>
           <el-alert v-if="notices.activity" :title="notices.activity.text" type="error" show-icon :closable="false" />
-          <el-table class="audit-table" :data="clientAudit.records" v-loading="pending.activity && !clientAudit.records.length" row-key="id" empty-text="暂无客户活动记录">
+          <el-table class="audit-table" v-if="clientAudit.loaded || pending.activity" :data="clientAudit.records" v-loading="pending.activity && !clientAudit.loaded" row-key="id" :empty-text="clientAudit.loaded ? '暂无客户活动记录' : '正在加载记录'">
             <el-table-column prop="username" label="Web 账号" min-width="150" />
             <el-table-column label="运行环境" min-width="140"><template #default="s">{{ s.row.label || '—' }}</template></el-table-column>
             <el-table-column label="活动" min-width="150"><template #default="s">{{ activityKinds[s.row.kind] ?? s.row.kind }}</template></el-table-column>
             <el-table-column label="时间" min-width="185"><template #default="s">{{ formatTime(s.row.occurred) }}</template></el-table-column>
           </el-table>
-          <el-pagination v-model:current-page="clientAudit.page" v-model:page-size="clientAudit.size" :page-sizes="[25, 50, 100, 150, 250, 500]" :total="clientAudit.total" layout="total, sizes, prev, pager, next" @current-change="readPage('activity')" @size-change="readPage('activity', true)" />
+          <el-pagination v-if="clientAudit.loaded" v-model:current-page="clientAudit.page" v-model:page-size="clientAudit.size" :page-sizes="[25, 50, 100, 150, 250, 500]" :total="clientAudit.total" layout="total, sizes, prev, pager, next" @current-change="readPage('activity')" @size-change="readPage('activity', true)" />
         </section>
       </el-tab-pane>
       <el-tab-pane label="奶粉记录" name="milk">
         <section class="admin-panel">
           <div class="table-heading"><span>奶粉记录</span><el-button text :loading="pending.milk" @click="readPage('milk')">刷新</el-button></div>
           <el-alert v-if="notices.milk" :title="notices.milk.text" type="error" show-icon :closable="false" />
-          <el-table :data="milkRecords.records" v-loading="pending.milk" row-key="id" empty-text="暂无奶粉记录">
+          <el-table v-if="milkRecords.loaded || pending.milk" :data="milkRecords.records" v-loading="pending.milk && !milkRecords.loaded" row-key="id" :empty-text="milkRecords.loaded ? '暂无奶粉记录' : '正在加载记录'">
             <el-table-column prop="username" label="Web 客户账号" min-width="140" />
             <el-table-column label="变动" width="100"><template #default="s">{{ s.row.delta > 0 ? '增加' : '减少' }}</template></el-table-column>
             <el-table-column label="数量" width="110"><template #default="s">{{ Math.abs(s.row.delta) }}g</template></el-table-column>
             <el-table-column label="备注" min-width="160"><template #default="{ row }">{{ milkRecordLabel(row.note) }}</template></el-table-column>
             <el-table-column label="时间" min-width="185"><template #default="s">{{ formatTime(s.row.occurred) }}</template></el-table-column>
           </el-table>
-          <el-pagination v-model:current-page="milkRecords.page" v-model:page-size="milkRecords.size" :page-sizes="[25, 50, 100, 150, 250, 500]" :total="milkRecords.total" layout="total, sizes, prev, pager, next" @current-change="readPage('milk')" @size-change="readPage('milk', true)" />
+          <el-pagination v-if="milkRecords.loaded" v-model:current-page="milkRecords.page" v-model:page-size="milkRecords.size" :page-sizes="[25, 50, 100, 150, 250, 500]" :total="milkRecords.total" layout="total, sizes, prev, pager, next" @current-change="readPage('milk')" @size-change="readPage('milk', true)" />
         </section>
       </el-tab-pane>
       <el-tab-pane label="系统" name="system"><AdminSystem v-if="tab === 'system'" :request="request" /></el-tab-pane>
       <el-tab-pane label="客户任务看板" name="tasks"><CustomerTaskBoard v-if="tab === 'tasks'" :request="request" /></el-tab-pane>
       <el-tab-pane label="运营信息配置" name="operations"><AdminRecharge v-if="tab === 'operations'" mode="operations" :request="request" /></el-tab-pane>
       <el-tab-pane label="充值工单" name="recharge"><AdminRecharge v-if="tab === 'recharge'" mode="tickets" :request="request" /></el-tab-pane>
+      <el-tab-pane label="备份与还原" name="backups"><AdminBackups v-if="tab === 'backups'" :request="request" /></el-tab-pane>
       <el-tab-pane label="配额管理" name="reserve">
         <section class="admin-panel">
           <h2>公共备用并行任务槽位 <el-tooltip content="按注册客户数每 10 人分配 1 个，不足 10 人向上取整，自动值最多 5。管理员可手动设置非负整数，超过 5 也有效。"><button type="button" class="process-info" aria-label="公共备用槽位说明">ⓘ</button></el-tooltip></h2>
@@ -574,15 +674,13 @@ onUnmounted(() => clearInterval(webStatesTimer));
       <div class="customer-details-actions">
         <el-button @click="editMilk(editingAccount)">调整奶粉</el-button>
         <el-button @click="showPayment(editingAccount)">登记收款</el-button>
-        <el-button @click="openFinancialSummary">财务汇总</el-button>
+        <el-button @click="openFinancialSummary()">财务汇总</el-button>
         <el-button @click="reset(editingAccount)">修改 Web 密码</el-button>
         <el-button @click="openCustomerTotp(editingAccount)">管理 TOTP 密钥</el-button>
-        <el-button v-if="editingAccount.environments?.length" @click="homeOpen = true">HOME 存储维护</el-button>
-        <el-button :loading="pending['support-link']" @click="createSupportLink">生成一次性支持链接</el-button>
+        <el-button v-if="editingAccount.environments?.length" @click="homeAccount = editingAccount">HOME 存储维护</el-button>
+        <el-button :loading="pending['support-link']" @click="createSupportLink()">生成一次性支持链接</el-button>
       </div>
       <el-button class="customer-refund-button" @click="refundAccount = editingAccount.id">套餐取消与退款</el-button>
-      <HomeStorage v-if="homeOpen" :id="editingAccount.id" :username="editingAccount.username"
-        :environments="editingAccount.environments" :request="request" @close="homeOpen = false" />
       <el-form label-position="top" @submit.prevent="saveAccount">
         <el-form-item label="有效状态"><el-switch v-model="accountForm.enabled" active-text="有效" inactive-text="无效" /></el-form-item>
         <el-form-item label="无效理由" v-if="!accountForm.enabled">
@@ -619,15 +717,27 @@ onUnmounted(() => clearInterval(webStatesTimer));
         <el-form-item label="每运行环境的基础任务槽位数"><el-input-number v-model="baseSlots" :min="1" :max="16" :precision="0" /></el-form-item>
         <el-form-item v-for="(_, index) in rentalExpiries" :key="index" :label="'附加租用槽位 #' + (index + 1) + ' 到期时间'">
           <input v-model="rentalExpiries[index]" type="datetime-local" step="1"><el-button text @click="rentalExpiries[index] = ''">清空到期时间</el-button>
+          <span v-if="rentalAdjustments[index] || index >= rentalOriginal.length">本槽位 {{ rentalAmount(rentalAdjustments[index] ?? 0) }}</span>
         </el-form-item>
         <el-button text :disabled="rentalExpiries.length >= 16" @click="rentalExpiries.push('')">添加租用槽位</el-button>
-        <el-button type="primary" native-type="submit" :loading="pending['task-slots']">保存</el-button>
+        <p>本次合计 {{ rentalAmount(rentalTotal) }}</p>
+        <el-alert v-if="rentalLowBalance" title="扣除后用户余额低于20g，将影响客户使用" type="warning" :closable="false" />
+        <el-button type="primary" native-type="submit" :disabled="rentalLowBalance" :loading="pending['task-slots']">保存并结算奶粉</el-button>
       </el-form>
       <hr><TaskSlotSummary :value="taskSlots" />
       <h2>运行环境槽位管理</h2>
       <RuntimeSlotManagement :key="editingAccount.id" :request="request" :customer-name="editingAccount.username"
         :endpoint="'/admin/accounts/' + editingAccount.id + '/runtime-slots'" />
     </section>
+    <Teleport to="body">
+      <div v-if="customerMenu" ref="customerMenuElement" class="customer-context-menu"
+        :style="{ left: customerMenu.left + 'px', top: customerMenu.top + 'px' }" role="group" aria-label="客户快捷操作" @click.stop @keydown.esc.prevent="closeCustomerMenu">
+        <button v-for="item in customerActions" :key="item.name" type="button" :disabled="item.disabled?.(customerMenu.account)"
+          @click="runCustomerAction(item)">{{ item.name }}</button>
+      </div>
+    </Teleport>
+    <HomeStorage v-if="homeAccount" :id="homeAccount.id" :username="homeAccount.username"
+      :environments="homeAccount.environments" :request="request" @close="homeAccount = undefined" />
     <CustomerFinance v-if="financeAccount" :id="financeAccount" :request="request" @close="financeAccount = undefined" />
     <AdminMilkRefund v-if="refundAccount" :account="refundAccount" :request="request" open @changed="refreshAccountDetails" @close="refundAccount = undefined" />
     <el-dialog :model-value="!!supportPath" append-to-body title="一次性支持链接" @close="supportPath = ''" width="min(560px, 94vw)">
@@ -684,6 +794,13 @@ onUnmounted(() => clearInterval(webStatesTimer));
 .customer-details-actions, .customer-details-nav { display: flex; flex-wrap: wrap; gap: 8px; }
 .customer-details-actions { margin-bottom: 20px; }
 .customer-refund-button { margin-bottom: 14px; }
+.accounts-table :deep(.customer-name-cell) { cursor: pointer; }
+.customer-name-link { border: 0; padding: 0; background: none; color: var(--el-color-primary); font: inherit; cursor: pointer; }
+.customer-context-menu { position: fixed; z-index: 2400; display: grid; width: 198px; max-height: calc(100dvh - 12px); overflow: auto;
+  padding: 6px; border: 1px solid var(--app-line); border-radius: 10px; background: var(--el-bg-color); box-shadow: 0 10px 30px #17213324; }
+.customer-context-menu button { border: 0; border-radius: 6px; padding: 7px 9px; text-align: start; background: transparent; font: inherit; cursor: pointer; }
+.customer-context-menu button:is(:hover,:focus-visible) { background: var(--app-subtle); }
+.customer-context-menu button:disabled { color: var(--app-muted); cursor: default; }
 .customer-section-divider { border: 0; border-block-start: 1px solid var(--app-line); margin: 22px 0 16px; }
 .customer-details-actions .el-button, .customer-details-nav .el-button { margin: 0; }
 .customer-details input[type='datetime-local'] { min-width: 0; max-width: 100%; }

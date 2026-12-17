@@ -1,0 +1,119 @@
+{
+  "verifiedAt": "2026-12-17T09:12:52+08:00",
+  "vps": {
+    "assets": [
+      "/assets/index-0Y04grwI.js",
+      "/assets/index-BuYPHm3w.css"
+    ],
+    "checks": 12,
+    "desktop": "0b43394fe538f3360c4f4b4a19fca595f4d84df5c74edf510aa3019973065d38",
+    "files": 207,
+    "http": {
+      "admin": 200,
+      "client": 200
+    },
+    "release": "c5f336238c29427fa880760739a71e33",
+    "services": {
+      "codex-web-gateway.service": "active",
+      "codex-web-manager.socket": "active"
+    },
+    "sha256": "13304dad70b24e774b5f677742321f3f792ee6e50185d8149c2ac3fd46882a6b"
+  },
+  "node": {
+    "pass": 118,
+    "fail": 0,
+    "skipped": 3
+  },
+  "browser": {
+    "milkFirstRetry": true,
+    "milkNextPage": true,
+    "activityFirstRetry": true,
+    "savedActivityRemains": true,
+    "clearedFailure": true
+  },
+  "benchmarkBefore": {
+    "rows": 180000,
+    "times": [
+      {
+        "page": 1,
+        "count": 150,
+        "total": 180000,
+        "ms": 106.72
+      },
+      {
+        "page": 1,
+        "count": 150,
+        "total": 180000,
+        "ms": 107.17
+      },
+      {
+        "page": 2,
+        "count": 150,
+        "total": 180000,
+        "ms": 150.55
+      },
+      {
+        "page": 200,
+        "count": 150,
+        "total": 180000,
+        "ms": 203.63
+      }
+    ],
+    "operations": {
+      "malformed": {
+        "breaksPage": true
+      },
+      "scalar": {
+        "breaksPage": true
+      }
+    }
+  },
+  "benchmarkAfter": {
+    "rows": 180000,
+    "times": [
+      {
+        "page": 1,
+        "count": 150,
+        "total": 180000,
+        "ms": 0.38
+      },
+      {
+        "page": 1,
+        "count": 150,
+        "total": 180000,
+        "ms": 0.24
+      },
+      {
+        "page": 2,
+        "count": 150,
+        "total": 180000,
+        "ms": 0.77
+      },
+      {
+        "page": 200,
+        "count": 150,
+        "total": 180000,
+        "ms": 5.53
+      }
+    ],
+    "operations": {
+      "malformed": {
+        "breaksPage": false
+      },
+      "scalar": {
+        "breaksPage": false
+      }
+    }
+  },
+  "productionLedgerReadableByDeployUser": false,
+  "ports": {
+    "13577": {
+      "listeners": 0,
+      "curlExit": 7
+    },
+    "24688": {
+      "listeners": 0,
+      "curlExit": 7
+    }
+  }
+}

@@ -127,7 +127,11 @@ func (client *webClient) identity(ctx context.Context, method, route string, inp
 		CSRF    string   `json:"csrf"`
 		Account customer `json:"account"`
 	}
-	if err := client.json(ctx, method, route, nil, input, &out); err != nil {
+	var query url.Values
+	if method == http.MethodGet && route == "/api/me" {
+		query = url.Values{"_desktop": {strconv.FormatInt(time.Now().UnixNano(), 10)}}
+	}
+	if err := client.json(ctx, method, route, query, input, &out); err != nil {
 		return err
 	}
 	if out.Account.ID <= 0 || out.Account.Admin || out.CSRF == "" {
@@ -190,6 +194,9 @@ func (c *webClient) request(ctx context.Context, method, path string, query url.
 		req.ContentLength = size
 	}
 	req.Header.Set("Accept", "application/json, application/octet-stream")
+	if path == "/api/me" {
+		req.Header.Set("Cache-Control", "no-cache")
+	}
 	req.Header.Set("X-CSRF-Token", c.csrf)
 	res, err := c.client.Do(req)
 	if err != nil {

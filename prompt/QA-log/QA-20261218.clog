@@ -1,0 +1,68 @@
+# 2026-12-18 AI 问答
+
+### 2026-12-18 03:29:29+08:00｜Node.js 发布版本兼容
+
+R01 无编号部署工具补充，基线 dev/2612-s2-SERVERTRY @ 61a21b1053342195e7a9b3c18008191a379e0b4c。原始提问时间未提供，首次现场核对 03:16:51 +08:00。本条结束及答复时刻见标题。关联 doc/dev-log/dev-20261218.md 和发布验收记录。
+
+[用户问题原文]
+PS E:\Workspaces\github\Ltre\codex-cli-helper\tool\deploy-via-ssh> .\deploy.ps1
+服务器 IP 或域名: yx-rs-tok已脱敏
+SSH 端口 [22]: 22
+SSH 认证方式 [password/key]: password
+桌面客户端主线路地址 [https://域名/]: https://已脱敏.域名/
+附加线路 ID（直接回车完成）:
+发布需要 Node.js 22，请核对 PATH 或传入 -NodePath。
+所在位置 E:\Workspaces\github\Ltre\codex-cli-helper\tool\deploy-via-ssh\deploy.ps1:23 字符: 64
++ ... otmatch '^v22\.') { throw '发布需要 Node.js 22，请核对 PATH 或传入 -NodePath。' }
++                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : OperationStopped: (发布需要 Node.js 22，请核对 PATH 或传入 -NodePath。:String) [], RuntimeException
+    + FullyQualifiedErrorId : 发布需要 Node.js 22，请核对 PATH 或传入 -NodePath。
+
+其它服务器用的是nodejs 26看看是否对于本系统有影响，如果没有影响那就让发布脚本允许nodejs 22~26.15.0
+
+[AI思考输出／可见分析摘要]
+先区分 Windows 本地脚本的 Node 版本门槛与 VPS 私有运行时，再以真实 26.15.0 构建、运行全量回归和本机 SSH 夹具。按 SQLite API 明确 22 与 23 系列的版本下限。
+
+[操作与测试记录]
+Windows 发布、VPS 私有运行时与 npm 共用 22.16.0 至 26.15.0 的正式版本范围，排除没有 SQLite 备份接口的 23.0–23.7。VPS 新机仍默认准备私有 22.23.5。Node 26.15.0 通过 121 项回归、构建、类型检查、严格生产依赖安装、SQLite 备份读回和本机 SSH/SFTP。Windows 较早两版文件身份检测失败已定位并登记。VPS 实机待验。未登录 VPS、未重开隧道、未暂存、提交或推送。
+
+[AI正式回答原文]
+已修复。之前是 Windows 发布脚本只接受 Node 22，在连接 SSH 前就拦住了。本机 PATH 中的 **Node 24.17.0** 已通过发布回归，可以在原目录直接重跑 `.\deploy.ps1`。
+
+**版本范围**　Windows 发布端和 VPS 私有运行时统一支持 **22.16.0 至 26.15.0**。其中 23 系列从 **23.8.0** 起支持，因为更早的 23.x 缺少项目用到的 SQLite 备份接口。VPS 首次安装仍默认使用项目私有的 **22.23.5**，已有符合范围的私有 Node 26 可以继续使用。 [发布说明](<E:/Workspaces/github/Ltre/codex-cli-helper/tool/deploy-via-ssh/README.md>) · [SQLite 版本说明](https://nodejs.org/api/sqlite.html)
+
+**实测**　Node **26.15.0** 通过了 121 项回归、构建、类型检查、生产依赖安装、SQLite 备份读回及本机 SSH 发布。22.16.0 和 23.8.0 的 Windows 服务端文件测试仍有文件标识差异，已记录。尚未在 VPS 上用 Node 26 启动实际服务。 [验收记录](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261218-R01-auto-Node版本兼容.md>)
+
+**Git title**
+
+```text
+支持 Node.js 26.15.0 发布并统一版本校验
+```
+
+**Git description**
+
+```text
+统一 Windows 发布、VPS 私有运行时和 npm 对 Node.js 的版本要求。
+按 SQLite 备份接口限制早期版本，沿用 VPS 私有 Node 22.23.5 默认安装。
+通过 Node 26.15.0 全量回归、构建和本机 SSH 验证，VPS 实机待验。
+```
+
+[本次已修改文件与增删行数]
+- package.json +1/-1
+- package-lock.json +1/-1
+- tool/deploy-via-ssh/deploy.ps1 +5/-5
+- tool/deploy-via-ssh/deploy-release.sh +2/-2
+- tool/deploy/deploy.sh +2/-1
+- tool/deploy/README.md +1/-1
+- tool/deploy-via-ssh/README.md +2/-2
+- doc/r01-build-and-deploy.md +2/-2
+- test/deploy/deployment-flow.mjs +15/-1
+- test/deploy/password-release.mjs +6/-2
+- scripts/check-node-version.mjs +29/-0
+- doc/acceptance/20261218-R01-auto-Node版本兼容.md +15/-0
+- prompt/routemap/change-requests/20261218-发布Node版本兼容.md +7/-0
+- doc/dev-progress/status.md +5/-0
+- doc/dev-progress/R01.md +19/-0
+- doc/dev-progress/acceptance.md +5/-0
+- doc/dev-log/dev-20261218.md +42/-0
+- prompt/QA-log/QA-20261218.clog +68/-0

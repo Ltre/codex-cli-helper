@@ -19,6 +19,37 @@ import (
 	"github.com/richardwilkes/unison/enums/mod"
 )
 
+func TestLogoutBeforeSavedAccountsFinishRestoring(t *testing.T) {
+	server := fakeDesktopAPI(t)
+	defer server.Close()
+	alice, err := loginWeb(context.Background(), server.URL, "alice", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := loginWeb(context.Background(), server.URL, "bob", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	legacy, endpoint := filepath.Join(root, "sessions.dat"), filepath.Join(root, "endpoint.dat")
+	if err := saveSessions(legacy, []*webClient{alice, bob}); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeSavedSession(endpoint, legacy, alice); err != nil {
+		t.Fatal(err)
+	}
+	var remaining []string
+	if !readSessions(endpoint, server.URL, func(client *webClient) { remaining = append(remaining, client.account.Username) }) || len(remaining) != 1 || remaining[0] != "bob" {
+		t.Fatalf("pending account should still restore after restarting: %v", remaining)
+	}
+	if err := removeSavedSession(endpoint, legacy, bob); err != nil {
+		t.Fatal(err)
+	}
+	if !readSessions(endpoint, server.URL, func(*webClient) { t.Error("legacy fallback resurrected a logged-out session") }) {
+		t.Fatal("the empty endpoint session store should still be readable")
+	}
+}
+
 func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 	configureRendering()
 	t.Setenv("APPDATA", t.TempDir())
@@ -36,9 +67,13 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 	if err := saveSessions(filename, []*webClient{alice, bob}); err != nil {
 		t.Fatal(err)
 	}
-	restored, checked := readSessions(filename, server.URL)
+	var restored []*webClient
+	checked := readSessions(filename, server.URL, func(client *webClient) { restored = append(restored, client) })
 	if !checked || len(restored) != 2 || restored[0].account.Username == restored[1].account.Username {
 		t.Fatal("independent encrypted sessions did not restore")
+	}
+	if restored[0].account.Username == "bob" {
+		restored[0], restored[1] = restored[1], restored[0]
 	}
 	var ui *desktopUI
 	var startup error

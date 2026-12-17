@@ -112,7 +112,13 @@ func (ui *desktopUI) refreshVisiblePanes() {
 }
 
 func (ui *desktopUI) refreshVisiblePane(pane *filePane, account *accountView, env environment) {
-	if pane.loading || pane.refreshing || !pane.loaded {
+	if pane.loading || pane.refreshing {
+		return
+	}
+	if !pane.loaded {
+		if account != nil {
+			ui.loadPane(pane, account, env, pane.directory, true)
+		}
 		return
 	}
 	pane.refreshing = true

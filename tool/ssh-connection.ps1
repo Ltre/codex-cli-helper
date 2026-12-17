@@ -44,5 +44,5 @@ if ($keyProperty -and $keyProperty.Value) {
     $sshArgs += @('-i', (Resolve-Path -LiteralPath $keyPath).Path, '-o', 'IdentitiesOnly=yes')
 }
 
-return [pscustomobject]@{ Executable = $sshExe; Arguments = $sshArgs; HostName = $serverHost }
+return [pscustomobject]@{ Executable = $sshExe; Arguments = $sshArgs; HostName = $serverHost; Username = $loginUser }
 }
