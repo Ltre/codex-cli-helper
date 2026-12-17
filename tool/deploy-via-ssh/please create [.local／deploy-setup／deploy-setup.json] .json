@@ -1,0 +1,63 @@
+{
+	"profile_SG": {
+		
+		"deploy_ssh": {
+			"host": "",
+			"port": 22,
+			"username": "codex-web-deploy",
+			"authentication": "password",
+			"password": "xxx",
+			"privateKeyPath": ""
+		},
+		
+		"api": [
+			{
+				"id": "localtest",
+				"name": "本地SSH隧道测试专用接口",
+				"api": "http://127.0.0.1:13577/"
+			},
+			{
+				"id": "main",
+				"name": "主线路接口",
+				"api": "https://域名.1/"
+			},
+			{
+				"id": "second",
+				"name": "备用线路接口",
+				"api": "https://域名.2/"
+			}
+		]
+		
+	},
+	
+	"profile_TOKYO": {
+		
+		"deploy_ssh": {
+			"host": "",
+			"port": 22,
+			"username": "codex-web-deploy",
+			"authentication": "password",
+			"password": "xxx",
+			"privateKeyPath": ""
+		},
+		
+		"api": [
+			{
+				"id": "localtest",
+				"name": "本地SSH隧道测试专用接口",
+				"api": "http://127.0.0.1:13577/"
+			},
+			{
+				"id": "main",
+				"name": "主线路接口",
+				"api": "https://域名.1/"
+			},
+			{
+				"id": "second",
+				"name": "备用线路接口",
+				"api": "https://域名.2/"
+			}
+		]
+
+	}
+}
