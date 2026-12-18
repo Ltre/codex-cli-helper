@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { createReadStream, readFileSync, realpathSync } from 'node:fs';
-import { pipeline } from 'node:stream/promises';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import ssh2 from 'ssh2';
 
 export function trustedHostKeys(sshKeygen, knownHosts, host, port) {
@@ -37,8 +36,18 @@ function runCommand(client, command, failure) {
 
 async function upload(client, source, target) {
   const sftp = await new Promise((resolve, reject) => client.sftp((error, session) => error ? reject(error) : resolve(session)));
+  const fileSize = statSync(source).size;
+  let lastLog = 0;
   try {
-    await pipeline(createReadStream(source), sftp.createWriteStream(target, { flags: 'wx', mode: 0o600 }));
+    await new Promise((resolve, reject) => sftp.fastPut(source, target, {
+      fileSize, concurrency: 16, chunkSize: 32 * 1024,
+      step(total, _chunk, bytes) {
+        if (total === bytes || Date.now() - lastLog >= 2000) {
+          console.log(`SFTP ${total}/${bytes} B（${Math.floor(total / bytes * 100)}%）`);
+          lastLog = Date.now();
+        }
+      },
+    }, error => error ? reject(error) : resolve()));
   } finally { sftp.end(); }
 }
 
@@ -58,7 +67,10 @@ export async function publishWithPassword(request) {
           failure = '无法检查 Deploy 身份或创建远端暂存目录。';
           await runCommand(client, request.prepare, failure);
           failure = 'SFTP 上传失败，尚未切换已运行版本。';
+          const uploadStarted = Date.now();
+          console.log('SSH 验证通过，开始上传发布包。');
           await upload(client, request.archive, request.target);
+          console.log(`发布包上传完成（${((Date.now() - uploadStarted) / 1000).toFixed(1)} 秒）。`);
           failure = '服务器发布失败，请核对上一条阶段输出。';
           await runCommand(client, request.release, failure);
           resolve();

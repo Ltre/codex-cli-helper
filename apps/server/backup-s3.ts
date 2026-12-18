@@ -2,10 +2,14 @@ import { createHash, createHmac } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { request } from 'node:https';
 import { checkServerIdentity } from 'node:tls';
+import { setTimeout as delay } from 'node:timers/promises';
 import { AppError, requireValue } from './common.js';
 
 export type BackupDestination = { endpoint: string; accessKey: string; secretKey: string; bucket: string; region: string };
-export type S3Exchange = (url: URL, options: { method: string; headers: Record<string, string>; body: Buffer }) => Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }>;
+export type S3Exchange = (url: URL, options: { method: string; headers: Record<string, string>; body: Buffer; signal?: AbortSignal }) => Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }>;
+const transientStatuses = new Set([408, 429, 500, 502, 503, 504]);
+const transientNetwork = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'ABORT_ERR', 'EAI_AGAIN']);
+class S3TransientError extends AppError {}
 const empty = Buffer.alloc(0);
 const encode = (piece: string) => encodeURIComponent(piece).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
 export const backupHash = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
@@ -36,12 +40,16 @@ function isPublicAddress(address: string) {
 }
 
 const httpsExchange: S3Exchange = async (url, options) => {
-  const { address } = await lookup(url.hostname, { family: 4 }).catch(() => { throw new AppError(502, 'S3 地址无法解析'); });
+  const { address } = await lookup(url.hostname, { family: 4 }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'EAI_AGAIN') throw new S3TransientError(502, 'S3 地址暂时无法解析');
+    throw new AppError(502, 'S3 地址无法解析');
+  });
   requireValue(isPublicAddress(address), 'S3 地址解析到保留网络', 400);
+  const timeout = AbortSignal.timeout(120_000);
   return new Promise((resolve, reject) => {
     const req = request({
       hostname: address, port: url.port || 443, servername: url.hostname, path: url.pathname + url.search,
-      method: options.method, headers: options.headers, signal: AbortSignal.timeout(120_000),
+      method: options.method, headers: options.headers, signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
       checkServerIdentity: (_, certificate) => checkServerIdentity(url.hostname, certificate),
     }, res => {
       const chunks: Buffer[] = [];
@@ -61,29 +69,37 @@ const httpsExchange: S3Exchange = async (url, options) => {
 
 export class BackupS3 {
   constructor(private configuration: BackupDestination, private exchange = httpsExchange) {}
-  private async execute(method: string, bucket: string, key = '', body: Buffer = empty, now = new Date()) {
+  private async execute(method: string, bucket: string, key = '', body: Buffer = empty, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const settings = this.configuration;
     const url = new URL(settings.endpoint);
     let base: string;
     try { base = url.pathname.replace(/\/$/, '').split('/').map(part => encode(decodeURIComponent(part))).join('/'); }
     catch { throw new AppError(400, 'S3 路径编码无效'); }
     url.pathname = base + (bucket ? '/' + encode(bucket) : '/') + (key ? '/' + key.split('/').map(encode).join('/') : '');
-    const timestamp = now.toISOString().replace(/[-:]|\.\d+/g, '');
+    const timestamp = new Date().toISOString().replace(/[-:]|\.\d+/g, '');
     const date = timestamp.slice(0, 8), scope = `${date}/${settings.region}/s3/aws4_request`, digest = backupHash(body);
     const signed = 'host;x-amz-content-sha256;x-amz-date';
     const canonical = [method, url.pathname, '', `host:${url.host}\nx-amz-content-sha256:${digest}\nx-amz-date:${timestamp}\n`, signed, digest].join('\n');
     const signingKey = hmac(hmac(hmac(hmac('AWS4' + settings.secretKey, date), settings.region), 's3'), 'aws4_request');
     const signature = hmac(signingKey, ['AWS4-HMAC-SHA256', timestamp, scope, backupHash(canonical)].join('\n')).toString('hex');
-    const response = await this.exchange(url, { method, body, headers: {
+    const response = await this.exchange(url, { method, body, signal, headers: {
       host: url.host, 'x-amz-content-sha256': digest, 'x-amz-date': timestamp,
       authorization: `AWS4-HMAC-SHA256 Credential=${settings.accessKey}/${scope}, SignedHeaders=${signed}, Signature=${signature}`,
       ...(method === 'PUT' ? { 'content-length': String(body.length), 'content-type': 'application/octet-stream' } : {}),
-    } }).catch(error => {
+    } }).catch((error: NodeJS.ErrnoException) => {
+      signal?.throwIfAborted();
       if (error instanceof AppError) throw error;
+      if (error.code && transientNetwork.has(error.code)) throw new S3TransientError(502, 'S3 连接中断或超时');
       throw new AppError(502, 'S3 连接中断或超时');
     });
-    requireValue(response.status >= 200 && response.status < 300 || method === 'DELETE' && response.status === 404,
-      `S3 请求失败（HTTP ${response.status}）`, 502);
+    if (!(response.status >= 200 && response.status < 300 || method === 'DELETE' && response.status === 404)) {
+      const code = /<Code>([A-Za-z][A-Za-z0-9_.-]{0,63})<\/Code>/.exec(response.body.toString('utf8'))?.[1];
+      const requestId = response.headers['x-amz-request-id'];
+      const message = `S3 请求失败（HTTP ${response.status}）${code ? ' · ' + code : ''}` +
+        (typeof requestId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(requestId) ? ' · 请求 ID ' + requestId : '');
+      throw transientStatuses.has(response.status) ? new S3TransientError(502, message) : new AppError(502, message);
+    }
     return response;
   }
 
@@ -97,7 +113,17 @@ export class BackupS3 {
     await this.execute('HEAD', buckets[0]);
     return buckets[0];
   }
-  async put(bucket: string, key: string, data: Buffer) { await this.execute('PUT', bucket, key, data); }
+  async put(bucket: string, key: string, data: Buffer, signal?: AbortSignal) {
+    // Each key belongs to this backup. A retry replaces only the same object with the same ciphertext.
+    const backoff = [300, 1000, 3000];
+    for (let attempt = 0; ; attempt++) {
+      try { await this.execute('PUT', bucket, key, data, signal); return; }
+      catch (error) {
+        if (!(error instanceof S3TransientError) || attempt === backoff.length) throw error;
+        await delay(backoff[attempt], undefined, { signal });
+      }
+    }
+  }
   async getSmall(bucket: string, key: string) { return (await this.execute('GET', bucket, key)).body; }
   async remove(bucket: string, key: string) { await this.execute('DELETE', bucket, key); }
 }

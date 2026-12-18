@@ -79,6 +79,17 @@ function Get-DeployKnownHosts([string]$KnownHostsFile) {
     }
 }
 
+function Confirm-DeployHostRecord($Connection, [string[]]$KnownHosts, [string]$Keygen) {
+    $lookup = if ($Connection.Port -eq 22) { $Connection.HostName } else { '[' + $Connection.HostName + ']:' + $Connection.Port }
+    foreach ($record in $KnownHosts) {
+        $matches = & $Keygen -F $lookup -f $record
+        if ($LASTEXITCODE -eq 0 -and ($matches -match '^[^#@\s]|^@cert-authority\s')) { return }
+    }
+    $hostName = $Connection.HostName
+    $port = $Connection.Port
+    throw "未找到此主机和端口的可信密钥。请核对服务器指纹，运行 ssh -p $port -l codex-web-deploy $hostName 保存密钥后，再执行发布。"
+}
+
 function Write-DeployHostConfig([string]$Path, [string[]]$KnownHosts) {
     $quoted = @($KnownHosts | ForEach-Object { '"' + $_.Replace('\', '/').Replace('%', '%%') + '"' }) -join ' '
     [IO.File]::WriteAllText($Path, "Host *`n    UserKnownHostsFile $quoted`n    GlobalKnownHostsFile none`n", [Text.UTF8Encoding]::new($false))

@@ -36,6 +36,23 @@ export function directLoopback(request: any) {
 export async function gateway(config: GatewayConfig, webRoot = path.resolve('dist/web'), audience: 'client' | 'admin' = 'client', enrollmentAccess = deployEnrollment, identities: () => Promise<LinuxUser[]> = linuxUsers) {
   await privateDirectory(config.stateDir);
   const app = server(true), accounts = new Accounts(path.join(config.stateDir, 'accounts.sqlite'));
+  if (audience === 'admin') {
+    const slowReads = new Map<string, number>();
+    app.addHook('onSend', async (request, reply, payload) => {
+      const route = request.routeOptions.url;
+      if (request.method === 'GET' && route?.startsWith('/api/admin/')) {
+        const duration = reply.elapsedTime;
+        const existing = reply.getHeader('Server-Timing');
+        reply.header('Server-Timing', (existing ? `${existing}, ` : '') + `admin;dur=${duration.toFixed(1)}`);
+        const now = Date.now();
+        if (duration >= 1000 && now - (slowReads.get(route) ?? 0) >= 60_000) {
+          slowReads.set(route, now);
+          console.info('Slow admin read: %s (%d ms, HTTP %d)', route, Math.round(duration), reply.statusCode);
+        }
+      }
+      return payload;
+    });
+  }
   const audit = new BusinessAudit(accounts.db);
   const activity = new ClientActivity(accounts.db);
   const milkBilling = accounts.milkBilling;
@@ -197,9 +214,9 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const uploadCleanup = audience === 'client' ? setInterval(() => { void cleanUploadChunks().catch(() => {}); }, 24 * 60 * 60_000) : undefined;
   uploadCleanup?.unref();
   async function upstream(socketPath: string, method: string, url: string, body?: unknown, headers: Record<string, string> = {},
-    stream?: Readable, timeout = 120_000) {
+    stream?: Readable, timeout = 120_000, signal?: AbortSignal) {
     return new Promise<IncomingMessage>((resolve, reject) => {
-      const req = httpRequest({ socketPath, method, path: url, headers, timeout }, resolve);
+      const req = httpRequest({ socketPath, method, path: url, headers, timeout, signal }, resolve);
       req.on('error', error => reject(error instanceof AppError ? error : new AppError(503, '目标服务未就绪')));
       req.on('timeout', () => req.destroy(new Error('timeout')));
       if (stream) { stream.on('error', error => req.destroy(error)); stream.pipe(req); }
@@ -1085,6 +1102,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['POST', '/api/sessions/:id/queue', '/sessions/:id/queue'],
     ['GET', '/api/models', '/models'], ['GET', '/api/quota', '/quota'], ['POST', '/api/quota/reset-card', '/quota/reset-card'],
     ['GET', '/api/desktop/manifest', '/desktop/manifest'], ['PUT', '/api/desktop/directory', '/desktop/directory'],
+    ['GET', '/api/desktop/directory-size', '/desktop/directory-size'],
     ['GET', '/api/desktop/file', '/desktop/file'], ['PUT', '/api/desktop/file', '/desktop/file'],
     ['GET', '/api/codex/account', '/codex/account'], ['GET', '/api/codex/binding', '/codex/binding'], ['POST', '/api/codex/login', '/codex/login'],
     ['POST', '/api/codex/logout', '/codex/logout'],
@@ -1104,6 +1122,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     let route = target;
     if (target.includes(':id')) { const id = (request.params as any).id; requireValue(/^[a-f0-9]{64}$/.test(id), '会话ID无效'); route = target.replace(':id', id); }
     if (target.includes(':transfer')) { const id = (request.params as any).transfer; requireValue(/^[a-f0-9-]{36}$/.test(id), '上传标识无效'); route = target.replace(':transfer', id); }
+    if (target === '/codex/skills/:name') route = `/codex/skills/${encodeURIComponent((request.params as { name: string }).name)}`;
     const qs = new URLSearchParams(); const query = request.query as any;
     for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail', 'line', 'session', 'file', 'child', 'names']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
     if (qs.size) route += '?' + qs;
@@ -1171,8 +1190,11 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       ...(uploading ? { 'content-type': request.headers['content-type']!, ...(length ? { 'content-length': length } : {}) } : {}) };
     let response: Awaited<ReturnType<typeof upstream>>;
     let rented = false;
+    const sizeRequest = target === '/desktop/directory-size' ? new AbortController() : undefined;
+    const abortSizeRequest = () => sizeRequest?.abort();
+    if (sizeRequest) reply.raw.once('close', abortSizeRequest);
     try {
-      response = await upstream(w.socket, method, route, uploading ? undefined : request.body, headers, meteredUpload);
+      response = await upstream(w.socket, method, route, uploading ? undefined : request.body, headers, meteredUpload, undefined, sizeRequest?.signal);
       if (operation && response.statusCode === 429 && taskSlots.claim(a.id, environment.id, operation)) {
         response.resume();
         rented = true;
@@ -1182,7 +1204,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     catch (error) {
       if (transfer && explicitTask === undefined && !chunkPart && !chunkFinish && !chunkStart) transfers.finish(transfer);
       throw error;
-    }
+    } finally { if (sizeRequest) reply.raw.off('close', abortSizeRequest); }
     if (operation && response.statusCode && response.statusCode >= 400 && response.statusCode < 500) {
       if (rented) taskSlots.release(a.id, environment.id, operation);
       milkBilling.release(a.id, operation);
@@ -1342,6 +1364,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
     reply.type(types[ext] || 'application/octet-stream'); return reply.send(handle.createReadStream());
   });
-  app.addHook('onClose', async () => { closing = true; clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer); clearInterval(runtimeBilling); clearInterval(rechargeNotify); io.disconnectSockets(true); io.removeAllListeners(); await backupManager?.then(manager => manager.close(), () => {}); accounts.close(); await web?.close(); });
+  app.addHook('preClose', async () => { closing = true; io.engine.close(); });
+  app.addHook('onClose', async () => { clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer); clearInterval(runtimeBilling); clearInterval(rechargeNotify); io.removeAllListeners(); await backupManager?.then(manager => manager.close(), () => {}); accounts.close(); await web?.close(); });
   return app;
 }

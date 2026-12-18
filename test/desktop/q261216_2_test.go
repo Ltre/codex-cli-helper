@@ -69,9 +69,15 @@ func TestDirectoryDownloadKeepsSmallFilesAndSkipsLinks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	task := transferTask{client: client, local: dir, entry: fileInfo{Path: selected, Directory: true}}
-	plan, skipped, err := task.plan(ctx, root)
+	var preparations []string
+	plan, skipped, err := task.plan(ctx, root, func(directory string) {
+		preparations = append(preparations, directory)
+	})
 	if err != nil || len(plan) != 3502 || skipped != 1 {
 		t.Fatalf("plan contains %d entries (%d skipped): %v", len(plan), skipped, err)
+	}
+	if strings.Join(preparations, "|") != "/"+selected+"|/"+folder {
+		t.Fatalf("unexpected preparation progress: %v", preparations)
 	}
 	var completed transferProgress
 	update := func(p transferProgress) { completed = p }

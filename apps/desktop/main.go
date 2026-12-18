@@ -54,6 +54,8 @@ type filePane struct {
 	sortDescending      bool
 	heading             *unison.Panel
 	refresh, pickFolder *unison.Button
+	directorySizes      map[string]directoryMeasurement
+	directorySizeLabels map[string]*unison.Label
 }
 
 type queuedTask struct {
@@ -67,6 +69,7 @@ type queuedTask struct {
 }
 
 type desktopUI struct {
+	directorySizeJob                                                                            *directorySizeJob
 	pausedAccounts                                                                              map[accountKey]bool
 	overlay, dialog, queueCard, queueContent, queueStrip                                        *unison.Panel
 	queueCollapsed                                                                              bool
@@ -976,6 +979,9 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 			pane.directory, pane.loaded = directory, true
 			pane.updateEntries(entries)
 			ui.drawPane(pane, account, env)
+			if account != nil {
+				ui.scanDirectorySizes(pane, account, env)
+			}
 		})
 	}()
 }
@@ -1092,8 +1098,15 @@ func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environm
 		if modified == "" {
 			modified = "—"
 		}
-		for _, value := range []string{size, kind, shorten(modified, 16)} {
+		for index, value := range []string{size, kind, shorten(modified, 16)} {
 			cell := tableText(value)
+			if index == 0 && account != nil && entry.Directory && !entry.Unsupported {
+				if pane.directorySizeLabels == nil {
+					pane.directorySizeLabels = make(map[string]*unison.Label)
+				}
+				cell.SetTitle(pane.measuredDirectorySize(entry))
+				pane.directorySizeLabels[entry.Path] = cell
+			}
 			ui.fileInputHandlers(cell.AsPanel(), pane, account, env, entry)
 			line.AddChild(cell)
 		}
@@ -1180,7 +1193,7 @@ func (ui *desktopUI) runQueue() {
 		go func() {
 			lastUpdate := time.Time{}
 			err := task.run(ctx, func(progress transferProgress) {
-				complete := progress.files == progress.totalFiles && progress.directories == progress.totalDirectories
+				complete := progress.preparing == "" && progress.files == progress.totalFiles && progress.directories == progress.totalDirectories
 				if !complete && time.Since(lastUpdate) < 100*time.Millisecond {
 					return
 				}
@@ -1340,8 +1353,18 @@ func (ui *desktopUI) drawQueue() {
 		}
 		percent.OnBackgroundInk = meterColor
 		percent.SetTitle(fmt.Sprintf("%d%%", percentage))
+		if p.preparing != "" && task.state == "传输中" {
+			percent.SetTitle("准备中…")
+		}
 		meter.AddChild(percent)
-		meter.AddChild(progressTrack(float32(percentage)/100, meterColor))
+		if p.preparing != "" && task.state == "传输中" {
+			loading := unison.NewProgressBar(0)
+			loading.FillInk = meterColor
+			fill(loading, false)
+			meter.AddChild(loading)
+		} else {
+			meter.AddChild(progressTrack(float32(percentage)/100, meterColor))
+		}
 		indicators := row(1)
 		indicator := label(direction)
 		indicator.OnBackgroundInk = color
@@ -1354,6 +1377,9 @@ func (ui *desktopUI) drawQueue() {
 		indicator.SetTitle(direction)
 		indicators.AddChild(indicator)
 		state := task.state
+		if state == "传输中" && p.preparing != "" {
+			state = "准备下载"
+		}
 		if state == "排队" && ui.pausedAccounts[task.client.key()] {
 			state = "等待继续"
 		}
@@ -1420,6 +1446,11 @@ func (ui *desktopUI) drawQueue() {
 		route.Font = unison.SystemFont.Face().Font(10.5)
 		route.OnBackgroundInk = unison.RGB(87, 100, 120)
 		route.SetTitle(shorten(origin+"  →  "+target, 48))
+		if p.preparing != "" && task.state == "传输中" {
+			text := "正在获取服务器目录 " + p.preparing + " 的信息…"
+			route.SetTitle(shorten(text, 48))
+			route.Tooltip = unison.NewTooltipWithText(text)
+		}
 		identity.AddChild(route)
 		counts := row(1)
 		counts.AddChild(label(fmt.Sprintf("%d / %d 个文件", p.files, p.totalFiles)))
@@ -1431,6 +1462,9 @@ func (ui *desktopUI) drawQueue() {
 			cells = []unison.Paneler{identity, indicators, meter, counts, bytes, status}
 		case ui.compactQueueCount() <= 1:
 			transferSize := bytes.Text.String()
+			if p.preparing != "" && task.state == "传输中" {
+				transferSize = shorten("正在获取 "+p.preparing+" 的目录信息…", 38)
+			}
 			elapsed := time.Since(task.started).Seconds()
 			if state == "传输中" && !task.started.IsZero() && elapsed >= 1 && p.bytes > 0 && p.bytes < p.totalBytes {
 				rate := float64(p.bytes) / elapsed

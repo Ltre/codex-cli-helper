@@ -6,6 +6,7 @@ import { Codex, CodexRpcError, cliError, quotaView, type ServerRequest } from '.
 import { AppError, requireValue, type WorkerConfig } from './common.js';
 import { assistantMarker, contextUsagePercent, Rollouts } from './rollouts.js';
 import { Approvals } from './approvals.js';
+import { isApprovalPolicy, type ApprovalPolicy } from '../../packages/approval-policy.js';
 import { UserInputs } from './user-input.js';
 import { applyProgress, type Progress } from './turn-progress.js';
 import { composeRules, Rules, type AppliedRule, type RuleMessage, type RuleSnapshot } from './rules.js';
@@ -74,6 +75,8 @@ export class Conversations {
     this.db.exec('CREATE TABLE IF NOT EXISTS web_model_preferences(id TEXT PRIMARY KEY, model TEXT NOT NULL, effort TEXT)');
     if (!this.db.prepare('PRAGMA table_info(web_model_preferences)').all().some(column => column.name === 'fast'))
       this.db.exec('ALTER TABLE web_model_preferences ADD COLUMN fast INTEGER NOT NULL DEFAULT 0');
+    if (!this.db.prepare('PRAGMA table_info(web_model_preferences)').all().some(column => column.name === 'policy'))
+      this.db.exec('ALTER TABLE web_model_preferences ADD COLUMN policy TEXT');
     this.db.exec('CREATE TABLE IF NOT EXISTS hidden_threads(id TEXT PRIMARY KEY, native_id TEXT)');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_turns(thread_id TEXT NOT NULL, owner TEXT NOT NULL, turn_id TEXT NOT NULL, started TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(thread_id, owner, turn_id))');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_thread_titles(id TEXT PRIMARY KEY, title TEXT NOT NULL)');
@@ -330,7 +333,11 @@ export class Conversations {
     } catch (error) { throw cliError(error); } finally { if (ownClient) cli.close(); }
   }
   private modelPreference(id: string) {
-    return this.db.prepare('SELECT model,effort,fast FROM web_model_preferences WHERE id=?').get(id) as { model: string; effort: string | null; fast: number } | undefined;
+    const row = this.db.prepare('SELECT model,effort,fast,policy FROM web_model_preferences WHERE id=?').get(id) as
+      { model: string; effort: string | null; fast: number; policy: ApprovalPolicy | null } | undefined;
+    if (!row) return;
+    const { policy, ...model } = row;
+    return { ...model, ...(isApprovalPolicy(policy) ? { policy } : {}) };
   }
   async getPreferences(id: string) { await this.thread(id); return this.modelPreference(id) ?? {}; }
   async savePreferences(id: string, body: any) {
@@ -341,8 +348,10 @@ export class Conversations {
     requireValue(typeof body?.model === 'string' && (body.model === '' || /^[a-zA-Z0-9_.:/-]{1,128}$/.test(body.model)), '模型标识无效');
     requireValue(body.effort === undefined || typeof body.effort === 'string' && /^[a-z]{1,20}$/.test(body.effort), '推理强度无效');
     requireValue(body.fast === undefined || typeof body.fast === 'boolean', '加速设置无效');
-    this.db.prepare('INSERT INTO web_model_preferences(id,model,effort,fast) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,effort=excluded.effort,fast=excluded.fast')
-      .run(id, body.model, body.effort ?? null, body.fast === undefined ? this.modelPreference(id)?.fast ?? 0 : Number(body.fast));
+    requireValue(body.policy === undefined || isApprovalPolicy(body.policy), '审批策略无效');
+    const original = this.modelPreference(id);
+    this.db.prepare('INSERT INTO web_model_preferences(id,model,effort,fast,policy) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,effort=excluded.effort,fast=excluded.fast,policy=excluded.policy')
+      .run(id, body.model, body.effort ?? null, body.fast === undefined ? original?.fast ?? 0 : Number(body.fast), body.policy ?? original?.policy ?? null);
     return this.modelPreference(id);
   }
   private async startThread(cli: Codex, cwd: string) {
@@ -581,9 +590,9 @@ export class Conversations {
     requireValue(!this.compactions.has(id), '正在压缩上下文，请稍后发送', 409);
     requireValue(typeof body?.text === 'string' && body.text.length <= 32_000 && (body.text.trim() || images.length), '请输入消息或选择图片');
     requireValue(body.mode === undefined || body.mode === 'queue' || body.mode === 'steer', '消息发送方式无效');
-    const policy = body.policy ?? 'request';
+    const policy = body.policy ?? this.modelPreference(id)?.policy ?? 'request';
     requireValue(body.fast === undefined || typeof body.fast === 'boolean', '推理速度无效');
-    requireValue(['request', 'auto', 'readonly'].includes(policy), '审批策略无效');
+    requireValue(isApprovalPolicy(policy), '审批策略无效');
     const prepared = snapshot ?? await this.rules?.snapshot(id);
     requireValue(!this.maintaining, '该运行环境正在维护，请稍后重试', 409);
     const inputs = (metadata?: RuleMessage) => [
@@ -786,7 +795,8 @@ export class Conversations {
     });
     cli.on('serverRequest', (request: ServerRequest) => {
       const p = request.params;
-      if (!live.busy || p?.threadId !== nativeId || (live.turnId && p.turnId !== live.turnId) || !(job.questions.add(request) || job.approvals.add(request))) {
+      if (!live.busy || p?.threadId !== nativeId || (live.turnId && p.turnId !== live.turnId) ||
+          !(job.questions.add(request) || policy !== 'full' && job.approvals.add(request))) {
         cli.rejectServerRequest(request.id);
       } else this.update(job);
     });

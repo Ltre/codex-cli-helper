@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
+import { pendingRechargeProjects } from '../../packages/recharge-projects.js';
 import { AppError, requireValue } from './common.js';
 import { rechargeCatalog, taskRentalPrice, type MilkBilling } from './milk-billing.js';
 import { runtimeSlotFees as slotPrices, type RuntimeSlots } from './runtime-slots.js';
@@ -197,7 +198,10 @@ export class RechargeTickets {
   }
   resolve(id: string, status: unknown, note: unknown) {
     requireValue((status === 'processed' || status === 'returned') && typeof note === 'string' && note.length <= 1500, '请输入有效的处理状态及备注');
-    if (status === 'returned') requireValue(!Object.values(this.detail(id).results).some(Boolean),
+    const ticket = this.detail(id);
+    const pending = pendingRechargeProjects(ticket.items, ticket.results);
+    if (status === 'processed') requireValue(!pending.length, `请先核对并完成代办：${pending.join('、')}`, 409);
+    if (status === 'returned') requireValue(!Object.values(ticket.results).some(Boolean),
       '该工单已有代办项目，请先在线下核对退款及已开通权益', 409);
     requireValue(this.db.prepare("UPDATE recharge_tickets SET status=?,handling=? WHERE id=? AND status='pending'")
       .run(status, note.trim(), id).changes === 1, '充值工单已处理或不存在', 409);

@@ -114,6 +114,7 @@ export class Files {
   quota: StorageQuota;
   private trashRevision = 0;
   private trashWrites = 0;
+  private desktopSizeBusy = false;
   constructor(public config: WorkerConfig) {
     this.upload = new FileGuard(config.uploadDir); this.trash = new FileGuard(config.trashDir);
     this.quota = new StorageQuota(this.upload, config.homeDir);
@@ -145,15 +146,27 @@ export class Files {
   async directorySizes(paths: unknown) {
     requireValue(Array.isArray(paths) && paths.length <= 12 && paths.every(item => typeof item === 'string'), '目录统计请求无效');
     const results: { path: string; bytes: number | null }[] = [];
-    const deadline = Date.now() + 2500;
-    const walk = async (relative: string, device?: number): Promise<number> => this.upload.directory(relative, async directory => {
+    const signal = AbortSignal.timeout(2500);
+    for (const relative of paths) results.push({ path: relative, bytes: await this.directoryBytes(relative, signal).catch(() => null) });
+    return { results };
+  }
+  async desktopDirectorySize(relative: unknown, signal: AbortSignal) {
+    parts(relative);
+    if (this.desktopSizeBusy) return { bytes: null };
+    this.desktopSizeBusy = true;
+    try { return { bytes: await this.directoryBytes(relative as string, AbortSignal.any([signal, AbortSignal.timeout(75_000)])).catch(() => null) }; }
+    finally { this.desktopSizeBusy = false; }
+  }
+  private async directoryBytes(relative: string, signal: AbortSignal, device?: number): Promise<number> {
+    signal.throwIfAborted();
+    return this.upload.directory(relative, async directory => {
       const root = await lstat(directory);
-      requireValue(root.isDirectory() && (!device || root.dev === device), '目录已变化');
+      requireValue(root.isDirectory() && (device === undefined || root.dev === device), '目录已变化');
       let bytes = 0;
       for await (const entry of await opendir(directory)) {
-        requireValue(Date.now() < deadline, '目录统计尚未完成');
+        signal.throwIfAborted();
         if (entry.isSymbolicLink() || entry.name.startsWith('.upload-')) continue;
-        if (entry.isDirectory()) bytes += await walk(relative + '/' + entry.name, root.dev);
+        if (entry.isDirectory()) bytes += await this.directoryBytes(relative + '/' + entry.name, signal, root.dev);
         else if (entry.isFile()) {
           const stat = await lstat(path.join(directory, entry.name));
           if (stat.isFile()) bytes += stat.size;
@@ -161,8 +174,6 @@ export class Files {
       }
       return bytes;
     });
-    for (const relative of paths) results.push({ path: relative, bytes: await walk(relative).catch(() => null) });
-    return { results };
   }
   async readText(relative: string) {
     const names = parts(relative);

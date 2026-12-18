@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AdminMilkRefund from './AdminMilkRefund.vue';
-import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue';
+import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { ElMessageBox, ElNotification } from 'element-plus';
 import { displayTime } from './display-time';
 import { cancelled } from './browser-state';
@@ -16,7 +16,7 @@ import { taskRentalChanges } from '../../../packages/task-rental';
 const CustomerFinance = defineAsyncComponent(() => import('./CustomerFinance.vue'));
 const HomeStorage = defineAsyncComponent(() => import('./HomeStorage.vue'));
 const homeAccount = ref<any>();
-const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any> }>();
+const props = defineProps<{ request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any> }>();
 const accounts = ref<any[]>([]), workers = ref<any[]>([]), users = ref<any[]>([]), audit = ref<any[]>([]), tab = ref('accounts');
 const name = ref(''), password = ref(''), linuxName = ref(''), linuxPassword = ref(''), forAccount = ref<number>();
 const pending = reactive<Record<string, boolean>>({}), notices = reactive<Record<string, { text: string; type: 'success' | 'error' }>>({});
@@ -123,10 +123,8 @@ async function action(key: string, work: () => Promise<void>) {
   try { await work(); } catch (e: any) { if (!cancelled(e)) notice(key, e.message || '请求未完成，请重试', 'error'); } finally { pending[key] = false; }
 }
 async function refresh() {
-  const pendingWorkers = refreshWorkers();
   const a = await props.request('/admin/accounts');
   accounts.value = a.accounts;
-  void pendingWorkers;
   if (tab.value === 'users') void refreshUsers(true);
 }
 let loadingWorkers: Promise<void> | undefined, loadingUsers: Promise<void> | undefined;
@@ -474,8 +472,19 @@ async function deleteLinux() {
   await action('delete-linux', async () => { await trackLinuxOperation('/admin/linux-users/' + scan.value.uid + '/delete', { confirmation: scan.value.confirmation }); scanOpen.value = false; await refresh(); notice('users', '受管 Linux 用户及扫描确认的残留已删除。', 'success'); });
 }
 let webStatesTimer: ReturnType<typeof setInterval>;
+let tabReads = new AbortController();
+watch(tab, () => { tabReads.abort(); tabReads = new AbortController(); }, { flush: 'sync' });
+function tabRequest(url: string, method = 'GET', body?: unknown) {
+  return props.request(url, method, body, method === 'GET' ? tabReads.signal : undefined);
+}
+function changeTab(value: string | number) {
+  if (value === 'audit') void readAudit();
+  else if (value === 'users') void refreshUsers(true);
+  else if (value === 'activity' || value === 'milk') void readPage(value);
+  else if (value === 'reserve') void reserveConfig();
+}
 onMounted(() => {
-  void action('accounts', refresh); void reserveConfig();
+  void action('accounts', refresh);
   window.addEventListener('click', closeCustomerMenu);
   window.addEventListener('resize', closeCustomerMenu);
   webStatesTimer = setInterval(() => {
@@ -484,6 +493,7 @@ onMounted(() => {
   }, 5000);
 });
 onUnmounted(() => {
+  tabReads.abort();
   clearInterval(webStatesTimer);
   window.removeEventListener('click', closeCustomerMenu);
   window.removeEventListener('resize', closeCustomerMenu);
@@ -493,7 +503,7 @@ onUnmounted(() => {
 <template>
   <main class="admin">
     <div v-show="!accountOpen" class="page-heading"><div><span class="eyebrow">管理控制台</span><h1>账号与环境<span class="heading-dot">.</span></h1><p>客户、独立环境与操作轨迹。</p></div><div class="page-meta"><span><b>{{ accounts.length }}</b> 客户账号</span><span><b>{{ accounts.filter(hasBinding).length }}</b> 已绑定</span></div></div>
-    <el-tabs v-show="!accountOpen" v-model="tab" @tab-change="(value: string | number) => value === 'audit' ? readAudit() : value === 'users' ? refreshUsers(true) : value === 'activity' || value === 'milk' ? readPage(value) : value === 'reserve' ? reserveConfig() : undefined">
+    <el-tabs v-show="!accountOpen" v-model="tab" @tab-change="changeTab">
       <el-tab-pane label="客户账号" name="accounts">
         <section class="admin-panel">
           <div class="section-heading"><span class="section-index">01</span><div><h2>Web 账号</h2><p>创建客户的前台登录账号。</p></div></div>
@@ -521,7 +531,8 @@ onUnmounted(() => {
                   <el-button text :disabled="pending['row-' + s.row.id]" @click="unbind(s.row, env)">解绑</el-button>
                 </div>
                 <div class="binding-row">
-                  <el-select v-model="accountSelections[s.row.id]" clearable placeholder="选择待绑定环境" aria-label="选择待绑定环境">
+                  <el-select v-model="accountSelections[s.row.id]" clearable placeholder="选择待绑定环境" aria-label="选择待绑定环境"
+                    :loading="pending['workers-pick']" @visible-change="(open: boolean) => { if (open) void action('workers-pick', refreshWorkers); }">
                     <el-option v-for="w in workers.filter(w => !w.bound && w.uid !== s.row.worker_uid)" :key="w.uid" :value="w.uid"
                       :label="w.label ? w.label + ' · ' + linuxLabel(w.uid, w.username) : linuxLabel(w.uid, w.username)" :disabled="!w.ready" />
                   </el-select>
@@ -617,11 +628,11 @@ onUnmounted(() => {
           <el-pagination v-if="milkRecords.loaded" v-model:current-page="milkRecords.page" v-model:page-size="milkRecords.size" :page-sizes="[25, 50, 100, 150, 250, 500]" :total="milkRecords.total" layout="total, sizes, prev, pager, next" @current-change="readPage('milk')" @size-change="readPage('milk', true)" />
         </section>
       </el-tab-pane>
-      <el-tab-pane label="系统" name="system"><AdminSystem v-if="tab === 'system'" :request="request" /></el-tab-pane>
-      <el-tab-pane label="客户任务看板" name="tasks"><CustomerTaskBoard v-if="tab === 'tasks'" :request="request" /></el-tab-pane>
-      <el-tab-pane label="运营信息配置" name="operations"><AdminRecharge v-if="tab === 'operations'" mode="operations" :request="request" /></el-tab-pane>
-      <el-tab-pane label="充值工单" name="recharge"><AdminRecharge v-if="tab === 'recharge'" mode="tickets" :request="request" /></el-tab-pane>
-      <el-tab-pane label="备份与还原" name="backups"><AdminBackups v-if="tab === 'backups'" :request="request" /></el-tab-pane>
+      <el-tab-pane label="系统" name="system"><AdminSystem v-if="tab === 'system'" :request="tabRequest" /></el-tab-pane>
+      <el-tab-pane label="客户任务看板" name="tasks"><CustomerTaskBoard v-if="tab === 'tasks'" :request="tabRequest" /></el-tab-pane>
+      <el-tab-pane label="运营信息配置" name="operations"><AdminRecharge v-if="tab === 'operations'" mode="operations" :request="tabRequest" /></el-tab-pane>
+      <el-tab-pane label="充值工单" name="recharge"><AdminRecharge v-if="tab === 'recharge'" mode="tickets" :request="tabRequest" /></el-tab-pane>
+      <el-tab-pane label="备份与还原" name="backups"><AdminBackups v-if="tab === 'backups'" :request="tabRequest" /></el-tab-pane>
       <el-tab-pane label="配额管理" name="reserve">
         <section class="admin-panel">
           <h2>公共备用并行任务槽位 <el-tooltip content="按注册客户数每 10 人分配 1 个，不足 10 人向上取整，自动值最多 5。管理员可手动设置非负整数，超过 5 也有效。"><button type="button" class="process-info" aria-label="公共备用槽位说明">ⓘ</button></el-tooltip></h2>

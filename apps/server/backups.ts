@@ -32,6 +32,7 @@ export class Backups {
   private running?: Promise<void>;
   private cleaning = new Set<string>();
   private stopping = false;
+  private readonly shutdown = new AbortController();
   private constructor(private db: DatabaseSync, private key: Buffer, private source: Record<BackupKind, SourceFactory>,
     private exchange?: S3Exchange) {
     db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
@@ -138,6 +139,7 @@ export class Backups {
     const sources: BackupSource[] = [], release: (() => Promise<void>)[] = [];
     const prefix = `${String(job.sequence).padStart(6, '0')}-${job.backup_date}/${job.id}`;
     const stopAt = Date.now() + backupJobLifetime;
+    const uploadSignal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(backupJobLifetime)]);
     let detail = '正在扫描文件';
     try {
       const client = new BackupS3(this.configuration(job.config), this.exchange), bucket = await client.resolveBucket();
@@ -152,7 +154,7 @@ export class Backups {
       const upload = async (key: string, data: Buffer) => {
         requireValue(!this.stopping && Date.now() < stopAt, '备份任务已停止或超时', 504);
         track.run(job.id, key);
-        await client.put(bucket, key, encryptBackup(this.key, data, key));
+        await client.put(bucket, key, encryptBackup(this.key, data, key), uploadSignal);
       };
       const manifest = { version: 1, prefix, type: job.kind, created: new Date().toISOString(),
         directories: sources.filter(entry => !entry.read).map(entry => entry.path),
@@ -181,7 +183,7 @@ export class Backups {
         .run(Date.now(), prefix + '/manifest.cwmb', job.id);
       this.db.prepare('DELETE FROM backup_objects WHERE job=?').run(job.id);
     } catch (error) {
-      const note = error instanceof AppError ? error.message : '无法读取源文件或访问对象存储';
+      const note = uploadSignal.aborted ? '备份任务已停止或超时' : error instanceof AppError ? error.message : '无法读取源文件或访问对象存储';
       this.db.prepare("UPDATE backup_jobs SET status='failed',finished=?,detail=? WHERE id=?").run(Date.now(), detail + ' · ' + note, job.id);
     } finally {
       for (const close of release) await close().catch(() => {});
@@ -207,6 +209,7 @@ export class Backups {
   }
   async close() {
     this.stopping = true;
+    this.shutdown.abort();
     await this.running;
     this.db.close();
   }

@@ -86,6 +86,7 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .session { display: block; width: 100%; min-height: 40px; text-align: left; border: 1px solid transparent; border-radius: var(--app-radius-small); background: var(--app-subtle); color: var(--app-ink); margin: 3px 0; padding: 8px 10px; cursor: pointer; }
 .session strong { display: block; font-size: 13px; line-height: 20px; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .session.active { background: var(--app-accent-soft); border-color: var(--app-line); box-shadow: inset 2px 0 var(--app-accent); }
+.session:not(:disabled):active { background: color-mix(in srgb, var(--app-accent) 24%, var(--app-surface)); }
 .message { padding: 18px; border: 1px solid var(--app-line); border-radius: var(--app-radius); margin: 12px 0; background: var(--app-subtle); overflow-wrap: anywhere; }
 .message.user { background: var(--app-accent-soft); }
 .message small { color: var(--app-muted); font-size: 11px; }
@@ -227,6 +228,8 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .composer-attachments-tools, .composer-options, .composer-send-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .composer-options { flex-wrap: nowrap; margin: 0 0 5px; padding-inline-end: 62px; }
 .composer-options .el-select { min-width: 0; width: var(--composer-option-width); }
+.composer-options .el-select__suffix { display: none; }
+.composer-policy-full, .composer-policy-full .el-select__selected-item { color: var(--el-color-danger); }
 .file-batch-actions { flex: none; display: grid; gap: 5px; margin-bottom: 6px; }
 .file-batch-actions > div { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 5px; }
 .file-batch-actions .el-button { margin: 0; min-width: 0; padding-inline: 3px; }

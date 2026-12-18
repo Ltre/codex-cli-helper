@@ -3,6 +3,7 @@ import RechargeRentBreakdown from './RechargeRentBreakdown.vue';
 import { onMounted, ref } from 'vue';
 import { displayTime } from './display-time';
 import { readRechargeImage } from './recharge-image';
+import { pendingRechargeProjects } from '../../../packages/recharge-projects';
 
 const props = defineProps<{ mode: 'operations' | 'tickets'; request: (url: string, method?: string, body?: unknown) => Promise<any> }>();
 const info = ref<any>(), rows = ref<any[]>([]), ticket = ref<any>();
@@ -100,6 +101,8 @@ async function fulfillProject() {
 }
 async function resolve(status: 'processed' | 'returned') {
   await act(async () => {
+    const missing = pendingRechargeProjects(ticket.value.items, ticket.value.results ?? {});
+    if (status === 'processed' && missing.length) throw new Error(`请先核对并完成代办：${missing.join('、')}`);
     ticket.value = await props.request('/admin/recharge-tickets/' + ticket.value.id, 'PUT', { status, note: note.value });
     await load();
   });
@@ -142,7 +145,7 @@ async function resolve(status: 'processed' | 'returned') {
       <el-table-column prop="username" label="客户" />
       <el-table-column label="提交时间" min-width="160"><template #default="{ row }">{{ displayTime(row.created) }}</template></el-table-column>
       <el-table-column label="申报金额" width="110"><template #default="{ row }">{{ row.yuan }} 元</template></el-table-column>
-      <el-table-column label="状态" width="105"><template #default="{ row }"><span :style="{ color: row.status === 'pending' ? 'var(--el-color-primary)' : row.status === 'returned' ? '#a95a10' : undefined }">{{ statuses[row.status] }}</span></template></el-table-column>
+      <el-table-column label="状态" width="105"><template #default="{ row }"><span :class="{ 'recharge-pending': row.status === 'pending' }" :style="{ color: row.status === 'returned' ? '#a95a10' : undefined }">{{ statuses[row.status] }}</span></template></el-table-column>
       <el-table-column label="通知" width="100"><template #default="{ row }">{{ row.notified ? '已发送' : '待发送' }}</template></el-table-column>
       <el-table-column label="操作" width="90"><template #default="{ row }"><el-button text @click="read(row.id)">查看</el-button></template></el-table-column>
     </el-table>
@@ -206,6 +209,7 @@ async function resolve(status: 'processed' | 'returned') {
   </el-dialog>
 </template>
 <style scoped>
+.recharge-pending { color: var(--app-status-blue); }
 .reward-policy { border-top: 1px solid var(--app-line); margin-top: 22px; padding-top: 12px; }
 .reward-policy h3 { margin: 0 0 6px; }
 .reward-policy p { margin: 0 0 8px; color: var(--app-muted); }

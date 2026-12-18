@@ -151,6 +151,12 @@ test('cash recharge requests do not fund or create a rental, and explicit admin 
     assert.equal(confirmed.balance, 15_000);
     assert.equal(recharge.detail(ticket.id).runtimeFulfilled, true);
     assert.equal(book.runtimeSlots.view(id).current, 1);
+    assert.throws(() => recharge.resolve(ticket.id, 'processed', 'test verified'), /基础月费、奶粉兑换/);
+    assert.equal(recharge.detail(ticket.id).status, 'pending');
+    const monthly = recharge.project(ticket.id, 'monthly');
+    assert.equal(monthly.kind, 'monthly');
+    recharge.fulfill(ticket.id, 'monthly', { starts: monthly.starts, yuan: monthly.yuan, note: '' });
+    recharge.fulfill(ticket.id, 'exchange', { yuan: 20, note: '' });
     assert.equal(recharge.resolve(ticket.id, 'processed', 'test verified').status, 'processed');
   } finally { book.close(); }
 });

@@ -97,6 +97,7 @@ fi
 "$project/runtime/bin/node" "$stage/scripts/check-node-version.mjs" || fail '项目私有 Node.js 版本校验失败，尚未切换版本。'
 PATH=$project/runtime/bin:$PATH
 export PATH
+printf '使用项目私有 Node.js %s。\n' "$(node -v)"
 if [ -n "$source_mode" ]; then
     printf '%s\n' '在服务器暂存目录构建 Web 和服务端。'
     (
@@ -110,7 +111,9 @@ if [ -n "$source_mode" ]; then
 fi
 cd "$stage"
 printf '%s\n' '在暂存目录安装生产依赖；失败时尚未停止已运行服务。'
+phase_started=$(date +%s)
 "$project/runtime/bin/npm" ci --omit=dev --no-audit --no-fund
+printf '生产依赖安装完成（%s 秒）。\n' "$(( $(date +%s) - phase_started ))"
 check_service_setup() {
     # 仅读取本次源码中的固定模板作比较；不以root执行或安装上传的源码。
     node --input-type=module - "$stage/tool/create-deploy-user/manage-services.sh" <<'CHECK_SERVICES'
@@ -140,7 +143,7 @@ for (const [path, directory] of [['/etc/codex-web-monitor/gateway.json', false],
     } catch (error) { if (error.code !== 'ENOENT') throw error; reasons.push(`${path}: missing`); }
 }
 if (!fs.readFileSync('/etc/passwd', 'utf8').split('\n').some(line => line.startsWith('codex-web-gateway:'))) reasons.push('Gateway account missing');
-for (const reason of reasons) console.log(reason);
+for (const reason of reasons) console.log('服务准备项：' + reason);
 process.exit(reasons.length ? 10 : 0);
 CHECK_SERVICES
 }
@@ -153,6 +156,7 @@ else
     prepare_needed=yes
 fi
 # 此时已进入实际部署阶段；旧服务存在才停止，首次部署无服务属于正常状态。
+printf '%s\n' '正在切换产物、准备服务和检查前后台。'
 if /usr/bin/systemctl is-active --quiet codex-web-gateway.service; then
     printf 'stop\n' | sudo -n "$helper"
 fi

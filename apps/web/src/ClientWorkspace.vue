@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, useId, watch } from 'vue';
+import { isApprovalPolicy, type ApprovalPolicy } from '../../../packages/approval-policy';
 import MarkdownIt from 'markdown-it';
 import DOMPurify from 'dompurify';
 import { io, type Socket } from 'socket.io-client';
@@ -90,11 +91,11 @@ function saveDraft(session: string) {
 }
 const draft = computed({ get: () => draftFor(selected.value).text, set: text => { draftFor(selected.value).text = text; saveDraft(selected.value); } });
 const attachments = computed(() => draftFor(selected.value).attachments);
-const initialPreference = remembered(storageKey + ':new-preferences', { model: '', effort: '', fast: false });
+const initialPreference = remembered<{ model: string; effort: string; fast: boolean; policy?: ApprovalPolicy }>(storageKey + ':new-preferences', { model: '', effort: '', fast: false });
 const sending = ref(false), composerError = ref(''), sessionNotice = ref(''), modelList = ref<any[]>([]), model = ref(initialPreference.model), effort = ref(initialPreference.effort), modelError = ref('');
 const fastTurn = ref(initialPreference.fast);
-const policy = ref(remembered<'request' | 'auto' | 'readonly'>(storageKey + ':policy', 'request'));
-watch(policy, value => remember(storageKey + ':policy', value));
+const defaultPolicy = remembered<Exclude<ApprovalPolicy, 'full'>>(storageKey + ':policy', 'request');
+const policy = ref<ApprovalPolicy>(isApprovalPolicy(initialPreference.policy) ? initialPreference.policy : defaultPolicy);
 const quota = ref<any>(), quotaError = ref(''), live = ref<LiveTurn>();
 const pendingSubmission = shallowRef<{ session: string; rows: ConversationMessage[]; live?: LiveTurn }>();
 const submissionHere = computed(() => pendingSubmission.value?.session === selected.value ? pendingSubmission.value : undefined);
@@ -106,7 +107,7 @@ const deletingSessions = reactive(new Set<string>());
 const removedSessions = new Set<string>();
 async function loadModels() { try { modelList.value = (await api('/models')).models; if (!model.value) { model.value = modelList.value[0]?.model || ''; effort.value = selectedModel.value?.defaultEffort || ''; } modelError.value = ''; } catch (e: any) { modelError.value = e.message; } }
 async function loadQuota() { try { quota.value = await api('/quota'); quotaError.value = ''; } catch (e: any) { quotaError.value = e.message; } }
-async function newSession() { await run(async () => { const r = await api('/sessions', 'POST', {}); await refreshSessions(); await choose(r.id); sessionNotice.value = '新会话已创建。'; }); }
+async function newSession() { await run(async () => { const r = await api('/sessions', 'POST', selected.value ? {} : { preferences: preferenceBody() }); await refreshSessions(); await choose(r.id); sessionNotice.value = '新会话已创建。'; }); }
 async function pinSession(s: any) { await run(async () => { await api('/sessions/' + s.id + '/pin', 'PUT', { pinned: !s.pinned }); await refreshSessions(); sessionNotice.value = s.pinned ? '已取消置顶。' : '会话已置顶。'; }); }
 async function deleteSession(s: any) {
   if (deletingSessions.has(s.id)) return;
@@ -195,6 +196,7 @@ async function sendMessage(steer = false) {
 const slotOffer = ref<{ session: string; id: string; message: { text: string; files: string[]; images: string[] } }>();
 const paidSlot = ref<{ id: string; kind: string; state: string; failure?: string }>();
 const applyingSlot = ref(false);
+const applyingSlotKind = ref<'reserve' | 'immediate'>();
 const submittedSlots = new Map<string, NonNullable<typeof slotOffer.value>>();
 let slotReadAt = 0;
 watch(selected, () => { slotOffer.value = undefined; paidSlot.value = undefined; slotReadAt = 0; });
@@ -233,13 +235,14 @@ async function requestPaidSlot(kind: 'reserve' | 'immediate') {
         source.attachments.some(file => ![...offer.message.files, ...offer.message.images].includes(file.path))) {
       composerError.value = '输入内容已修改，请重新发送后再预约。'; slotOffer.value = undefined; return;
     }
+    applyingSlotKind.value = kind;
     const result = await api('/sessions/' + offer.session + '/paid-slot', 'POST', { id: offer.id, kind, message: offer.message });
     submittedSlots.set(offer.session, offer);
     if (offer.session === selected.value) { paidSlot.value = result.slot; slotOffer.value = undefined; composerError.value = ''; }
   } catch (error: any) {
     if (error !== 'cancel' && error !== 'close' && !cancelled(error)) composerError.value = error.message;
     if (error?.code === 'MILK_INSUFFICIENT') notifyMilkShortage('消息未发送', error.message);
-  } finally { applyingSlot.value = false; }
+  } finally { applyingSlot.value = false; applyingSlotKind.value = undefined; }
 }
 async function cancelPaidSlot() {
   if (!paidSlot.value || !selected.value) return;
@@ -731,8 +734,11 @@ function setLive(result: LiveTurn) {
 const manualCompaction = ref('');
 const contextCompacting = computed(() => Boolean(live.value?.contextCompacting || selected.value && manualCompaction.value === selected.value));
 const contextLocked = computed(() => sending.value || live.value?.busy);
-const contextLabel = computed(() => contextCompacting.value ? '正在压缩上下文' : contextLocked.value ? '任务执行期间无法压缩上下文' :
-  live.value?.contextPercent === undefined ? '上下文占用暂不可用' : '上下文已使用 ' + live.value.contextPercent + '%');
+const contextPercent = computed(() => live.value?.contextPercent === undefined ? undefined : Math.max(0, Math.min(100, live.value.contextPercent)));
+const waterHeight = computed(() => 14 * (contextPercent.value ?? 0) / 100);
+const contextClip = useId();
+const contextLabel = computed(() => [contextCompacting.value ? '正在压缩上下文' : contextLocked.value ? '任务执行期间无法压缩上下文' : '',
+  contextPercent.value === undefined ? '上下文占用暂不可用' : '上下文已使用 ' + contextPercent.value + '%'].filter(Boolean).join(' · '));
 async function compactContext() {
   const id = selected.value, percent = live.value?.contextPercent;
   if (!id || percent === undefined || contextCompacting.value || contextLocked.value) return;
@@ -794,8 +800,13 @@ function watchLive() {
 watch([selected, isActive, available], watchLive);
 const loadingPreferences = ref(false), savingPreferences = ref(false);
 let preferenceEpoch = 0;
-let savedPreference = { model: '', effort: '', fast: false };
-function preferenceBody() { return { model: model.value, fast: fastTurn.value, ...(effort.value ? { effort: effort.value } : {}) }; }
+let savedPreference = { model: '', effort: '', fast: false, policy: defaultPolicy as ApprovalPolicy };
+function preferenceBody() { return { model: model.value, fast: fastTurn.value, policy: policy.value, ...(effort.value ? { effort: effort.value } : {}) }; }
+function flashSession(event: PointerEvent) {
+  if (event.button !== 0 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  (event.currentTarget as HTMLElement).animate([ { filter: 'brightness(.91)', transform: 'scale(.985)' },
+    { filter: 'brightness(1)', transform: 'scale(1)' } ], { duration: 240, easing: 'ease-out' });
+}
 async function choose(id: string) {
   showTab('conversation');
   if (id === selected.value) return readHistory(true);
@@ -815,12 +826,14 @@ async function choose(id: string) {
   model.value = '';
   effort.value = '';
   fastTurn.value = false;
+  policy.value = defaultPolicy;
   modelError.value = '';
   if (!id) {
-    const draft = remembered(storageKey + ':new-preferences', { model: '', effort: '', fast: false });
+    const draft = remembered<{ model: string; effort: string; fast: boolean; policy?: ApprovalPolicy }>(storageKey + ':new-preferences', { model: '', effort: '', fast: false });
     model.value = draft.model || modelList.value[0]?.model || '';
     effort.value = draft.effort || selectedModel.value?.defaultEffort || '';
     fastTurn.value = draft.fast;
+    policy.value = isApprovalPolicy(draft.policy) ? draft.policy : defaultPolicy;
     loadingPreferences.value = false;
     return;
   }
@@ -830,7 +843,8 @@ async function choose(id: string) {
     model.value = saved.model || modelList.value[0]?.model || '';
     effort.value = saved.effort || selectedModel.value?.defaultEffort || '';
     fastTurn.value = saved.fast === true || saved.fast === 1;
-    savedPreference = { model: model.value, effort: effort.value, fast: fastTurn.value };
+    policy.value = isApprovalPolicy(saved.policy) ? saved.policy : defaultPolicy;
+    savedPreference = { model: model.value, effort: effort.value, fast: fastTurn.value, policy: policy.value };
   } catch (e: any) {
     if (!cancelled(e) && epoch === preferenceEpoch) modelError.value = e.message;
   } finally {
@@ -841,16 +855,16 @@ async function savePreference(modelChanged = false) {
   if (modelChanged) effort.value = selectedModel.value?.defaultEffort || '';
   const id = selected.value;
   if (!id) {
-    remember(storageKey + ':new-preferences', { model: model.value, effort: effort.value, fast: fastTurn.value });
+    remember(storageKey + ':new-preferences', { model: model.value, effort: effort.value, fast: fastTurn.value, policy: policy.value });
     return;
   }
   savingPreferences.value = true;
   try {
     await api('/sessions/' + id + '/preferences', 'PUT', preferenceBody());
-    if (id === selected.value) { savedPreference = { model: model.value, effort: effort.value, fast: fastTurn.value }; modelError.value = ''; }
+    if (id === selected.value) { savedPreference = { model: model.value, effort: effort.value, fast: fastTurn.value, policy: policy.value }; modelError.value = ''; }
   } catch (e: any) {
     if (id === selected.value) {
-      model.value = savedPreference.model; effort.value = savedPreference.effort; fastTurn.value = savedPreference.fast; modelError.value = e.message;
+      model.value = savedPreference.model; effort.value = savedPreference.effort; fastTurn.value = savedPreference.fast; policy.value = savedPreference.policy; modelError.value = e.message;
     }
   }
   finally { savingPreferences.value = false; }
@@ -1160,7 +1174,7 @@ onUnmounted(() => {
         <hr v-if="index > 0 && sessions[index - 1].pinned && !s.pinned" class="session-pin-divider" />
         <el-dropdown trigger="contextmenu" placement="bottom-start" popper-class="session-context-menu" class="session-wrap" :disabled="deletingSessions.has(s.id)"
           @command="(command: string) => command === 'rename' ? renameSession(s) : command === 'pin' ? pinSession(s) : deleteSession(s)">
-          <button class="session" :class="{ active: selected === s.id, 'session-deleting': deletingSessions.has(s.id) }"
+          <button class="session" :class="{ active: selected === s.id, 'session-deleting': deletingSessions.has(s.id) }" :aria-pressed="selected === s.id" @pointerdown="flashSession"
             :aria-busy="deletingSessions.has(s.id)" :disabled="deletingSessions.has(s.id)"
             :title="[s.title, displayTime(s.modified)].filter(Boolean).join('\n')" @click="choose(s.id)">
             <strong><span v-if="s.busy || selected === s.id && live?.busy" class="session-running" aria-label="执行中"></span>{{ s.pinned ? '⌃ ' : '' }}{{ sessionTitlePreview(s.title) }}</strong>
@@ -1285,10 +1299,11 @@ onUnmounted(() => {
         <template v-if="slotOffer">
           <el-button :disabled="applyingSlot" @click="requestPaidSlot('reserve')">预约空闲槽位 · 2g</el-button>
           <el-button :disabled="applyingSlot" @click="requestPaidSlot('immediate')">等不及了，现在执行</el-button>
+          <span v-if="applyingSlotKind" role="status">{{ applyingSlotKind === 'immediate' ? '正在分配一次性钞能力任务槽位中' : '正在预约公共备用任务槽位' }}</span>
         </template>
         <template v-else-if="paidSlot">
-          <span role="status">{{ paidSlot.state === 'failed' ? paidSlot.failure || '预约未能启动' : paidSlot.state === 'starting' ? '正在启动任务…' : '正在预约公共备用槽位…' }}</span>
-          <el-button v-if="paidSlot.state === 'waiting'" text @click="cancelPaidSlot">取消预约</el-button>
+          <span role="status">{{ paidSlot.state === 'failed' ? paidSlot.failure || '任务槽位分配失败' : paidSlot.kind === 'immediate' ? '正在分配一次性钞能力任务槽位中' : paidSlot.state === 'starting' ? '正在启动任务…' : '正在预约公共备用任务槽位' }}</span>
+          <el-button v-if="paidSlot.state === 'waiting'" text @click="cancelPaidSlot">{{ paidSlot.kind === 'immediate' ? '取消分配' : '取消预约' }}</el-button>
         </template>
       </div>
       <p v-if="availableMilk !== undefined && availableMilk < 200" class="milk-balance-notice" role="status">
@@ -1297,8 +1312,10 @@ onUnmounted(() => {
       <form v-if="available" class="composer" @submit.prevent="sendMessage()" @input="activity" @dragover="dragComposerFiles" @drop.stop="dropComposerFiles">
         <button type="button" class="composer-context" :class="{ 'context-compacting': contextCompacting }"
           :disabled="contextCompacting || contextLocked || live?.contextPercent === undefined" :title="contextLabel" :aria-label="contextLabel" @click="compactContext">
-          <svg v-if="contextLocked && !contextCompacting" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="var(--app-muted)" stroke-width="2">
-            <circle cx="12" cy="12" r="8" /><path d="m6.4 6.4 11.2 11.2" />
+          <svg v-if="contextLocked" viewBox="0 0 24 24" aria-hidden="true">
+            <clipPath :id="contextClip"><circle cx="12" cy="12" r="7" /></clipPath>
+            <rect x="5" :y="19 - waterHeight" width="14" :height="waterHeight" :clip-path="'url(#' + contextClip + ')'" fill="var(--app-status-blue)" />
+            <g fill="none" stroke="var(--app-muted)" stroke-width="2"><circle cx="12" cy="12" r="8" /><path d="m6.4 6.4 11.2 11.2" /></g>
           </svg>
           <svg v-else viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--app-line)" stroke-width="2" />
             <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" pathLength="100" :stroke-dasharray="(contextCompacting ? 28 : live?.contextPercent ?? 0) + ' 100'" transform="rotate(-90 12 12)" />
@@ -1309,7 +1326,7 @@ onUnmounted(() => {
         </button>
         <ComposerGlow :active="!!submissionHere" />
         <div class="composer-options">
-          <el-select v-model="policy" class="composer-policy" aria-label="审批策略"><el-option label="请求批准" value="request" /><el-option label="帮我批准" value="auto" /><el-option label="只读" value="readonly" /></el-select>
+          <el-select v-model="policy" class="composer-policy" :class="{ 'composer-policy-full': policy === 'full' }" aria-label="审批策略" :disabled="loadingPreferences || savingPreferences" @change="savePreference()"><el-option label="请求批准" value="request" /><el-option label="帮我批准" value="auto" /><el-option label="只读" value="readonly" /><el-option class="composer-policy-full" label="完全访问" value="full" /></el-select>
           <el-select v-model="model" :style="{ '--composer-option-width': 'calc(' + Math.min(22, String(selectedModel?.label || model || '默认模型').length) + 'ch + 42px)' }" placeholder="默认模型" aria-label="Codex模型" :disabled="!modelList.length || loadingPreferences || savingPreferences" @change="savePreference(true)"><el-option v-for="m in modelList" :key="m.model" :label="m.label" :value="m.model" /></el-select>
           <el-select v-model="effort" :style="{ '--composer-option-width': 'calc(' + Math.max(5, effort.length) + 'ch + 30px)' }" placeholder="强度" aria-label="推理强度" :disabled="!selectedModel?.efforts?.length || loadingPreferences || savingPreferences" @change="savePreference()"><el-option v-for="e in selectedModel?.efforts || []" :key="e" :value="e" :label="e" /></el-select>
         </div>

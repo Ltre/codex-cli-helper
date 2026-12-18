@@ -70,11 +70,10 @@ if ($ConnectionFile) {
     $connection = Resolve-DeployConnection $deployment
     $serverHost = $connection.HostName
     $knownHosts = @(Get-DeployKnownHosts $KnownHostsFile)
-    if (-not $knownHosts.Count) { throw '找不到可信 SSH 主机密钥记录。请先独立核对服务器指纹并用 OpenSSH 保存。' }
+    $sshKeygen = (Get-Command ssh-keygen.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    Confirm-DeployHostRecord $connection $knownHosts $sshKeygen
     $passwordAuth = -not $connection.KeyPath
-    if ($passwordAuth) {
-        $sshKeygen = (Get-Command ssh-keygen.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    } else {
+    if (-not $passwordAuth) {
         $sshExe = (Get-Command ssh.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     }
 }
@@ -93,6 +92,7 @@ $encoding = [Text.UTF8Encoding]::new($false)
 $previousEncoding = [Console]::OutputEncoding
 $previousPipeEncoding = $OutputEncoding
 $remoteStarted = $false
+$totalTime = [Diagnostics.Stopwatch]::StartNew()
 [void][IO.Directory]::CreateDirectory($temp)
 try {
     [Console]::OutputEncoding = $encoding
@@ -110,6 +110,7 @@ try {
         if (-not (Test-Path -LiteralPath (Join-Path $workspaceRoot $entry) -PathType Leaf)) { throw "缺少发布文件：$entry" }
     }
     if (-not $ConnectionFile) {
+        Write-Host '编译该 profile 的 Windows 桌面客户端。'
         & (Join-Path $workspaceRoot 'tool/build-desktop/build.ps1') -EndpointLines $deployment.EndpointLines -OutputDirectory $desktopOutput | Out-Null
     }
 
@@ -117,16 +118,18 @@ try {
     $tarArguments = @('-czf', $archive, '-C', $workspaceRoot) + $releaseItems
     if (Test-Path -LiteralPath $desktopFile -PathType Leaf) { $tarArguments += @('-C', $desktopRoot, 'dist/desktop/CodexDesktop.exe') }
     $tarArguments += @('-C', $PSScriptRoot, 'deploy-release.sh', 'prune-releases.py')
+    Write-Host '正在打包并计算 SHA-256。'
     & $tar @tarArguments
     if ($LASTEXITCODE -ne 0) { throw '发布打包失败。' }
     $stream = [IO.File]::OpenRead($archive)
+    $archiveBytes = $stream.Length
     $hasher = [Security.Cryptography.SHA256]::Create()
     try { $sha = [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
     finally { $stream.Dispose(); $hasher.Dispose() }
     $prepare = 'set -eu; test "$(id -un)" = codex-web-deploy; test -d /opt/codex-web-monitor; test ! -L /opt/codex-web-monitor; test -w /opt/codex-web-monitor; test "$(stat -c %u /opt/codex-web-monitor)" = "$(id -u)"; umask 077; mkdir ' + $serverStage
     $release = "set -eu; umask 022; cd $serverStage; printf '%s  %s\n' '$sha' release.tar.gz | sha256sum -c -; tar -xzf release.tar.gz; sh ./deploy-release.sh '$id'"
     $remoteStarted = $true
-    Write-Host "开始发布到 $serverHost，本次暂存目录 $serverStage。"
+    Write-Host "开始发布到 $serverHost，本次暂存目录 $serverStage，发布包 $archiveBytes B。"
     if ($passwordAuth) {
         $password = $deployment.Ssh.password
         if ($null -ne $password -and $password -isnot [string]) { throw '配置中的 SSH 密码必须是字符串。' }
@@ -149,7 +152,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw '发布包上传失败，尚未切换已运行版本。' }
         Invoke-Remote $release
     }
-    Write-Host '发布完成，前后台健康检查已通过。'
+    Write-Host "发布完成，前后台健康检查已通过。总耗时 $([int]$totalTime.Elapsed.TotalSeconds) 秒。"
 } catch {
     if ($remoteStarted) { Write-Warning "若服务器已创建本次暂存目录，可在 $serverStage 核查进度和 previous 目录。" }
     throw

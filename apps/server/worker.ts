@@ -209,6 +209,13 @@ export async function worker(config: WorkerConfig) {
   });
   app.get('/files/text', async request => files.readText((request.query as any).path));
   app.post('/files/directory-sizes', async request => files.directorySizes((request.body as any)?.paths));
+  app.get('/desktop/directory-size', async (request, reply) => {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once('close', cancel);
+    try { return await files.desktopDirectorySize((request.query as { path?: string }).path, controller.signal); }
+    finally { reply.raw.off('close', cancel); }
+  });
   app.put('/files/text', { bodyLimit: 20 * 1024 * 1024 }, async request => {
     const { text, version } = (request.body ?? {}) as any;
     return files.writeText((request.query as any).path, text, version, storageLimit(request));

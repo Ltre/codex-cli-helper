@@ -87,9 +87,10 @@ type transferProgress struct {
 	files, directories, totalFiles, totalDirectories int
 	skippedLinks                                     int
 	bytes, totalBytes                                int64
+	preparing                                        string
 }
 
-func (task transferTask) plan(ctx context.Context, root *os.Root) ([]fileInfo, int, error) {
+func (task transferTask) plan(ctx context.Context, root *os.Root, preparing func(string)) ([]fileInfo, int, error) {
 	var plan []fileInfo
 	skipped, limit := 0, maxDownloadItems
 	if task.upload {
@@ -139,6 +140,12 @@ func (task transferTask) plan(ctx context.Context, root *os.Root) ([]fileInfo, i
 				}
 			}
 		} else {
+			if err := task.gate.wait(ctx); err != nil {
+				return err
+			}
+			if preparing != nil {
+				preparing("/" + path.Join(task.remote, item.Path))
+			}
 			request, cancel := context.WithTimeout(ctx, 12*time.Second)
 			children, err := task.client.files(request, task.environment, path.Join(task.remote, item.Path))
 			cancel()
@@ -224,7 +231,9 @@ func (task transferTask) run(ctx context.Context, update func(transferProgress))
 			return errors.New("本地目录已变化，传输未开始")
 		}
 	}
-	plan, skipped, err := task.plan(ctx, root)
+	plan, skipped, err := task.plan(ctx, root, func(directory string) {
+		update(transferProgress{preparing: directory})
+	})
 	if err != nil {
 		return err
 	}

@@ -124,8 +124,18 @@ test('backup encrypts complete ordered segments and failure cleanup keeps earlie
   const state = await mkdtemp(path.join(tmpdir(), 'codex-test-backups-'));
   t.after(() => rm(state, { recursive: true, force: true }));
   const data = Buffer.alloc(backupChunkBytes + 37, 101), objects = new Map<string, Buffer>();
+  let firstWrite: { key: string; body: Buffer } | undefined, retried = false;
   const reading: S3Exchange = async (url, input) => {
     const key = url.pathname;
+    if (input.method === 'PUT' && !firstWrite) {
+      firstWrite = { key, body: input.body };
+      return { status: 500, body: Buffer.from('<Error><Code>InternalError</Code></Error>'), headers: { 'x-amz-request-id': 'fixture-500' } };
+    }
+    if (input.method === 'PUT' && !retried) {
+      assert.equal(key, firstWrite?.key);
+      assert.strictEqual(input.body, firstWrite?.body);
+      retried = true;
+    }
     if (input.method === 'PUT') objects.set(key, input.body);
     if (input.method === 'DELETE') objects.delete(key);
     assert.match(input.headers.authorization, /AWS4-HMAC-SHA256/);
@@ -148,6 +158,7 @@ test('backup encrypts complete ordered segments and failure cleanup keeps earlie
     };
     const ready = await wait();
     assert.equal(ready.status, 'completed');
+    assert.equal(retried, true);
     const key = Buffer.from(manager.recoveryKey(), 'base64url'), objectKey = String(ready.detail);
     const manifest = JSON.parse(decryptBackup(key, objects.get('/S3API/fixture/' + objectKey)!, objectKey).toString());
     assert.match(objectKey, /^000001-\d{8}\/[a-f0-9]{32}\/manifest\.cwmb$/);
@@ -198,7 +209,7 @@ test('failed-backup cleanup uses the rotated Secret for its original storage ide
   try {
     await manager.configure('core', original);
     const job = manager.start('core');
-    for (let count = 0; count < 100 && manager.view(1).active; count++) await delay(20);
+    for (let count = 0; count < 350 && manager.view(1).active; count++) await delay(20);
     assert.equal(manager.view(1).history[0].status, 'failed');
     assert.equal(objects.size, 1);
     allowedSecret = rotated;

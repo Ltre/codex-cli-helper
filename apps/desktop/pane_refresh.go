@@ -56,6 +56,16 @@ func (pane *filePane) updateEntries(entries []fileInfo) {
 		}
 	}
 	pane.entries = entries
+	for relative, measurement := range pane.directorySizes {
+		if current, ok := next[relative]; !ok || !samePaneEntry(current, measurement.entry) {
+			delete(pane.directorySizes, relative)
+		}
+	}
+	for relative := range pane.directorySizeLabels {
+		if _, ok := next[relative]; !ok {
+			delete(pane.directorySizeLabels, relative)
+		}
+	}
 	navigateSelection(pane)
 }
 
@@ -107,7 +117,9 @@ func (ui *desktopUI) refreshVisiblePanes() {
 	}
 	ui.refreshVisiblePane(ui.local, nil, environment{})
 	if env := ui.current.selected; env.ID != "" {
-		ui.refreshVisiblePane(ui.remotePane(ui.current), ui.current, env)
+		pane := ui.remotePane(ui.current)
+		ui.refreshVisiblePane(pane, ui.current, env)
+		ui.scanDirectorySizes(pane, ui.current, env)
 	}
 }
 

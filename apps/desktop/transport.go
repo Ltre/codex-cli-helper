@@ -267,6 +267,12 @@ func (c *webClient) files(ctx context.Context, environment, directory string) ([
 	}
 }
 
+func (c *webClient) directorySize(ctx context.Context, environment, directory string) (*int64, error) {
+	var result struct{ Bytes *int64 }
+	err := c.json(ctx, http.MethodGet, "/api/desktop/directory-size", url.Values{"environment": {environment}, "path": {directory}}, nil, &result)
+	return result.Bytes, err
+}
+
 func (c *webClient) fileAction(ctx context.Context, environment, route string, input any) error {
 	var result json.RawMessage
 	return c.json(ctx, http.MethodPost, route, url.Values{"environment": {environment}}, input, &result)

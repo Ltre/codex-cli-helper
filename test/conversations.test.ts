@@ -158,6 +158,20 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     assert.equal((await c.list())[0].title, 'My title');
     await assert.rejects(c.remove(id), /处理中/);
     cli.emit('notification', { method: 'turn/completed', params: { threadId: 'test-native-thread', turn: { status: 'completed' } } });
+    const fullPreference = { model: 'test-model', effort: 'high', policy: 'full' };
+    await c.savePreferences(id, fullPreference);
+    const loadedPreference = await c.getPreferences(id);
+    assert.ok('policy' in loadedPreference);
+    assert.equal(loadedPreference.policy, 'full');
+    await c.send(id, { text: 'full access in this environment' }, [], 'environment-a');
+    const fullTurn = calls.filter(x => x.method === 'turn/start').at(-1).params;
+    assert.equal(fullTurn.approvalPolicy, 'never');
+    assert.equal(fullTurn.sandboxPolicy.type, 'externalSandbox');
+    const fullCli = connections.at(-1)!;
+    fullCli.emit('serverRequest', { id: 21, method: 'item/commandExecution/requestApproval', params: { threadId: 'test-native-thread', turnId: 'turn-test', command: 'pwd' } });
+    assert.ok(calls.some(x => x.method === 'server-rejected' && x.id === 21));
+    assert.deepEqual(c.live(id, 'environment-a').approvals, []);
+    fullCli.emit('notification', { method: 'turn/completed', params: { threadId: 'test-native-thread', turn: { status: 'completed' } } });
     await c.remove(id); assert.equal((await c.list()).length, 0); assert.equal(c.live(id).text, ''); assert.ok(calls.some(x => x.method === 'thread/delete'));
     const turn = calls.find(x => x.method === 'turn/start').params; assert.equal(turn.approvalPolicy, 'on-request'); assert.equal(turn.sandboxPolicy.type, 'externalSandbox'); assert.equal(turn.model, 'test-model'); assert.equal(turn.effort, 'high');
   } finally { c.close(); await rollouts.close(); await rm(home, { recursive: true, force: true }); }

@@ -33,6 +33,7 @@ test('密码发布按主机密钥、登录、上传、远端发布的顺序运�
   const clients = new Set();
   const operations = [];
   const uploaded = [];
+  const bundleBytes = () => Buffer.concat(uploaded.toSorted((a, b) => a.offset - b.offset).map(row => row.data));
   let uploadedBytes = 0;
   let exitCode = 0;
   const server = new ssh2.Server({ hostKeys: [key] }, client => {
@@ -57,8 +58,7 @@ test('密码发布按主机密钥、登录、上传、远端发布的顺序运�
         const ok = ssh2.utils.sftp.STATUS_CODE.OK;
         sftp.on('OPEN', (id, name) => { operations.push(name); sftp.handle(id, Buffer.from([0])); });
         sftp.on('WRITE', (id, _, offset, data) => {
-          assert.equal(offset, uploadedBytes);
-          uploaded.push(data);
+          uploaded.push({ offset, data });
           uploadedBytes += data.length;
           sftp.status(id, ok);
         });
@@ -82,7 +82,7 @@ test('密码发布按主机密钥、登录、上传、远端发布的顺序运�
     await writeFile(knownHosts, record + publicKey(key) + '\n');
     const valid = await invoke(request);
     assert.equal(valid.code, 0, valid.output + JSON.stringify(operations));
-    assert.equal(Buffer.concat(uploaded).toString(), 'archive data');
+    assert.equal(bundleBytes().toString(), 'archive data');
     assert.deepEqual(operations, [['auth', 'password'], 'prepare', '/stage/release.tar.gz', 'publish']);
 
     uploaded.length = 0;
@@ -113,7 +113,7 @@ test('密码发布按主机密钥、登录、上传、远端发布的顺序运�
       const [code] = await once(command, 'close');
       assert.equal(code, 0, output);
       assert.doesNotMatch(output, new RegExp(password));
-      const bundle = Buffer.concat(uploaded);
+      const bundle = bundleBytes();
       const checksum = createHash('sha256').update(bundle).digest('hex');
       assert.ok(operations.at(-1).includes(checksum));
       await writeFile(archive, bundle);
