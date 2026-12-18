@@ -161,6 +161,36 @@ test('cash recharge requests do not fund or create a rental, and explicit admin 
   } finally { book.close(); }
 });
 
+test('first paid plan starts at payment even with an account expiry and an earlier returned ticket', async () => {
+  const { book, id } = await fixture();
+  try {
+    const now = Date.now();
+    const accountExpiry = now + 13 * 86_400_000;
+    book.configure(id, { expiresAt: accountExpiry });
+    const billing = book.milkBilling;
+    const tickets = new RechargeTickets(book.db, book.runtimeSlots, billing, new TaskSlots(book.db));
+    const png = (await sharp({ create: { width: 10, height: 10, channels: 3, background: '#123456' } }).png().toBuffer()).toString('base64');
+    await tickets.configure({ qr: png });
+    const order = { monthly: 30, months: 1, slots: 0, slotMonths: 1, exchange: 0, note: '', proof: [png] };
+    const returned = randomUUID(), paid = randomUUID();
+    await tickets.submit(id, 'customer-fixture', { ...order, id: returned });
+    tickets.resolve(returned, 'returned', 'fixture');
+    await tickets.submit(id, 'customer-fixture', { ...order, id: paid });
+    const quote = tickets.project(paid, 'monthly');
+    assert.equal(quote.kind, 'monthly');
+    assert.ok(quote.starts >= now && quote.starts <= Date.now());
+    const balance = billing.wallet(id).balance;
+    tickets.fulfill(paid, 'monthly', { starts: quote.starts, yuan: quote.yuan, note: '' });
+    assert.equal(tickets.resolve(paid, 'processed', '').status, 'processed');
+    assert.equal(billing.wallet(id).balance, balance + 3000);
+    const [active] = billing.monthlyPeriods(id);
+    const renewal = billing.monthlyQuote(id, 50, 1);
+    assert.equal(renewal.starts, active.ends);
+    billing.receivePayment(id, { kind: 'monthly', yuan: 50, months: 1, reference: 'fixture-pending-renewal' });
+    assert.equal(billing.wallet(id).balance, balance + 3000);
+  } finally { book.close(); }
+});
+
 test('support links are single-use, time-limited and bound to the original administrator session', async () => {
   const { book, id } = await fixture();
   try {

@@ -20,6 +20,8 @@ test('recharge projects credit only the selected project, preserve original Tele
     await tickets.configure({ qr: proof, bot: '12345:sample-token-only-for-tests', chat: '-123456' });
     const paidUntil = addSingaporeMonths(Date.now(), 1);
     book.db.prepare('UPDATE accounts SET expires_at=? WHERE id=?').run(paidUntil, account);
+    book.db.prepare('INSERT INTO milk_payment_receipts VALUES(?,?,?,?,?,?,?,?)')
+      .run('fixture-legacy-paid-month', account, 'monthly', 30, 3000, 0, paidUntil, Date.now());
     await tickets.submit(account, 'fixture', { id, monthly: 50, months: 2, slots: 0, slotMonths: 1, exchange: 20,
       taskSlots: 2, taskMonths: 2, note: '请核对凭证', proof: [proof] });
     assert.equal(billing.wallet(account).balance, 0);

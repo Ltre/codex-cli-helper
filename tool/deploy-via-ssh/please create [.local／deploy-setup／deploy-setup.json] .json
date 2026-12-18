@@ -1,5 +1,5 @@
 {
-	"profile_SG": {
+	"profile_SG_TEST": {
 		
 		"deploy_ssh": {
 			"host": "",
@@ -30,7 +30,7 @@
 		
 	},
 	
-	"profile_TOKYO": {
+	"profile_SG_PROD": {
 		
 		"deploy_ssh": {
 			"host": "",

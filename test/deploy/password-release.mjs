@@ -98,7 +98,7 @@ test('密码发布按主机密钥、登录、上传、远端发布的顺序运�
       uploadedBytes = 0;
       const api = 'https://profile-fixture.example.invalid/';
       const config = join(directory, 'fixture profiles.json');
-      await writeFile(config, JSON.stringify({ profile_TOKYO: {
+      await writeFile(config, JSON.stringify({ profile_SG_PROD: {
         deploy_ssh: { host: request.host, port, username: 'codex-web-deploy', authentication: 'password', password },
         api: [{ id: 'main', name: '当前所选线路', api }],
       } }));
@@ -106,7 +106,7 @@ test('密码发布按主机密钥、登录、上传、远端发布的顺序运�
       const pathKey = Object.keys(env).find(key => key.toLowerCase() === 'path') ?? 'PATH';
       env[pathKey] = [dirname(process.execPath), env[pathKey]].filter(Boolean).join(delimiter);
       const command = spawn('powershell.exe', ['-NoProfile', '-File', deploy, '-ConfigFile', config,
-        '-Profile', 'profile_TOKYO', '-KnownHostsFile', knownHosts, '-SkipBuild'], { env });
+        '-Profile', 'profile_SG_PROD', '-KnownHostsFile', knownHosts, '-SkipBuild'], { env });
       let output = '';
       command.stdout.on('data', chunk => { output += chunk; });
       command.stderr.on('data', chunk => { output += chunk; });

@@ -36,6 +36,31 @@ try {
     await wait(50);
   }
   if (!metrics?.result.value) throw Error('UI metrics did not become ready');
+  if (process.argv.includes('--check-managed-admin-reads')) {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      const sleep = () => new Promise(resolve => setTimeout(resolve, 35));
+      const until = async (read, message) => {
+        const deadline = performance.now() + 3000;
+        while (performance.now() < deadline) { if (read()) return; await sleep(); }
+        throw Error(message);
+      };
+      const pane = document.querySelector('#pane-users');
+      const has = value => pane.textContent.includes(value);
+      document.querySelector('#tab-users').click();
+      await until(() => has('正在加载 Linux 客户'), '首次加载显示为空列表');
+      await until(() => has('managed-fixture-2'), '首次 503 后没有自动恢复');
+      [...pane.querySelectorAll('button')].find(button => button.textContent.trim() === '刷新').click();
+      await until(() => has('managed-fixture-3'), '刷新等待了 Web 账号或 Codex 状态接口');
+      const reads = await (await fetch('/api/fixture/managed-admin-reads')).json();
+      document.querySelector('#tab-milk').click();
+      document.querySelector('#tab-users').click();
+      await until(() => has('managed-fixture-4'), '切回时没有重新获取列表');
+      return { independent: reads.accounts === 1 && !reads.accountsReturned, refreshedList: true, revisit: true };
+    })()` });
+    featureChecks = result.result.value;
+    if (result.exceptionDetails || !featureChecks || !Object.values(featureChecks).every(Boolean))
+      throw Error('Managed Linux reads: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
+  }
   if (process.argv.includes('--check-admin-history')) {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
       const until = async (read, detail) => {

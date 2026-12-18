@@ -1,8 +1,7 @@
-﻿[CmdletBinding(DefaultParameterSetName='Manual')]
+﻿[CmdletBinding()]
 param(
-    [Parameter(ParameterSetName='Profile', Mandatory)][string]$ConfigFile,
-    [Parameter(ParameterSetName='Profile')][string]$Profile,
-    [Parameter(ParameterSetName='Legacy', Mandatory)][string]$ConnectionFile,
+    [string]$ConfigFile,
+    [string]$Profile,
     [string]$KnownHostsFile,
     [string]$NodePath,
     [switch]$SkipBuild
@@ -46,37 +45,13 @@ function Invoke-ProjectBuild([string]$Executable, [bool]$NeedsPasswordClient) {
     } finally { $env:PATH = $previousPath; Pop-Location }
 }
 
-$knownHosts = @()
-$passwordAuth = $false
-if ($ConnectionFile) {
-    if ($KnownHostsFile) { throw '旧版 -ConnectionFile 沿用原主机密钥设置。请用 -ConfigFile 指定新的主机密钥记录。' }
-    . (Join-Path $workspaceRoot 'tool/ssh-connection.ps1')
-    $client = Get-ProjectSshClient -WorkspaceRoot $workspaceRoot -ConnectionFile $ConnectionFile
-    if ($client.Username -cne 'codex-web-deploy') { throw '发布账号固定为 codex-web-deploy。' }
-    $serverHost = $client.HostName
-    $sshExe = $client.Executable
-    $sshArguments = $client.Arguments
-    $scpArguments = @()
-    for ($i = 0; $i -lt $sshArguments.Count; $i++) {
-        switch ($sshArguments[$i]) {
-            '-T' { }
-            '-p' { $i++; $scpArguments += @('-P', $sshArguments[$i]) }
-            '-l' { $i++; $scpArguments += @('-o', ('User=' + $sshArguments[$i])) }
-            default { $scpArguments += $sshArguments[$i] }
-        }
-    }
-} else {
-    $deployment = if ($ConfigFile) { Read-DeployProfile $ConfigFile $Profile } else { Read-ManualDeployment }
-    $connection = Resolve-DeployConnection $deployment
-    $serverHost = $connection.HostName
-    $knownHosts = @(Get-DeployKnownHosts $KnownHostsFile)
-    $sshKeygen = (Get-Command ssh-keygen.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    Confirm-DeployHostRecord $connection $knownHosts $sshKeygen
-    $passwordAuth = -not $connection.KeyPath
-    if (-not $passwordAuth) {
-        $sshExe = (Get-Command ssh.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    }
-}
+$deployment = Read-DeployProfile $ConfigFile $Profile
+$connection = Resolve-DeployConnection $deployment
+$serverHost = $connection.HostName
+$sshKeygen = (Get-Command ssh-keygen.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+$knownHosts = @(Resolve-DeployHostRecords $connection $KnownHostsFile $sshKeygen $deployment.Name)
+$passwordAuth = -not $connection.KeyPath
+if (-not $passwordAuth) { $sshExe = (Get-Command ssh.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
 if (-not $passwordAuth) { $scp = (Get-Command scp.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
 $tar = (Get-Command tar.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 
@@ -85,8 +60,7 @@ $serverStage = "/opt/codex-web-monitor/.deploy-$id"
 $temp = Join-Path ([IO.Path]::GetTempPath()) "codexch-deploy-$id"
 $archive = Join-Path $temp 'release.tar.gz'
 $sshConfig = Join-Path $temp 'ssh_config'
-$desktopRoot = if ($ConnectionFile) { $workspaceRoot } else { $temp }
-$desktopOutput = Join-Path $desktopRoot 'dist/desktop'
+$desktopOutput = Join-Path $temp 'dist/desktop'
 $desktopFile = Join-Path $desktopOutput 'CodexDesktop.exe'
 $encoding = [Text.UTF8Encoding]::new($false)
 $previousEncoding = [Console]::OutputEncoding
@@ -97,7 +71,7 @@ $totalTime = [Diagnostics.Stopwatch]::StartNew()
 try {
     [Console]::OutputEncoding = $encoding
     $OutputEncoding = $encoding
-    if (-not $ConnectionFile -and -not $passwordAuth) {
+    if (-not $passwordAuth) {
         Write-DeployHostConfig $sshConfig $knownHosts
         $sshArguments = Get-DeployOpenSshArguments $connection $sshConfig
         $scpArguments = Get-DeployOpenSshArguments $connection $sshConfig -Scp
@@ -109,14 +83,12 @@ try {
     foreach ($entry in @('dist/server/entry.js', 'dist/web/index.html', 'package.json', 'package-lock.json')) {
         if (-not (Test-Path -LiteralPath (Join-Path $workspaceRoot $entry) -PathType Leaf)) { throw "缺少发布文件：$entry" }
     }
-    if (-not $ConnectionFile) {
-        Write-Host '编译该 profile 的 Windows 桌面客户端。'
-        & (Join-Path $workspaceRoot 'tool/build-desktop/build.ps1') -EndpointLines $deployment.EndpointLines -OutputDirectory $desktopOutput | Out-Null
-    }
+    Write-Host '编译该 profile 的 Windows 桌面客户端。'
+    & (Join-Path $workspaceRoot 'tool/build-desktop/build.ps1') -EndpointLines $deployment.EndpointLines -ReleaseProfile $deployment.Name -OutputDirectory $desktopOutput | Out-Null
 
     $releaseItems = @('dist/server', 'dist/web', 'package.json', 'package-lock.json', 'scripts/check-node-version.mjs', 'tool/manage-service', 'tool/create-deploy-user/manage-services.sh')
     $tarArguments = @('-czf', $archive, '-C', $workspaceRoot) + $releaseItems
-    if (Test-Path -LiteralPath $desktopFile -PathType Leaf) { $tarArguments += @('-C', $desktopRoot, 'dist/desktop/CodexDesktop.exe') }
+    $tarArguments += @('-C', $temp, 'dist/desktop/CodexDesktop.exe')
     $tarArguments += @('-C', $PSScriptRoot, 'deploy-release.sh', 'prune-releases.py')
     Write-Host '正在打包并计算 SHA-256。'
     & $tar @tarArguments
@@ -129,7 +101,7 @@ try {
     $prepare = 'set -eu; test "$(id -un)" = codex-web-deploy; test -d /opt/codex-web-monitor; test ! -L /opt/codex-web-monitor; test -w /opt/codex-web-monitor; test "$(stat -c %u /opt/codex-web-monitor)" = "$(id -u)"; umask 077; mkdir ' + $serverStage
     $release = "set -eu; umask 022; cd $serverStage; printf '%s  %s\n' '$sha' release.tar.gz | sha256sum -c -; tar -xzf release.tar.gz; sh ./deploy-release.sh '$id'"
     $remoteStarted = $true
-    Write-Host "开始发布到 $serverHost，本次暂存目录 $serverStage，发布包 $archiveBytes B。"
+    Write-Host "开始发布 profile $($deployment.Name)，本次暂存目录 $serverStage，发布包 $archiveBytes B。"
     if ($passwordAuth) {
         $password = $deployment.Ssh.password
         if ($null -ne $password -and $password -isnot [string]) { throw '配置中的 SSH 密码必须是字符串。' }
@@ -160,11 +132,9 @@ try {
     [Console]::OutputEncoding = $previousEncoding
     $OutputEncoding = $previousPipeEncoding
     foreach ($file in @($archive, $sshConfig)) { if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) } }
-    if ($desktopRoot -eq $temp) {
-        if ([IO.File]::Exists($desktopFile)) { [IO.File]::Delete($desktopFile) }
-        foreach ($directory in @($desktopOutput, (Join-Path $temp 'dist'))) {
-            if ([IO.Directory]::Exists($directory)) { [IO.Directory]::Delete($directory) }
-        }
+    if ([IO.File]::Exists($desktopFile)) { [IO.File]::Delete($desktopFile) }
+    foreach ($directory in @($desktopOutput, (Join-Path $temp 'dist'))) {
+        if ([IO.Directory]::Exists($directory)) { [IO.Directory]::Delete($directory) }
     }
     [IO.Directory]::Delete($temp)
 }

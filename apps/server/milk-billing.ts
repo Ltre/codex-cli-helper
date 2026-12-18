@@ -182,17 +182,20 @@ export class MilkBilling {
     this.db.prepare('INSERT OR IGNORE INTO milk_refund_verifications VALUES(?,?,?,?)').run(reference, period, Date.now(), admin);
     return this.db.prepare('SELECT verified FROM milk_refund_verifications WHERE reference=? AND period=?').get(reference, period);
   }
-  private monthlyStart(account: number, expiresAt: number, now: number) {
-    const cancelledEnd = this.db.prepare(`SELECT 1 FROM milk_monthly_periods p
-      JOIN milk_cash_refunds r ON r.reference=p.reference AND r.period=p.period WHERE p.account=? AND p.ends=?`).get(account, expiresAt);
-    if (!cancelledEnd) return Math.max(now, expiresAt);
-    const remaining = this.db.prepare(`SELECT max(p.ends) AS expiry FROM milk_monthly_periods p WHERE p.account=?
-      AND NOT EXISTS (SELECT 1 FROM milk_cash_refunds r WHERE r.reference=p.reference AND r.period=p.period)`).get(account);
-    return Math.max(now, Number(remaining?.expiry ?? 0));
+  private monthlyStart(account: number, now: number) {
+    const paid = this.db.prepare(`SELECT max(expiry) AS expiry FROM (
+      SELECT p.ends AS expiry FROM milk_monthly_periods p WHERE p.account=? AND p.ends>?
+        AND NOT EXISTS (SELECT 1 FROM milk_cash_refunds r WHERE r.reference=p.reference AND r.period=p.period)
+      UNION ALL
+      SELECT m.end_at FROM milk_payment_receipts m WHERE m.account=? AND m.kind='monthly' AND m.end_at>?
+        AND NOT EXISTS (SELECT 1 FROM milk_monthly_periods p WHERE p.reference=m.reference)
+    )`).get(account, now, account, now);
+    return Math.max(now, Number(paid?.expiry ?? 0));
   }
   monthlyQuote(account: number, yuan: number, months: number, now = Date.now()) {
     requireValue(monthlyRates.has(yuan) && Number.isInteger(months) && months >= 1 && months <= 1200, '请选择有效月费档位及月数');
-    const starts = this.monthlyStart(account, Number(this.paymentOptions(account).expiresAt ?? 0), now);
+    this.paymentOptions(account);
+    const starts = this.monthlyStart(account, now);
     return { starts, ends: addSingaporeMonths(starts, months), yuan: yuan * months, milk: monthlyRates.get(yuan)! * months };
   }
   private credit(account: number, amount: number, note: string) {
@@ -271,9 +274,10 @@ export class MilkBilling {
         after?.();
         return { ...this.wallet(account), issued: previous.issued, fee: previous.fee, expiresAt: previous.end_at, repeated: true };
       }
-      const current = this.paymentOptions(account), fee = 0, now = Date.now();
+      const fee = 0, now = Date.now();
       const quote = kind === 'monthly' && months !== undefined ? this.monthlyQuote(account, yuan, months, now) : undefined;
-      const starts = quote?.starts ?? (kind === 'monthly' ? this.monthlyStart(account, Number(current.expiresAt ?? 0), now) : now);
+      if (!quote) this.paymentOptions(account);
+      const starts = quote?.starts ?? (kind === 'monthly' ? this.monthlyStart(account, now) : now);
       const expiry = kind === 'monthly' ? quote?.ends ?? Number(endAt) : null;
       requireValue(expiry === null || expiry > starts,
         '请确认套餐续费后的实际到期时间，已登记周期不能重复续费', 409);

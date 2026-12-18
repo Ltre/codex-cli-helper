@@ -23,6 +23,8 @@ const imageCleanupFixture = process.argv.includes('--image-cleanup');
 const slowBackupFixture = process.argv.includes('--slow-backup');
 const backupReads = { started: 0, active: 0, peak: 0 };
 const adminHistoryFixture = process.argv.includes('--admin-history');
+const managedAdminReads = process.argv.includes('--managed-admin-reads');
+const managedReads = { accounts: 0, linux: 0, status: 0, accountsReturned: false };
 const historyHits = { milk: 0, activity: 0 };
 let activityBlocked = false;
 let q215Qr = false;
@@ -70,6 +72,29 @@ const app = http.createServer(async (request, response) => {
   const alternate = url.searchParams.get('environment') === environments[1].id;
   const read = async () => { let text = ''; for await (const chunk of request) text += chunk; return JSON.parse(text || '{}'); };
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
+  if (managedAdminReads) {
+    if (url.pathname === '/api/fixture/managed-admin-reads') return json(managedReads);
+    if (url.pathname === '/api/admin/accounts') {
+      managedReads.accounts++;
+      await new Promise(resolve => setTimeout(resolve, 9000));
+      managedReads.accountsReturned = true;
+      return json({ accounts: customers });
+    }
+    if (url.pathname === '/api/admin/linux-users') {
+      const attempt = ++managedReads.linux;
+      await new Promise(resolve => setTimeout(resolve, 220));
+      if (attempt === 1) {
+        response.writeHead(503, { 'content-type': 'application/json' });
+        return response.end(JSON.stringify({ error: 'first read fixture' }));
+      }
+      return json({ users: [{ uid: 1000, username: `managed-fixture-${attempt}`, home: '/home/codex-user-fixture', label: '测试环境' }] });
+    }
+    if (url.pathname === '/api/admin/linux-users/1000/codex-status') {
+      managedReads.status++;
+      await new Promise(resolve => setTimeout(resolve, 900));
+      return json({ status: 'signed_in' });
+    }
+  }
   if (adminHistoryFixture && url.pathname === '/api/fixture/admin-history') {
     if (url.searchParams.has('block')) activityBlocked = url.searchParams.get('block') === '1';
     return json(historyHits);

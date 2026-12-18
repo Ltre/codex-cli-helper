@@ -203,12 +203,14 @@ func configureRendering() {
 	}
 }
 
+var desktopStateDirectory = "data"
+
 func startUI(address string) (*desktopUI, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	dataDir := filepath.Join(filepath.Dir(executable), "data")
+	dataDir := filepath.Join(filepath.Dir(executable), desktopStateDirectory)
 	var settings endpointSettings
 	if data, readErr := os.ReadFile(filepath.Join(dataDir, "endpoints.json")); readErr == nil {
 		if json.Unmarshal(data, &settings) != nil {

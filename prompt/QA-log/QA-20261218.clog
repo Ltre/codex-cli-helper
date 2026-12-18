@@ -119,3 +119,114 @@ Worker 地址参数未插值、后台首次打开不必要地探活、SSH 上传
 修复 S3 暂态失败重试与 Gateway 停服等待，按目标环境分别发布。
 未切换分支、暂存、提交或推送。
 ```
+
+
+────────────────────────────────────────
+Q-261218-C / R01 开发和双环境发布
+用户原始提问时间未提供，记录日期 2026-12-18（UTC+08:00）。分支 dev/2612-s2-SERVERTRY，起始 HEAD 383fe4eeae8141547040cbfa02433a442636a2f9。
+
+[用户问题及补充]
+以对话中的【新，已优化旧的提示词】[Q-261218-C]为准。八项为服务器部署环境调整、验收正式服务器首次部署、统一工具配置、编译测试及正式客户端、受管 Linux 客户列表、后台数据加载、基础月费生效和到账、上下文圆弧浅蓝色。环境 profile_SG_TEST 与 profile_SG_PROD 取代东京目标。补充保留的操作要求：
+known_hosts 写到  .local/deploy-setup/ 目录内
+另外一个事：编译exe要两个都放到dist/desktop目录，命名 CodexCH.exe (正式)、CodexCH-test.exe (测试版)
+
+[可见分析摘要及测试]
+正式前台 HTTPS 可达，正式 SSH TCP 从两个来源均未收到响应。测试机密钥从之前已核验的记录导入指定目录。Linux 列表手动刷新等待 Web 客户接口，且跨页仍有探测，故解耦并绑定生命周期。月费先前以账号到期日作为付费排期，改读未取消的实际付费记录。两个 EXE 原本会共用线路选择和记住的登录状态，测试版改用独立目录。Node 120 通过、3 跳过；Go、隔离 Chrome、SSH 夹具和 Windows 启动通过。详见当日日志和 Q-261218-C 专项验收。
+
+[AI 正式回答原文]
+**Q-261218-C 已发布到新加坡测试机，前后台均返回 HTTP 200。正式机发布仍受 SSH 端口阻塞。** 正式前台 HTTPS 返回 200，但本机和测试机都未收到正式 Profile 的 SSH 响应，无法独立核对正式后台或发布本轮。你提供的首次部署日志显示，`missing` 项由 `prepare` 补齐后，前后台健康检查通过。
+
+**桌面客户端**已编译并验证内嵌线路与 Windows 启动。两版分别保存线路选择和登录状态。
+
+- 正式版 [CodexCH.exe](E:/Workspaces/github/Ltre/codex-cli-helper/dist/desktop/CodexCH.exe)
+- 测试版 [CodexCH-test.exe](E:/Workspaces/github/Ltre/codex-cli-helper/dist/desktop/CodexCH-test.exe)
+
+五处工具已统一使用多 Profile。测试机的可信密钥已写入 `.local/deploy-setup/known_hosts`，主机与凭据未进入 Git。
+
+受管 Linux 列表现在独立加载和刷新，切走时会取消读取。月费改按有效付费周期排期，回归验证了有未来账号到期日、曾有退单的客户，首次付费后立即到账 3000g。pengge 已错排的历史记录尚未补账，线上闲置后的跨页面慢读仍待实测。上下文水体已改为浅蓝。[专项验收](E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261218-R01-auto-Q-261218-C-双环境发布与后台修复.md)
+
+[本次已修改文件与增删行数]
+见当日开发日志 Q-261218-C 逐文件清单。
+
+[可复制 Git title]
+```text
+统一发布 Profile 并修复后台读取与月费生效
+```
+
+[可复制 Git description]
+```text
+统一多 Profile 发布与桌面端构建，修复后台列表与月费排期，测试机已发布。
+保持原分支和空暂存区，未提交、推送或建立 SSH 隧道。
+```
+
+
+────────────────────────────────────────
+Q-261218-C / 正式机续验及文件属性
+用户原始提问时间未提供，记录日期 2026-12-18（UTC+08:00）。复用当前分支和现有差异，起始 HEAD 904c56776fa8e059ce1b95a7b5fc7d5f74f964cc。
+
+[用户问题原文]
+你重新读取 .local/deploy-setup/deploy-setup.json 里的 profile_SG_PROD，确认没用错主机或端口，再试一次 SSH。连上后先验收首次部署，再把 Q-261218-C 发布到正式机并核对前后台。known_hosts 就放 .local/deploy-setup/，别进 Git。
+
+[用户补充原文]
+编译的exe要在文件详情中打上具体profile标签，不要体现在文件名上。验收要达到windows查看时可以通过文件属性看到知道是什么版本
+
+[可见分析摘要及操作与测试]
+当前正式 Profile 配置使用 SSH 22；严格校验的可信记录已在本地忽略路径保存。先验收首次发布，再比对已验测试制品并发布正式更新。为区分同名 EXE 使用 Windows 版本资源，在 Explorer 文件说明读取具体 Profile。两版 Windows 文件属性和启动通过，隔离 SSH 发布复验通过。最终正式下载包哈希与已验正式文件一致，三个 HTTP 入口均通过。
+
+[AI 正式回答原文]
+### 正式部署
+
+已按 `profile_SG_PROD` 的 22 端口连接，先验收首次部署，再发布 **Q-261218-C**。正式前后台和公网前台均返回 HTTP 200。正式机下载包的 SHA-256 与本机验收通过的正式版一致。
+
+### Windows 文件属性
+
+两份文件都叫 `CodexCH.exe`，分别放在对应的 Profile 子目录。已用 Windows 资源管理器的属性接口确认，「详细信息 → 文件说明」显示：
+
+- [正式版 CodexCH.exe](E:/Workspaces/github/Ltre/codex-cli-helper/dist/desktop/profile_SG_PROD/CodexCH.exe) 显示 `CodexCH (profile_SG_PROD)`。
+- [测试版 CodexCH.exe](E:/Workspaces/github/Ltre/codex-cli-helper/dist/desktop/profile_SG_TEST/CodexCH.exe) 显示 `CodexCH (profile_SG_TEST)`。
+
+`known_hosts` 保存在 `.local/deploy-setup/`，Git 未跟踪。[验收记录](E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261218-R01-auto-Q-261218-C-双环境发布与后台修复.md)
+
+[本次已修改文件与增删行数]
+见当日开发日志中的 Q-261218-C 正式续验条目。
+
+[可复制 Git title]
+```text
+在桌面 EXE 的文件属性中标注发布 Profile
+```
+
+[可复制 Git description]
+```text
+分 Profile 输出同名 CodexCH.exe，在文件说明写入实际 Profile 并执行 Windows 读回校验。
+完成正式机首次部署验收和正式发布，保持分支和空暂存区。
+```
+
+
+────────────────────────────────────────
+Q-261218-C / 本地 SSH 隧道续查
+原始发送时间未提供；记录日期 2026-12-18（UTC+08:00）。当前分支 dev/2612-s2-SERVERTRY；基线 904c56776fa8e059ce1b95a7b5fc7d5f74f964cc 加原有工作区差异。
+
+[用户反馈与要求]
+用户报告以原生 PowerShell 执行 start-tunnel.ps1 选择 profile_SG_PROD，旧端口连接被关闭，随后新端口报没有可信记录。要求像 sshpass 一样直接认证，机器改端口或密码后仍可使用，并由脚本管理 known_hosts。原始 SSH 输出的主机地址已脱敏，保留在对话。
+
+[可见分析摘要与验证]
+正式 Profile 在检查时已改为 2333。Windows OpenSSH 可用既有裸主机名记录完成校验，旧脚本只搜索带端口的精确记录；Windows PowerShell 5.1 下另复现内联引号错误。现通过临时 OpenSSH 配置传参，自动复用并验证可信身份，从最新 Profile 用本地密码助手认证。可见原生 SSH 实测双入口 HTTP 200，退出后无监听。Windows 双 PowerShell 及换端口、换密码、拒绝异钥回归通过。未发布服务端。
+
+[AI 正式回答原文]
+已修好。运行 `.\start-tunnel.ps1 -Profile profile_SG_PROD` 即可。脚本每次读取 Profile 里的最新端口和密码。同一台机器换端口时，脚本核对已信任的主机密钥，再自动补齐 `.local/deploy-setup/known_hosts`。配置里有密码就自动认证，留空才会提示输入。
+
+已在正式机 **2333** 端口实测，前后台均返回 HTTP 200。Windows PowerShell 5.1 的引号问题已修复，换端口和换密码的回归测试也通过了。测试隧道已关闭，13577 和 24688 已释放。
+
+[本次已修改文件与增删行数]
+见当日开发日志 SSH 隧道续查的逐文件统计。
+
+[可复制 Git title]
+```text
+自动复用 SSH 可信记录与 Profile 密码
+```
+
+[可复制 Git description]
+```text
+兼容 Windows PowerShell 的原生 SSH 参数，校验同一主机的新端口，按当前配置使用密码。
+实测正式机双入口转发后退出，保持原分支和空暂存区。
+```

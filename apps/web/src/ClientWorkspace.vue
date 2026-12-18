@@ -1314,7 +1314,7 @@ onUnmounted(() => {
           :disabled="contextCompacting || contextLocked || live?.contextPercent === undefined" :title="contextLabel" :aria-label="contextLabel" @click="compactContext">
           <svg v-if="contextLocked" viewBox="0 0 24 24" aria-hidden="true">
             <clipPath :id="contextClip"><circle cx="12" cy="12" r="7" /></clipPath>
-            <rect x="5" :y="19 - waterHeight" width="14" :height="waterHeight" :clip-path="'url(#' + contextClip + ')'" fill="var(--app-status-blue)" />
+            <rect x="5" :y="19 - waterHeight" width="14" :height="waterHeight" :clip-path="'url(#' + contextClip + ')'" fill="#7dc8f6" />
             <g fill="none" stroke="var(--app-muted)" stroke-width="2"><circle cx="12" cy="12" r="8" /><path d="m6.4 6.4 11.2 11.2" /></g>
           </svg>
           <svg v-else viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--app-line)" stroke-width="2" />

@@ -29,12 +29,16 @@ const AdminTerminal = defineAsyncComponent({
 const terminalUser = ref<{uid: number; username: string}>(), terminalOpen = ref(false);
 const terminalMinimized = ref(false), terminalFullscreen = ref(false);
 const codexStates = reactive<Record<number, string>>({});
+const usersLoaded = ref(false);
+const inspectedAt = new Map<number, number>();
 const clientAudit = reactive({ page: 1, size: 150, total: 0, records: [] as any[], loaded: false });
 const reserveSlots = ref<{ override: number | null; automatic: number }>();
 const manualSlots = ref(false), slotCap = ref(0);
 async function reserveConfig(save = false) {
   await action('reserve-slots', async () => {
-    const result = await props.request('/admin/quota/reserve-slots', save ? 'PUT' : 'GET', save ? { override: manualSlots.value ? slotCap.value : null } : undefined);
+    const result = save
+      ? await props.request('/admin/quota/reserve-slots', 'PUT', { override: manualSlots.value ? slotCap.value : null })
+      : await tabRequest('/admin/quota/reserve-slots');
     reserveSlots.value = result; manualSlots.value = result.override !== null; slotCap.value = result.override ?? result.automatic;
   });
 }
@@ -123,48 +127,71 @@ async function action(key: string, work: () => Promise<void>) {
   try { await work(); } catch (e: any) { if (!cancelled(e)) notice(key, e.message || '请求未完成，请重试', 'error'); } finally { pending[key] = false; }
 }
 async function refresh() {
+  if (tab.value === 'users') void refreshUsers(true);
   const a = await props.request('/admin/accounts');
   accounts.value = a.accounts;
-  if (tab.value === 'users') void refreshUsers(true);
 }
-let loadingWorkers: Promise<void> | undefined, loadingUsers: Promise<void> | undefined;
+let loadingWorkers: Promise<void> | undefined;
+let loadingUsers: { signal: AbortSignal; request: Promise<boolean> } | undefined;
 function refreshWorkers() {
   return loadingWorkers ??= props.request('/admin/workers').then(w => { workers.value = w.workers; })
     .catch(error => { if (!cancelled(error)) notice('workers', error.message, 'error'); }).finally(() => { loadingWorkers = undefined; });
 }
-async function refreshUsers(inspect = false) {
-  await (loadingUsers ??= props.request('/admin/linux-users').then(u => { users.value = u.users; })
-    .catch(error => { if (!cancelled(error)) notice('users', error.message, 'error'); }).finally(() => { loadingUsers = undefined; }));
-  if (inspect && tab.value === 'users') void refreshCodexStates();
+async function refreshUsers(inspect = false, force = false) {
+  const signal = tabReads.signal;
+  if (loadingUsers?.signal !== signal) {
+    pending.users = true;
+    const request = props.request('/admin/linux-users', 'GET', undefined, signal).then(result => {
+      if (signal.aborted) return false;
+      users.value = result.users;
+      usersLoaded.value = true;
+      delete notices.users;
+      return true;
+    }).catch(error => {
+      if (!signal.aborted && !cancelled(error)) notices.users = { type: 'error', text: usersLoaded.value
+        ? '刷新失败，当前显示上次加载的 Linux 客户。' : '无法加载 Linux 客户，请点击刷新重试。' };
+      return false;
+    }).finally(() => {
+      if (loadingUsers?.signal === signal) { loadingUsers = undefined; pending.users = false; }
+    });
+    loadingUsers = { signal, request };
+  }
+  if (await loadingUsers.request && inspect && !signal.aborted) void refreshCodexStates(signal, force);
 }
-async function refreshCodexStates() {
-  await action('codex-states', async () => {
-    const targets = users.value.slice();
-    for (let offset = 0; offset < targets.length; offset += 4) {
-      await Promise.all(targets.slice(offset, offset + 4).map(async ({ uid }) => {
+let inspectingUsers: AbortSignal | undefined;
+async function refreshCodexStates(signal: AbortSignal, force: boolean) {
+  if (inspectingUsers === signal) return;
+  inspectingUsers = signal;
+  try {
+    const targets = users.value.filter(({ uid }) => force || Date.now() - (inspectedAt.get(uid) ?? 0) >= 30_000);
+    for (let offset = 0; offset < targets.length && !signal.aborted; offset += 2) {
+      await Promise.all(targets.slice(offset, offset + 2).map(async ({ uid }) => {
         try {
-          const result = await props.request('/admin/linux-users/' + uid + '/codex-status');
+          const result = await props.request('/admin/linux-users/' + uid + '/codex-status', 'GET', undefined, signal);
+          if (signal.aborted) return;
           codexStates[uid] = ({ stopped: '未运行', signed_in: '运行中，已登录', signed_out: '运行中，未登录' } as Record<string, string>)[result.status] || '查询失败';
-        } catch { codexStates[uid] = '查询失败'; }
+          inspectedAt.set(uid, Date.now());
+        } catch { if (!signal.aborted) codexStates[uid] = '查询失败'; }
       }));
     }
-  });
+  } finally { if (inspectingUsers === signal) inspectingUsers = undefined; }
 }
 const pageVersions = { activity: 0, milk: 0 };
-const pagesInFlight: Partial<Record<keyof typeof pageVersions, string>> = {};
+const pagesInFlight: Partial<Record<keyof typeof pageVersions, { query: string; signal: AbortSignal }>> = {};
 async function readPage(kind: keyof typeof pageVersions, reset = false) {
   const table = kind === 'activity' ? clientAudit : milkRecords;
   if (reset) table.page = 1;
   const query = new URLSearchParams({ page: String(table.page), size: String(table.size) }).toString();
-  if (pagesInFlight[kind] === query) return;
+  const signal = tabReads.signal;
+  if (pagesInFlight[kind]?.query === query && pagesInFlight[kind]?.signal === signal) return;
   const version = ++pageVersions[kind];
-  pagesInFlight[kind] = query;
+  pagesInFlight[kind] = { query, signal };
   pending[kind] = true; delete notices[kind];
   try {
-    const result = await props.request((kind === 'activity' ? '/admin/client-activity' : '/admin/milk') + '?' + query);
-    if (version === pageVersions[kind]) { table.total = result.total; table.records = result.records; table.loaded = true; }
+    const result = await props.request((kind === 'activity' ? '/admin/client-activity' : '/admin/milk') + '?' + query, 'GET', undefined, signal);
+    if (!signal.aborted && version === pageVersions[kind]) { table.total = result.total; table.records = result.records; table.loaded = true; }
   } catch (error: any) {
-    if (!cancelled(error) && version === pageVersions[kind]) {
+    if (!signal.aborted && !cancelled(error) && version === pageVersions[kind]) {
       const reason = error?.status ? `HTTP ${error.status}` : error?.name === 'TimeoutError' ? '请求超时' : '请求未完成';
       const message = table.loaded ? '刷新失败，当前显示上次加载的记录' : '无法加载记录';
       notice(kind, `${message}（${reason}）。`, 'error');
@@ -414,7 +441,7 @@ async function readAudit(page = auditPage.value) {
   const operation = ++auditRequest;
   pending.audit = true; delete notices.audit;
   try {
-    const result = await props.request('/admin/audit?page=' + page);
+    const result = await tabRequest('/admin/audit?page=' + page);
     if (operation !== auditRequest) return;
     audit.value = result.records; auditTotal.value = result.total; auditPage.value = result.page;
   } catch (error: any) {
@@ -473,7 +500,10 @@ async function deleteLinux() {
 }
 let webStatesTimer: ReturnType<typeof setInterval>;
 let tabReads = new AbortController();
-watch(tab, () => { tabReads.abort(); tabReads = new AbortController(); }, { flush: 'sync' });
+watch(tab, value => {
+  tabReads.abort(); tabReads = new AbortController();
+  changeTab(value);
+}, { flush: 'sync' });
 function tabRequest(url: string, method = 'GET', body?: unknown) {
   return props.request(url, method, body, method === 'GET' ? tabReads.signal : undefined);
 }
@@ -489,7 +519,7 @@ onMounted(() => {
   window.addEventListener('resize', closeCustomerMenu);
   webStatesTimer = setInterval(() => {
     if (tab.value === 'users' && !document.hidden && !pending.users)
-      void refreshUsers();
+      void refreshUsers(!usersLoaded.value);
   }, 5000);
 });
 onUnmounted(() => {
@@ -503,7 +533,7 @@ onUnmounted(() => {
 <template>
   <main class="admin">
     <div v-show="!accountOpen" class="page-heading"><div><span class="eyebrow">管理控制台</span><h1>账号与环境<span class="heading-dot">.</span></h1><p>客户、独立环境与操作轨迹。</p></div><div class="page-meta"><span><b>{{ accounts.length }}</b> 客户账号</span><span><b>{{ accounts.filter(hasBinding).length }}</b> 已绑定</span></div></div>
-    <el-tabs v-show="!accountOpen" v-model="tab" @tab-change="changeTab">
+    <el-tabs v-show="!accountOpen" v-model="tab">
       <el-tab-pane label="客户账号" name="accounts">
         <section class="admin-panel">
           <div class="section-heading"><span class="section-index">01</span><div><h2>Web 账号</h2><p>创建客户的前台登录账号。</p></div></div>
@@ -558,8 +588,8 @@ onUnmounted(() => {
       <el-tab-pane label="受管 Linux 客户" name="users">
         <section class="admin-panel"><div class="section-heading"><span class="section-index">03</span><div><h2>受管 Linux 客户</h2><p>仅列出本系统标记的普通客户。先解绑，再扫描残留；核对确认后才能删除。</p></div></div>
           <el-alert v-if="notices.users" :title="notices.users.text" :type="notices.users.type" show-icon :closable="false" />
-          <div class="table-heading"><span>Linux 用户列表</span><el-button text :loading="pending.users || pending['codex-states']" @click="action('users', refresh)">刷新</el-button></div>
-          <el-table :data="users" empty-text="暂无本系统创建的普通 Linux 客户。">
+          <div class="table-heading"><span>Linux 用户列表</span><el-button text :loading="pending.users" @click="refreshUsers(true, true)">刷新</el-button></div>
+          <el-table :data="users" :empty-text="usersLoaded ? '暂无本系统创建的普通 Linux 客户。' : pending.users ? '正在加载 Linux 客户…' : 'Linux 客户列表尚未加载。'">
             <el-table-column prop="username" label="Linux 用户名" min-width="190" />
             <el-table-column prop="uid" label="UID" width="90" />
             <el-table-column prop="home" label="HOME" min-width="200" />

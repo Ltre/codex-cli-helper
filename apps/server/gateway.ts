@@ -224,8 +224,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       else req.end();
     });
   }
-  async function jsonUpstream(socket: string, method: string, url: string, body?: unknown, headers?: Record<string, string>, timeout?: number) {
-    return readUpstreamJson(await upstream(socket, method, url, body, headers, undefined, timeout));
+  async function jsonUpstream(socket: string, method: string, url: string, body?: unknown, headers?: Record<string, string>, timeout?: number, signal?: AbortSignal) {
+    return readUpstreamJson(await upstream(socket, method, url, body, headers, undefined, timeout, signal));
   }
   async function readUpstreamJson(response: IncomingMessage) {
     let data = '';
@@ -282,8 +282,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       requireValue(complete && !pending && !decoder.end(), '运行环境备份清单未读完（UID ' + user.uid + '）', 502);
     }
   }
-  const health = async (uid: number, timeout?: number) => {
-    const w = await registered(uid), result = await jsonUpstream(w.socket, 'GET', '/health', undefined, undefined, timeout);
+  const health = async (uid: number, timeout?: number, signal?: AbortSignal) => {
+    const w = await registered(uid), result = await jsonUpstream(w.socket, 'GET', '/health', undefined, undefined, timeout, signal);
     requireValue(result.ok && result.uid === uid, 'Worker实际UID不匹配', 503); return w;
   };
   function readActivityCursor(query: any): ActivityCursor | undefined {
@@ -936,14 +936,19 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     reply.header('Server-Timing', 'tasks;dur=' + (performance.now() - began).toFixed(1));
     return { ...report, limits, public: paidSlots.publicUsage() };
   });
-  app.get('/api/admin/linux-users/:uid/codex-status', async request => {
+  app.get('/api/admin/linux-users/:uid/codex-status', async (request, reply) => {
     auth(request, true);
     const uid = Number((request.params as any).uid);
-    requireValue((await identities()).some(u => u.uid === uid && managedCustomer(u)), '受管 Linux 客户不存在', 404);
-    const w = await health(uid, 1800);
-    const { status } = await jsonUpstream(w.socket, 'GET', '/codex/inspect', undefined, undefined, 4000);
-    requireValue(['stopped', 'signed_in', 'signed_out'].includes(status), 'Codex 状态不可用', 502);
-    return { status };
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once('close', cancel);
+    try {
+      requireValue((await identities()).some(u => u.uid === uid && managedCustomer(u)), '受管 Linux 客户不存在', 404);
+      const w = await health(uid, 1800, controller.signal);
+      const { status } = await jsonUpstream(w.socket, 'GET', '/codex/inspect', undefined, undefined, 4000, controller.signal);
+      requireValue(['stopped', 'signed_in', 'signed_out'].includes(status), 'Codex 状态不可用', 502);
+      return { status };
+    } finally { reply.raw.off('close', cancel); }
   });
   app.patch('/api/admin/linux-users/:uid/label', async request => {
     const actor = auth(request, true), uid = Number((request.params as any).uid);

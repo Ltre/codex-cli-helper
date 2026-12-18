@@ -8,7 +8,7 @@ Windows 安装 Go 1.27.3 或更新版本后，在仓库根目录运行以下命�
 
 ```powershell
 .\tool\build-desktop\build.ps1
-.\dist\desktop\CodexDesktop.exe
+.\dist\desktop\${profile}\CodexCH.exe
 ```
 
 脚本也可以在自己的目录执行。默认前台地址为 `http://127.0.0.1:13577/`，可通过 `-url` 指定前台 HTTPS 根地址。预览本机地址时，先按[SSH 隧道说明](../tool/localtest-via-ssh-tunnel/README.md)建立隧道。

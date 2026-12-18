@@ -9,17 +9,17 @@ $sshConfig = Join-Path $directory 'ssh config'
 [void][IO.Directory]::CreateDirectory($directory)
 try {
     $example = Get-Content (Join-Path $root 'tool/deploy-via-ssh/deploy-profiles.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $example.profile_TOKYO.deploy_ssh.host = '[2001:db8::42]'
-    $example.profile_TOKYO.deploy_ssh.port = 2202
-    $example.profile_TOKYO.deploy_ssh.privateKeyPath = 'tokyo key'
+    $example.profile_SG_PROD.deploy_ssh.host = '[2001:db8::42]'
+    $example.profile_SG_PROD.deploy_ssh.port = 2202
+    $example.profile_SG_PROD.deploy_ssh.privateKeyPath = 'tokyo key'
     $example | ConvertTo-Json -Depth 6 | Set-Content $config -Encoding UTF8
     Set-Content $key 'fixture'
     Set-Content $known '# SSH configuration fixture'
 
-    $tokyo = Read-DeployProfile $config profile_TOKYO
+    $tokyo = Read-DeployProfile $config profile_SG_PROD
     $connection = Resolve-DeployConnection $tokyo
     if ($connection.HostName -ne '2001:db8::42' -or $connection.Port -ne 2202 -or $connection.KeyPath -ne $key -or
-        $tokyo.EndpointLines[0].api -ne 'https://tokyo.example.com/') { throw 'Selected profile ignored.' }
+        $tokyo.EndpointLines[0].api -ne 'https://prod.example.com/') { throw 'Selected profile ignored.' }
     Write-DeployHostConfig $sshConfig @($known)
     $arguments = Get-DeployOpenSshArguments $connection $sshConfig
     $effective = @(& ssh.exe -G @arguments -- $connection.HostName 2>$null)
@@ -29,19 +29,16 @@ try {
     }
     $scpArguments = Get-DeployOpenSshArguments $connection $sshConfig -Scp
     if ('-P' -notin $scpArguments -or '-T' -in $scpArguments) { throw 'Incorrect SCP options.' }
-    $sg = Read-DeployProfile $config profile_SG
+    $sg = Read-DeployProfile $config profile_SG_TEST
     if ((Resolve-DeployConnection $sg).KeyPath -or $sg.EndpointLines.Count -ne 3) { throw 'Incorrect password profile.' }
     $sg.Ssh.username = 'root'
     try { Resolve-DeployConnection $sg; throw 'Unexpected username accepted.' }
     catch { if ($_.Exception.Message -eq 'Unexpected username accepted.') { throw } }
 
-    $script:answers = [Collections.Queue]::new(@('manual.example.com', '', 'password', 'https://manual.example.com/', 'backup', 'Backup line', 'https://backup.example.com/', ''))
+    $script:answers = [Collections.Queue]::new(@('profile_SG_TEST'))
     function Read-Host($Prompt) { $script:answers.Dequeue() }
-    $manual = Read-ManualDeployment
-    if ((Resolve-DeployConnection $manual).Port -ne 22 -or $manual.EndpointLines[1].id -ne 'backup') {
-        throw 'Interactive setup did not retain the entered routes.'
-    }
-    Write-Output 'PASS: interactive and selected profile settings; password and key; native SSH/SCP options'
+    if ((Read-DeployProfile $config).Name -ne 'profile_SG_TEST') { throw 'Profile selection failed.' }
+    Write-Output 'PASS: interactive profile selection and explicit password/key profiles; native SSH/SCP options'
 } finally {
     foreach ($file in @($config, $key, $known, $sshConfig)) { if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) } }
     [IO.Directory]::Delete($directory)

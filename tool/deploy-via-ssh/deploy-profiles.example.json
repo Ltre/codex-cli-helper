@@ -1,5 +1,5 @@
 {
-  "profile_SG": {
+  "profile_SG_TEST": {
     "deploy_ssh": {
       "host": "sg.example.com",
       "port": 22,
@@ -14,17 +14,17 @@
       { "id": "second", "name": "备用线路接口", "api": "https://sg-backup.example.com/" }
     ]
   },
-  "profile_TOKYO": {
+  "profile_SG_PROD": {
     "deploy_ssh": {
-      "host": "tokyo.example.com",
+      "host": "prod.example.com",
       "port": 22,
       "username": "codex-web-deploy",
       "authentication": "key",
       "password": "",
-      "privateKeyPath": "keys/tokyo-deploy"
+      "privateKeyPath": "keys/prod-deploy"
     },
     "api": [
-      { "id": "main", "name": "主线路接口", "api": "https://tokyo.example.com/" }
+      { "id": "main", "name": "主线路接口", "api": "https://prod.example.com/" }
     ]
   }
 }
