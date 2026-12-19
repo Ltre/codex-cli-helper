@@ -39,11 +39,22 @@ export async function checkClientTheme(send, screenshot) {
     await until(() => !dialog(), '奶粉流水未关闭');
     return true;
   });
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+  await evaluate(null, async () => {
+    const deadline = performance.now() + 4000;
+    while (performance.now() < deadline) {
+      if (document.querySelector('.conversation-history .message:not(.user)') && document.querySelector('.file-head')) return;
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    throw Error('会话示例尚未加载');
+  });
   const geometry = () => evaluate(null, () => {
     return ['.app-header', '.workspace', '.session', '.conversation', '.message', '.composer', '.composer textarea',
       '.files', '.files > .toolbar', '.files > .upload', '.file-head']
       .map(selector => {
-        const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
+        const element = document.querySelector(selector);
+        if (!element) throw Error('布局控件尚未载入 ' + selector);
+        const { x, y, width, height } = element.getBoundingClientRect();
         return [x, y, width, height].map(value => Math.round(value * 10) / 10);
       });
   });
@@ -71,12 +82,15 @@ export async function checkClientTheme(send, screenshot) {
     return { controlHeights, buttonHeights, lines: Math.round(lines * 10) / 10 };
   });
   const colors = {};
-  for (const key of ['blue-glass', 'desert', 'night', 'classic', 'mercury-gray']) {
+  let mercuryGeometry;
+  let mercuryTargets;
+  const themes = ['blue-glass', 'desert', 'night', 'classic', 'mercury-gray', 'mercury-gray-2', 'mercury-gray-3'];
+  for (const key of themes) {
     colors[key] = await evaluate(key, async choice => {
       document.querySelector('.client-header button[aria-label="设置"]').click();
       const themeGroup = document.querySelector('[aria-labelledby="client-theme-heading"]');
       const labels = [...themeGroup.querySelectorAll('.el-radio-button__inner')].map(label => label.textContent.trim());
-      if (labels.join(',') !== '水银灰,蓝玻璃,经典,沙漠,暗夜') throw Error('主题顺序错误');
+      if (labels.join(',') !== '水银灰,水银灰2,水银灰3,蓝玻璃,经典,沙漠,暗夜') throw Error('主题顺序错误');
       const el = document.querySelector(`input[type="radio"][value="${choice}"]`);
       el.click();
       await new Promise(requestAnimationFrame);
@@ -85,35 +99,99 @@ export async function checkClientTheme(send, screenshot) {
       const style = getComputedStyle(settings);
       const settingColor = style.backgroundColor;
       if (choice === 'blue-glass' && !style.backgroundImage.includes('gradient')) throw Error('蓝玻璃设置背景缺少高光');
-      if (choice === 'mercury-gray' && !style.backgroundImage.includes('gradient')) throw Error('水银灰样式未应用到设置');
+      if (choice.startsWith('mercury-gray') && !style.backgroundImage.includes('gradient')) throw Error('水银灰样式未应用到设置');
       const done = [...settings.querySelectorAll('button')].find(button => button.textContent.includes('返回工作台'));
       done.click();
       await new Promise(requestAnimationFrame);
       const composerStyle = getComputedStyle(document.querySelector('.composer'));
       if (choice === 'blue-glass' && (!composerStyle.backgroundImage.includes('gradient') || !composerStyle.boxShadow.includes('inset'))) throw Error('蓝玻璃输入框缺少玻璃边缘');
-      if (choice === 'mercury-gray') {
+      if (choice === 'mercury-gray' || choice === 'mercury-gray-2') {
         const folder = document.querySelector('.file-folder-icon');
         const selectedFileTab = document.querySelector('.file-main-tabs [aria-pressed="true"]');
+        const uploadStyle = getComputedStyle(document.querySelector('.files > .upload'));
+        const secondVariant = choice === 'mercury-gray-2';
         if (getComputedStyle(folder).fill !== 'rgb(102, 120, 143)' || getComputedStyle(selectedFileTab).color !== 'rgb(255, 255, 255)' ||
-            !composerStyle.backgroundImage.includes('gradient')) throw Error('水银灰样式未应用到文件区或输入框');
+            uploadStyle.borderTopStyle !== (secondVariant ? 'solid' : 'dashed') ||
+            !composerStyle.backgroundImage.includes(secondVariant ? 'radial-gradient' : 'linear-gradient'))
+          throw Error('水银灰原版和水银灰2的边线或高光不正确');
+      }
+      if (choice === 'mercury-gray-3') {
+        const uploadStyle = getComputedStyle(document.querySelector('.files > .upload'));
+        const folder = document.querySelector('.file-folder-icon path + path');
+        if (!composerStyle.backgroundImage.includes('radial-gradient') || !composerStyle.boxShadow.includes('inset') ||
+            uploadStyle.borderTopStyle !== 'solid' || !getComputedStyle(folder).fill.includes('#mercury-folder-front'))
+          throw Error('水银灰3的层次或文件夹渐变未应用');
       }
       return [settingColor, composerStyle.backgroundColor, composerStyle.backgroundImage];
     });
-    if (JSON.stringify(await geometry()) !== JSON.stringify(initialGeometry)) throw Error(`主题 ${key} 改变了原有组件的大小或位置`);
+    if (key === 'mercury-gray-3') {
+      mercuryGeometry = await evaluate(null, () => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const header = rect('.app-header'), conversation = rect('.workspace > .conversation'), files = rect('.workspace > .files');
+        const context = rect('.composer-context'), options = rect('.composer-options .el-select:last-child');
+        if (options.right > context.left) throw Error('水银灰3的输入框下拉框和上下文图标重叠');
+        if (innerWidth === 1760 &&
+            (Math.abs(header.height - 70) > 1 || Math.abs(conversation.left - 384) > 2 || Math.abs(files.left - 1246) > 2))
+          throw Error('水银灰3桌面栏宽或顶栏高度与设计基准不符');
+        if (innerWidth <= 900 && (header.height !== 56 || Math.abs(conversation.width - innerWidth) > 1 ||
+            !document.querySelector('.mobile-tabs').checkVisibility())) throw Error('水银灰3改变了手机导航');
+        return [header.height, conversation.left, files.left, conversation.width].map(value => Math.round(value));
+      });
+    } else if (JSON.stringify(await geometry()) !== JSON.stringify(initialGeometry)) {
+      throw Error(`主题 ${key} 改变了原有组件的大小或位置`);
+    }
     if (key !== 'classic' && screenshot) {
+      await evaluate(null, async () => {
+        const deadline = performance.now() + 3000;
+        while (performance.now() < deadline) {
+          const message = document.querySelector('.conversation-history .message:not(.user)');
+          if (message?.textContent.trim() && message.checkVisibility()) return;
+          await new Promise(resolve => setTimeout(resolve, 40));
+        }
+        throw Error('截图前会话示例尚未渲染');
+      });
+      if (key === 'mercury-gray-3') await evaluate(null, async () => {
+        const history = document.querySelector('.conversation-history');
+        history.scrollTop = history.scrollHeight;
+        const editor = document.querySelector('.composer textarea');
+        editor.value = '请继续核对项目清单。';
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+        const submit = document.querySelector('.composer button[type="submit"]');
+        const style = getComputedStyle(submit);
+        const deadline = performance.now() + 3000;
+        while (performance.now() < deadline) {
+          if (!submit.disabled && style.color === 'rgb(255, 255, 255)' &&
+              style.backgroundImage.includes('gradient') && style.boxShadow.includes('inset')) return;
+          await new Promise(resolve => setTimeout(resolve, 40));
+        }
+        throw Error('水银灰3发送按钮的启用态或边缘层次不正确 ' +
+          JSON.stringify({ disabled: submit.disabled, color: style.color, shadow: style.boxShadow }));
+      });
       const image = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
       await writeFile(screenshot.replace(/\.png$/i, `-${key}.png`), Buffer.from(image.data, 'base64'));
+      if (key === 'mercury-gray-3') mercuryTargets = await evaluate(null, () => {
+        const selectors = ['.new-session', '.session.active', '.message:not(.user)', '.composer',
+          '.file-main-tabs [aria-pressed="true"]', '.composer button[type="submit"]'];
+        const targets = selectors.map(selector => {
+          const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
+          return [x, y, width, height].map(Math.round);
+        });
+        const editor = document.querySelector('.composer textarea');
+        editor.value = '';
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+        return targets;
+      });
     }
   }
-  if (new Set(Object.values(colors).map(pair => pair.join(','))).size !== 5) throw Error('主题界面未使用各自的背景');
+  if (new Set(Object.values(colors).map(pair => pair.join(','))).size !== themes.length) throw Error('主题界面未使用各自的背景');
   const waitForSavedTheme = () => evaluate(null, async () => {
     const deadline = performance.now() + 7000;
     while (performance.now() < deadline) {
-      if (document.documentElement.dataset.theme === 'mercury-gray' && document.querySelector('.composer') &&
-          localStorage.getItem('codex-web:client-theme') === JSON.stringify('mercury-gray')) return;
+      if (document.documentElement.dataset.theme === 'mercury-gray-3' && document.querySelector('.composer') &&
+          localStorage.getItem('codex-web:client-theme') === JSON.stringify('mercury-gray-3')) return;
       await new Promise(resolve => setTimeout(resolve, 45));
     }
-    throw Error('重新载入时未保留用户已选的水银灰主题');
+    throw Error('重新载入时未保留用户已选的水银灰3主题');
   });
   const url = await evaluate(null, () => location.href);
   await send('Page.reload');
@@ -121,5 +199,5 @@ export async function checkClientTheme(send, screenshot) {
   await send('Page.navigate', { url: 'about:blank' });
   await send('Page.navigate', { url });
   await waitForSavedTheme();
-  return { wallet, sameGeometry: true, allThemeColors: true, persisted: true, uploadGap: await uploadGap(), composerLayout };
+  return { wallet, sameGeometry: true, allThemeColors: true, persisted: true, uploadGap: await uploadGap(), composerLayout, mercuryGeometry, mercuryTargets };
 }

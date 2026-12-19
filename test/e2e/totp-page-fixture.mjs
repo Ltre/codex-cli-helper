@@ -26,6 +26,7 @@ const backupReads = { started: 0, active: 0, peak: 0 };
 const adminHistoryFixture = process.argv.includes('--admin-history');
 const managedAdminReads = process.argv.includes('--managed-admin-reads');
 const themeReview = process.argv.includes('--q261219-theme');
+const mercuryReview = process.argv.includes('--mercury-visual');
 const managedReads = { accounts: 0, linux: 0, status: 0, accountsReturned: false };
 const historyHits = { milk: 0, activity: 0 };
 let activityBlocked = false;
@@ -50,6 +51,14 @@ const legacyUser = { id: 'legacy-event', itemId: 'legacy-native-id', role: 'user
 const legacyTurn = { ...idleTurn, turnId: legacyUser.turnId, userItemId: 'legacy-receipt', userText: legacyUser.text,
   followups: [{ id: legacyUser.itemId, text: legacyUser.text, order: 1 }] };
 const uploadRoot = '/home/demo/mydir/codex/upload';
+const mercuryFolders = ['设计稿', '项目样本', '交付清单', '历史备份', '移动端检查', '导出素材'];
+const mercuryHistory = [
+  { id: 'ref-user', role: 'user', text: '请核对项目资料和导出目录。', time: '2026-12-19T02:30:00Z' },
+  { id: 'ref-start', role: 'operation', text: '', step: { id: 'start', label: '正在处理', done: true } },
+  { id: 'ref-answer', role: 'assistant', text: '已检查项目资料。文件在项目目录中按用途归档。', time: '2026-12-19T02:31:00Z' },
+  { id: 'ref-command', role: 'operation', text: '', step: { id: 'list', label: '终端命令', output: '已列出目录', status: '退出码 0', done: true } },
+  { id: 'ref-done', role: 'assistant', text: '已准备好导出目录，可从文件栏查看。', time: '2026-12-19T02:32:00Z' },
+];
 const turns = [];
 let persist = false;
 let hiddenOlder = false;
@@ -429,6 +438,7 @@ const app = http.createServer(async (request, response) => {
   if (url.pathname === '/api/admin/audit') return json({ records: [{ id: 1, actorId: 1, started: '2026-12-05T00:00:00Z', groupName: '创建客户 Linux 环境', target: { username: 'alice', linuxUser: 'codex-user-alice', uid: 1000 }, steps: [{ action: '创建 Linux 用户', outcome: 'succeeded' }, { action: '绑定 Web 客户与 Linux 用户', outcome: 'skipped' }] }], nextBefore: null });
   if (url.pathname === '/api/models') return json({ models: [{model:'fixture-model',label:'Fixture model',efforts:['medium','high'],defaultEffort:'medium'}] });
   if (url.pathname === '/api/codex/account') {
+    if (mercuryReview) return json({ status: 'ready', account: { email: 'fixture@example.test', type: 'chatgpt' } });
     if (q210Review) return json(q210Codex ? { status: 'ready', account: { name: '账号样本', email: 'fixture@example.test', type: 'chatgpt' } } : { status: 'required' });
     if (!process.argv.includes('--codex-auth')) return json({ status: 'ready' });
     return json(pendingLogin ? { status: 'pending', mode: 'device', code: 'FIXTURE-ONLY', url: 'https://auth.openai.com/codex/device' } : { status: 'required' });
@@ -511,6 +521,12 @@ const app = http.createServer(async (request, response) => {
       const name = `示例-${String(index).padStart(2, '0')}.md`;
       return { name, path: name, realPath: `${uploadRoot}/${name}`, uploadedAt: new Date(1796500000000 - index * 1000).toISOString(), size: 500 };
     }) });
+  if (mercuryReview && url.pathname === '/api/files') return json({ uploadRoot,
+    files: url.searchParams.get('path') ? [] : mercuryFolders.map(name => ({ name, path: name, realPath: uploadRoot + '/' + name, directory: true })) });
+  if (mercuryReview && url.pathname === '/api/files/directory-sizes') {
+    const { paths } = await read();
+    return json({ results: paths.map(path => ({ path, bytes: (mercuryFolders.indexOf(path) + 1) * 196608 })) });
+  }
   if (clientWorkspace && url.pathname === '/api/files') return json({ uploadRoot, files: alternate ? [{ name: '复核材料.md', path: 'review.md', realPath: '/home/fixture/review.md', size: 410 }] : [{ name: 'src', path: 'src', realPath: '/home/demo/project/src', directory: true }, { name: 'README.md', path: 'README.md', realPath: '/home/demo/project/README.md', size: 2840 }, { name: '需求说明.md', path: '需求说明.md', realPath: '/home/demo/project/需求说明.md', size: 8192 }] });
   if (q2 && url.pathname === '/api/sessions/demo-older' && request.method === 'DELETE') {
     response.writeHead(409, { 'content-type': 'application/json' });
@@ -518,6 +534,11 @@ const app = http.createServer(async (request, response) => {
   }
   if (q2 && url.pathname === '/api/sessions/demo-older/hide' && request.method === 'POST') { hiddenOlder = true; return json({ ok: true }); }
   if (clientWorkspace && url.pathname === '/api/sessions') {
+    if (mercuryReview && !alternate) return json({ sessions: [
+      '检查归档规则与导出目录', '整理界面设计稿', '校对交付清单', '检查项目资料与目录',
+      '桌面布局回归', '移动端样式验证', '校对权限设置', '记录项目工作流', '准备交付资料',
+    ].map((title, index) => ({ id: index === 3 ? 'demo-session' : 'visual-' + index, title,
+      modified: '2026-12-19T02:30:00Z', pinned: index < 3 })) });
     if (process.argv.includes('--session-timestamps')) return json({ sessions: [
       { id: 'demo-session', title: '这是用于核对会话列表和悬停提示的完整长标题', modified: '2026-12-14T23:21:30Z', pinned: true },
       { id: 'demo-older', title: '检查文件上传与目录权限', modified: '2026-12-14T09:37:24Z' }
@@ -533,6 +554,9 @@ const app = http.createServer(async (request, response) => {
     return json({ events: cursor ? [] : Array.from({ length: before - begin }, (_, i) =>
       ({ id: 'history-' + (begin + i), role: i % 2 ? 'user' : 'assistant', text: '历史记录-' + (begin + i) })), cursor: 42, generation: '1:1', ...(cursor ? {} : { older: begin || null }) });
   }
+  if (mercuryReview && url.pathname.endsWith('/events')) return json({
+    events: Number(url.searchParams.get('cursor')) ? [] : mercuryHistory, cursor: mercuryHistory.length, generation: '1:1',
+  });
   if (clientWorkspace && url.pathname.includes('/events')) return json({ events: Number(url.searchParams.get('cursor')) ? [] : [{ id: 'message-1', role: 'user', text: '请检查项目结构，并优化页面在手机上的使用体验。', time: '10:30' }, { id: 'message-2', role: 'assistant', text: '已检查项目结构。接下来会统一表单间距，保留清晰的操作入口。\n\n```ts\nconst ready = await initialize();\n```', time: '10:31' }], cursor: 2, generation: '1:1' });
   if (url.pathname.startsWith('/api/')) { response.writeHead(404); response.end(); return; }
   const file = path.resolve(web, '.' + (url.pathname === '/' || q216Support && url.pathname === '/support/' || fileViewReview && url.pathname === '/desktop-download' ? '/index.html' : url.pathname));
@@ -540,7 +564,7 @@ const app = http.createServer(async (request, response) => {
   try {
     let body = await readFile(file); const ext = path.extname(file);
     if (ext === '.html') {
-      const probe = `<script>document.documentElement.dataset.passwordFlash='false';let sessionChosen=false;new MutationObserver(()=>{if(${!adminView && !clientWorkspace}&&document.querySelector('input[type="password"],input[autocomplete="username"]'))document.documentElement.dataset.passwordFlash='true';if(${clientWorkspace}&&!sessionChosen&&document.querySelector('.session')){sessionChosen=true;document.querySelector('.session').click();}if(${process.argv.includes('--files-tab')}&&document.querySelector('.mobile-tabs button[data-tab=files]'))document.querySelector('.mobile-tabs button[data-tab=files]').click();if(${process.argv.includes('--conversation-tab')}&&document.querySelector('.mobile-tabs button[data-tab=conversation]'))document.querySelector('.mobile-tabs button[data-tab=conversation]').click();}).observe(document.documentElement,{subtree:true,childList:true});setTimeout(()=>{const forms=[...document.querySelectorAll('.admin-form')].map(form=>{const controls=[...form.querySelectorAll('.el-input__wrapper,.el-select__wrapper')];const button=form.querySelector(':scope>button');const bottoms=controls.map(e=>e.getBoundingClientRect().bottom);if(button)bottoms.push(button.getBoundingClientRect().bottom);return{controls:controls.length,bottomSpread:bottoms.length?Math.max(...bottoms)-Math.min(...bottoms):0}});document.documentElement.dataset.uiMetrics=JSON.stringify({width:innerWidth,scrollWidth:document.documentElement.scrollWidth,forms,visiblePanels:[...document.querySelectorAll('.workspace>.panel')].filter(e=>!e.inert&&getComputedStyle(e).display!=='none').map(e=>e.className),passwordInputs:document.querySelectorAll('input[type="password"]').length});},2000);</script>`;
+      const probe = `<script>document.documentElement.dataset.passwordFlash='false';let sessionChosen=false;new MutationObserver(()=>{if(${!adminView && !clientWorkspace}&&document.querySelector('input[type="password"],input[autocomplete="username"]'))document.documentElement.dataset.passwordFlash='true';if(${clientWorkspace}&&!sessionChosen){const candidate=document.querySelectorAll('.session')[${mercuryReview ? 3 : 0}];if(candidate){sessionChosen=true;candidate.click();}}if(${process.argv.includes('--files-tab')}&&document.querySelector('.mobile-tabs button[data-tab=files]'))document.querySelector('.mobile-tabs button[data-tab=files]').click();if(${process.argv.includes('--conversation-tab')}&&document.querySelector('.mobile-tabs button[data-tab=conversation]'))document.querySelector('.mobile-tabs button[data-tab=conversation]').click();}).observe(document.documentElement,{subtree:true,childList:true});setTimeout(()=>{const forms=[...document.querySelectorAll('.admin-form')].map(form=>{const controls=[...form.querySelectorAll('.el-input__wrapper,.el-select__wrapper')];const button=form.querySelector(':scope>button');const bottoms=controls.map(e=>e.getBoundingClientRect().bottom);if(button)bottoms.push(button.getBoundingClientRect().bottom);return{controls:controls.length,bottomSpread:bottoms.length?Math.max(...bottoms)-Math.min(...bottoms):0}});document.documentElement.dataset.uiMetrics=JSON.stringify({width:innerWidth,scrollWidth:document.documentElement.scrollWidth,forms,visiblePanels:[...document.querySelectorAll('.workspace>.panel')].filter(e=>!e.inert&&getComputedStyle(e).display!=='none').map(e=>e.className),passwordInputs:document.querySelectorAll('input[type="password"]').length});},2000);</script>`;
       body = Buffer.from(body.toString().replace('<head>', '<head>' + probe));
     }
     response.writeHead(200, { 'content-type': ext === '.js' ? 'text/javascript' : ext === '.css' ? 'text/css' : ext === '.png' ? 'image/png' : 'text/html; charset=utf-8', 'cache-control': 'no-store' }); response.end(body);

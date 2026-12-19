@@ -380,6 +380,13 @@ onUnmounted(() => {
 </script>
 
 <template>
+  <svg v-if="surface === 'client' && clientTheme === 'mercury-gray-3'" class="mercury-folder-paint" width="0" height="0" aria-hidden="true">
+    <defs>
+      <linearGradient id="mercury-folder-front" x2="0" y2="1">
+        <stop offset="0" stop-color="#a7b6cb" /><stop offset=".18" stop-color="#8c9db4" /><stop offset="1" stop-color="#65758c" />
+      </linearGradient>
+    </defs>
+  </svg>
   <header class="app-header" :class="{ 'client-header': surface !== 'admin' }" @click="headerClick">
     <a v-if="surface !== 'admin'" class="brand brand-home" href="/" aria-label="Codex 托儿所" @click="brandHome"><img class="client-brand-icon" src="/favicon.png" alt="" width="36" height="36"><strong>Codex 托儿所</strong></a>
     <a v-else class="brand brand-home" href="/"><span class="brand-mark" aria-hidden="true">&gt;_</span><div><strong>Codex 辅助工作台</strong><small>管理后台</small></div></a>
