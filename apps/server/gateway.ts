@@ -1372,7 +1372,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       requireValue(audience === 'client', '页面不存在', 404);
     }
     const name = customerPage || supportPage ? 'index.html' : route;
-    if (name === 'index.html') reply.header('Cache-Control', 'no-store');
+    if (name === 'index.html' || name === 'testtest.html') reply.header('Cache-Control', 'no-store');
     const handle = await web.read(name);
     const ext = path.extname(name), types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
     reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");

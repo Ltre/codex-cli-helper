@@ -36,6 +36,10 @@ try {
     await wait(50);
   }
   if (!metrics?.result.value) throw Error('UI metrics did not become ready');
+  if (process.argv.includes('--check-q261219-theme')) {
+    const { checkClientTheme } = await import('./client-theme-browser.mjs');
+    featureChecks = await checkClientTheme(send, screenshot);
+  }
   if (process.argv.includes('--check-managed-admin-reads')) {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
       const sleep = () => new Promise(resolve => setTimeout(resolve, 35));

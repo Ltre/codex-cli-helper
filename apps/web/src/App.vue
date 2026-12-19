@@ -12,6 +12,7 @@ import QRCode from 'qrcode';
 import { totpUriWithName } from './totp-label';
 import { clearMediaCache, pruneMediaCache } from './media-cache';
 import MilkHistory from './MilkHistory.vue';
+import { clientThemes } from './theme/client-themes';
 import saverOne from '../../../prompt/resource/托儿索/1.svg?url';
 import saverTwo from '../../../prompt/resource/托儿索/2.svg?url';
 import saverThree from '../../../prompt/resource/托儿索/3.svg?url';
@@ -50,8 +51,29 @@ const totpReminder = ref(false), snoozeTotp = ref(false), savingReminder = ref(f
 let reminderNext = 0, reminderFlight: number | undefined;
 const guideDismissals = new Map<string, string | number>();
 let balanceTimer: ReturnType<typeof setTimeout> | undefined;
-function applyWallet(value: { balance: number; available: number }) {
-  if (account.value && !account.value.admin && Number.isFinite(value.balance)) account.value.milk = value.balance;
+type WalletSnapshot = { balance: number; frozen: number; available: number };
+const walletSnapshot = ref<WalletSnapshot>();
+let walletRevision = 0, walletPreviewRead: number | undefined;
+function applyWallet(value: { balance: number; frozen?: number; available?: number }) {
+  if (!account.value || account.value.admin || !Number.isFinite(value.balance)) return;
+  ++walletRevision;
+  account.value.milk = value.balance;
+  if (typeof value.available === 'number' && Number.isFinite(value.available)) {
+    walletSnapshot.value = { balance: value.balance, available: value.available, frozen: value.frozen ?? (value.balance - value.available) };
+  } else if (walletSnapshot.value?.balance !== value.balance) {
+    walletSnapshot.value = undefined;
+  }
+}
+async function loadWalletPreview() {
+  const epoch = identityEpoch;
+  if (!account.value?.enabled || account.value.admin || signingOut.value || walletPreviewRead === epoch) return;
+  const revision = walletRevision;
+  walletPreviewRead = epoch;
+  try {
+    const snapshot = await api('/account/balance', 'GET', undefined, AbortSignal.timeout(8000));
+    if (epoch === identityEpoch && revision === walletRevision) applyWallet(snapshot);
+  } catch { /* The next hover or live update can refresh the preview. */ }
+  finally { if (walletPreviewRead === epoch) walletPreviewRead = undefined; }
 }
 function openWallet() { walletOpen.value = true; }
 function billingGuideKey(guide: BillingGuide) { return guide + '-guide:' + account.value.id + ':' + account.value.username; }
@@ -94,6 +116,13 @@ function brandHome(event: MouseEvent) {
 let identityEpoch = 0, statusTimer: ReturnType<typeof setInterval>;
 let nextMediaSweep = 0;
 const surface = ref<'client' | 'admin'>(), initializing = ref(true), enrollmentAllowed = ref(false), totp = ref(''), totpSecret = ref(''), totpUri = ref('');
+const savedTheme = remembered('client-theme', 'classic');
+const clientTheme = ref(clientThemes.find(theme => theme.value === savedTheme)?.value ?? 'classic');
+watch([surface, clientTheme], ([target, choice]) => {
+  if (target === 'client' && choice !== 'classic') document.documentElement.dataset.theme = choice;
+  else delete document.documentElement.dataset.theme;
+}, { flush: 'sync' });
+watch(clientTheme, choice => remember('client-theme', choice));
 watch(surface, (current, _previous, onCleanup) => {
   if (current !== 'client') return;
   const root = document.documentElement;
@@ -192,6 +221,7 @@ function acceptIdentity(result: any) {
   const changedAccount = account.value?.id !== result.account.id;
   if (csrf.value !== result.csrf) identityEpoch++;
   if (changedAccount) { settings.value = false; walletOpen.value = billingGuideOpen.value = totpReminder.value = false; }
+  if (changedAccount || walletSnapshot.value?.balance !== result.account.milk) { walletSnapshot.value = undefined; ++walletRevision; }
   account.value = result.account; csrf.value = result.csrf;
   if (changedAccount && !account.value.admin) void pruneMediaCache(account.value.id).catch(() => {});
   if (!account.value.admin) remember('last-web-account', account.value.username);
@@ -286,6 +316,7 @@ async function logout() {
 function clearAccount() {
   if (account.value && !account.value.admin) void clearMediaCache(account.value.id);
   clearTimeout(balanceTimer); walletOpen.value = billingGuideOpen.value = totpReminder.value = false;
+  walletSnapshot.value = undefined;
   sessionMissing.value = false;
   identityEpoch++;
   account.value = undefined; activeEnvironment.value = ''; csrf.value = ''; settings.value = false;
@@ -359,7 +390,19 @@ onUnmounted(() => {
     </el-button>
     <el-select v-if="account.enabled && environments.length" v-model="activeEnvironment" class="environment-switch" aria-label="切换运行环境" placeholder="切换运行环境" size="small" @visible-change="(open: boolean) => { if (open) run(refreshEnvironments); }">
       <el-option v-for="env in environments" :key="env.id" :value="env.id" :label="env.label" />
-    </el-select><template v-if="account.enabled"><span class="session-dot" aria-hidden="true"></span><span>{{ account.username }}</span><button v-if="!account.admin" type="button" class="milk-balance" aria-label="查看奶粉记录" @click="openWallet">{{ account.milk ?? 0 }}g奶粉</button></template><el-button text :loading="signingOut" @click="logout">退出</el-button></div></header>
+    </el-select><template v-if="account.enabled"><span class="session-dot" aria-hidden="true"></span><span>{{ account.username }}</span>
+      <el-tooltip v-if="!account.admin" effect="light" placement="bottom-end" :trigger="['hover', 'focus']" :enterable="false"
+        :disabled="walletOpen" :show-after="120" popper-class="wallet-summary-popper" @before-show="loadWalletPreview">
+        <template #content>
+          <dl class="wallet-summary">
+            <div><dt>账面</dt><dd>{{ account.milk ?? '—' }} g</dd></div>
+            <div><dt>冻结</dt><dd>{{ walletSnapshot?.frozen ?? '—' }} g</dd></div>
+            <div><dt>可用</dt><dd>{{ walletSnapshot?.available ?? '—' }} g</dd></div>
+          </dl>
+        </template>
+        <button type="button" class="milk-balance" aria-label="查看奶粉记录" @click="openWallet">{{ account.milk ?? 0 }}g奶粉</button>
+      </el-tooltip>
+    </template><el-button text :loading="signingOut" @click="logout">退出</el-button></div></header>
   <el-alert v-if="error" class="notice" :title="error" type="error" show-icon :closable="true" @close="error = ''" />
   <main v-if="initializing || !surface" class="login" role="status"><p>{{ initializing ? '正在加载页面…' : '页面未能加载，请重试。' }}</p><el-button v-if="!initializing" @click="initialize">重新加载</el-button></main>
   <CustomerLogin v-else-if="!account && surface === 'client'" v-model:username="username" v-model:password="password" :busy="busy" @login="login" />
@@ -391,7 +434,7 @@ onUnmounted(() => {
   <main v-else-if="!account.enabled" class="login"><h1>账号无效</h1><p>{{ account.reason }}</p></main>
   <DesktopDownload v-else-if="desktopPage" />
   <FileReferencePage v-else-if="referencePage" :request="api" />
-  <ClientSettings v-if="!separatePage && account && !account.admin && account.enabled" v-show="settings" ref="settingsPanel" :key="account.id" :active="settings" :request="api" :environment="activeEnvironment" :totp-enabled="account.totpEnabled"
+  <ClientSettings v-if="!separatePage && account && !account.admin && account.enabled" v-show="settings" v-model:theme="clientTheme" ref="settingsPanel" :key="account.id" :active="settings" :request="api" :environment="activeEnvironment" :totp-enabled="account.totpEnabled"
     @close="settings = false" @identity="acceptIdentity" @codex-logout="codexLoggedOut" @environments="run(refreshEnvironments)" @wallet="applyWallet" />
   <main v-if="!separatePage && account && !account.admin && account.enabled && !settings && !activeEnvironment" class="login"><h1>环境尚未绑定</h1><p>请管理员准备运行环境并绑定。</p><el-button @click="run(refreshEnvironments)">检查绑定</el-button></main>
   <div v-if="!separatePage && account && !account.admin && account.enabled" :inert="settings || undefined">

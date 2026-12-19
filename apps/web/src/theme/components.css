@@ -17,3 +17,19 @@
 .session-context-menu .session-context-delete { color: var(--el-color-danger); }
 .session-context-divider { list-style: none; margin-block-start: 4px; border-top: 1px solid var(--app-line); }
 .session-context-time { list-style: none; padding: 6px 12px 2px; color: var(--app-muted); font-size: 11px; line-height: 1.5; white-space: nowrap; cursor: default; }
+.el-popper.wallet-summary-popper {
+  padding: 4px 10px;
+  border-color: var(--app-line);
+  border-radius: 8px;
+  background: linear-gradient(155deg, var(--app-surface), var(--app-subtle));
+  color: var(--app-ink);
+  box-shadow: 0 2px 5px #131e3024, 0 9px 24px #131e3033;
+  pointer-events: none;
+}
+.wallet-summary-popper .el-popper__arrow::before { background: var(--app-surface); border-color: var(--app-line); }
+.wallet-summary { margin: 0; min-inline-size: 112px; }
+.wallet-summary > div { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding-block: 4px; }
+.wallet-summary > div + div { border-block-start: 1px solid var(--app-line); }
+.wallet-summary dt { color: var(--app-muted); }
+.wallet-summary dd { margin: 0; font: 600 12px var(--app-mono); white-space: nowrap; }
+.wallet-summary > div:last-child dd { color: var(--app-status-blue); }

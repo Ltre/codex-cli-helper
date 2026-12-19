@@ -16,11 +16,13 @@ import ClientRecharge from './ClientRecharge.vue';
 import MyRechargeTickets from './MyRechargeTickets.vue';
 import MarkdownIt from 'markdown-it';
 import DOMPurify from 'dompurify';
+import { clientThemes, type ClientTheme } from './theme/client-themes';
 import ruleDocument from '../../../doc/biz/奶粉罐 · 计费规则.md?raw';
 
 const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; environment: string; totpEnabled?: boolean; active: boolean }>();
 const emit = defineEmits<{ close: []; identity: [result: any]; codexLogout: [environment: string]; environments: [];
   wallet: [value: { balance: number; available: number }] }>();
+const theme = defineModel<ClientTheme>('theme', { required: true });
 type Card = { id: string | null; title: string | null; expiresAt: number | null };
 const cards = ref<{ count: number; cards: Card[] | null }>();
 const identity = ref<{ email?: string; name?: string; workspaceName?: string; type: string }>();
@@ -307,6 +309,12 @@ async function submitPassword() {
     <header class="panel-heading"><h1>设置</h1><el-button ref="closeButton" @click="emit('close')">返回工作台</el-button></header>
     <el-alert v-if="logoutResult" :title="logoutResult" type="success" :closable="false" />
     <el-alert v-if="quotaError && !signedIn" :title="quotaError" type="error" show-icon />
+    <section class="settings-card">
+      <h2 id="client-theme-heading">主题风格</h2>
+      <el-radio-group v-model="theme" aria-labelledby="client-theme-heading">
+        <el-radio-button v-for="choice in clientThemes" :key="choice.value" :value="choice.value">{{ choice.label }}</el-radio-button>
+      </el-radio-group>
+    </section>
     <section v-if="signedIn" class="settings-card">
       <div class="panel-heading"><h2>Codex 账号</h2><el-button color="#bd4e28" plain :loading="logoutBusy" @click="signOutCodex">解绑Codex账号</el-button></div>
       <p v-if="identity?.workspaceName">工作区 · {{ identity.workspaceName }}</p>

@@ -24,6 +24,7 @@ const slowBackupFixture = process.argv.includes('--slow-backup');
 const backupReads = { started: 0, active: 0, peak: 0 };
 const adminHistoryFixture = process.argv.includes('--admin-history');
 const managedAdminReads = process.argv.includes('--managed-admin-reads');
+const themeReview = process.argv.includes('--q261219-theme');
 const managedReads = { accounts: 0, linux: 0, status: 0, accountsReturned: false };
 const historyHits = { milk: 0, activity: 0 };
 let activityBlocked = false;
@@ -118,6 +119,12 @@ const app = http.createServer(async (request, response) => {
     const job = { id: 'f'.repeat(32), sequence: 1, kind: 'user', created: Date.now(), status: read === 1 ? 'running' : 'completed',
       detail: read === 1 ? '示例文件 1' : '示例备份清单', files: read, total_files: 2, bytes: read * 100, total_bytes: 200, residue: 0 };
     return json({ destinations: [], active: read === 1 ? job : undefined, history: read === 1 ? [] : [job], total: read === 1 ? 0 : 1, page: 1, size: 30 });
+  }
+  if (themeReview && url.pathname === '/api/account/balance') return json({ balance: 450, frozen: 65, available: 385 });
+  if (themeReview && url.pathname === '/api/account/milk/statement') {
+    const page = Number(url.searchParams.get('page'));
+    return json({ balance: 450, frozen: 65, available: 385, page, size: 50, total: 51,
+      entries: [{ id: 'wallet-' + page, purpose: '测试页 ' + page, delta: 15, balance: 450, occurred: Date.now() }] });
   }
   if (q216Review) {
     if (url.pathname === '/api/q216/state') return json({ reminderRequested, reminderSnoozed, reminderLater, deleteAttempts, quotaAttempts, uploadShortages, downloadShortages, supportRedeemed });

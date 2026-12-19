@@ -220,7 +220,7 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .el-dialog.conversation-log-dialog { height:65vh; display:flex; flex-direction:column; }
 .conversation-log-dialog .el-dialog__body { flex:1; min-height:0; overflow:auto; }
 .conversation-empty { margin:12vh auto; max-width:260px; text-align:center; color:var(--app-muted); }
-.composer { position: relative; margin-top:18px; padding:12px; border:1px solid var(--app-line); border-radius:10px; background:var(--app-surface); box-shadow:0 4px 24px #20232606; }
+.composer { position: relative; margin-top:18px; padding:12px; border:1px solid var(--app-line); border-radius:10px; background:var(--app-surface); box-shadow:var(--app-composer-shadow, 0 2px 6px #29384913, 0 8px 24px #29384915); }
 .composer .el-textarea__inner { box-shadow:none; padding:4px; background:transparent; }
 .composer-tools { display:flex; flex-wrap:wrap; gap:6px; justify-content:space-between; align-items:center; margin-top:12px; }
 .composer-attachments-tools { display:flex; align-items:center; }

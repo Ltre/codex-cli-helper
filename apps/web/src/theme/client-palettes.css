@@ -1,0 +1,179 @@
+:root[data-theme='desert'] {
+  color-scheme: light;
+  --app-bg: #f3eee6;
+  --app-surface: #fbf8f3;
+  --app-subtle: #f6f0e8;
+  --app-ink: #242a33;
+  --app-muted: #605c56;
+  --app-line: #e2d9cc;
+  --app-accent: #245caa;
+  --app-accent-soft: #e0eafb;
+  --app-status-blue: #23579e;
+  --app-overlay: #fffaf3;
+  --app-control-line: #d7cbbd;
+  --app-client-bar: #f2ece3;
+  --app-client-bar-ink: #173b77;
+  --app-client-bar-muted: #3d4d65;
+  --app-customer-bubble: #f9eddb;
+  --app-warm-ink: #87420f;
+  --app-warm-line: #dba66f;
+  --app-warm-bg: #faeedc;
+  --app-composer-shadow: 0 2px 5px #78512817, 0 8px 24px #7851281f;
+  --app-panel-shadow: 0 12px 34px #5f492a27;
+  --app-primary-fill: #1757b6;
+  --app-primary-hover: #2469cb;
+  --app-primary-active: #13478f;
+  --el-color-primary: #245caa;
+  --el-color-success: #347151;
+  --el-color-warning: #8a551c;
+  --el-color-danger: #a33137;
+  --el-color-error: var(--el-color-danger);
+  --el-color-info: #565f6e;
+  --el-text-color-regular: #49505b;
+}
+
+:root[data-theme='night'] {
+  color-scheme: dark;
+  --app-bg: #141e29;
+  --app-surface: #18232f;
+  --app-subtle: #253241;
+  --app-ink: #f0f4fa;
+  --app-muted: #b3c0cf;
+  --app-line: #3c4e61;
+  --app-accent: #79c4f9;
+  --app-accent-soft: #234463;
+  --app-status-blue: #8acfff;
+  --app-overlay: #263545;
+  --app-control-line: #4d647a;
+  --app-client-bar: #223243;
+  --app-client-bar-ink: #f3f7ff;
+  --app-client-bar-muted: #d4e1ee;
+  --app-customer-bubble: #2e4055;
+  --app-warm-ink: #ffbf87;
+  --app-warm-line: #95704d;
+  --app-warm-bg: #342c28;
+  --app-composer-shadow: 0 2px 6px #080f1a70, 0 9px 26px #080f1a66;
+  --app-panel-shadow: 0 12px 34px #080f1ab3;
+  --app-primary-fill: #15689e;
+  --app-primary-hover: #226b9d;
+  --app-primary-active: #175580;
+  --el-color-primary: #79c4f9;
+  --el-color-success: #86d5aa;
+  --el-color-warning: #f5c180;
+  --el-color-danger: #ff9c9c;
+  --el-color-error: var(--el-color-danger);
+  --el-color-info: #adbdce;
+  --el-text-color-regular: #c7d3e0;
+  --el-mask-color: #0a111bcc;
+  --el-mask-color-extra-light: #111d2abf;
+}
+
+:root:is([data-theme='desert'], [data-theme='night']) {
+  --el-bg-color: var(--app-surface);
+  --el-bg-color-page: var(--app-bg);
+  --el-bg-color-overlay: var(--app-overlay);
+  --el-text-color-primary: var(--app-ink);
+  --el-text-color-secondary: var(--app-muted);
+  --el-text-color-placeholder: var(--app-muted);
+  --el-text-color-disabled: color-mix(in srgb, var(--app-muted) 75%, var(--app-surface));
+  --el-border-color: var(--app-control-line);
+  --el-border-color-light: var(--app-line);
+  --el-border-color-lighter: var(--app-line);
+  --el-border-color-extra-light: var(--app-line);
+  --el-border-color-dark: var(--app-control-line);
+  --el-border-color-darker: var(--app-control-line);
+  --el-fill-color-blank: var(--app-surface);
+  --el-fill-color-lighter: var(--app-subtle);
+  --el-fill-color-extra-light: var(--app-subtle);
+  --el-fill-color-light: var(--app-subtle);
+  --el-fill-color: var(--app-subtle);
+  --el-fill-color-dark: var(--app-accent-soft);
+  --el-fill-color-darker: var(--app-accent-soft);
+  --el-color-primary-light-3: color-mix(in srgb, var(--el-color-primary) 70%, var(--app-surface));
+  --el-color-primary-light-5: color-mix(in srgb, var(--el-color-primary) 52%, var(--app-surface));
+  --el-color-primary-light-7: color-mix(in srgb, var(--el-color-primary) 35%, var(--app-surface));
+  --el-color-primary-light-8: color-mix(in srgb, var(--el-color-primary) 25%, var(--app-surface));
+  --el-color-primary-light-9: color-mix(in srgb, var(--el-color-primary) 15%, var(--app-surface));
+  --el-color-primary-dark-2: var(--app-primary-active);
+  --el-color-success-light-5: color-mix(in srgb, var(--el-color-success) 52%, var(--app-surface));
+  --el-color-success-light-8: color-mix(in srgb, var(--el-color-success) 25%, var(--app-surface));
+  --el-color-success-light-9: color-mix(in srgb, var(--el-color-success) 12%, var(--app-surface));
+  --el-color-warning-light-5: var(--app-warm-line);
+  --el-color-warning-light-8: var(--app-warm-line);
+  --el-color-warning-light-9: var(--app-warm-bg);
+  --el-color-danger-light-5: color-mix(in srgb, var(--el-color-danger) 52%, var(--app-surface));
+  --el-color-danger-light-8: color-mix(in srgb, var(--el-color-danger) 25%, var(--app-surface));
+  --el-color-danger-light-9: color-mix(in srgb, var(--el-color-danger) 12%, var(--app-surface));
+  --el-color-error-light-9: var(--el-color-danger-light-9);
+  --el-color-info-light-8: var(--app-control-line);
+  --el-color-info-light-9: var(--app-subtle);
+  --el-box-shadow-light: var(--app-panel-shadow);
+  --el-box-shadow: var(--app-panel-shadow);
+
+  .client-header {
+    --app-header-bg: var(--app-client-bar);
+    --app-header-text: var(--app-client-bar-ink);
+    --app-header-muted: var(--app-client-bar-muted);
+  }
+  .client-header .el-button.is-text:not(.is-disabled):hover { background-color: color-mix(in srgb, var(--app-client-bar-ink) 11%, transparent); }
+  .client-header .environment-switch .el-select__wrapper { background-color: var(--app-surface); }
+  .workspace .session.active { border-color: var(--el-color-primary-light-7); }
+  .workspace .message.user { background-color: var(--app-customer-bubble); }
+  .composer .composer-prompts { background-color: var(--app-surface); }
+  .composer .composer-add-file, .paid-slot-actions .el-button--warning {
+    color: var(--app-warm-ink);
+    border-color: var(--app-warm-line);
+    background-color: var(--app-warm-bg);
+  }
+  .composer-speed, .composer-context { color: var(--app-status-blue); }
+  .agent-tab.agent-tab-selected { color: var(--app-ink); border-color: var(--app-control-line); background-color: var(--app-accent-soft); }
+  .paid-slot-actions .el-button:not(.el-button--warning) { color: var(--app-status-blue); border-color: var(--app-control-line); background-color: var(--app-accent-soft); }
+  .el-popper.quota-floating-panel { background: var(--app-overlay); border-color: var(--app-control-line); box-shadow: var(--app-panel-shadow); }
+  .quota-detail { color: var(--app-ink); }
+  .message-actions .copy-confirmed, .message-code-actions .copy-confirmed, .ticket-handled { color: var(--el-color-success); }
+  .ticket-unhandled { color: var(--el-color-warning); }
+  .ticket-returned, .batch-errors, .runtime-slots .rental-cancelled .cell { color: var(--el-color-danger); }
+  .settings-download a, .desktop-product .product-copy a { color: var(--app-status-blue); background-color: var(--app-accent-soft); }
+  .rules-context { background-color: var(--app-warm-bg); }
+  .batch-tree, .batch-methods button, .batch-action, .batch-path { border-color: var(--app-control-line); }
+  .batch-methods button, .batch-path { background-color: var(--app-subtle); }
+  .batch-methods button[aria-pressed=true] { color: var(--app-status-blue); background-color: var(--app-accent-soft); }
+  .runtime-check { color: var(--app-ink); background-color: var(--app-overlay); border-color: var(--app-control-line); box-shadow: var(--app-panel-shadow); }
+  .runtime-check strong { border-color: var(--app-line); }
+  .runtime-dots i { background-color: var(--app-accent); }
+  .desktop-product, .desktop-product .product-copy p, .desktop-product figcaption { color: var(--app-ink); }
+  .desktop-product .product-intro, .desktop-product figure { background-color: var(--app-subtle); border-color: var(--app-line); }
+
+  .customer-login { color: var(--app-ink); background-color: var(--app-bg); }
+  .customer-card { background-color: var(--app-surface); border-color: var(--app-line); box-shadow: var(--app-panel-shadow); }
+  .customer-card-split .customer-art {
+    background: radial-gradient(ellipse at -12% -18%, var(--app-customer-bubble) 43%, transparent 43.4%),
+      radial-gradient(ellipse at 110% 133%, var(--app-customer-bubble) 45%, transparent 45.5%), var(--app-subtle);
+  }
+  .customer-card-split .customer-art::after { background-color: var(--app-surface); border-color: var(--app-line); }
+  .customer-field { border-color: var(--app-control-line); }
+  .customer-field input::placeholder { color: var(--app-muted); }
+  .customer-field:focus-within { border-color: var(--app-accent); box-shadow: 0 0 0 3px var(--el-color-primary-light-9); }
+  .customer-form > button { background-color: var(--app-primary-fill); }
+  .customer-form > button:hover { background-color: var(--app-primary-hover); }
+
+  .el-button--primary:not(.is-plain, .is-text) {
+    --el-button-bg-color: var(--app-primary-fill);
+    --el-button-border-color: var(--app-primary-fill);
+    --el-button-hover-bg-color: var(--app-primary-hover);
+    --el-button-hover-border-color: var(--app-primary-hover);
+    --el-button-active-bg-color: var(--app-primary-active);
+    --el-button-active-border-color: var(--app-primary-active);
+    --el-button-disabled-bg-color: var(--app-accent-soft);
+    --el-button-disabled-border-color: var(--app-accent-soft);
+    --el-button-disabled-text-color: var(--app-muted);
+  }
+  .el-radio-button.is-active {
+    --el-radio-button-checked-bg-color: var(--app-primary-fill);
+    --el-radio-button-checked-border-color: var(--app-primary-fill);
+  }
+  .el-checkbox.is-checked {
+    --el-checkbox-checked-bg-color: var(--app-primary-fill);
+    --el-checkbox-checked-input-border-color: var(--app-primary-fill);
+  }
+}

@@ -7,5 +7,6 @@ import './theme/light.css';
 import './theme/dark.css';
 import './theme/layout.css';
 import './theme/components.css';
+import './theme/client-palettes.css';
 import App from './App.vue';
 createApp(App).use(ElementPlus, { locale: zhCn }).mount('#app');
