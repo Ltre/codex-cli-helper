@@ -78,6 +78,8 @@ export class MilkBilling {
         PRIMARY KEY(reference,period), FOREIGN KEY(reference,period) REFERENCES milk_cash_refunds(reference,period));
       CREATE TABLE IF NOT EXISTS milk_activity_rewards(
         account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, starts INTEGER NOT NULL, PRIMARY KEY(account,starts));
+      CREATE TABLE IF NOT EXISTS milk_first_web_login_rewards(
+        account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, occurred INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS milk_activity_award_amounts(
         account INTEGER NOT NULL, starts INTEGER NOT NULL, amount INTEGER NOT NULL CHECK(amount>0), PRIMARY KEY(account,starts),
         FOREIGN KEY(account,starts) REFERENCES milk_activity_rewards(account,starts) ON DELETE CASCADE);
@@ -204,6 +206,15 @@ export class MilkBilling {
     if (!customer) return false;
     this.recordAdjustment(account, String(customer.username), amount, note, Number(customer.milk));
     return true;
+  }
+  rewardFirstWebLogin(account: number) {
+    return this.atomically(() => {
+      const claim = this.db.prepare(`INSERT INTO milk_first_web_login_rewards(account,occurred)
+        SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM client_activity WHERE subject=? AND kind='web_login')
+        ON CONFLICT(account) DO NOTHING`).run(account, Date.now(), String(account));
+      if (!claim.changes) return false;
+      return this.credit(account, 200, '首次登录体验奖励');
+    });
   }
   private releaseDuePeriods(now: number, account?: number) {
     const due = account === undefined
@@ -461,7 +472,7 @@ export class MilkBilling {
         WHEN note = '运行环境槽位结算' THEN '运行环境槽位租用'
         WHEN note IN ('运行环境槽位租用','闲置运行环境存储费','基础月费套餐到账','普通充值到账','并行任务槽位租用',
           '附加租用任务槽位调整（多退少补）','运行环境槽位租用(多退少补)','运行环境槽位租用(退订)',
-          '客户额外运行环境月费','充值退款奶粉收回','月费取消奶粉收回','每日活跃奖励') THEN note
+          '客户额外运行环境月费','充值退款奶粉收回','月费取消奶粉收回','每日活跃奖励','首次登录体验奖励') THEN note
         ELSE '人工调整' END AS purpose, delta, balance, occurred FROM milk_entries WHERE account_id=?
       UNION ALL
       SELECT 'billing:' || sequence, 1, sequence, purpose, -amount, balance, occurred FROM milk_billing_ledger WHERE account_id=? AND username IS NOT NULL

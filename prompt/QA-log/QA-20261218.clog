@@ -230,3 +230,86 @@ Q-261218-C / 本地 SSH 隧道续查
 兼容 Windows PowerShell 的原生 SSH 参数，校验同一主机的新端口，按当前配置使用密码。
 实测正式机双入口转发后退出，保持原分支和空暂存区。
 ```
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Q-261218-D / 开发与发布 / R01
+用户提问时间未提供。任务结果记录时间 2026-12-18 22:27 +08:00，以工作区时钟为准。
+项目 Codex CLI Web Monitor / 分支 dev/2612-s2-SERVERTRY / 关联 doc/dev-progress/R01.md、doc/dev-log/dev-20261218.md
+
+[用户问题原文]
+完整新版六条已保存在 prompt/prompt-261201.md:20870。
+我操你妈个臭逼！
+老子是让你执行：【新，已优化旧的提示词】[Q-261218-D] ！！！！！！
+
+补充，原始发送时间未提供：
+你提到“桌面构建则会拒绝重复线路 ID”，那之前profile_SG_PROD里面的也是重复的线路，怎么就可以构建成功？难道非要走你这个AI渠道才能成功构建？分明是你他妈的脚本写得太差！
+
+[AI思考输出／可见分析摘要]
+旧脚本实际只拒绝重复 ID。两套本地配置的重复是地址。Windows PowerShell 5.1 直接运行同一脚本复现接口校验失败，绕过重复的 JSON 解析后通过。测试机先行发布并实测 Linux 文件事件，正式与 ALY 跟进。
+
+[操作与测试记录]
+完整命令、逐文件增删、回归与发布结果见当日开发日志及 Q-261218-D 专项验收。未操作分支、未暂存、未提交、未推送。未重开隧道。
+
+[AI正式回答原文]
+**Q-261218-D 已发布到 `profile_SG_TEST`、`profile_SG_PROD` 和 `profile_SG_ALY`。** 三台的前后台健康检查、公网主线路和桌面包哈希均已核对。
+
+**桌面构建。** PROD 和 ALY 当前都是主备地址相同、线路 ID 各自独立，旧规则本来就允许这种配置。我用同一个 `build.ps1` 在 Windows PowerShell 5.1 复现了失败。旧脚本把读进来的线路数组转成 JSON 再解析，PowerShell 5.1 把整个数组当成一项，导致字段被误判为空。现在直接读取线路数组，重复的 ID、名称和地址都已通过构建测试。三个 EXE 的 Windows 文件说明均带有对应的 Profile。
+
+- 桌面客户端：[正式版](E:/Workspaces/github/Ltre/codex-cli-helper/dist/desktop/profile_SG_PROD/CodexCH.exe) · [测试版](E:/Workspaces/github/Ltre/codex-cli-helper/dist/desktop/profile_SG_TEST/CodexCH.exe) · [ALY](E:/Workspaces/github/Ltre/codex-cli-helper/dist/desktop/profile_SG_ALY/CodexCH.exe) · [构建文档](E:/Workspaces/github/Ltre/codex-cli-helper/doc/desktop/desktop-client.md)
+- Web 首次成功登录立即发放 **200g**，余额和流水同步更新，每账号发放一次。「我的文件」由目录事件触发刷新，未变化的列表行保留。已在测试机实测文件新建、修改和删除。
+- Ubuntu 26.04：用该版本软件仓库的 `visudo-rs 0.2.13` 复现了旧规则失败，并验证新规则通过。整机初始化待 26.04 实机复验。终端显示的 `OSC 3008` 来自 systemd 的 Bash 提示脚本。[systemd 源码](https://github.com/systemd/systemd/blob/main/profile.d/80-systemd-osc-context.sh)
+
+Node 22 回归 122 项通过、3 项跳过，Windows 桌面回归 8 项通过。[验收记录](E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261218-R01-auto-Q-261218-D-网盘事件与多Profile构建.md)
+
+[本次已修改文件与增删行数]
+见 doc/dev-log/dev-20261218.md 的 Q-261218-D 比对表。
+
+[可复制Git title]
+```text
+接通网盘文件事件并完善多 Profile 部署
+```
+
+[可复制Git description]
+```text
+发放首次 Web 登录奖励，以文件事件刷新网盘，兼容 Ubuntu sudo-rs。
+修复 Windows PowerShell 接口数组处理并按任意 Profile 键批量构建。
+```
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+ALY SSH 隧道反馈复验 / 排查 / Q-261218-D 续验
+2026-12-18 23:10 +08:00 记录，用户原始消息时间未提供。
+
+[用户问题原文]
+tool\localtest-via-ssh-tunnel 脚本执行在三台机测试，只有profile_SG_ALY建立SSH隧道后，完全无法打开 [http://127.0.0.1:13577/](http://127.0.0.1:13577/) 和 [http://127.0.0.1:24688/](http://127.0.0.1:24688/)
+处理结果怎样了？
+
+[AI思考输出／可见分析摘要]
+先判断远端 Gateway 是否正常，再用可见终端中的原生 SSH 和原脚本验证端口映射及 HTTP，随后回查测试端口是否释放。
+
+[操作与测试记录]
+见当日开发日志与 Q-261218-D 的 ALY SSH 隧道反馈复验。工作仅追加验收和日志，无分支、暂存或提交操作。
+
+[AI正式回答原文]
+ALY 现在实测可用。我用原来的 `start-tunnel.ps1 -Profile profile_SG_ALY` 在 Windows 可见终端复测了这两个地址。
+
+- `127.0.0.1:13577` 前台的首页和 JavaScript 均返回 HTTP 200。
+- `127.0.0.1:24688` 后台的首页和 JavaScript 均返回 HTTP 200。ALY 后台当前需要首次设置两步验证。
+
+这次没复现你之前遇到的故障，原因还无法确定。测试隧道已关闭，两个本机端口均已释放。
+
+**Git title**
+
+```text
+记录 ALY SSH 隧道复验结果
+```
+
+**Git description**
+
+```text
+记录前后台首页及静态资源的 HTTP 验证、后台首次设置状态和测试端口释放结果。
+```
+
+[本次已修改文件与增删行数]
+见当日开发日志本条附表。

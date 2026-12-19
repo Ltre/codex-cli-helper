@@ -311,7 +311,12 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       : body.challenge !== undefined ? accounts.loginClientTotp(body.challenge, body.totp) : await accounts.login(body.username, body.password, true,
         typeof body.username === 'string' ? request.cookies[clientDeviceCookie(body.username)] : undefined);
     if ('challenge' in result) return { totpRequired: true, challenge: result.challenge };
-    if (audience === 'client') activity.record(String(result.account.id), 'web_login', '');
+    if (audience === 'client') {
+      const desktop = request.headers['x-codex-client'] === 'desktop' || request.headers['user-agent']?.startsWith('Go-http-client/');
+      const kind = unavailableReason(result.account) ? 'restricted_login' : desktop ? 'desktop_login' : 'web_login';
+      if (kind === 'web_login' && milkBilling.rewardFirstWebLogin(result.account.id)) result.account = accounts.get(result.account.id)!;
+      activity.record(String(result.account.id), kind, '');
+    }
     return setSession(request, reply, result);
   });
   app.get('/api/me', async (request, reply) => {
@@ -847,7 +852,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       (!request.headers['sec-fetch-site'] || request.headers['sec-fetch-site'] === 'same-origin'), '请求来源不允许', 403);
     const result = support.redeem((request.body as { token?: unknown } | undefined)?.token, (actor, customer) => {
       audit.start(actor, '客户技术支持', accountTarget(customer)).record('通过一次性链接登录客户工作台', 'succeeded');
-      activity.record(String(customer), 'web_login', '');
+      activity.record(String(customer), 'support_login', '');
     });
     return setSession(request, reply, result);
   });
@@ -1086,7 +1091,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const mappings: [string, string, string][] = [
     ['GET', '/api/storage', '/storage'],
     ['GET', '/api/rules', '/rules'], ['POST', '/api/rules', '/rules'],
-    ['GET', '/api/files', '/files'], ['POST', '/api/files/folder', '/files/folder'], ['POST', '/api/files/rename', '/files/rename'],
+    ['GET', '/api/files', '/files'], ['GET', '/api/files/changes', '/files/changes'], ['POST', '/api/files/folder', '/files/folder'], ['POST', '/api/files/rename', '/files/rename'],
     ['POST', '/api/files/trash', '/files/trash'], ['GET', '/api/files/download', '/files/download'], ['POST', '/api/uploads', '/uploads'],
     ['POST', '/api/uploads/chunks', '/uploads/chunks'], ['PUT', '/api/uploads/chunks/:transfer', '/uploads/chunks/:transfer'],
     ['POST', '/api/uploads/chunks/:transfer/finish', '/uploads/chunks/:transfer/finish'],
@@ -1130,6 +1135,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (target === '/codex/skills/:name') route = `/codex/skills/${encodeURIComponent((request.params as { name: string }).name)}`;
     const qs = new URLSearchParams(); const query = request.query as any;
     for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail', 'line', 'session', 'file', 'child', 'names']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
+    if (target === '/files/changes' && query.after !== undefined) {
+      requireValue(typeof query.after === 'string', '目录变更游标无效');
+      qs.set('after', query.after);
+    }
     if (qs.size) route += '?' + qs;
     const binaryUpload = method === 'PUT' && ['/desktop/file', '/files/content', '/uploads/chunks/:transfer'].includes(target);
     const uploading = target === '/uploads' || binaryUpload;
@@ -1195,11 +1204,11 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       ...(uploading ? { 'content-type': request.headers['content-type']!, ...(length ? { 'content-length': length } : {}) } : {}) };
     let response: Awaited<ReturnType<typeof upstream>>;
     let rented = false;
-    const sizeRequest = target === '/desktop/directory-size' ? new AbortController() : undefined;
-    const abortSizeRequest = () => sizeRequest?.abort();
-    if (sizeRequest) reply.raw.once('close', abortSizeRequest);
+    const longRequest = ['/desktop/directory-size', '/files/changes'].includes(target) ? new AbortController() : undefined;
+    const abortLongRequest = () => longRequest?.abort();
+    if (longRequest) reply.raw.once('close', abortLongRequest);
     try {
-      response = await upstream(w.socket, method, route, uploading ? undefined : request.body, headers, meteredUpload, undefined, sizeRequest?.signal);
+      response = await upstream(w.socket, method, route, uploading ? undefined : request.body, headers, meteredUpload, undefined, longRequest?.signal);
       if (operation && response.statusCode === 429 && taskSlots.claim(a.id, environment.id, operation)) {
         response.resume();
         rented = true;
@@ -1209,7 +1218,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     catch (error) {
       if (transfer && explicitTask === undefined && !chunkPart && !chunkFinish && !chunkStart) transfers.finish(transfer);
       throw error;
-    } finally { if (sizeRequest) reply.raw.off('close', abortSizeRequest); }
+    } finally { if (longRequest) reply.raw.off('close', abortLongRequest); }
     if (operation && response.statusCode && response.statusCode >= 400 && response.statusCode < 500) {
       if (rented) taskSlots.release(a.id, environment.id, operation);
       milkBilling.release(a.id, operation);

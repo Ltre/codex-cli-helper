@@ -1,4 +1,4 @@
-﻿function Read-DeployProfile([string]$ConfigFile, [string]$Profile) {
+﻿function Read-DeployProfiles([string]$ConfigFile) {
     if (-not $ConfigFile) { $ConfigFile = Join-Path $PSScriptRoot '../../.local/deploy-setup/deploy-setup.json' }
     $file = (Resolve-Path -LiteralPath $ConfigFile -ErrorAction Stop).ProviderPath
     try { $profiles = Get-Content -LiteralPath $file -Encoding UTF8 -Raw | ConvertFrom-Json -ErrorAction Stop }
@@ -6,6 +6,12 @@
     if ($profiles -isnot [pscustomobject]) { throw '发布配置顶层必须是以 profile 名称为键的对象。' }
     $names = @($profiles.PSObject.Properties.Name)
     if (-not $names.Count) { throw '发布配置中没有 profile。' }
+    [pscustomobject]@{ ConfigPath = $file; Profiles = $profiles; Names = $names }
+}
+
+function Read-DeployProfile([string]$ConfigFile, [string]$Profile) {
+    $config = Read-DeployProfiles $ConfigFile
+    $names = $config.Names
     if (-not $Profile) {
         if ($names.Count -eq 1) { $Profile = $names[0] }
         else {
@@ -14,11 +20,11 @@
         }
     }
     if ($Profile -cnotin $names -or $Profile -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$') { throw '找不到指定的发布 profile。' }
-    $selected = $profiles.PSObject.Properties[$Profile].Value
+    $selected = $config.Profiles.PSObject.Properties[$Profile].Value
     if ($selected.deploy_ssh -isnot [pscustomobject] -or $selected.api -isnot [array] -or -not $selected.api.Count) {
         throw '所选 profile 必须包含 deploy_ssh 对象和非空 api 数组。'
     }
-    [pscustomobject]@{ Name = $Profile; Ssh = $selected.deploy_ssh; EndpointLines = $selected.api; KeyBase = (Split-Path -Parent $file) }
+    [pscustomobject]@{ Name = $Profile; Ssh = $selected.deploy_ssh; EndpointLines = $selected.api; KeyBase = (Split-Path -Parent $config.ConfigPath) }
 }
 
 function Resolve-DeployConnection($Deployment) {

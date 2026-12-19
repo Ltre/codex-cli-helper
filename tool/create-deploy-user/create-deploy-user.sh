@@ -21,6 +21,7 @@ customers_source=$script_dir/manage-customers.py
 service_rule='codex-web-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service'
 previous_rule='codex-web-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service, NOLOG_INPUT: NOSETENV: /opt/codex-web-provision/create-user ""'
 sudo_rule='codex-web-deploy ALL=(root) NOPASSWD: NOSETENV: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service, NOLOG_INPUT: /opt/codex-web-provision/create-user "", /opt/codex-web-provision/manage-services ""'
+sudo_rs_rule=${sudo_rule%%NOLOG_INPUT:*}${sudo_rule#*NOLOG_INPUT: }
 fail() { echo "$*" >&2; exit 1; }
 
 [ "$#" -eq 0 ] || fail '本脚本不接受参数，也不支持 --dry-run；未执行。'
@@ -60,7 +61,7 @@ if [ -e "$sudo_file" ]; then
     [ -f "$sudo_file" ] || fail 'sudoers 目标不是普通文件。'
     [ "$(stat -c '%u:%g:%a' "$sudo_file")" = 0:0:440 ] || fail '已有 sudoers 文件属主/权限异常，未覆盖。'
     current_rule=$(cat "$sudo_file")
-    [ "$current_rule" = "$sudo_rule" ] || [ "$current_rule" = "$previous_rule" ] || [ "$current_rule" = "$service_rule" ] || fail '已有同名 sudoers 内容不同，未覆盖。'
+    [ "$current_rule" = "$sudo_rule" ] || [ "$current_rule" = "$sudo_rs_rule" ] || [ "$current_rule" = "$previous_rule" ] || [ "$current_rule" = "$service_rule" ] || fail '已有同名 sudoers 内容不同，未覆盖。'
 fi
 
 [ ! -L "$helper_dir" ] || fail '辅助程序目录是符号链接，未修改。'
@@ -122,7 +123,10 @@ finish() {
 trap finish 0
 trap 'exit 1' 1 2 15
 sudo_tmp=$(mktemp /etc/sudoers.d/.codex-web-deploy.XXXXXX)
-printf '%s\n' "$sudo_rule" > "$sudo_tmp"
+case "$(sudo -V)" in
+    *sudo-rs*) printf '%s\n' "$sudo_rs_rule" > "$sudo_tmp" ;;
+    *) printf '%s\n' "$sudo_rule" > "$sudo_tmp" ;;
+esac
 chown root:root "$sudo_tmp"
 chmod 0440 "$sudo_tmp"
 visudo -cf "$sudo_tmp" >/dev/null

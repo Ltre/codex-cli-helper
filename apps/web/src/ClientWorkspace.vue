@@ -622,7 +622,7 @@ watch([messages, () => live.value?.revision], async () => { await nextTick(); to
 const fileNotice = ref('');
 async function run(action: () => Promise<any>) { error.value = ''; try { return await action(); } catch (e: any) { if (cancelled(e) || !isActive.value) return; error.value = e.message || '操作失败'; ElNotification({ title: '操作未完成', message: error.value, type: 'error', position: 'bottom-right', duration: 10000 }); } }
 let listedDirectory: string | undefined, fileListRevision = 0;
-let filePoll: AbortController | undefined;
+const fileUpdatesVisible = ref(!document.hidden && navigator.onLine);
 async function refreshFiles(signal?: AbortSignal) {
   const requested = directory.value;
   const revision = ++fileListRevision;
@@ -1108,6 +1108,7 @@ function paste(event: ClipboardEvent) {
   sendFiles(items, composer || !filesPane);
 }
 function resumeUpdates() {
+  fileUpdatesVisible.value = !document.hidden && navigator.onLine;
   if (!isActive.value || document.hidden || !available.value) return;
   void readHistory(true);
   void refreshAgentUpdates();
@@ -1117,6 +1118,7 @@ onMounted(() => {
   document.addEventListener('paste', paste);
   document.addEventListener('visibilitychange', resumeUpdates);
   window.addEventListener('online', resumeUpdates);
+  window.addEventListener('offline', resumeUpdates);
 });
 onActivated(() => {
   isActive.value = true;
@@ -1125,13 +1127,28 @@ onActivated(() => {
     if (available.value && selected.value) { void readHistory(); void refreshAgentUpdates(); }
   }, 1000);
 });
-const fileTimer = setInterval(() => {
-  if (!isActive.value || !available.value || document.hidden || panelMode.value !== 'files' || showingUploads.value || filePoll) return;
+watch([isActive, available, fileUpdatesVisible, panelMode, showingUploads, directory], ([active, ready, visible, mode, uploadsOpen, path], _, cleanup) => {
+  if (!active || !ready || !visible || mode !== 'files' || uploadsOpen) return;
   const controller = new AbortController();
-  filePoll = controller;
-  void refreshFiles(controller.signal).catch(() => {}).finally(() => { if (filePoll === controller) filePoll = undefined; });
-}, 2500);
-onUnmounted(() => clearInterval(fileTimer));
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  cleanup(() => { controller.abort(); clearTimeout(retry); });
+  const query = new URLSearchParams({ path });
+  async function followChanges() {
+    try {
+      while (!controller.signal.aborted) {
+        const previous = query.get('after');
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]);
+        const { revision } = await api('/files/changes?' + query, 'GET', undefined, signal);
+        if (controller.signal.aborted) return;
+        if (revision !== previous) await refreshFiles(AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]));
+        query.set('after', revision);
+      }
+    } catch {
+      if (!controller.signal.aborted) retry = setTimeout(() => void followChanges(), 2500);
+    }
+  }
+  void followChanges();
+});
 function suspend() {
   isActive.value = false;
   available.value = false;
@@ -1142,7 +1159,6 @@ function suspend() {
   clearTimeout(liveTimer);
   socket?.disconnect();
   if (timer) clearInterval(timer);
-  filePoll?.abort(); filePoll = undefined;
   showingPrompts.value = false;
 }
 onDeactivated(suspend);
@@ -1153,6 +1169,7 @@ onUnmounted(() => {
   document.removeEventListener('paste', paste);
   document.removeEventListener('visibilitychange', resumeUpdates);
   window.removeEventListener('online', resumeUpdates);
+  window.removeEventListener('offline', resumeUpdates);
 });
 </script>
 

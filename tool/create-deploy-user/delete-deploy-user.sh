@@ -47,11 +47,12 @@ sudo_file=/etc/sudoers.d/codex-web-deploy
 service_rule='codex-web-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service'
 previous_rule='codex-web-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service, NOLOG_INPUT: NOSETENV: /opt/codex-web-provision/create-user ""'
 sudo_rule='codex-web-deploy ALL=(root) NOPASSWD: NOSETENV: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service, NOLOG_INPUT: /opt/codex-web-provision/create-user "", /opt/codex-web-provision/manage-services ""'
+sudo_rs_rule=${sudo_rule%%NOLOG_INPUT:*}${sudo_rule#*NOLOG_INPUT: }
 [ ! -L "$sudo_file" ] || fail 'sudoers目标为链接，未清理。'
 if [ -e "$sudo_file" ]; then
     [ -f "$sudo_file" ] && [ "$(stat -c '%u:%g:%a' "$sudo_file")" = 0:0:440 ] || fail 'sudoers元数据异常，未清理。'
     current_rule=$(cat "$sudo_file")
-    [ "$current_rule" = "$sudo_rule" ] || [ "$current_rule" = "$previous_rule" ] || [ "$current_rule" = "$service_rule" ] || fail '未知sudo政策，未清理。'
+    [ "$current_rule" = "$sudo_rule" ] || [ "$current_rule" = "$sudo_rs_rule" ] || [ "$current_rule" = "$previous_rule" ] || [ "$current_rule" = "$service_rule" ] || fail '未知sudo政策，未清理。'
 fi
 [ ! -L "$helper_dir" ] || fail '辅助目录是链接，未清理。'
 if [ -e "$helper_dir" ]; then

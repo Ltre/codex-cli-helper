@@ -4,6 +4,7 @@ import { readFile, readlink, readdir, stat, statfs } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { server } from './http.js';
 import { checkVersion, Files, previewLimit, textContent, webUploadLimit } from './files.js';
+import { DirectoryChanges } from './directory-changes.js';
 import { ChunkUploads } from './chunk-uploads.js';
 import { Rollouts } from './rollouts.js';
 import { AppError, requireValue, type WorkerConfig } from './common.js';
@@ -185,6 +186,16 @@ export async function worker(config: WorkerConfig) {
     requireValue(Number.isSafeInteger(offset) && offset >= 0, '无效的目录分页位置');
     return { files: await files.list(query.path || '', offset), limit: 2000, uploadRoot: config.uploadDir };
   });
+  const directoryChanges = new DirectoryChanges(files.upload);
+  app.get('/files/changes', async (request, reply) => {
+    const query = request.query as { path?: string; after?: string };
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once('close', cancel);
+    try { return await directoryChanges.wait(query.path ?? '', query.after, controller.signal); }
+    finally { reply.raw.off('close', cancel); }
+  });
+  app.addHook('preClose', async () => directoryChanges.close());
   app.get('/storage', async request => ({ bytes: await files.quota.usage(), limit: storageLimit(request) }));
   app.get('/rules', async request => {
     const query = request.query as { session?: string; file?: string };

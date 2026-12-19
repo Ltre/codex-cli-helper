@@ -194,6 +194,9 @@ func (c *webClient) request(ctx context.Context, method, path string, query url.
 		req.ContentLength = size
 	}
 	req.Header.Set("Accept", "application/json, application/octet-stream")
+	if path == "/api/login" {
+		req.Header.Set("X-Codex-Client", "desktop")
+	}
 	if path == "/api/me" {
 		req.Header.Set("Cache-Control", "no-cache")
 	}

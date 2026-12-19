@@ -1,6 +1,6 @@
 # Codex CLI Web Monitor 开发进度总表
 
-> 2026-12-18 Q-261218-C 双环境发布与后台修复，R01 PARTIAL，完成 0/3，主项 0/80。
+> 2026-12-18 Q-261218-D 网盘事件、首登奖励与多 Profile 发布，R01 PARTIAL，完成 0/3，主项 0/80。
 
 ## 当前产品状态
 
@@ -8,10 +8,10 @@
 | --- | --- |
 | 有效定义 | [三轮计划](../../prompt/routemap/Codex-CLI-Web-Monitor-三轮开发计划-v1.0.md)、[覆盖80主项](../../prompt/routemap/Codex-CLI-Web-Monitor-验收与需求覆盖-v1.0.md)、[十项变更](../../prompt/routemap/change-requests/20261205-十项反馈修复与主体交互补齐.md) |
 | 轮次/预算 | 最多3轮、原每轮120分钟预算不重置；本次跨度包含等待/root操作/网络恢复，不宣称是净开发时或所有历史仍在预算内 |
-| 实现 | R01 PARTIAL。Q-261218-C 的双 Profile、EXE、后台和月费修复已实现。 |
-| 验收 | 主项 0/80。Node 120 通过、3 跳过，隔离 Chrome 和发布专项通过。[Q-261218-C 专项验收](../acceptance/20261218-R01-auto-Q-261218-C-双环境发布与后台修复.md)。 |
-| 分支/HEAD | `dev/2612-s2-SERVERTRY` / `904c56776fa8e059ce1b95a7b5fc7d5f74f964cc` 加本轮工作区差异。期间其他操作只将提示词提交至当前分支。暂存区为空。 |
-| 线上版本 | 测试 `80a4417126c64fcf9b0e94301b493ea5`，正式 `7a5ea7540b4d4615a7d54f99f57c4205`。正式首次部署已验收，最终正式发布前后台健康，下载 EXE 与 Windows 属性已验的正式版一致。 |
+| 实现 | R01 PARTIAL。Q-261218-D 首登奖励、网盘文件事件、桌面多 Profile 批量构建和初始化脚本适配已实现。 |
+| 验收 | 主项 0/80。Node 122 通过、3 跳过，桌面 8 通过，三台发布专项通过。[Q-261218-D 专项验收](../acceptance/20261218-R01-auto-Q-261218-D-网盘事件与多Profile构建.md) |
+| 分支/HEAD | `dev/2612-s2-SERVERTRY` / `d233262a7e608fb16926e4f4b64ac5524b47c67c` 加本轮工作区差异。暂存区为空。 |
+| 线上版本 | TEST `d953a0930e5d48f29416c2ca9361d6fd`，PROD `5446bd8c4ef243198bb8ef5e6bc3e92f`，ALY `e76fbd8aed504d46bf267108f552ab5b`。三台公网前台和服务器前后台健康均通过。 |
 | 关键入口 | [Q-261215-5 逐项验收](../acceptance/20261216-R01-auto-Q-261215-5-Web桌面与计费.md)、[历史会话列表时间复验](../acceptance/20261215-R01-auto-Q-261215-4-会话列表时间展示.md) |
 
 ## 轮次状态
@@ -25,6 +25,10 @@
 计数：DONE=0、PARTIAL=1、NOT_STARTED=2，其余0；0/3。主项PASS=0、FAIL=0、BLOCKED=0、NOT_RUN=80，SUP-01～15保留待完整验证。
 
 ## 当前活动任务与交接检查点
+
+### 2026-12-18｜Q-261218-D 网盘事件与多 Profile 构建
+
+本轮开发、自动验证和三台发布已完成。Windows PowerShell 5.1 上三套 EXE 均按 Profile 键输出，Node 22 回归 122 通过、3 跳过，Windows 桌面回归 8 通过。测试机 Linux 文件事件和 Ubuntu 26.04 版 `visudo-rs` 规则均通过，最后一次有效复验为三台公网主线路 HTTP 200。26.04 整机初始化和真实客户浏览器操作待实机复验。R01 保持 PARTIAL。[Q-261218-D 专项验收](../acceptance/20261218-R01-auto-Q-261218-D-网盘事件与多Profile构建.md)
 
 ### 2026-12-18｜Q-261218-C 正式机续验与桌面文件属性
 

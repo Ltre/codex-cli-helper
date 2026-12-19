@@ -25,14 +25,15 @@ test('password rotation, milk records, expiry and disabled-account API isolation
     const headers = { cookie: first.cookies[0].name + '=' + first.cookies[0].value, 'x-csrf-token': first.json().csrf };
     const firstEnv = first.json().account.environments[0].id;
     assert.equal(first.statusCode, 200);
-    assert.deepEqual(accounts.adjustMilk(id, 450, 'fixture credit'), { milk: 450 });
-    assert.deepEqual(accounts.adjustMilk(id, -30, 'fixture debit'), { milk: 420 });
-    assert.throws(() => accounts.adjustMilk(id, -421, 'invalid'), /余额/);
-    assert.equal(accounts.milkEntries(1, 150).total, 2);
+    assert.equal(first.json().account.milk, 200);
+    assert.deepEqual(accounts.adjustMilk(id, 450, 'fixture credit'), { milk: 650 });
+    assert.deepEqual(accounts.adjustMilk(id, -30, 'fixture debit'), { milk: 620 });
+    assert.throws(() => accounts.adjustMilk(id, -621, 'invalid'), /余额/);
+    assert.equal(accounts.milkEntries(1, 150).total, 3);
     const rotation = await app.inject({ method: 'POST', url: '/api/account/password', headers,
       payload: { oldPassword: 'Fixture old password', password: 'abcdefg12', repeat: 'abcdefg12' } });
     assert.equal(rotation.statusCode, 200);
-    assert.equal(rotation.json().account.milk, 420);
+    assert.equal(rotation.json().account.milk, 620);
     assert.equal((await app.inject({ url: '/api/me', headers })).statusCode, 401);
     accounts.configure(id, { enabled: false, reason: '测试说明', note: '仅管理员备注' });
     const disabled = await login('abcdefg12');

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
 export type ActivityKind = 'question' | 'upload' | 'download' | 'codex_login' | 'web_login' | 'create_session' |
+  'desktop_login' | 'support_login' | 'restricted_login' |
   'create_folder' | 'rename_file' | 'trash_file' | 'restore_file' | 'rename_session' | 'delete_session' | 'change_password' | 'consume_reset_card';
 export type Activity = { id: string; kind: ActivityKind; occurred: number; environment: string };
 export type ActivityCursor = { occurred: number; id: string };

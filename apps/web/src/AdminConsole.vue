@@ -43,7 +43,7 @@ async function reserveConfig(save = false) {
   });
 }
 const milkRecords = reactive({ page: 1, size: 150, total: 0, records: [] as any[], loaded: false });
-const activityKinds: Record<string, string> = { question: '提问', upload: '上传文件', download: '下载文件', codex_login: '登录 OpenAI 账号', web_login: '登录 Web 账号', create_session: '创建会话', create_folder: '新建目录', rename_file: '移动或重命名', trash_file: '移入回收站', restore_file: '从回收站恢复', rename_session: '修改会话标题', delete_session: '删除会话', change_password: '修改 Web 密码', consume_reset_card: '使用额度重置卡' };
+const activityKinds: Record<string, string> = { question: '提问', upload: '上传文件', download: '下载文件', codex_login: '登录 OpenAI 账号', web_login: '登录 Web 账号', desktop_login: '登录桌面客户端', support_login: '管理员支持登录', restricted_login: '受限账号登录', create_session: '创建会话', create_folder: '新建目录', rename_file: '移动或重命名', trash_file: '移入回收站', restore_file: '从回收站恢复', rename_session: '修改会话标题', delete_session: '删除会话', change_password: '修改 Web 密码', consume_reset_card: '使用额度重置卡' };
 const formatTime = (value: number | null) => value ? displayTime(value) : '暂无记录';
 const editingAccount = ref<any>(), accountOpen = ref(false);
 const supportPath = ref('');
