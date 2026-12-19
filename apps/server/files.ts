@@ -450,19 +450,75 @@ export class Files {
       return { deleted };
     });
   }
+  private async trashDirectoryBytes(relative: string, device: number): Promise<number> {
+    return this.trash.parent(relative, async file => this.trash.directory(relative, async directory => {
+      const opened = await lstat(directory);
+      requireValue(opened.isDirectory() && !opened.isSymbolicLink() && opened.dev === device, '回收目录包含跨挂载或异常条目，未恢复', 409);
+      let bytes = 0;
+      for await (const entry of await opendir(directory)) {
+        const stat = await lstat(path.join(directory, entry.name));
+        requireValue(stat.dev === device, '回收内容包含跨挂载目录，未恢复', 409);
+        if (stat.isDirectory()) bytes += await this.trashDirectoryBytes(relative + '/' + entry.name, device);
+        else if (stat.isFile()) bytes += stat.size;
+        else throw new AppError(415, '目录包含链接或特殊文件，未恢复');
+      }
+      const current = await lstat(file);
+      requireValue(current.dev === opened.dev && current.ino === opened.ino, '回收目录已变化，未恢复', 409);
+      return bytes;
+    }));
+  }
   async restore(id: string, quota = defaultStorageQuota) {
     requireValue(/^[a-f0-9-]{36}$/.test(id), '回收条目无效');
     const row = this.db.prepare('SELECT path FROM trash WHERE id=?').get(id) as any; requireValue(row, '回收条目不存在', 404);
-    return this.trash.parent(id, async from => this.upload.parent(row.path, async to => {
+    const { link } = await import('node:fs/promises');
+    return this.quota.run(() => this.trash.parent(id, async from => {
       const info = await lstat(from);
-      requireValue(info.isFile(), '目录恢复尚未开放，回收内容保留', 501);
-      const { link } = await import('node:fs/promises');
-      return this.quota.run(async () => {
-        await this.quota.requireRoom(info.size, quota);
-        return this.changeTrash(async () => {
-          await link(from, to); await unlink(from); this.db.prepare('DELETE FROM trash WHERE id=?').run(id); return { ok: true };
+      requireValue(info.isFile() || info.isDirectory(), '不操作链接及特殊文件', 415);
+      try {
+        return await this.upload.parent(row.path, async to => {
+          if (info.isFile()) {
+            await this.quota.requireRoom(info.size, quota);
+            return this.changeTrash(async () => {
+              try { await link(from, to); }
+              catch (error: any) {
+                if (error.code === 'EEXIST') throw new AppError(409, '原位置已存在同名文件或目录，回收内容保留');
+                throw error;
+              }
+              await unlink(from); this.db.prepare('DELETE FROM trash WHERE id=?').run(id); return { ok: true };
+            });
+          }
+          const trashDevice = (await lstat(this.trash.root)).dev;
+          const uploadDevice = (await lstat(this.upload.root)).dev;
+          requireValue(info.dev === trashDevice && trashDevice === uploadDevice, '回收内容包含跨挂载目录，未恢复', 409);
+          const bytes = await this.trashDirectoryBytes(id, info.dev);
+          await this.quota.requireRoom(bytes, quota);
+          return this.changeTrash(async () => {
+            const current = await lstat(from);
+            requireValue(current.isDirectory() && current.dev === info.dev && current.ino === info.ino, '回收目录已变化，未恢复', 409);
+            try {
+              if (process.platform === 'linux') await this.publishDirectory(from, to);
+              else {
+                const existing = await lstat(to).catch((error: any) => { if (error.code !== 'ENOENT') throw error; });
+                requireValue(!existing, '原位置已存在同名文件或目录，回收内容保留', 409);
+                await rename(from, to);
+              }
+            } catch (error: any) {
+              if (error.code === 'EEXIST' || error.code === 'ENOTEMPTY' || error.code === 'EISDIR') {
+                throw new AppError(409, '原位置已存在同名文件或目录，回收内容保留');
+              }
+              throw error;
+            }
+            try { this.db.prepare('DELETE FROM trash WHERE id=?').run(id); }
+            catch (error) { await rename(to, from).catch(() => {}); throw error; }
+            return { ok: true };
+          });
         });
-      });
+      } catch (error: any) {
+        if (error?.code === 'ENOENT' && !(error instanceof AppError)) {
+          throw new AppError(409, '原所在目录不存在，请先恢复或重建上级目录');
+        }
+        throw error;
+      }
     }));
   }
   async close() { this.db.close(); await this.upload.close(); await this.trash.close(); }

@@ -19,15 +19,36 @@ try {
   socket = new WebSocket(pages.find(page => page.type === 'page').webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
   let id = 0;
+  let traceComplete;
   const pending = new Map();
-  socket.onmessage = event => { const value = JSON.parse(event.data); const task = pending.get(value.id); if (task) { pending.delete(value.id); value.error ? task.reject(Error(value.error.message)) : task.resolve(value.result); } };
+  socket.onmessage = event => {
+    const value = JSON.parse(event.data), task = pending.get(value.id);
+    if (task) { pending.delete(value.id); value.error ? task.reject(Error(value.error.message)) : task.resolve(value.result); }
+    if (process.argv.includes('--check-webview') && value.method === 'Runtime.exceptionThrown')
+      console.error(value.params.exceptionDetails.exception?.description ?? value.params.exceptionDetails.text);
+    if (process.argv.includes('--check-webview') && value.method === 'Log.entryAdded' && value.params.entry.level === 'error')
+      console.error(value.params.entry.text);
+    if (value.method === 'Tracing.tracingComplete') traceComplete?.(value.params.stream);
+  };
   socket.onclose = () => { for (const task of pending.values()) task.reject(Error('Chrome closed')); pending.clear(); };
-  const send = (method, params = {}) => new Promise((resolve, reject) => { const current = ++id; pending.set(current, { resolve, reject }); socket.send(JSON.stringify({ id: current, method, params })); });
+  const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    const current = ++id;
+    pending.set(current, { resolve, reject });
+    socket.send(JSON.stringify({ id: current, method, params, sessionId }));
+  });
   await send('Page.enable');
+  if (process.argv.includes('--check-webview')) { await send('Runtime.enable'); await send('Log.enable'); }
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 640 });
   if (width < 640) await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   const loginDesign = process.argv.find(arg => arg.startsWith('--check-q209-login='))?.split('=')[1];
   if (loginDesign) await send('Page.addScriptToEvaluateOnNewDocument', { source: `Math.random = () => ${loginDesign === 'split' ? .25 : .75}` });
+  const storedTheme = process.argv.find(arg => arg.startsWith('--client-theme='))?.slice('--client-theme='.length);
+  if (storedTheme) await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `localStorage.setItem('codex-web:client-theme', JSON.stringify(${JSON.stringify(storedTheme)}));`,
+  });
+  if (process.argv.includes('--check-webview')) await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: "addEventListener('DOMContentLoaded', () => { document.documentElement.dataset.uiMetrics = '{}'; });",
+  });
   await send('Page.navigate', { url });
   let metrics;
   for (let i = 0; i < 150; i++) {
@@ -39,6 +60,10 @@ try {
   if (process.argv.includes('--check-q261219-theme')) {
     const { checkClientTheme } = await import('./client-theme-browser.mjs');
     featureChecks = await checkClientTheme(send, screenshot);
+  }
+  if (process.argv.includes('--check-webview')) {
+    const { checkWebview } = await import('./webview-browser.mjs');
+    featureChecks = await checkWebview(send);
   }
   if (process.argv.includes('--check-upload-batch-settlement')) {
     const { result, exceptionDetails } = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
@@ -422,6 +447,13 @@ try {
       if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
       return result.result.value;
     };
+    const baselineTrack = process.argv.includes('--profile-swipe-baseline');
+    const profileSwipe = baselineTrack || process.argv.includes('--profile-swipe');
+    if (baselineTrack) await evaluate(`(() => {
+      const style = document.createElement('style');
+      style.textContent = '.workspace { translate: none; will-change: auto; inset-inline-start: var(--mobile-page-offset, 0%); }';
+      document.head.append(style);
+    })()`);
     await evaluate(`(() => {
       const scroll = document.querySelector('.session-list .side-scroll');
       const extra = document.createElement('div');
@@ -485,21 +517,52 @@ try {
       return motion?.effect.getKeyframes().map(frame => new DOMMatrixReadOnly(frame.transform).m41) ?? [];
     })()`);
     await awaitTab('sessions', 0);
+    await send('Performance.enable');
+    const layouts = async () => (await send('Performance.getMetrics')).metrics.find(item => item.name === 'LayoutCount').value;
+    if (profileSwipe) await send('Tracing.start', { categories: 'devtools.timeline,disabled-by-default-devtools.timeline,cc', transferMode: 'ReturnAsStream' });
+    const beforeDrag = await layouts();
     const samples = await drag(width - 60, heading, [[-24, 1], [-70, 2], [-125, 2], [-160, 3]]);
     await wait(80);
     const held = await tabState();
+    const dragLayouts = (await layouts()) - beforeDrag;
     await touch('End');
     const conversation = await awaitTab('conversation', 1);
+    const committedLayouts = (await layouts()) - beforeDrag;
+    const render = {};
+    if (profileSwipe) {
+      const completed = new Promise(resolve => { traceComplete = resolve; });
+      await send('Tracing.end');
+      const handle = await completed;
+      let trace = '';
+      try {
+        for (;;) {
+          const chunk = await send('IO.read', { handle });
+          trace += chunk.base64Encoded ? Buffer.from(chunk.data, 'base64').toString() : chunk.data;
+          if (chunk.eof) break;
+        }
+      } finally { await send('IO.close', { handle }); }
+      const traceEvents = JSON.parse(trace).traceEvents;
+      for (const name of ['Paint', 'RasterTask', 'Layout']) {
+        const events = traceEvents.filter(event => event.name === name && event.ph === 'X');
+        render[name] = { count: events.length, ms: Math.round(events.reduce((value, event) => value + (event.dur || 0), 0) / 100) / 10 };
+      }
+    }
+    console.log('SWIPE_PROFILE=' + JSON.stringify({ width, theme: await evaluate('document.documentElement.dataset.theme'),
+      baselineTrack, dragLayouts, committedLayouts, render }));
     const code = await evaluate(`(async () => {
       const pre = document.querySelector('.message-code pre');
-      pre.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const box = document.querySelector('.conversation-history');
+      const initial = pre.getBoundingClientRect(), available = box.getBoundingClientRect();
+      box.scrollTop += initial.top - available.top - Math.max(0, (available.height - initial.height) / 2);
+      await new Promise(requestAnimationFrame);
       await new Promise(requestAnimationFrame);
       const rect = pre.getBoundingClientRect();
-      const history = document.querySelector('.conversation-history').getBoundingClientRect();
+      const history = box.getBoundingClientRect();
       const y = Math.round((Math.max(rect.top, history.top) + Math.min(rect.bottom, history.bottom)) / 2);
       const x = Math.round(rect.right - 25);
       return { y, x, scrollable: pre.scrollWidth > pre.clientWidth, hit: pre.contains(document.elementFromPoint(x, y)) };
     })()`);
+    if (!code.hit || !code.scrollable) throw Error('Code scroller sample is not visible: ' + JSON.stringify(code));
     await drag(code.x, code.y, [[-22, 0], [-65, 1], [-100, 1]]);
     await touch('End');
     await awaitTab('conversation', 1);

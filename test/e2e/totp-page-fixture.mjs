@@ -3,7 +3,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Server as SocketServer } from 'socket.io';
-const web = path.resolve('dist/web');
+const web = path.resolve(process.env.CODEX_WEB_FIXTURE_ROOT || 'dist/web');
 const key = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
 const adminView = process.argv.includes('--admin-view');
 const clientWorkspace = process.argv.includes('--client-view');

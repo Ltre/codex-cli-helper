@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { open, realpath, lstat } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
-import { requireValue } from './common.js';
+import { AppError, requireValue } from './common.js';
 
 export function parts(relative: unknown, allowRoot = false): string[] {
   requireValue(typeof relative === 'string' && relative.length <= 2048, '路径无效');
@@ -23,10 +23,13 @@ export class FileGuard {
     return this;
   }
   async parent<T>(relative: string, action: (file: string, name: string) => Promise<T>, allowRoot = false): Promise<T> {
+    const root = process.platform === 'linux' ? '/proc/self/fd/' + this.rootHandle!.fd : this.root;
+    return this.parentAt(root, relative, action, allowRoot);
+  }
+  private async parentAt<T>(root: string, relative: string, action: (file: string, name: string) => Promise<T>, allowRoot = false): Promise<T> {
     const names = parts(relative, allowRoot), leaf = names.pop() ?? '';
     const handles: FileHandle[] = [];
-    let current = this.root;
-    if (process.platform === 'linux') current = '/proc/self/fd/' + this.rootHandle!.fd;
+    let current = root;
     try {
       for (const name of names) {
         const next = path.join(current, name);
@@ -39,11 +42,34 @@ export class FileGuard {
     } finally { await Promise.all(handles.map(h => h.close())); }
   }
   async read(relative: string) {
-    return this.parent(relative, async file => {
-      const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
-      try { const s = await handle.stat(); requireValue(s.isFile(), '只允许普通文件'); return handle; }
-      catch (error) { await handle.close(); throw error; }
-    });
+    return this.parent(relative, openRegular);
+  }
+  async readBelow(directory: string, relative: string, expected?: DirectoryIdentity) {
+    let entered = false;
+    try {
+      return await this.directory(directory, async root => {
+        entered = true;
+        const { dev, ino, birthtimeMs } = await lstat(root);
+        requireValue(!expected || (expected.dev === dev && expected.ino === ino && expected.birthtimeMs === birthtimeMs),
+          '预览目录已变化，请重新打开', 410);
+        const handle = await this.parentAt(root, relative, async file => {
+          const candidate = await lstat(file);
+          requireValue(candidate.isFile() && !candidate.isSymbolicLink(), '只允许普通静态文件', 403);
+          const opened = await openRegular(file);
+          try {
+            const current = await opened.stat();
+            requireValue(current.dev === candidate.dev && current.ino === candidate.ino, '预览资源已变化', 409);
+            return opened;
+          } catch (error) { await opened.close(); throw error; }
+        });
+        return { handle, root: { dev, ino, birthtimeMs } };
+      });
+    } catch (error) {
+      if (expected && !entered && (['ENOENT', 'ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '') || error instanceof AppError)) {
+        throw new AppError(410, '预览目录已变化，请重新打开');
+      }
+      throw error;
+    }
   }
   async directory<T>(relative: string, action: (directory: string) => Promise<T>) {
     return this.parent(relative, async file => {
@@ -59,4 +85,10 @@ export class FileGuard {
     }, true);
   }
   async close() { await this.rootHandle?.close(); }
+}
+export type DirectoryIdentity = { dev: number; ino: number; birthtimeMs: number };
+async function openRegular(file: string) {
+  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
+  try { requireValue((await handle.stat()).isFile(), '只允许普通文件'); return handle; }
+  catch (error) { await handle.close(); throw error; }
 }

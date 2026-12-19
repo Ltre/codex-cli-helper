@@ -8,7 +8,7 @@ export async function checkClientTheme(send, screenshot) {
     return result.result.value;
   };
   const controls = await evaluate(null, async () => {
-    if (document.documentElement.dataset.theme !== 'blue-glass') throw Error('首次进入未默认使用蓝玻璃');
+    if (document.documentElement.dataset.theme !== 'mercury-gray-3') throw Error('首次进入未默认使用银霁');
     const balance = document.querySelector('.milk-balance');
     const rect = balance.getBoundingClientRect();
     return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
@@ -62,8 +62,6 @@ export async function checkClientTheme(send, screenshot) {
     const upload = document.querySelector('.files > .upload');
     return upload.getBoundingClientRect().top - upload.previousElementSibling.getBoundingClientRect().bottom;
   });
-  const initialGeometry = await geometry();
-  if (Math.abs(await uploadGap() - 6) > 0.1) throw Error('上传入口与工具栏间距应为 6px');
   const composerLayout = await evaluate(null, () => {
     const composer = document.querySelector('.composer');
     const controls = [...composer.querySelectorAll('.composer-options .el-select__wrapper')];
@@ -76,12 +74,16 @@ export async function checkClientTheme(send, screenshot) {
     const lines = (editor.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight);
     const controlHeights = bounds.map(rect => rect.height);
     const buttonHeights = buttons.map(button => button.getBoundingClientRect().height);
-    if (bounds.length !== 3 || controlHeights.some(height => height !== 28)) throw Error('输入框的三个下拉框高度不正确 ' + controlHeights.join(','));
-    if (!buttons.length || buttonHeights.some(height => height !== 30)) throw Error('输入框底部按钮高度不正确 ' + buttonHeights.join(','));
+    const desktopMercury = innerWidth >= 1280 && document.documentElement.dataset.theme === 'mercury-gray-3';
+    const expectedControl = desktopMercury ? 40 : 28;
+    const expectedButton = desktopMercury ? 40 : 30;
+    if (bounds.length !== 3 || controlHeights.some(height => height !== expectedControl)) throw Error('输入框的三个下拉框高度不正确 ' + controlHeights.join(','));
+    if (!buttons.length || buttonHeights.some(height => height !== expectedButton)) throw Error('输入框底部按钮高度不正确 ' + buttonHeights.join(','));
     if (lines < 3.95 || bounds.some(rect => rect.right > context.left || rect.right > speed.left)) throw Error('文字区高度不足或圆弧、闪电与下拉框重叠');
     return { controlHeights, buttonHeights, lines: Math.round(lines * 10) / 10 };
   });
   const colors = {};
+  let initialGeometry;
   let mercuryGeometry;
   let mercuryTargets;
   const themes = ['blue-glass', 'desert', 'night', 'classic', 'mercury-gray', 'mercury-gray-2', 'mercury-gray-3'];
@@ -90,7 +92,7 @@ export async function checkClientTheme(send, screenshot) {
       document.querySelector('.client-header button[aria-label="设置"]').click();
       const themeGroup = document.querySelector('[aria-labelledby="client-theme-heading"]');
       const labels = [...themeGroup.querySelectorAll('.el-radio-button__inner')].map(label => label.textContent.trim());
-      if (labels.join(',') !== '水银灰,水银灰2,水银灰3,蓝玻璃,经典,沙漠,暗夜') throw Error('主题顺序错误');
+      if (labels.join(',') !== '银霁,水银灰·I,水银灰·II,蓝玻璃,经典,沙漠,暗夜') throw Error('主题顺序错误');
       const el = document.querySelector(`input[type="radio"][value="${choice}"]`);
       el.click();
       await new Promise(requestAnimationFrame);
@@ -103,6 +105,7 @@ export async function checkClientTheme(send, screenshot) {
       const done = [...settings.querySelectorAll('button')].find(button => button.textContent.includes('返回工作台'));
       done.click();
       await new Promise(requestAnimationFrame);
+      await new Promise(resolve => setTimeout(resolve, 220));
       const composerStyle = getComputedStyle(document.querySelector('.composer'));
       if (choice === 'blue-glass' && (!composerStyle.backgroundImage.includes('gradient') || !composerStyle.boxShadow.includes('inset'))) throw Error('蓝玻璃输入框缺少玻璃边缘');
       if (choice === 'mercury-gray' || choice === 'mercury-gray-2') {
@@ -137,8 +140,14 @@ export async function checkClientTheme(send, screenshot) {
             !document.querySelector('.mobile-tabs').checkVisibility())) throw Error('水银灰3改变了手机导航');
         return [header.height, conversation.left, files.left, conversation.width].map(value => Math.round(value));
       });
-    } else if (JSON.stringify(await geometry()) !== JSON.stringify(initialGeometry)) {
-      throw Error(`主题 ${key} 改变了原有组件的大小或位置`);
+    } else if (!initialGeometry) {
+      initialGeometry = await geometry();
+      if (Math.abs(await uploadGap() - 6) > 0.1) throw Error('上传入口与工具栏间距应为 6px');
+    } else {
+      const current = await geometry();
+      if (JSON.stringify(current) !== JSON.stringify(initialGeometry)) {
+        throw Error(`主题 ${key} 改变了原有组件的大小或位置: ${JSON.stringify({ initialGeometry, current })}`);
+      }
     }
     if (key !== 'classic' && screenshot) {
       await evaluate(null, async () => {
@@ -184,20 +193,25 @@ export async function checkClientTheme(send, screenshot) {
     }
   }
   if (new Set(Object.values(colors).map(pair => pair.join(','))).size !== themes.length) throw Error('主题界面未使用各自的背景');
-  const waitForSavedTheme = () => evaluate(null, async () => {
+  const waitForSavedTheme = (expected = 'mercury-gray-3') => evaluate(expected, async target => {
     const deadline = performance.now() + 7000;
     while (performance.now() < deadline) {
-      if (document.documentElement.dataset.theme === 'mercury-gray-3' && document.querySelector('.composer') &&
-          localStorage.getItem('codex-web:client-theme') === JSON.stringify('mercury-gray-3')) return;
+      if ((document.documentElement.dataset.theme || 'classic') === target && document.querySelector('.composer') &&
+          localStorage.getItem('codex-web:client-theme') === JSON.stringify(target)) return;
       await new Promise(resolve => setTimeout(resolve, 45));
     }
-    throw Error('重新载入时未保留用户已选的水银灰3主题');
+    throw Error('重新载入时未保留用户已选的主题 ' + target);
   });
   const url = await evaluate(null, () => location.href);
   await send('Page.reload');
-  await waitForSavedTheme();
+  await waitForSavedTheme('mercury-gray-3');
   await send('Page.navigate', { url: 'about:blank' });
   await send('Page.navigate', { url });
-  await waitForSavedTheme();
+  await waitForSavedTheme('mercury-gray-3');
+  // 确认已有其他主题偏好的设备不会被新默认值覆盖
+  await evaluate(null, () => { localStorage.setItem('codex-web:client-theme', JSON.stringify('blue-glass')); });
+  await send('Page.reload');
+  await waitForSavedTheme('blue-glass');
+  await evaluate(null, () => { localStorage.setItem('codex-web:client-theme', JSON.stringify('mercury-gray-3')); });
   return { wallet, sameGeometry: true, allThemeColors: true, persisted: true, uploadGap: await uploadGap(), composerLayout, mercuryGeometry, mercuryTargets };
 }

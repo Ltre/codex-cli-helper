@@ -29,6 +29,7 @@ import { WorkMeter } from './work-meter.js';
 import { HomeStorage } from './home-storage.js';
 import { GeneratedImages } from './generated-images.js';
 import { WorkerBackupSources } from './backup-sources.js';
+import { addWorkerWebviewRoute } from './webview-routes.js';
 async function hasUidCodex(uid: number) {
   if (process.platform !== 'linux') return false;
   for (const pid of await readdir('/proc')) {
@@ -219,6 +220,7 @@ export async function worker(config: WorkerConfig) {
     return files.batch(operation, items, target, storageLimit(request));
   });
   app.get('/files/text', async request => files.readText((request.query as any).path));
+  addWorkerWebviewRoute(app, files.upload);
   app.post('/files/directory-sizes', async request => files.directorySizes((request.body as any)?.paths));
   app.get('/desktop/directory-size', async (request, reply) => {
     const controller = new AbortController();

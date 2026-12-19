@@ -74,6 +74,17 @@ function openFile(file: any) {
   if (file.directory) void run(async () => { directory.value = file.path; await refreshFiles(); });
   else if (file.size < 10_000_000) previewFile.value = file;
 }
+function openWebview(path: string) {
+  void run(async () => {
+    const tab = window.open('about:blank', '_blank');
+    if (!tab) throw new Error('浏览器阻止了新标签页，请允许弹出后重试');
+    tab.opener = null;
+    try {
+      const { url } = await api('/files/webview', 'POST', { path });
+      tab.location.replace(url);
+    } catch (error) { tab.close(); throw error; }
+  });
+}
 const events = ref<ConversationMessage[]>([]), cursor = ref(0), generation = ref(''), uploadRoot = ref('');
 type UploadRow = { id: string; file?: File; name: string; progress: number; state: 'waiting' | 'sending' | 'done' | 'failed'; result?: UploadedFile; error?: string; draft?: string; order: number; directory?: string; batch?: { id: string; expected: number; started: boolean } };
 type Attachment = { path: string; name: string; image: boolean; order: number };
@@ -1513,6 +1524,7 @@ onUnmounted(() => {
             <el-button v-if="!f.directory" text @click="referenceFiles([f])">引用</el-button><el-button v-if="!f.directory" text @click="renameFile(f)">重命名</el-button>
             <a v-if="!f.directory" :href="'/api' + scoped('/files/download?path=' + encodeURIComponent(f.path))">下载</a>
             <a v-else :href="'/api' + scoped('/files/folder-download?path=' + encodeURIComponent(f.path))" target="_blank" rel="noopener">ZIP 下载</a>
+            <el-button v-if="!f.directory && /\.(?:html?|svg)$/i.test(f.name)" text @click="openWebview(f.path)">webview</el-button>
             <el-button text type="danger" @click="remove(f)">回收</el-button>
           </div>
         </div>

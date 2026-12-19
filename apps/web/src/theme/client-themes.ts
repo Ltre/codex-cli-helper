@@ -1,7 +1,7 @@
 export const clientThemes = [
-  { value: 'mercury-gray', label: '水银灰' },
-  { value: 'mercury-gray-2', label: '水银灰2' },
-  { value: 'mercury-gray-3', label: '水银灰3' },
+  { value: 'mercury-gray-3', label: '银霁' },
+  { value: 'mercury-gray', label: '水银灰·I' },
+  { value: 'mercury-gray-2', label: '水银灰·II' },
   { value: 'blue-glass', label: '蓝玻璃' },
   { value: 'classic', label: '经典' },
   { value: 'desert', label: '沙漠' },
@@ -9,4 +9,4 @@ export const clientThemes = [
 ] as const;
 
 export type ClientTheme = (typeof clientThemes)[number]['value'];
-export const defaultClientTheme: ClientTheme = 'blue-glass';
+export const defaultClientTheme: ClientTheme = 'mercury-gray-3';

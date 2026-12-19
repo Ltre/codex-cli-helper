@@ -24,14 +24,18 @@ async function check(width, variant, height = 900) {
     const [line] = await Promise.race([once(lines, 'line'), once(fixture, 'close').then(() => { throw Error('Fixture startup failed'); })]);
     clearTimeout(startup);
     const checkFlag = ['send-order', 'swipe', 'q210'].includes(variant) ? '--check-' + variant : '--check-composer=' + variant;
+    const theme = process.argv.find(arg => arg.startsWith('--client-theme='));
+    const profileSwitch = process.argv.find(arg => ['--profile-swipe', '--profile-swipe-baseline'].includes(arg));
     const viewer = spawn(process.execPath, ['test/e2e/chrome-viewport.mjs', chrome, profile, JSON.parse(line).url + '/',
-      String(width), String(height), screenshot, checkFlag], { windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] });
+      String(width), String(height), screenshot, checkFlag, ...[theme, profileSwitch].filter(Boolean)], { windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] });
     let results = '';
     viewer.stdout.setEncoding('utf8').on('data', data => { results += data; });
     const [code] = await once(viewer, 'close');
     const checks = results.split('\n').find(line => line.startsWith('R01_FEATURE_CHECKS='));
     if (code !== 0 || !checks) throw Error('Composer browser check failed: ' + name);
     console.log(name, checks);
+    const profileLine = results.split('\n').find(line => line.startsWith('SWIPE_PROFILE='));
+    if (profileLine) console.log(profileLine);
   } finally {
     clearTimeout(startup);
     lines.close();

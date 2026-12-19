@@ -99,7 +99,7 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .workspace .conversation-title { min-width: 0; flex: 1; overflow: hidden; }
 .title-marquee { display: flex; gap: 24px; width: max-content; white-space: nowrap; }
 .title-overflow .title-marquee { animation: mobile-title-scroll 11s linear infinite; }
-.session-pin-divider { border: 0; border-top: 1px solid var(--app-line); margin: 4px 3px; }
+.session-pin-divider { border: 0; border-top: 1px solid color-mix(in srgb, var(--app-muted) 48%, var(--app-line)); margin: 6px 3px; }
 .paid-slot-actions { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
 .paid-slot-actions .el-button { margin: 0; }
 .codex-progress-label { display: flex; align-items: center; gap: 6px; }
@@ -134,7 +134,8 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
   :root { --mobile-tabs-height: calc(52.8px + env(safe-area-inset-bottom, 0px)); }
   .workbench-viewport { display: block; overflow: clip; }
   .workspace {
-    position: relative; inset-inline-start: var(--mobile-page-offset, 0%);
+    position: relative; translate: var(--mobile-page-offset, 0%) 0;
+    will-change: translate, transform;
     grid-template-columns: repeat(3, 100%); gap: 0;
     height: calc(100dvh - var(--app-header-height) - var(--mobile-tabs-height));
     background: var(--app-surface); touch-action: pan-y;

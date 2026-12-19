@@ -26,6 +26,8 @@ import { SqliteBackupArchive, isNativeDatabase } from './sqlite-maintenance.js';
 import { SupportLinks } from './support-links.js';
 import { Backups, coreBackupSources, type BackupSource } from './backups.js';
 import type { BackupItem } from './backup-sources.js';
+import { Webviews } from './webview.js';
+import { addWebviewRoutes } from './webview-routes.js';
 
 // A tunnel preserves a literal loopback Host. Reverse proxies must not qualify for enrollment.
 export function directLoopback(request: any) {
@@ -68,6 +70,9 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const sqliteBackups = new SqliteBackupArchive(config.stateDir);
   const recharge = new RechargeTickets(accounts.db, runtimeSlots, milkBilling, taskSlots);
   const support = new SupportLinks(accounts);
+  const webviews = new Webviews();
+  const previewCleanup = audience === 'client' ? setInterval(() => webviews.expire(), 60_000) : undefined;
+  previewCleanup?.unref();
   let backupManager: Promise<Backups> | undefined;
   const backups = () => backupManager ??= Backups.create(config.stateDir, {
     core: coreBackupSources(accounts.db, { ...config }), user: userBackupSources,
@@ -621,7 +626,13 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const actor = auth(request, true);
     return audit.start(actor.id, '任务槽配额', {}).run('更新公共备用槽位数量', async () => milkBilling.setReserveSlotCap((request.body as any)?.override));
   });
-  app.post('/api/logout', async (request, reply) => { auth(request, false, true, true); accounts.logout(request.cookies[cookieName]!); reply.clearCookie(cookieName, { path: '/' }); return { ok: true }; });
+  app.post('/api/logout', async (request, reply) => {
+    const session = auth(request, false, true, true);
+    accounts.logout(request.cookies[cookieName]!);
+    webviews.revoke(session.csrf);
+    reply.clearCookie(cookieName, { path: '/' });
+    return { ok: true };
+  });
   app.post('/api/account/password', async (request, reply) => {
     const a = auth(request), body = request.body as any;
     requireValue(body && body.password === body.repeat, '两次新密码不一致');
@@ -1346,6 +1357,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   let web: FileGuard | undefined;
   try { web = await new FileGuard(webRoot).init(); } catch { /* 未构建时API仍可测试，不能冒充已交付UI */ }
+  if (audience === 'client') addWebviewRoutes(app, { webviews, auth, clientEnvironment, registered, upstream, readUpstreamJson, web });
   app.get('/api/desktop/download', async (request, reply) => {
     auth(request);
     requireValue(audience === 'client', '接口不存在', 404);
@@ -1384,6 +1396,6 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     reply.type(types[ext] || 'application/octet-stream'); return reply.send(handle.createReadStream());
   });
   app.addHook('preClose', async () => { closing = true; io.engine.close(); });
-  app.addHook('onClose', async () => { clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer); clearInterval(runtimeBilling); clearInterval(rechargeNotify); io.removeAllListeners(); await backupManager?.then(manager => manager.close(), () => {}); accounts.close(); await web?.close(); });
+  app.addHook('onClose', async () => { clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer); clearInterval(runtimeBilling); clearInterval(rechargeNotify); clearInterval(previewCleanup); io.removeAllListeners(); await backupManager?.then(manager => manager.close(), () => {}); accounts.close(); await web?.close(); });
   return app;
 }
