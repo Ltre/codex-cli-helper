@@ -1,3 +1,42 @@
+:root[data-theme='mercury-gray'] {
+  color-scheme: light;
+  --app-bg: #eef1f5;
+  --app-surface: #fafbfc;
+  --app-subtle: #ebeff3;
+  --app-ink: #151a23;
+  --app-muted: #4b5565;
+  --app-line: #dce2ea;
+  --app-accent: #343e4d;
+  --app-accent-soft: #dce2e9;
+  --app-status-blue: #2353a2;
+  --app-overlay: #f9fafc;
+  --app-control-line: #b8c3d1;
+  --app-client-bar: #e1e6ee;
+  --app-client-bar-ink: #141a24;
+  --app-client-bar-muted: #454f60;
+  --app-customer-bubble: #e4e9f0;
+  --app-warm-ink: #863d0b;
+  --app-warm-line: #d49562;
+  --app-warm-bg: #fff3e8;
+  --app-composer-shadow: inset 0 1px 0 #fff, 0 3px 8px #26364816, 0 10px 24px #2636481f;
+  --app-panel-shadow: inset 0 1px 0 #fff, 0 10px 30px #2736472b;
+  --app-primary-fill: #273241;
+  --app-primary-hover: #374457;
+  --app-primary-active: #1c2532;
+  --el-color-primary: #343e4d;
+  --el-color-success: #276a47;
+  --el-color-warning: #83501c;
+  --el-color-danger: #aa2b38;
+  --el-color-error: var(--el-color-danger);
+  --el-color-info: #535e70;
+  --el-text-color-regular: #303a49;
+  --el-mask-color: #202a3a88;
+  --el-mask-color-extra-light: #3e4a5f45;
+  --mercury-edge: inset 0 1px 0 #fffffff2, inset 0 -1px 0 #596d861a;
+  --mercury-panel: linear-gradient(155deg, #fff 0%, #f6f8fa 55%, #edf1f6 100%);
+  --mercury-button: linear-gradient(170deg, #3a475a 0%, #273241 58%, #1b2432 100%);
+}
+
 :root[data-theme='blue-glass'] {
   color-scheme: light;
   --app-bg: #ebf3ff;
@@ -109,7 +148,7 @@
   --el-mask-color-extra-light: #111d2abf;
 }
 
-:root:is([data-theme='blue-glass'], [data-theme='desert'], [data-theme='night']) {
+:root:is([data-theme='mercury-gray'], [data-theme='blue-glass'], [data-theme='desert'], [data-theme='night']) {
   --el-bg-color: var(--app-surface);
   --el-bg-color-page: var(--app-bg);
   --el-bg-color-overlay: var(--app-overlay);
@@ -216,6 +255,64 @@
   .el-checkbox.is-checked {
     --el-checkbox-checked-bg-color: var(--app-primary-fill);
     --el-checkbox-checked-input-border-color: var(--app-primary-fill);
+  }
+}
+
+:root[data-theme='mercury-gray'] {
+  body, .customer-login, .settings-overlay {
+    background: radial-gradient(ellipse at 20% 0%, #fff, transparent 60%), var(--app-bg);
+  }
+  .client-header {
+    background: linear-gradient(115deg, #f1f4f8, #dde3ed 55%, #e8edf4);
+    box-shadow: var(--mercury-edge);
+  }
+  .workspace > .panel, .composer, .customer-card {
+    background: var(--mercury-panel);
+  }
+  .workspace > .panel { box-shadow: var(--mercury-edge); }
+  .workspace .session { box-shadow: inset 0 1px 0 #ffffffab; }
+  .workspace .session.active {
+    color: #151d2a;
+    background: linear-gradient(150deg, #dbe1ea, #a9b3c1);
+    border-color: #465264;
+    box-shadow: inset 2px 0 #283345, var(--mercury-edge), 0 2px 5px #27364726;
+  }
+  .workspace .message:not(.user), .workspace .upload {
+    background: linear-gradient(155deg, #f7f9fc, #e9edf4);
+    box-shadow: var(--mercury-edge);
+  }
+  .workspace .upload-title { color: var(--app-status-blue); }
+  .workspace .message-code, .workspace .message-code pre { background-color: #232b38; }
+  .workspace .file-name .file-folder-icon { fill: #66788f; stroke: #405269; }
+  .workspace .file-folder-icon path + path { fill: #9eacbd; }
+  .workspace .file-main-tabs button[aria-pressed='true'] {
+    color: #fff;
+    background: var(--mercury-button);
+    border-color: var(--app-primary-fill);
+    box-shadow: var(--mercury-edge), 0 2px 6px #1b24323d;
+  }
+  .settings-overlay .settings-card, .el-dialog, .el-message-box, .el-drawer,
+  .el-popper.is-light, .el-notification, .wallet-summary-popper.el-popper, .el-popper.quota-floating-panel {
+    background: var(--mercury-panel);
+    box-shadow: var(--app-panel-shadow);
+  }
+  .el-popper.is-light .el-popper__arrow::before { background-color: var(--app-overlay); }
+  .client-header .environment-switch .el-select__wrapper, .el-select__wrapper, .el-input__wrapper,
+  .el-button--default:not(.is-text, .is-link, .is-plain, .is-disabled) {
+    background: linear-gradient(165deg, #fff 10%, #edf1f6);
+  }
+  .el-button--default:not(.is-text, .is-link, .is-plain, .is-disabled):hover {
+    background: linear-gradient(165deg, #fff, #dfe5ee);
+  }
+  .el-button--primary:not(.is-plain, .is-text, .is-link, .is-disabled), .customer-form > button {
+    background-image: var(--mercury-button);
+    box-shadow: inset 0 1px 0 #ffffff42, 0 2px 6px #1b243238;
+  }
+  .el-button--primary:not(.is-plain, .is-text, .is-link, .is-disabled):hover, .customer-form > button:hover {
+    background-image: linear-gradient(170deg, #46556b, #303d50);
+  }
+  .el-button--primary:not(.is-plain, .is-text, .is-link, .is-disabled):active, .customer-form > button:active {
+    background-image: linear-gradient(170deg, #303d50, #1c2532);
   }
 }
 

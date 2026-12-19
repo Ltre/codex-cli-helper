@@ -40,13 +40,19 @@ export async function checkClientTheme(send, screenshot) {
     return true;
   });
   const geometry = () => evaluate(null, () => {
-    return ['.app-header', '.workspace', '.session', '.conversation', '.composer', '.composer textarea', '.files']
+    return ['.app-header', '.workspace', '.session', '.conversation', '.message', '.composer', '.composer textarea',
+      '.files', '.files > .toolbar', '.files > .upload', '.file-head']
       .map(selector => {
         const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
         return [x, y, width, height].map(value => Math.round(value * 10) / 10);
       });
   });
+  const uploadGap = () => evaluate(null, () => {
+    const upload = document.querySelector('.files > .upload');
+    return upload.getBoundingClientRect().top - upload.previousElementSibling.getBoundingClientRect().bottom;
+  });
   const initialGeometry = await geometry();
+  if (Math.abs(await uploadGap() - 6) > 0.1) throw Error('上传入口与工具栏间距应为 6px');
   const composerLayout = await evaluate(null, () => {
     const composer = document.querySelector('.composer');
     const controls = [...composer.querySelectorAll('.composer-options .el-select__wrapper')];
@@ -65,12 +71,12 @@ export async function checkClientTheme(send, screenshot) {
     return { controlHeights, buttonHeights, lines: Math.round(lines * 10) / 10 };
   });
   const colors = {};
-  for (const key of ['blue-glass', 'desert', 'night', 'classic']) {
+  for (const key of ['blue-glass', 'desert', 'night', 'classic', 'mercury-gray']) {
     colors[key] = await evaluate(key, async choice => {
       document.querySelector('.client-header button[aria-label="设置"]').click();
       const themeGroup = document.querySelector('[aria-labelledby="client-theme-heading"]');
       const labels = [...themeGroup.querySelectorAll('.el-radio-button__inner')].map(label => label.textContent.trim());
-      if (labels.join(',') !== '蓝玻璃,经典,沙漠,暗夜') throw Error('主题顺序错误');
+      if (labels.join(',') !== '水银灰,蓝玻璃,经典,沙漠,暗夜') throw Error('主题顺序错误');
       const el = document.querySelector(`input[type="radio"][value="${choice}"]`);
       el.click();
       await new Promise(requestAnimationFrame);
@@ -79,11 +85,18 @@ export async function checkClientTheme(send, screenshot) {
       const style = getComputedStyle(settings);
       const settingColor = style.backgroundColor;
       if (choice === 'blue-glass' && !style.backgroundImage.includes('gradient')) throw Error('蓝玻璃设置背景缺少高光');
+      if (choice === 'mercury-gray' && !style.backgroundImage.includes('gradient')) throw Error('水银灰样式未应用到设置');
       const done = [...settings.querySelectorAll('button')].find(button => button.textContent.includes('返回工作台'));
       done.click();
       await new Promise(requestAnimationFrame);
       const composerStyle = getComputedStyle(document.querySelector('.composer'));
       if (choice === 'blue-glass' && (!composerStyle.backgroundImage.includes('gradient') || !composerStyle.boxShadow.includes('inset'))) throw Error('蓝玻璃输入框缺少玻璃边缘');
+      if (choice === 'mercury-gray') {
+        const folder = document.querySelector('.file-folder-icon');
+        const selectedFileTab = document.querySelector('.file-main-tabs [aria-pressed="true"]');
+        if (getComputedStyle(folder).fill !== 'rgb(102, 120, 143)' || getComputedStyle(selectedFileTab).color !== 'rgb(255, 255, 255)' ||
+            !composerStyle.backgroundImage.includes('gradient')) throw Error('水银灰样式未应用到文件区或输入框');
+      }
       return [settingColor, composerStyle.backgroundColor, composerStyle.backgroundImage];
     });
     if (JSON.stringify(await geometry()) !== JSON.stringify(initialGeometry)) throw Error(`主题 ${key} 改变了原有组件的大小或位置`);
@@ -92,16 +105,21 @@ export async function checkClientTheme(send, screenshot) {
       await writeFile(screenshot.replace(/\.png$/i, `-${key}.png`), Buffer.from(image.data, 'base64'));
     }
   }
-  if (new Set(Object.values(colors).map(pair => pair.join(','))).size !== 4) throw Error('主题界面未使用各自的背景');
-  await send('Page.reload');
-  await evaluate(null, async () => {
+  if (new Set(Object.values(colors).map(pair => pair.join(','))).size !== 5) throw Error('主题界面未使用各自的背景');
+  const waitForSavedTheme = () => evaluate(null, async () => {
     const deadline = performance.now() + 7000;
     while (performance.now() < deadline) {
-      if (!document.documentElement.dataset.theme && document.querySelector('.composer') &&
-          localStorage.getItem('codex-web:client-theme') === JSON.stringify('classic')) return;
+      if (document.documentElement.dataset.theme === 'mercury-gray' && document.querySelector('.composer') &&
+          localStorage.getItem('codex-web:client-theme') === JSON.stringify('mercury-gray')) return;
       await new Promise(resolve => setTimeout(resolve, 45));
     }
-    throw Error('刷新后未保留用户已选的经典主题');
+    throw Error('重新载入时未保留用户已选的水银灰主题');
   });
-  return { wallet, sameGeometry: true, allThemeColors: true, persisted: true, composerLayout };
+  const url = await evaluate(null, () => location.href);
+  await send('Page.reload');
+  await waitForSavedTheme();
+  await send('Page.navigate', { url: 'about:blank' });
+  await send('Page.navigate', { url });
+  await waitForSavedTheme();
+  return { wallet, sameGeometry: true, allThemeColors: true, persisted: true, uploadGap: await uploadGap(), composerLayout };
 }

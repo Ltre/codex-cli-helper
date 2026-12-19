@@ -12,7 +12,7 @@ import QRCode from 'qrcode';
 import { totpUriWithName } from './totp-label';
 import { clearMediaCache, pruneMediaCache } from './media-cache';
 import MilkHistory from './MilkHistory.vue';
-import { clientThemes } from './theme/client-themes';
+import { clientThemes, defaultClientTheme } from './theme/client-themes';
 import saverOne from '../../../prompt/resource/托儿索/1.svg?url';
 import saverTwo from '../../../prompt/resource/托儿索/2.svg?url';
 import saverThree from '../../../prompt/resource/托儿索/3.svg?url';
@@ -116,7 +116,6 @@ function brandHome(event: MouseEvent) {
 let identityEpoch = 0, statusTimer: ReturnType<typeof setInterval>;
 let nextMediaSweep = 0;
 const surface = ref<'client' | 'admin'>(), initializing = ref(true), enrollmentAllowed = ref(false), totp = ref(''), totpSecret = ref(''), totpUri = ref('');
-const defaultClientTheme = clientThemes[0].value;
 const savedTheme = remembered<string>('client-theme', defaultClientTheme);
 const clientTheme = ref(clientThemes.find(theme => theme.value === savedTheme)?.value ?? defaultClientTheme);
 watch([surface, clientTheme], ([target, choice]) => {

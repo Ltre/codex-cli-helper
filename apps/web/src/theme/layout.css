@@ -63,6 +63,7 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .binding-row { display: flex; align-items: center; gap: 4px; }
 .binding-row .el-select { flex: 1; min-width: 0; }
 .upload { position: relative; display: block; border: 1px dashed var(--el-border-color); border-radius: var(--app-radius-small); padding: 14px 8px; text-align: center; font-size: 12px; color: var(--app-muted); background: var(--app-subtle); cursor: pointer; }
+.files > .toolbar + .upload { margin-block-start: 6px; }
 .upload:hover, .upload:focus-within { border-color: var(--app-accent); }
 .upload-title { display: block; color: var(--app-ink); font-weight: 600; margin-bottom: 3px; }
 .upload-title span { margin-left: 5px; color: var(--app-accent); font-size: 16px; }
