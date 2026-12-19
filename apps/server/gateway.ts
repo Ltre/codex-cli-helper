@@ -1372,8 +1372,13 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       requireValue(audience === 'client', '页面不存在', 404);
     }
     const name = customerPage || supportPage ? 'index.html' : route;
-    if (name === 'index.html' || name === 'testtest.html') reply.header('Cache-Control', 'no-store');
     const handle = await web.read(name);
+    if (name === 'index.html' || name === 'testtest.html') {
+      reply.header('Cache-Control', 'no-store');
+    } else if (/^assets\/[A-Za-z0-9_][A-Za-z0-9_.-]*-[A-Za-z0-9_-]{8}\.(?:js|css|svg|png|woff2)$/.test(name)) {
+      // Vite 发布产物按内容命名。下一次导航读取新 HTML 并使用新的资源 URL。
+      reply.header('Cache-Control', 'public, max-age=31536000, immutable');
+    }
     const ext = path.extname(name), types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
     reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
     reply.type(types[ext] || 'application/octet-stream'); return reply.send(handle.createReadStream());

@@ -1,3 +1,44 @@
+:root[data-theme='blue-glass'] {
+  color-scheme: light;
+  --app-bg: #ebf3ff;
+  --app-surface: #f8fbff;
+  --app-subtle: #eaf1fc;
+  --app-ink: #142541;
+  --app-muted: #435b7e;
+  --app-line: #d4e2f5;
+  --app-accent: #1666cf;
+  --app-accent-soft: #d8ebff;
+  --app-status-blue: #124f9f;
+  --app-overlay: #f7fbff;
+  --app-control-line: #aec6e6;
+  --app-client-bar: #dceaff;
+  --app-client-bar-ink: #142541;
+  --app-client-bar-muted: #375378;
+  --app-customer-bubble: #e2efff;
+  --app-warm-ink: #8c410d;
+  --app-warm-line: #dca573;
+  --app-warm-bg: #fff3e7;
+  --app-composer-shadow: inset 0 1px 0 #fff, 0 3px 9px #366ec416, 0 12px 28px #335d9a1f;
+  --app-panel-shadow: inset 0 1px 0 #fff, 0 12px 34px #2d5b9d2b;
+  --app-primary-fill: #1262cf;
+  --app-primary-hover: #0d55bb;
+  --app-primary-active: #0a479f;
+  --el-color-primary: #1666cf;
+  --el-color-success: #25734e;
+  --el-color-warning: #8c501a;
+  --el-color-danger: #b02c3c;
+  --el-color-error: var(--el-color-danger);
+  --el-color-info: #486181;
+  --el-text-color-regular: #304868;
+  --el-mask-color: #132a4e8a;
+  --el-mask-color-extra-light: #5979aa4d;
+  --glass-edge: inset 0 1px 0 #fffffff2, inset 0 -1px 0 #709cde25;
+  --glass-surface: linear-gradient(154deg, #fff 0%, #f2f7ff 60%, #eaf2ff 100%);
+  --glass-panel: linear-gradient(160deg, #fff9, #f8fbff52 45%, #dceafe40);
+  --glass-control: linear-gradient(165deg, #fff 10%, #edf5ff 100%);
+  --glass-primary: linear-gradient(175deg, #1b70dc, #0c55be);
+}
+
 :root[data-theme='desert'] {
   color-scheme: light;
   --app-bg: #f3eee6;
@@ -68,7 +109,7 @@
   --el-mask-color-extra-light: #111d2abf;
 }
 
-:root:is([data-theme='desert'], [data-theme='night']) {
+:root:is([data-theme='blue-glass'], [data-theme='desert'], [data-theme='night']) {
   --el-bg-color: var(--app-surface);
   --el-bg-color-page: var(--app-bg);
   --el-bg-color-overlay: var(--app-overlay);
@@ -175,5 +216,67 @@
   .el-checkbox.is-checked {
     --el-checkbox-checked-bg-color: var(--app-primary-fill);
     --el-checkbox-checked-input-border-color: var(--app-primary-fill);
+  }
+}
+
+:root[data-theme='blue-glass'] {
+  body, .customer-login {
+    background: radial-gradient(ellipse at 85% 0%, #dceaff 0%, transparent 56%),
+      radial-gradient(ellipse at 0% 100%, #d7e8ff 0%, transparent 48%), var(--app-bg);
+  }
+  .client-header {
+    background: linear-gradient(117deg, #f3f8ff, #dbeaff 48%, #eaf3ff);
+    box-shadow: var(--glass-edge);
+  }
+  .workspace > .panel {
+    background: var(--glass-panel), var(--app-surface);
+    box-shadow: var(--glass-edge);
+  }
+  .workspace .session.active {
+    background: linear-gradient(135deg, #e4f2ff, #cee6ff);
+    border-color: #77aaf2;
+    box-shadow: inset 2px 0 var(--app-accent), var(--glass-edge);
+  }
+  .workspace .message:not(.user), .workspace .upload, .composer, .customer-card {
+    background: var(--glass-surface);
+  }
+  .workspace .message, .workspace .upload { box-shadow: var(--glass-edge); }
+  .workspace .upload-title { color: var(--app-status-blue); }
+  .workspace .message-code { background: #1b2a41; }
+  .workspace .file-main-tabs button[aria-pressed='true'] {
+    color: #fff;
+    background: var(--glass-primary);
+    border-color: var(--app-primary-fill);
+    box-shadow: var(--glass-edge), 0 2px 5px #124f9f35;
+  }
+  .settings-overlay {
+    background: var(--glass-panel), var(--app-bg);
+  }
+  .settings-overlay .settings-card, .el-dialog, .el-message-box, .el-drawer {
+    background: var(--glass-surface);
+    box-shadow: var(--app-panel-shadow);
+  }
+  .el-popper.is-light, .el-notification, .wallet-summary-popper.el-popper, .el-popper.quota-floating-panel {
+    background: linear-gradient(150deg, #fffffff2, #eef5ffee);
+    box-shadow: var(--app-panel-shadow);
+    backdrop-filter: blur(12px);
+  }
+  .el-popper.is-light .el-popper__arrow::before { background-color: var(--app-overlay); }
+  .client-header .environment-switch .el-select__wrapper, .el-select__wrapper, .el-input__wrapper,
+  .el-button--default:not(.is-text, .is-link, .is-plain, .is-disabled) {
+    background: var(--glass-control);
+  }
+  .el-button--default:not(.is-text, .is-link, .is-plain, .is-disabled):hover {
+    background: linear-gradient(165deg, #fff, #daeaff);
+  }
+  .el-button--primary:not(.is-plain, .is-text, .is-link, .is-disabled), .customer-form > button {
+    background-image: var(--glass-primary);
+    box-shadow: inset 0 1px 0 #ffffff54, 0 2px 5px #124f9f35;
+  }
+  .el-button--primary:not(.is-plain, .is-text, .is-link, .is-disabled):hover, .customer-form > button:hover {
+    background-image: linear-gradient(175deg, #1566d5, #0a4cae);
+  }
+  .el-button--primary:not(.is-plain, .is-text, .is-link, .is-disabled):active, .customer-form > button:active {
+    background-image: linear-gradient(175deg, #105bbf, #0a479f);
   }
 }

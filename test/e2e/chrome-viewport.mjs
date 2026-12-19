@@ -40,6 +40,47 @@ try {
     const { checkClientTheme } = await import('./client-theme-browser.mjs');
     featureChecks = await checkClientTheme(send, screenshot);
   }
+  if (process.argv.includes('--check-upload-batch-settlement')) {
+    const { result, exceptionDetails } = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      const until = async (read, message) => {
+        const deadline = performance.now() + 6500;
+        while (performance.now() < deadline) {
+          const result = await read();
+          if (result) return result;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        throw Error(message);
+      };
+      const state = () => fetch('/api/fixture/upload-batch').then(r => r.json());
+      const input = document.querySelector('.files input[type=file]');
+      const files = new DataTransfer();
+      for (const name of ['one.txt','first.exe','bad-signature.png','second.exe','two.txt']) {
+        files.items.add(new File(['example'], name, { type: name.endsWith('.png') ? 'image/png' : 'text/plain' }));
+      }
+      input.files = files.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      const beforeRetry = await until(async () => {
+        const current = await state();
+        return current.completed.length === 2 && current.rejected.length === 3 && current.endRequests === 2 && current.frozen === 0 && current;
+      }, '混合成功和拒绝的上传批次未结算');
+      const rows = [...document.querySelectorAll('.upload-result')];
+      const allowedFinished = rows.filter(row => [...row.querySelectorAll('button')].some(btn => btn.textContent.trim() === '提示词')).length === 2;
+      const rejected = rows.filter(row => row.textContent.includes('文件类型禁止上传'));
+      if (rejected.length !== 3 || !allowedFinished) throw Error('分文件上传结果不正确');
+      const button = [...rejected.find(row => row.textContent.includes('first.exe')).querySelectorAll('button')].find(btn => btn.textContent.trim() === '重试上传');
+      button.click();
+      const afterRetry = await until(async () => {
+        const current = await state();
+        return current.rejected.length === 4 && current;
+      }, '拒绝文件无法独立重试');
+      const latest = afterRetry.rejected.at(-1);
+      const prior = beforeRetry.rejected.find(row => row.name === latest.name);
+      if (!prior || latest.id === prior.id || latest.task || afterRetry.frozen !== 0) throw Error('重试复用了已结算批次');
+      return { allowedFinished, rejected: rejected.length, endRequests: beforeRetry.endRequests, frozen: beforeRetry.frozen, independentRetry: true };
+    })()` });
+    if (exceptionDetails || !result.value) throw Error(exceptionDetails?.exception?.description || '上传批次验收失败');
+    featureChecks = result.value;
+  }
   if (process.argv.includes('--check-managed-admin-reads')) {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
       const sleep = () => new Promise(resolve => setTimeout(resolve, 35));

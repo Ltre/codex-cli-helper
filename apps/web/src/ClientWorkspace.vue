@@ -18,7 +18,7 @@ const UploadFilePreview = defineAsyncComponent(() => import('./UploadFilePreview
 import { filePrompt, filePromptOptions, type PromptItem } from './prompts';
 import { displayTime } from './display-time';
 import { cancelled, remember, remembered, sessionAborted } from './browser-state';
-import { uploadChunks, type UploadedFile } from './chunk-transfer';
+import { endUploadBatch, uploadChunks, type UploadedFile } from './chunk-transfer';
 import { useMobileTabSwipe } from './mobile-tab-swipe';
 import { imagePreviewLink, localReferenceLink, mergeTranscript, replyImages, sessionTitlePreview, uploadDownloadLink, type ConversationMessage, type ConversationStep, type LiveTurn, type RuleMessage } from './conversation-content';
 const emit = defineEmits<{ wallet: [value: { balance: number; available: number }]; storageLimit: []; rechargeNeeded: [] }>();
@@ -1080,6 +1080,15 @@ function queueUpload(row: UploadRow) {
     }
   }).catch(() => {});
 }
+function retryUpload(row: UploadRow) {
+  if (row.batch) {
+    // The original batch is settled before this new upload reaches the front of the queue.
+    row.batch = undefined;
+    row.id = crypto.randomUUID();
+    row.progress = 0;
+  }
+  queueUpload(row);
+}
 function sendFiles(items: FileList | File[] | null, attach = false) {
   if (!items?.length || !isActive.value || !available.value || !alive) return;
   uploadError.value = '';
@@ -1090,6 +1099,13 @@ function sendFiles(items: FileList | File[] | null, attach = false) {
     const row = reactive<UploadRow>({ id: crypto.randomUUID(), file, name: file.name || 'pasted.png', progress: 0, state: 'waiting',
       draft: attach ? selected.value : undefined, order: ++uploadOrder, directory: attach ? undefined : directory.value, batch });
     uploads.value.push(row); queueUpload(row);
+  }
+  if (batch) {
+    const endRequest: typeof props.request = (url, method, body, signal) => props.request(scoped(url), method, body, signal);
+    uploadQueue = uploadQueue.then(() => endUploadBatch(batch.id, endRequest)).catch(error => {
+      if (alive && isActive.value && !cancelled(error))
+        ElNotification({ title: '上传批次结算未完成', message: '剩余冻结会在服务端结算后释放。', type: 'warning', position: 'top-right' });
+    });
   }
 }
 function chooseFiles(event: Event, attach: boolean) {
@@ -1356,7 +1372,7 @@ onUnmounted(() => {
           </span>
         </div>
         <el-alert v-if="withdrawWarning" title="请先备份并清空下方输入框的内容，才可撤回" type="warning" show-icon @close="withdrawWarning = false" />
-        <el-input v-model="draft" :disabled="withdrawing" class="composer-editor" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" placeholder="向 Codex 发送消息，可粘贴图片；Enter 换行，Ctrl+Enter 发送" aria-label="发送给Codex的消息" @input="resetRecall" @keydown="recallMessage" @keydown.ctrl.enter.prevent="sendMessage()" />
+        <el-input v-model="draft" :disabled="withdrawing" class="composer-editor" type="textarea" :autosize="{ minRows: 4, maxRows: 8 }" placeholder="向 Codex 发送消息，可粘贴图片；Enter 换行，Ctrl+Enter 发送" aria-label="发送给Codex的消息" @input="resetRecall" @keydown="recallMessage" @keydown.ctrl.enter.prevent="sendMessage()" />
         <div class="composer-tools">
           <div class="composer-attachments-tools">
             <PromptLibrary ref="promptLibrary" :request="request" :active="isActive" />
@@ -1476,7 +1492,7 @@ onUnmounted(() => {
             <el-button text @click="showPrompts(row.result)">提示词</el-button>
             <el-button text @click="referenceFiles([{ path: row.result.path, name: row.name, image: row.result.image }])">引用</el-button>
           </template>
-          <template v-else><p role="alert">{{ row.error }}</p><el-button text @click="queueUpload(row)">重试上传</el-button></template>
+          <template v-else><p role="alert">{{ row.error }}</p><el-button text @click="retryUpload(row)">重试上传</el-button></template>
         </article>
       </div>
       <template v-else>

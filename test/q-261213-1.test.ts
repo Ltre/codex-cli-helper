@@ -87,6 +87,26 @@ test('traffic uses actual byte checkpoints, aggregates a batch and settles faile
   } finally { accounts.close(); }
 });
 
+test('ending a partially rejected upload batch releases the reservation and bills only actual traffic', async () => {
+  const { accounts, id, billing } = await customer();
+  const transfers = new TransferBilling(accounts.db, billing), environment = 'b'.repeat(32);
+  try {
+    const task = transfers.start(randomUUID(), id, environment, 'up', 5);
+    transfers.progress(task, 'first:0', 17);
+    transfers.finishPart(task, 'first');
+    transfers.progress(task, 'second:0', 23);
+    transfers.finishPart(task, 'second');
+    assert.equal(billing.wallet(id).frozen, 3);
+    transfers.finish(task);
+    transfers.finish(task);
+    assert.deepEqual(billing.wallet(id), { balance: 4999, frozen: 0, available: 4999 });
+    transfers.finish(transfers.start(randomUUID(), id, environment, 'up', 3));
+    assert.deepEqual(billing.wallet(id), { balance: 4999, frozen: 0, available: 4999 });
+    assert.deepEqual(accounts.db.prepare('SELECT purpose,amount FROM milk_billing_ledger').all().map(row =>
+      [row.purpose, row.amount]), [['transfer_up_tail', 1]]);
+  } finally { accounts.close(); }
+});
+
 test('native acceptance and completed replies are idempotent and turns within 30 seconds share one task', async () => {
   const { accounts, id, billing } = await customer();
   new PaidSlots(accounts.db, billing, async () => ({ state: 'ready' }), () => true);

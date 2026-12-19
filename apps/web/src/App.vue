@@ -116,8 +116,9 @@ function brandHome(event: MouseEvent) {
 let identityEpoch = 0, statusTimer: ReturnType<typeof setInterval>;
 let nextMediaSweep = 0;
 const surface = ref<'client' | 'admin'>(), initializing = ref(true), enrollmentAllowed = ref(false), totp = ref(''), totpSecret = ref(''), totpUri = ref('');
-const savedTheme = remembered('client-theme', 'classic');
-const clientTheme = ref(clientThemes.find(theme => theme.value === savedTheme)?.value ?? 'classic');
+const defaultClientTheme = clientThemes[0].value;
+const savedTheme = remembered<string>('client-theme', defaultClientTheme);
+const clientTheme = ref(clientThemes.find(theme => theme.value === savedTheme)?.value ?? defaultClientTheme);
 watch([surface, clientTheme], ([target, choice]) => {
   if (target === 'client' && choice !== 'classic') document.documentElement.dataset.theme = choice;
   else delete document.documentElement.dataset.theme;

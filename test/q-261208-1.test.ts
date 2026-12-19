@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import * as yauzl from 'yauzl';
@@ -42,6 +44,35 @@ test('folder ZIP preserves nesting and Unicode, keeps the exact size boundary, a
     });
     assert.deepEqual(result,{'资料/':'','资料/empty/':'','资料/一.txt':'hello'});
   } finally { await guard.close(); await rm(root,{recursive:true,force:true}); }
+});
+
+test('folder ZIP keeps its directory handle alive until async enumeration finishes', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'q208-zip-handle-'));
+  await mkdir(path.join(root, 'archive-source'));
+  await writeFile(path.join(root, 'archive-source', 'hello.txt'), 'hello');
+  const guard = await new FileGuard(root).init();
+  const open = fs.open, readdir = fs.readdir;
+  let directoryHandle: Awaited<ReturnType<typeof open>> | undefined;
+  const mockedOpen = t.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (typeof args[0] === 'string' && path.basename(args[0]) === 'archive-source') directoryHandle = handle;
+    return handle;
+  });
+  const mockedReadDir = t.mock.method(fs, 'readdir', async (directory: string) => {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(directoryHandle && directoryHandle.fd !== -1, 'directory closed before reading entries');
+    return readdir(directory);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.ok(await folderArchive(guard, 'archive-source'));
+  } finally {
+    mockedReadDir.mock.restore();
+    mockedOpen.mock.restore();
+    syncBuiltinESMExports();
+    await guard.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('quota exposes only unused reset cards and never invents missing account data', () => {

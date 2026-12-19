@@ -84,7 +84,10 @@ test('directory changes notify shared waiters and keep the revision stable while
     assert.notEqual(replacement.revision, revision);
     await assert.rejects(changes.wait('../outside', undefined, signal));
     const cancellation = new AbortController();
-    const pending = changes.wait('selected', replacement.revision, cancellation.signal);
+    const pending = changes.wait('selected', replacement.revision, cancellation.signal).catch(error => {
+      // 取消可能发生在目录检查完成前，也可能发生在订阅登记后。
+      assert.equal(error, cancellation.signal.reason);
+    });
     await changes.wait('selected', undefined, signal);
     cancellation.abort();
     await pending;

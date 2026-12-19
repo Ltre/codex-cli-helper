@@ -38,6 +38,17 @@ async function retry<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T>
   }
 }
 
+export async function endUploadBatch(id: string, request: Request) {
+  const signal = AbortSignal.timeout(20_000);
+  try {
+    await retry(() => request('/transfers/' + id + '/end', 'POST', {},
+      AbortSignal.any([signal, AbortSignal.timeout(4_000)])), signal);
+  } catch (error: any) {
+    // A batch rejected before its reservation was created has nothing to settle.
+    if (error?.status !== 404) throw error;
+  }
+}
+
 export async function uploadChunks(file: File, id: string, request: Request, scope: (url: string) => string, csrf: string, signal: AbortSignal, progress: (value: number) => void, directory?: string, transferTask?: string) {
   const root = '/uploads/chunks', transfer = root + '/' + id;
   const requestSignal = () => AbortSignal.any([signal, AbortSignal.timeout(30_000)]);

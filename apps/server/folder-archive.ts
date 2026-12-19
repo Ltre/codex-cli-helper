@@ -34,7 +34,8 @@ export async function folderArchive(guard: FileGuard, value: unknown, limit = fo
       try {
         const opened = await dir.stat();
         requireValue(opened.ino === info.ino && opened.dev === info.dev, '目录发生变化，请重试', 409);
-        return readdir(process.platform === 'linux' ? '/proc/self/fd/' + dir.fd : file);
+        // On Linux the directory path remains valid only while this handle is open.
+        return await readdir(process.platform === 'linux' ? '/proc/self/fd/' + dir.fd : file);
       } finally { await dir.close(); }
     });
     for (const child of children) await walk(relative + '/' + child, depth + 1);

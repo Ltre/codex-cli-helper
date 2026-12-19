@@ -74,11 +74,24 @@ test('Gateway authentication, CSRF, origin, roles and client UID isolation', asy
   const dir = await temporary();
   const config = { host: '127.0.0.1', port: 3210, stateDir: dir, workerRegistry: path.join(dir, 'registry'), managerSocket: '' };
   const webRoot = path.join(dir, 'static'); await mkdir(webRoot); await writeFile(path.join(webRoot, 'index.html'), '<main>fixture</main>');
+  await mkdir(path.join(webRoot, 'assets'));
+  await writeFile(path.join(webRoot, 'assets', 'index-D4T4jK2B.js'), 'export {}');
+  await writeFile(path.join(webRoot, 'assets', 'logo.svg'), '<svg/>');
+  await writeFile(path.join(webRoot, 'testtest.html'), '<p>probe</p>');
   // inject没有真实TCP对端；此用例只替换UID查询，Host/Origin/转发头仍走真实校验。
   const app = await gateway(config, webRoot, 'admin', async () => true), client = await gateway(config, webRoot);
   const local = { host: '127.0.0.1:24688' };
   try {
     assert.equal((await app.inject('/')).headers['cache-control'], 'no-store');
+    assert.equal((await client.inject('/testtest.html')).headers['cache-control'], 'no-store');
+    const asset = await client.inject('/assets/index-D4T4jK2B.js');
+    assert.equal(asset.statusCode, 200);
+    assert.equal(asset.headers['cache-control'], 'public, max-age=31536000, immutable');
+    assert.doesNotMatch(String((await client.inject('/assets/logo.svg')).headers['cache-control']), /immutable/);
+    const missingAsset = await client.inject('/assets/missing-D4T4jK2B.js');
+    assert.equal(missingAsset.statusCode, 404);
+    assert.doesNotMatch(String(missingAsset.headers['cache-control']), /immutable/);
+    assert.equal((await client.inject('/api/bootstrap')).headers['cache-control'], 'private, no-store');
     assert.equal((await app.inject({ url: '/api/bootstrap', headers: { host: 'localhost:24688' } })).json().enrollmentAllowed, true);
     assert.equal((await app.inject({ url: '/api/bootstrap', headers: { host: 'localhost:24688', 'x-forwarded-for': '127.0.0.1' } })).json().enrollmentAllowed, false);
     assert.equal((await client.inject('/api/files')).statusCode, 401);

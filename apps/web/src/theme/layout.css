@@ -222,12 +222,15 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .conversation-empty { margin:12vh auto; max-width:260px; text-align:center; color:var(--app-muted); }
 .composer { position: relative; margin-top:18px; padding:12px; border:1px solid var(--app-line); border-radius:10px; background:var(--app-surface); box-shadow:var(--app-composer-shadow, 0 2px 6px #29384913, 0 8px 24px #29384915); }
 .composer .el-textarea__inner { box-shadow:none; padding:4px; background:transparent; }
-.composer-tools { display:flex; flex-wrap:wrap; gap:6px; justify-content:space-between; align-items:center; margin-top:12px; }
+.composer-tools { display:flex; flex-wrap:wrap; gap:6px; justify-content:space-between; align-items:center; margin-top:8px; }
 .composer-attachments-tools { display:flex; align-items:center; }
 .composer-attachments-tools .el-button { margin: 0; padding: 4px 5px; }
+.composer-tools :is(.composer-attachments-tools, .composer-send-controls, .composer-turn-controls) > .el-button,
+.composer-tools .composer-library-toggle { height: 30px; padding-block: 4px; }
 .composer-attachments-tools, .composer-options, .composer-send-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .composer-options { flex-wrap: nowrap; margin: 0 0 5px; padding-inline-end: 62px; }
 .composer-options .el-select { min-width: 0; width: var(--composer-option-width); }
+.composer-options .el-select__wrapper { min-height: 28px; padding-block: 2px; }
 .composer-options .el-select__suffix { display: none; }
 .composer-policy-full, .composer-policy-full .el-select__selected-item { color: var(--el-color-danger); }
 .file-batch-actions { flex: none; display: grid; gap: 5px; margin-bottom: 6px; }

@@ -12,6 +12,7 @@ const managedTerminal = process.argv.includes('--managed-terminal');
 const q2 = process.argv.includes('--q2-feedback');
 const chatRegression = process.argv.includes('--chat-regression');
 const expandedRound = process.argv.includes('--q208-2');
+const uploadBatchReview = process.argv.includes('--upload-batch-settlement');
 const fileViewReview = process.argv.includes('--q209-1');
 const settingsReview = process.argv.includes('--q209-2');
 const q210Review = process.argv.includes('--q210');
@@ -63,6 +64,7 @@ const customers = process.argv.includes('--with-accounts') ? [{ id: 2, username:
 let accountPosts = 0;
 let prompts = [], pendingLogin = false, workbenchRequests = 0, delayed = 0, usedCards = 0;
 const fixtureUploads = new Map();
+const fixtureBatch = { id: '', frozen: 0, completed: [], rejected: [], endRequests: 0 };
 const fixtureRules = new Map();
 const preferences = new Map();
 let rewardSettings = { options: [4, 6, 8, 12], current: { hours: 8, amount: 15 }, next: null };
@@ -360,20 +362,45 @@ const app = http.createServer(async (request, response) => {
   if (expandedRound && url.pathname === '/api/admin/milk') return json({ total: 1, records: [{ id: 1, username: 'alice', delta: 450, note: '测试发放', occurred: 1796500000000 }] });
   if (expandedRound && url.pathname === '/api/quota/reset-card') { usedCards++; return json({ outcome: 'reset' }); }
   if (expandedRound && url.pathname === '/api/login') { loggedIn = true; return json({ account: account(), csrf: 'fixture-only' }); }
-  if (expandedRound && url.pathname === '/api/uploads/chunks') {
+  if ((expandedRound || uploadBatchReview) && url.pathname === '/api/transfers' && request.method === 'POST') {
+    const { id } = await read();
+    if (uploadBatchReview) { fixtureBatch.id = id; fixtureBatch.frozen = 2; }
+    return json({ id });
+  }
+  if ((expandedRound || uploadBatchReview) && /^\/api\/transfers\/[^/]+\/end$/.test(url.pathname) && request.method === 'POST') {
+    if (uploadBatchReview && url.pathname === '/api/transfers/' + fixtureBatch.id + '/end') {
+      if (++fixtureBatch.endRequests === 1) {
+        response.writeHead(503, { 'content-type': 'application/json' });
+        return response.end(JSON.stringify({ error: '隔离测试暂时无法结算' }));
+      }
+      fixtureBatch.frozen = 0;
+    }
+    return json({ ok: true });
+  }
+  if (uploadBatchReview && url.pathname === '/api/fixture/upload-batch') return json(fixtureBatch);
+  const rejectUploadFixture = (name, id, task) => {
+    fixtureBatch.rejected.push({ name, id, task });
+    response.writeHead(400, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ error: '文件类型禁止上传' }));
+  };
+  if ((expandedRound || uploadBatchReview) && url.pathname === '/api/uploads/chunks') {
     const body = await read();
+    if (uploadBatchReview && body.name.endsWith('.exe')) return rejectUploadFixture(body.name, body.id, body.transferTask);
     const index = fixtureUploads.size + 1;
     fixtureUploads.set(body.id, { ...body, index });
     return json({ id: body.id, received: 0, chunkSize: 2 * 1024 ** 2 });
   }
-  if (expandedRound && url.pathname.startsWith('/api/uploads/chunks/')) {
+  if ((expandedRound || uploadBatchReview) && url.pathname.startsWith('/api/uploads/chunks/')) {
     const row = fixtureUploads.get(url.pathname.split('/')[4]);
     if (request.method === 'PUT') {
       let received = 0;
       for await (const block of request) received += block.length;
+      if (uploadBatchReview && row.transferTask === fixtureBatch.id) fixtureBatch.frozen = 3;
       return json({ received });
     }
+    if (uploadBatchReview && row.name === 'bad-signature.png') return rejectUploadFixture(row.name, row.id, row.transferTask);
     const uploaded = '20261208/' + row.index + '_' + row.name;
+    if (uploadBatchReview) fixtureBatch.completed.push(row.name);
     return json({ path: uploaded, originalName: row.name, realPath: uploadRoot + '/' + uploaded, image: row.mime.startsWith('image/') });
   }
   if (url.pathname === '/api/files' || url.pathname.startsWith('/api/sessions') || ['/api/models', '/api/quota'].includes(url.pathname)) {

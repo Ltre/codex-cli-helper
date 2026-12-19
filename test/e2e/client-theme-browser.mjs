@@ -8,6 +8,7 @@ export async function checkClientTheme(send, screenshot) {
     return result.result.value;
   };
   const controls = await evaluate(null, async () => {
+    if (document.documentElement.dataset.theme !== 'blue-glass') throw Error('首次进入未默认使用蓝玻璃');
     const balance = document.querySelector('.milk-balance');
     const rect = balance.getBoundingClientRect();
     return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
@@ -45,11 +46,31 @@ export async function checkClientTheme(send, screenshot) {
         return [x, y, width, height].map(value => Math.round(value * 10) / 10);
       });
   });
-  const classic = await geometry();
+  const initialGeometry = await geometry();
+  const composerLayout = await evaluate(null, () => {
+    const composer = document.querySelector('.composer');
+    const controls = [...composer.querySelectorAll('.composer-options .el-select__wrapper')];
+    const buttons = [...composer.querySelectorAll('.composer-tools button.el-button')].filter(el => el.checkVisibility());
+    const bounds = controls.map(el => el.getBoundingClientRect());
+    const context = composer.querySelector('.composer-context').getBoundingClientRect();
+    const speed = composer.querySelector('.composer-speed').getBoundingClientRect();
+    const editor = composer.querySelector('textarea');
+    const style = getComputedStyle(editor);
+    const lines = (editor.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight);
+    const controlHeights = bounds.map(rect => rect.height);
+    const buttonHeights = buttons.map(button => button.getBoundingClientRect().height);
+    if (bounds.length !== 3 || controlHeights.some(height => height !== 28)) throw Error('输入框的三个下拉框高度不正确 ' + controlHeights.join(','));
+    if (!buttons.length || buttonHeights.some(height => height !== 30)) throw Error('输入框底部按钮高度不正确 ' + buttonHeights.join(','));
+    if (lines < 3.95 || bounds.some(rect => rect.right > context.left || rect.right > speed.left)) throw Error('文字区高度不足或圆弧、闪电与下拉框重叠');
+    return { controlHeights, buttonHeights, lines: Math.round(lines * 10) / 10 };
+  });
   const colors = {};
-  for (const key of ['desert', 'night', 'classic', 'night']) {
+  for (const key of ['blue-glass', 'desert', 'night', 'classic']) {
     colors[key] = await evaluate(key, async choice => {
       document.querySelector('.client-header button[aria-label="设置"]').click();
+      const themeGroup = document.querySelector('[aria-labelledby="client-theme-heading"]');
+      const labels = [...themeGroup.querySelectorAll('.el-radio-button__inner')].map(label => label.textContent.trim());
+      if (labels.join(',') !== '蓝玻璃,经典,沙漠,暗夜') throw Error('主题顺序错误');
       const el = document.querySelector(`input[type="radio"][value="${choice}"]`);
       el.click();
       await new Promise(requestAnimationFrame);
@@ -57,26 +78,30 @@ export async function checkClientTheme(send, screenshot) {
       const settings = document.querySelector('.settings-overlay');
       const style = getComputedStyle(settings);
       const settingColor = style.backgroundColor;
+      if (choice === 'blue-glass' && !style.backgroundImage.includes('gradient')) throw Error('蓝玻璃设置背景缺少高光');
       const done = [...settings.querySelectorAll('button')].find(button => button.textContent.includes('返回工作台'));
       done.click();
       await new Promise(requestAnimationFrame);
-      return [settingColor, getComputedStyle(document.querySelector('.composer')).backgroundColor];
+      const composerStyle = getComputedStyle(document.querySelector('.composer'));
+      if (choice === 'blue-glass' && (!composerStyle.backgroundImage.includes('gradient') || !composerStyle.boxShadow.includes('inset'))) throw Error('蓝玻璃输入框缺少玻璃边缘');
+      return [settingColor, composerStyle.backgroundColor, composerStyle.backgroundImage];
     });
-    if (JSON.stringify(await geometry()) !== JSON.stringify(classic)) throw Error(`主题 ${key} 改变了原有组件的大小或位置`);
+    if (JSON.stringify(await geometry()) !== JSON.stringify(initialGeometry)) throw Error(`主题 ${key} 改变了原有组件的大小或位置`);
     if (key !== 'classic' && screenshot) {
       const image = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
       await writeFile(screenshot.replace(/\.png$/i, `-${key}.png`), Buffer.from(image.data, 'base64'));
     }
   }
-  if (new Set(Object.values(colors).map(pair => pair.join(','))).size !== 3) throw Error('主题界面未使用各自的背景');
+  if (new Set(Object.values(colors).map(pair => pair.join(','))).size !== 4) throw Error('主题界面未使用各自的背景');
   await send('Page.reload');
   await evaluate(null, async () => {
     const deadline = performance.now() + 7000;
     while (performance.now() < deadline) {
-      if (document.documentElement.dataset.theme === 'night' && document.querySelector('.composer')) return;
+      if (!document.documentElement.dataset.theme && document.querySelector('.composer') &&
+          localStorage.getItem('codex-web:client-theme') === JSON.stringify('classic')) return;
       await new Promise(resolve => setTimeout(resolve, 45));
     }
-    throw Error('刷新后未恢复暗夜');
+    throw Error('刷新后未保留用户已选的经典主题');
   });
-  return { wallet, sameGeometry: true, allThemeColors: true, persisted: true };
+  return { wallet, sameGeometry: true, allThemeColors: true, persisted: true, composerLayout };
 }
