@@ -31,7 +31,7 @@ watch([open, page, retry], async ([visible, requested], _prior, cleanup) => {
       <el-button text @click="retry++">重试</el-button>
     </el-alert>
     <p v-if="result">
-      账面 {{ result.balance }}g · 冻结 {{ result.frozen }}g · 可用 {{ result.available }}g<template v-if="showMilkJar"> · 查看<el-link href="#milk-jar" type="primary" @click.prevent="emit('milkJar')">奶粉罐</el-link></template>
+      账面 {{ result.balance }}g · 冻结 {{ result.frozen }}g · 可用 {{ result.available }}g<template v-if="showMilkJar"> · 查看 <el-link class="milk-jar-link" href="#milk-jar" type="primary" @click.prevent="emit('milkJar')">奶粉罐</el-link></template>
     </p>
     <el-table v-loading="loading" :data="result?.entries || []" row-key="id" :empty-text="loading ? '正在读取…' : '暂无奶粉流水'" :max-height="fullscreen ? '65vh' : '55vh'">
       <el-table-column label="活动" min-width="105"><template #default="{ row }">{{ milkRecordLabel(row.purpose) }}</template></el-table-column>
@@ -46,4 +46,6 @@ watch([open, page, retry], async ([visible, requested], _prior, cleanup) => {
 
 <style scoped>
 .milk-history-pages { justify-content: center; margin-top: 16px; }
+.milk-jar-link { display: inline; font-weight: 700; color: var(--app-link, var(--el-color-primary)); text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
+.milk-jar-link:hover { color: var(--el-color-primary-light-3); }
 </style>

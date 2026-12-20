@@ -21,6 +21,7 @@ import { CustomerTasks, type WorkEvent } from './work-meter.js';
 import { TransferBilling, type MeteredTransfer } from './transfer-billing.js';
 import { TaskSlots } from './task-slots.js';
 import { milkPerYuan, RechargeTickets } from './recharge-tickets.js';
+import { GeneralTickets } from './general-tickets.js';
 import { CustomerFinance } from './customer-finance.js';
 import { SqliteBackupArchive, isNativeDatabase } from './sqlite-maintenance.js';
 import { SupportLinks } from './support-links.js';
@@ -69,6 +70,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const finance = new CustomerFinance(accounts.db, runtimeSlots);
   const sqliteBackups = new SqliteBackupArchive(config.stateDir);
   const recharge = new RechargeTickets(accounts.db, runtimeSlots, milkBilling, taskSlots);
+  const generalTickets = new GeneralTickets(accounts.db);
   const support = new SupportLinks(accounts);
   const webviews = new Webviews();
   const previewCleanup = audience === 'client' ? setInterval(() => webviews.expire(), 60_000) : undefined;
@@ -124,8 +126,11 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     try { milkBilling.releaseMonthly(); } catch { /* Retry due credits on the next tick. */ }
   }, 60_000) : undefined;
   runtimeBilling?.unref();
-  const rechargeNotify = audience === 'client' ? setInterval(() => { void recharge.notify().catch(() => {}); }, 8000) : undefined;
-  rechargeNotify?.unref();
+  const ticketNotify = audience === 'client' ? setInterval(() => {
+    void recharge.notify().catch(() => {});
+    void generalTickets.notify().catch(() => {});
+  }, 8000) : undefined;
+  ticketNotify?.unref();
   await app.register(cookie);
   const cookieName = audience === 'admin' ? 'admin_session' : 'session';
   const canEnroll = async (request: any) => audience === 'admin' && directLoopback(request) && await enrollmentAccess(request);
@@ -415,6 +420,25 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       () => recharge.resolve((request.params as any).id, body?.status, body?.note));
   });
   app.get('/api/account/runtime-slots', async request => runtimeSlots.view(auth(request).id));
+  app.post('/api/account/runtime-slots/application', { bodyLimit: 8192 }, async request => {
+    const customer = auth(request);
+    const ticket = generalTickets.submit(customer.id, customer.username, 'environment', request.body);
+    void generalTickets.notify().catch(() => {});
+    return ticket;
+  });
+  app.get('/api/admin/general-tickets', async request => {
+    auth(request, true);
+    return generalTickets.list((request.query as { page?: string }).page);
+  });
+  app.put<{ Params: { id: string }; Body: { status?: unknown; note?: unknown } }>(
+    '/api/admin/general-tickets/:id', { bodyLimit: 8192 }, async request => {
+      const actor = auth(request, true);
+      const { id } = request.params;
+      const ticket = generalTickets.detail(id);
+      const { status, note } = request.body ?? {};
+      return audit.start(actor.id, '通用工单', accountTarget(ticket.account)).run('确认通用工单处理结果',
+        () => generalTickets.resolve(id, status, note));
+    });
   app.post('/api/account/runtime-slots/quote', async request => {
     const body = request.body as any;
     return runtimeSlots.quote(auth(request).id, body?.slots, body?.months, Date.now(), body?.cancelFrom);
@@ -1396,6 +1420,6 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     reply.type(types[ext] || 'application/octet-stream'); return reply.send(handle.createReadStream());
   });
   app.addHook('preClose', async () => { closing = true; io.engine.close(); });
-  app.addHook('onClose', async () => { clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer); clearInterval(runtimeBilling); clearInterval(rechargeNotify); clearInterval(previewCleanup); io.removeAllListeners(); await backupManager?.then(manager => manager.close(), () => {}); accounts.close(); await web?.close(); });
+  app.addHook('onClose', async () => { clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer); clearInterval(runtimeBilling); clearInterval(ticketNotify); clearInterval(previewCleanup); io.removeAllListeners(); await generalTickets.close(); await backupManager?.then(manager => manager.close(), () => {}); accounts.close(); await web?.close(); });
   return app;
 }

@@ -293,7 +293,7 @@ const environments = computed<{id: string; label: string}[]>(() => account.value
 const manageEnvironment = ':manage:';
 function selectEnvironment(id: string) {
   if (id === manageEnvironment) {
-    void settingsPanel.value?.openRuntimePurchase();
+    void settingsPanel.value?.openRuntimeOverview();
     return;
   }
   activeEnvironment.value = id;

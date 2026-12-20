@@ -42,6 +42,13 @@ export async function checkWorkspaceShortcuts(send) {
       const opened = await waitFor(() => options().length === 3 && options(), '运行环境选单未打开');
       check(opened.at(-1).textContent.trim() === '管理...', '管理入口未在最后');
       opened.at(-1).click();
+      const dialog = title => [...document.querySelectorAll('.el-dialog.is-fullscreen')].find(dialog =>
+        visible(dialog) && dialog.querySelector('.el-dialog__title')?.textContent === title);
+      const overview = await waitFor(() => {
+        const overview = dialog('运行环境槽位');
+        return overview?.querySelector('.runtime-application-row button') && overview;
+      }, '全屏运行环境槽位总览未打开');
+      [...overview.querySelectorAll('button')].find(button => button.textContent.trim() === '购买 / 调整槽位').click();
       const purchase = await waitFor(() => [...document.querySelectorAll('.el-dialog.is-fullscreen')].find(dialog =>
         visible(dialog) && dialog.querySelector('.el-dialog__title')?.textContent === '购买 / 调整运行环境槽位' &&
         dialog.querySelector('.runtime-slot-columns.purchase .el-table__row')), '全屏购买面板未加载报价');
@@ -56,6 +63,7 @@ export async function checkWorkspaceShortcuts(send) {
       document.querySelector('.milk-balance').click();
       const link = await waitFor(() => document.querySelector('a[href="#milk-jar"]'), '奶粉记录中没有奶粉罐链接');
       check(link.parentElement.textContent.includes('账面 450g · 冻结 65g · 可用 385g'), '记录摘要缺少余额数据');
+      check(getComputedStyle(link).fontWeight === '700' && getComputedStyle(link).textDecorationLine.includes('underline'), '奶粉罐链接缺少强调');
       link.click();
       const card = await waitFor(() => {
         const card = document.querySelector('#milk-jar');

@@ -5,6 +5,7 @@ import { AppError, requireValue } from './common.js';
 import { rechargeCatalog, taskRentalPrice, type MilkBilling } from './milk-billing.js';
 import { runtimeSlotFees as slotPrices, type RuntimeSlots } from './runtime-slots.js';
 import type { TaskSlots } from './task-slots.js';
+import { sendTelegramNotice, telegramDestination } from './telegram-notice.js';
 
 const maxImage = 2 * 1024 ** 2;
 const maxImages = 4;
@@ -209,21 +210,16 @@ export class RechargeTickets {
   }
   async notify() {
     if (this.sending) return;
-    const config = this.db.prepare('SELECT bot,chat FROM recharge_operations WHERE id=1').get();
-    if (!config?.bot || !config.chat) return;
+    const config = telegramDestination(this.db);
+    if (!config) return;
     const row = this.db.prepare('SELECT id,username,yuan,items,note,proof,notify_attempt FROM recharge_tickets WHERE notified=0 AND notify_after<=? ORDER BY created LIMIT 1').get(Date.now());
     if (!row) return;
     this.sending = true;
     try {
       const sent = new Set(this.db.prepare('SELECT part FROM recharge_notice_parts WHERE ticket=?').all(row.id).map(entry => Number(entry.part)));
-      const send = async (part: number, endpoint: string, body: FormData | Record<string, unknown>) => {
+      const send = async (part: number, endpoint: 'sendMessage' | 'sendDocument', body: FormData | Record<string, unknown>) => {
         if (sent.has(part)) return;
-        const response = await fetch('https://api.telegram.org/bot' + config.bot + '/' + endpoint, {
-          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
-          ...(body instanceof FormData ? { body } : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
-        });
-        const result: any = await response.json();
-        if (!response.ok || result.ok !== true) throw new Error('Telegram notification failed');
+        await sendTelegramNotice(config.bot, endpoint, body);
         this.db.prepare('INSERT OR IGNORE INTO recharge_notice_parts VALUES(?,?)').run(row.id, part);
       };
       const items = JSON.parse(String(row.items));

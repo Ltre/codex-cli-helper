@@ -2,8 +2,10 @@
 import { computed, ref, watch } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import { displayTime } from './display-time';
+import { generalTicketTextLimit, generalTicketTitles } from '../../../packages/general-tickets';
 
-const props = defineProps<{ endpoint: string; customerName?: string; request: (url: string, method?: string, body?: unknown) => Promise<any> }>();
+const props = defineProps<{ endpoint: string; customerName?: string; allowApplication?: boolean;
+  request: (url: string, method?: string, body?: unknown) => Promise<any> }>();
 const emit = defineEmits<{ changed: [] }>();
 type Environment = { id: string; label: string; username?: string; slot: number | null };
 type Plan = { environments: Environment[]; current: number; leases: { slot: number; expires: number }[]; periods: { month: number; starts: number }[]; fees: number[]; idleDaily: number; cancellableFrom: number };
@@ -15,6 +17,29 @@ const plan = ref<Plan>(), quote = ref<SettlementQuote>(), error = ref(''), pendi
 const count = ref(1), months = ref(1), disabledSlots = computed(() => plan.value?.environments.filter(row => row.slot === null).length ?? 0);
 const review = ref<SettlementQuote>(), reviewOpen = ref(false), reviewError = ref('');
 const cancelFrom = ref<number>();
+const applicationOpen = ref(false), applicationBusy = ref(false);
+const applicationReason = ref(''), applicationError = ref(''), applicationSent = ref(false);
+let applicationAttempt: { id: string; reason: string } | undefined;
+function showApplication() {
+  applicationError.value = '';
+  applicationOpen.value = true;
+}
+async function submitApplication() {
+  const reason = applicationReason.value.trim();
+  if (!reason || applicationBusy.value) return;
+  if (applicationAttempt?.reason !== reason) applicationAttempt = { id: crypto.randomUUID(), reason };
+  applicationBusy.value = true;
+  applicationError.value = '';
+  try {
+    await props.request(props.endpoint + '/application', 'POST', applicationAttempt);
+    applicationReason.value = '';
+    applicationAttempt = undefined;
+    applicationOpen.value = false;
+    applicationSent.value = true;
+  } catch (error) {
+    applicationError.value = error instanceof Error ? error.message : '提交失败，请重试';
+  } finally { applicationBusy.value = false; }
+}
 const term = computed(() => cancelFrom.value === undefined ? months.value : 0);
 const readyQuote = computed(() => {
   const current = quote.value;
@@ -43,7 +68,8 @@ async function open(kind: 'overview' | 'purchase') {
   } catch (reason: any) { error.value = reason.message; }
 }
 function openPurchase() { return open('purchase'); }
-defineExpose({ openPurchase });
+function openOverview() { return open('overview'); }
+defineExpose({ openOverview });
 watch([page, plan, count, term, cancelFrom], ([tab, data, slots, duration, cancellation], _, cleanup) => {
   if (tab !== 'purchase' || !data) return;
   let current = true;
@@ -103,11 +129,11 @@ async function purchase() {
 </script>
 <template>
   <div class="runtime-slot-buttons">
-    <el-button @click="open('overview')">槽位总览与管理</el-button>
+    <el-button @click="openOverview">槽位总览与管理</el-button>
     <el-button @click="openPurchase">购买与升降级</el-button>
   </div>
   <el-dialog :model-value="!!page" append-to-body fullscreen :title="page === 'purchase' ? '购买 / 调整运行环境槽位' : '运行环境槽位'"
-    :close-on-press-escape="!reviewOpen" @close="page = undefined">
+    :close-on-press-escape="!reviewOpen && !applicationOpen" @close="page = undefined">
     <div class="runtime-slots">
       <el-alert v-if="error" :title="error" type="error" />
       <template v-if="plan && page === 'overview'">
@@ -129,6 +155,10 @@ async function purchase() {
                 </el-select>
               </template></el-table-column>
             </el-table>
+            <div v-if="allowApplication" class="runtime-application-row">
+              <el-button text type="primary" @click="showApplication">{{ generalTicketTitles.environment }}</el-button>
+              <span v-if="applicationSent" role="status">已提交，等待管理员处理</span>
+            </div>
           </article>
           <aside>
             <article><h3>槽位有效期</h3><p>永久保留槽位 · 永久有效</p><p v-for="lease in plan.leases" :key="lease.slot">附加租用槽位 {{ lease.slot }} · {{ displayTime(lease.expires) }}</p></article>
@@ -173,6 +203,20 @@ async function purchase() {
       <p v-else-if="!error" role="status">正在读取槽位…</p>
     </div>
   </el-dialog>
+  <el-dialog v-if="allowApplication" v-model="applicationOpen" append-to-body align-center :title="generalTicketTitles.environment"
+    width="min(480px, 92vw)" :close-on-click-modal="false" :close-on-press-escape="!applicationBusy" :show-close="!applicationBusy">
+    <el-form label-position="top" @submit.prevent="submitApplication">
+      <el-form-item label="申请理由" required>
+        <el-input v-model="applicationReason" type="textarea" :rows="4" :maxlength="generalTicketTextLimit" show-word-limit
+          :disabled="applicationBusy" placeholder="请说明创建新运行环境的用途" />
+      </el-form-item>
+      <el-alert v-if="applicationError" :title="applicationError" type="error" :closable="false" show-icon />
+    </el-form>
+    <template #footer>
+      <el-button :disabled="applicationBusy" @click="applicationOpen = false">取消</el-button>
+      <el-button type="primary" :disabled="!applicationReason.trim()" :loading="applicationBusy" @click="submitApplication">提交工单</el-button>
+    </template>
+  </el-dialog>
   <el-dialog v-model="reviewOpen" append-to-body align-center title="确认槽位结算" width="min(480px, 92vw)"
     class="runtime-settlement-dialog" :show-close="false" :close-on-click-modal="false" :close-on-press-escape="!pending">
     <div v-if="review" class="runtime-settlement">
@@ -209,6 +253,9 @@ async function purchase() {
 .runtime-slot-rates { display: grid; gap: 8px; }
 .runtime-slot-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
 .runtime-slot-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.runtime-application-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding-block: 4px; border-bottom: 1px solid var(--el-border-color-lighter); }
+.runtime-application-row .el-button { text-decoration: underline; text-underline-offset: 3px; }
+.runtime-application-row [role="status"] { color: var(--el-color-success); font-size: 13px; }
 :global(.runtime-settlement-dialog) { --el-dialog-border-radius: 16px; --el-dialog-padding-primary: 22px; }
 .runtime-settlement { max-height: calc(100dvh - 145px); overflow-y: auto; }
 .runtime-settlement-total {

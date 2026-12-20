@@ -132,8 +132,8 @@ async function startTotpBinding() {
   totpCard.value?.scrollIntoView({ block: 'start' });
   await totpForm.value?.start();
 }
-function openRuntimePurchase() { return runtimeManagement.value?.openPurchase(); }
-defineExpose({ focusBillingCard, startTotpBinding, openRuntimePurchase });
+function openRuntimeOverview() { return runtimeManagement.value?.openOverview(); }
+defineExpose({ focusBillingCard, startTotpBinding, openRuntimeOverview });
 async function loadWallet() {
   try { milkWallet.value = await props.request('/account/milk'); }
   catch (error: any) { if (!cancelled(error)) milkError.value = '奶粉或配额暂时无法读取。'; }
@@ -409,7 +409,7 @@ async function submitPassword() {
     </details>
     <section class="settings-card">
       <h2>运行环境槽位管理</h2>
-      <RuntimeSlotManagement ref="runtimeManagement" :request="request" endpoint="/account/runtime-slots" @changed="emit('environments')" />
+      <RuntimeSlotManagement ref="runtimeManagement" :request="request" endpoint="/account/runtime-slots" allow-application @changed="emit('environments')" />
     </section>
     <MilkHistory v-model="milkHistoryOpen" fullscreen :request="request" @wallet="emit('wallet', $event)" />
     <section id="milk-jar" ref="milkCard" class="settings-card billing-card">

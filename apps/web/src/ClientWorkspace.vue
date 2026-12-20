@@ -1303,8 +1303,22 @@ onUnmounted(() => {
         </div>
         <details v-if="queuedLive?.queued?.length" class="queued-followups" open>
           <summary>排队消息（{{ queuedLive.queued.length }}）</summary>
-          <ol v-if="queuedLive.queueEntries"><li v-for="item in queuedLive.queueEntries" :key="item.id">{{ item.text }} <el-button v-if="live?.busy && live.turnId" text type="success" :disabled="queueChanging || !!submissionHere" @click="controlQueue('steer', item.id)">插队</el-button><el-button text :disabled="queueChanging || !!submissionHere" @click="controlQueue('withdraw', item.id)">撤回并编辑</el-button></li></ol>
-          <ol v-else><li v-for="(text, index) in queuedLive.queued" :key="index">{{ text }}</li></ol>
+          <ol v-if="queuedLive.queueEntries" class="queued-message-list" role="list">
+            <li v-for="(item, index) in queuedLive.queueEntries" :key="item.id">
+              <span class="queued-message-number" aria-hidden="true">{{ index + 1 }}</span>
+              <span class="queued-message-text">{{ item.text }}</span>
+              <span class="queued-message-actions">
+                <el-button v-if="live?.busy && live.turnId" text type="success" :disabled="queueChanging || !!submissionHere" @click="controlQueue('steer', item.id)">插队</el-button>
+                <el-button text :disabled="queueChanging || !!submissionHere" @click="controlQueue('withdraw', item.id)">撤回并编辑</el-button>
+              </span>
+            </li>
+          </ol>
+          <ol v-else class="queued-message-list" role="list">
+            <li v-for="(text, index) in queuedLive.queued" :key="index">
+              <span class="queued-message-number" aria-hidden="true">{{ index + 1 }}</span>
+              <span class="queued-message-text">{{ text }}</span>
+            </li>
+          </ol>
           <el-button v-if="!live?.busy" text :disabled="queueChanging" @click="controlQueue('retry')">继续发送</el-button>
           <el-button text :disabled="queueChanging" @click="controlQueue('clear')">清空等待消息</el-button>
         </details>

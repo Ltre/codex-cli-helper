@@ -26,6 +26,7 @@ const backupReads = { started: 0, active: 0, peak: 0 };
 const adminHistoryFixture = process.argv.includes('--admin-history');
 const managedAdminReads = process.argv.includes('--managed-admin-reads');
 const themeReview = process.argv.includes('--q261219-theme');
+const applicationReview = process.argv.includes('--q261220-3');
 const mercuryReview = process.argv.includes('--mercury-visual');
 const managedReads = { accounts: 0, linux: 0, status: 0, accountsReturned: false };
 const historyHits = { milk: 0, activity: 0 };
@@ -34,6 +35,14 @@ let q215Qr = false;
 let previewRequests = 0;
 const slotFees = [0, 1200, 2000, 2800];
 const slotSettlementRequests = [];
+const queuedMessages = [
+  { id: 'queued-first', text: '正在排队的第一条消息', order: 1 },
+  { id: 'queued-second', text: '正在排队的第二条消息', order: 2 },
+];
+const queueActions = [];
+const fixtureApplication = { id: 'ticket-fixture', username: 'alice', kind: 'environment', reason: '隔离项目，需要新的运行环境',
+  status: 'pending', created: Date.now(), note: '' };
+let submittedApplication;
 function fixtureSlotQuote(slots, months, currentSlots, prepaidMonths) {
   const details = Array.from({ length: prepaidMonths + months }, (_, index) => {
     const before = index < prepaidMonths ? currentSlots : 0;
@@ -84,6 +93,27 @@ const app = http.createServer(async (request, response) => {
   const alternate = url.searchParams.get('environment') === environments[1].id;
   const read = async () => { let text = ''; for await (const chunk of request) text += chunk; return JSON.parse(text || '{}'); };
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
+  if (applicationReview && url.pathname === '/api/fixture/q261220-3') return json({ queueActions, submittedApplication });
+  if (applicationReview && url.pathname === '/api/sessions/demo-session/queue') {
+    const action = await read();
+    queueActions.push(action);
+    const item = queuedMessages.find(row => row.id === action.entryId);
+    if (!item) { response.writeHead(404); return response.end(); }
+    queuedMessages.splice(queuedMessages.indexOf(item), 1);
+    return json({ text: item.text });
+  }
+  if (applicationReview && url.pathname.endsWith('/live')) return json({
+    ...idleTurn, busy: true, turnId: 'fixture-turn', status: '正在处理', queued: queuedMessages.map(item => item.text),
+    queueEntries: queuedMessages, revision: 3 - queuedMessages.length,
+  });
+  if (applicationReview && url.pathname === '/api/account/runtime-slots/application') {
+    submittedApplication = await read();
+    return json({ id: submittedApplication.id, status: 'pending' });
+  }
+  if (applicationReview && url.pathname === '/api/admin/general-tickets')
+    return json({ rows: [fixtureApplication, { ...fixtureApplication, id: 'returned-fixture', status: 'returned' }], page: 1, size: 30, total: 2 });
+  if (applicationReview && url.pathname === '/api/admin/general-tickets/ticket-fixture')
+    return json(Object.assign(fixtureApplication, await read(), { handled: Date.now() }));
   if (managedAdminReads) {
     if (url.pathname === '/api/fixture/managed-admin-reads') return json(managedReads);
     if (url.pathname === '/api/admin/accounts') {

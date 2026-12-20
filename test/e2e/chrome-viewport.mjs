@@ -69,6 +69,10 @@ try {
     const { checkWorkspaceShortcuts } = await import('./workspace-shortcuts-browser.mjs');
     featureChecks = await checkWorkspaceShortcuts(send);
   }
+  if (process.argv.includes('--check-q261220-3') || process.argv.includes('--check-q261220-3-admin')) {
+    const { checkGeneralTickets } = await import('./general-tickets-browser.mjs');
+    featureChecks = await checkGeneralTickets(send, process.argv.includes('--check-q261220-3-admin'));
+  }
   if (process.argv.includes('--check-upload-batch-settlement')) {
     const { result, exceptionDetails } = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
       const until = async (read, message) => {
