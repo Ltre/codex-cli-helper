@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1536" height="150" viewBox="0 0 1536 150" role="img" aria-labelledby="title desc">
+  <title id="title">Codex 原生排队消息列表项</title>
+  <desc id="desc">浅琥珀色单行排队消息，包含序号、消息说明、插队和撤回并编辑操作。</desc>
+  <rect x="1.5" y="1.5" width="1533" height="147" rx="17" fill="#FFF7EA" stroke="#E9C98F" stroke-width="2"/>
+  <rect x="44" y="27" width="6" height="96" rx="3" fill="#D69A35"/>
+  <circle cx="86" cy="75" r="21" fill="#FBE3CE"/>
+  <text x="86" y="83" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="25" font-weight="500" fill="#98502C">1</text>
+  <text x="121" y="87" font-family="Inter, 'Noto Sans SC', 'Microsoft YaHei', sans-serif" font-size="29" font-weight="500" fill="#51452F">这是一条正在排队的消息，属于 Codex 原生消息类型</text>
+  <rect x="1157" y="48" width="109" height="50" rx="25" fill="#D9EFD1"/>
+  <text x="1211.5" y="81" text-anchor="middle" font-family="Inter, 'Noto Sans SC', 'Microsoft YaHei', sans-serif" font-size="27" font-weight="600" fill="#23794B">插队</text>
+  <rect x="1283" y="48" width="191" height="50" rx="25" fill="none" stroke="#DED3C3" stroke-width="2"/>
+  <text x="1378.5" y="81" text-anchor="middle" font-family="Inter, 'Noto Sans SC', 'Microsoft YaHei', sans-serif" font-size="25" font-weight="500" fill="#74695D">撤回并编辑</text>
+</svg>
