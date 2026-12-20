@@ -1,6 +1,6 @@
 # Codex CLI Web Monitor 开发进度总表
 
-> 2026-12-20 Q-261220-1 已发布，R01 PARTIAL，完成 0/3，主项 0/80。
+> 2026-12-20 Q-261220-2，R01 PARTIAL，完成 0/3，主项 0/80。
 
 ## 当前产品状态
 
@@ -8,10 +8,10 @@
 | --- | --- |
 | 有效定义 | [三轮计划](../../prompt/routemap/Codex-CLI-Web-Monitor-三轮开发计划-v1.0.md)、[覆盖80主项](../../prompt/routemap/Codex-CLI-Web-Monitor-验收与需求覆盖-v1.0.md)、[十项变更](../../prompt/routemap/change-requests/20261205-十项反馈修复与主体交互补齐.md) |
 | 轮次/预算 | 最多3轮、原每轮120分钟预算不重置；本次跨度包含等待/root操作/网络恢复，不宣称是净开发时或所有历史仍在预算内 |
-| 实现 | R01 PARTIAL。Q-261220-1 WebView 与工作台已发布。 |
-| 验收 | 主项 0/80。Windows 本地回归 130 项通过、4 项跳过，Chrome 专项通过，三台发布已核对。[专项验收](../acceptance/20261220-R01-auto-Q-261220-1-WebView与工作台.md) |
-| 分支/HEAD | dev/2612-s3 / f1b7b36b23dac8683c34eb84f6800e728e9aa378 加实现差异。暂存区为空。 |
-| 线上版本 | SG_TEST a37eac9623bf4af0a7f4cad5257ecccf，SG_PROD 9a730d145a5e43fd87812901132eca25，SG_TX b6f5ba6664064c0a8938088031829eb9。前后台健康、公网产物、匿名访问限制已核对。 |
+| 实现 | R01 PARTIAL。Q-261220-2 已完成，SG_TEST、SG_PROD 和 SG_TX 均已发布并核对。 |
+| 验收 | 主项 0/80。131 项回归通过、4 项跳过，Chrome 专项通过。[专项验收](../acceptance/20261220-R01-auto-Q-261220-2-工作台导航与WebView上传.md) |
+| 分支/HEAD | dev/2612-s3 / 5417f3e6e87b09457cd3ea48beb7d1208fd0d975 加本轮工作区差异。暂存区为空。 |
+| 线上版本 | SG_TEST 958cf7e120904d68953cec6792006ef4、SG_PROD a8517dd94d384f29bd47f7ec8ec6c073、SG_TX 9659a624d23c4a538a6c0d0781b0090a。前后台健康检查和公网首页产物、WebView 沙箱响应、匿名 401 全部通过。SG_PROD 两次 SFTP 在 0 字节中止，核对登录和磁盘后用系统 OpenSSH SCP 上传，继续核验压缩包并切换，已清理两处仅含 0 字节包的失败暂存目录。 |
 | 关键入口 | [Q-261215-5 逐项验收](../acceptance/20261216-R01-auto-Q-261215-5-Web桌面与计费.md)、[历史会话列表时间复验](../acceptance/20261215-R01-auto-Q-261215-4-会话列表时间展示.md) |
 
 ## 轮次状态
@@ -25,6 +25,10 @@
 计数：DONE=0、PARTIAL=1、NOT_STARTED=2，其余0；0/3。主项PASS=0、FAIL=0、BLOCKED=0、NOT_RUN=80，SUP-01～15保留待完整验证。
 
 ## 当前活动任务与交接检查点
+
+### 2026-12-20 08:14:10 +08:00｜Q-261220-2 工作台导航与 WebView 上传
+
+在 dev/2612-s3 / 5417f3e6e87b09457cd3ea48beb7d1208fd0d975 上完成，保留用户此前的提示词改动。Q-261220-2 已完成，SG_TEST、SG_PROD 和 SG_TX 均已发布并核对。 入口为会话回底、工作台顶栏环境选单与奶粉记录，以及「我的文件」HTML、HTM、SVG。 [专项验收](../acceptance/20261220-R01-auto-Q-261220-2-工作台导航与WebView上传.md)。整体 R01 主项计数沿用当前记录。
 
 ### 2026-12-20 06:29:10 +08:00｜Q-261220-1 WebView 与工作台
 

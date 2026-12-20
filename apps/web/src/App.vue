@@ -76,6 +76,16 @@ async function loadWalletPreview() {
   finally { if (walletPreviewRead === epoch) walletPreviewRead = undefined; }
 }
 function openWallet() { walletOpen.value = true; }
+async function openMilkJar() {
+  walletOpen.value = false;
+  await openBillingCard('milk');
+}
+async function openBillingCard(guide: BillingGuide) {
+  if (separatePage || !account.value?.enabled || account.value.admin) return;
+  settings.value = true;
+  await nextTick();
+  await settingsPanel.value?.focusBillingCard(guide);
+}
 function billingGuideKey(guide: BillingGuide) { return guide + '-guide:' + account.value.id + ':' + account.value.username; }
 function singaporeDate() { return new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10); }
 function offerBillingGuide(guide: BillingGuide) {
@@ -95,10 +105,7 @@ async function closeBillingGuide(proceed: boolean) {
     guideDismissals.set(key, dismissal);
   }
   billingGuideOpen.value = false;
-  if (!proceed || !account.value?.enabled) return;
-  settings.value = true;
-  await nextTick();
-  await settingsPanel.value?.focusBillingCard(guide);
+  if (proceed) await openBillingCard(guide);
 }
 function refreshBalance() {
   clearTimeout(balanceTimer);
@@ -283,6 +290,14 @@ async function confirmTotp() { if (!totpQr.value) return; await run(async () => 
 
 const activeEnvironment = ref('');
 const environments = computed<{id: string; label: string}[]>(() => account.value?.environments || []);
+const manageEnvironment = ':manage:';
+function selectEnvironment(id: string) {
+  if (id === manageEnvironment) {
+    void settingsPanel.value?.openRuntimePurchase();
+    return;
+  }
+  activeEnvironment.value = id;
+}
 async function refreshEnvironments() {
   if (!account.value || account.value.admin) return;
   const result = await api('/me');
@@ -395,8 +410,9 @@ onUnmounted(() => {
     <el-button v-if="!account.admin && account.enabled" circle text aria-label="设置" title="设置" @click="settings = !settings">
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 3h4l.6 2.5 2 .9 2.3-1.2 2 3.5-1.8 1.8.2 2.3 2 1.6-2 3.5-2.5-.8-2 1-.8 2.6h-4l-.6-2.5-2-.9-2.3 1.2-2-3.5L5 13.5l-.2-2.3-2-1.6 2-3.5 2.5.8 2-1z"/><circle cx="12" cy="12" r="3"/></svg>
     </el-button>
-    <el-select v-if="account.enabled && environments.length" v-model="activeEnvironment" class="environment-switch" aria-label="切换运行环境" placeholder="切换运行环境" size="small" @visible-change="(open: boolean) => { if (open) run(refreshEnvironments); }">
+    <el-select v-if="account.enabled && !account.admin && (environments.length || !separatePage)" :model-value="activeEnvironment" class="environment-switch" aria-label="切换运行环境" placeholder="切换运行环境" size="small" @update:model-value="selectEnvironment" @visible-change="(open: boolean) => { if (open) run(refreshEnvironments); }">
       <el-option v-for="env in environments" :key="env.id" :value="env.id" :label="env.label" />
+      <el-option v-if="!separatePage" :value="manageEnvironment" label="管理..." />
     </el-select><template v-if="account.enabled"><span class="session-dot" aria-hidden="true"></span><span>{{ account.username }}</span>
       <el-tooltip v-if="!account.admin" effect="light" placement="bottom-end" :trigger="['hover', 'focus']" :enterable="false"
         :disabled="walletOpen" :show-after="120" popper-class="wallet-summary-popper" @before-show="loadWalletPreview">
@@ -454,7 +470,7 @@ onUnmounted(() => {
   <button v-if="screensaver" type="button" class="client-screensaver" aria-label="退出屏保" @click="screensaver = ''" @keydown.esc="screensaver = ''">
     <img :src="screensaver" alt="">
   </button>
-  <MilkHistory v-model="walletOpen" :request="api" @wallet="applyWallet" />
+  <MilkHistory v-model="walletOpen" :request="api" :show-milk-jar="!separatePage" @wallet="applyWallet" @milk-jar="openMilkJar" />
   <el-dialog v-model="billingGuideOpen" :title="billingGuide === 'storage' ? '网盘容量超限' : '奶粉不足'" append-to-body align-center width="min(430px, 94vw)" :before-close="() => closeBillingGuide(false)">
     <p>{{ billingGuide === 'storage' ? '要使用奶粉扩容网盘吗？可在设置中查看可用档位和费用。' : '当前可用奶粉不足，要前往充值吗？' }}</p>
     <el-checkbox v-model="quietBillingGuide">{{ billingGuide === 'storage' ? '今天不再提醒' : '7天内不再提醒' }}</el-checkbox>

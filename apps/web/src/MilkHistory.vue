@@ -4,8 +4,8 @@ import { cancelled } from './browser-state';
 import { displayTime } from './display-time';
 import { milkRecordLabel } from './milk-records';
 
-const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; fullscreen?: boolean }>();
-const emit = defineEmits<{ wallet: [value: { balance: number; available: number }] }>();
+const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; fullscreen?: boolean; showMilkJar?: boolean }>();
+const emit = defineEmits<{ wallet: [value: { balance: number; available: number }]; milkJar: [] }>();
 const open = defineModel<boolean>({ required: true });
 const page = ref(1), result = ref<{
   balance: number; frozen: number; available: number; entries: { id: string; purpose: string; delta: number; balance: number | null; occurred: number }[];
@@ -30,7 +30,9 @@ watch([open, page, retry], async ([visible, requested], _prior, cleanup) => {
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false">
       <el-button text @click="retry++">重试</el-button>
     </el-alert>
-    <p v-if="result">账面 {{ result.balance }}g · 冻结 {{ result.frozen }}g · 可用 {{ result.available }}g</p>
+    <p v-if="result">
+      账面 {{ result.balance }}g · 冻结 {{ result.frozen }}g · 可用 {{ result.available }}g<template v-if="showMilkJar"> · 查看<el-link href="#milk-jar" type="primary" @click.prevent="emit('milkJar')">奶粉罐</el-link></template>
+    </p>
     <el-table v-loading="loading" :data="result?.entries || []" row-key="id" :empty-text="loading ? '正在读取…' : '暂无奶粉流水'" :max-height="fullscreen ? '65vh' : '55vh'">
       <el-table-column label="活动" min-width="105"><template #default="{ row }">{{ milkRecordLabel(row.purpose) }}</template></el-table-column>
       <el-table-column label="变动" width="80"><template #default="{ row }">{{ row.delta > 0 ? '+' : '' }}{{ row.delta }}g</template></el-table-column>

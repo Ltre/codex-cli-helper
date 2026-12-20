@@ -216,7 +216,8 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .queued-followups { padding: 8px 0; color: var(--app-muted); overflow-wrap: anywhere; font-size: 13px; }
 .image-download { display: inline-block; margin-top: 12px; }
 .image-retry { background: none; border: 0; color: var(--app-muted); text-decoration: underline; cursor: pointer; }
-.conversation-follow { align-self: center; cursor: pointer; margin: 4px 0; padding: 6px 12px; border-radius: 16px; border: 1px solid var(--app-line); background: var(--app-surface); color: inherit; }
+.conversation-follow { align-self: center; cursor: pointer; margin: 4px 0 0; padding: 6px 12px; border-radius: 16px; border: 1px solid var(--app-line); background: var(--app-surface); color: inherit; }
+.conversation:has(> .conversation-follow) > .composer { margin-top: 8.8px; }
 .codex-progress pre, .conversation-log-dialog pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 .codex-progress pre { max-height:14vh; overflow:auto; margin:4px 0 8px; }
 .el-dialog.conversation-log-dialog { height:65vh; display:flex; flex-direction:column; }

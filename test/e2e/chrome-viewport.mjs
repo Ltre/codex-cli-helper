@@ -65,6 +65,10 @@ try {
     const { checkWebview } = await import('./webview-browser.mjs');
     featureChecks = await checkWebview(send);
   }
+  if (process.argv.includes('--check-q261220-2')) {
+    const { checkWorkspaceShortcuts } = await import('./workspace-shortcuts-browser.mjs');
+    featureChecks = await checkWorkspaceShortcuts(send);
+  }
   if (process.argv.includes('--check-upload-batch-settlement')) {
     const { result, exceptionDetails } = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
       const until = async (read, message) => {

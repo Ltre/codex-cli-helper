@@ -42,6 +42,8 @@ async function open(kind: 'overview' | 'purchase') {
     if (kind === 'purchase') { count.value = latest.current || 1; months.value = 1; }
   } catch (reason: any) { error.value = reason.message; }
 }
+function openPurchase() { return open('purchase'); }
+defineExpose({ openPurchase });
 watch([page, plan, count, term, cancelFrom], ([tab, data, slots, duration, cancellation], _, cleanup) => {
   if (tab !== 'purchase' || !data) return;
   let current = true;
@@ -102,7 +104,7 @@ async function purchase() {
 <template>
   <div class="runtime-slot-buttons">
     <el-button @click="open('overview')">槽位总览与管理</el-button>
-    <el-button @click="open('purchase')">购买与升降级</el-button>
+    <el-button @click="openPurchase">购买与升降级</el-button>
   </div>
   <el-dialog :model-value="!!page" append-to-body fullscreen :title="page === 'purchase' ? '购买 / 调整运行环境槽位' : '运行环境槽位'"
     :close-on-press-escape="!reviewOpen" @close="page = undefined">

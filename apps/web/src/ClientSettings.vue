@@ -98,6 +98,7 @@ watch(() => props.active, async (active, _old, cleanup) => {
 const expanding = ref(false);
 const settingsOverlay = ref<HTMLElement>(), storageCard = ref<HTMLElement>(), milkCard = ref<HTMLElement>();
 const totpCard = ref<HTMLElement>(), totpForm = ref<InstanceType<typeof ClientTotp>>();
+const runtimeManagement = ref<InstanceType<typeof RuntimeSlotManagement>>();
 type BillingCard = 'storage' | 'milk';
 const highlightedCard = ref<BillingCard>();
 let scrollRevision = 0, highlightTimer: ReturnType<typeof setTimeout> | undefined;
@@ -131,7 +132,8 @@ async function startTotpBinding() {
   totpCard.value?.scrollIntoView({ block: 'start' });
   await totpForm.value?.start();
 }
-defineExpose({ focusBillingCard, startTotpBinding });
+function openRuntimePurchase() { return runtimeManagement.value?.openPurchase(); }
+defineExpose({ focusBillingCard, startTotpBinding, openRuntimePurchase });
 async function loadWallet() {
   try { milkWallet.value = await props.request('/account/milk'); }
   catch (error: any) { if (!cancelled(error)) milkError.value = '奶粉或配额暂时无法读取。'; }
@@ -407,7 +409,7 @@ async function submitPassword() {
     </details>
     <section class="settings-card">
       <h2>运行环境槽位管理</h2>
-      <RuntimeSlotManagement :request="request" endpoint="/account/runtime-slots" @changed="emit('environments')" />
+      <RuntimeSlotManagement ref="runtimeManagement" :request="request" endpoint="/account/runtime-slots" @changed="emit('environments')" />
     </section>
     <MilkHistory v-model="milkHistoryOpen" fullscreen :request="request" @wallet="emit('wallet', $event)" />
     <section id="milk-jar" ref="milkCard" class="settings-card billing-card">

@@ -18,7 +18,13 @@ const textTypes = new Set(['txt', 'md', 'json', 'csv', 'tsv', 'yaml', 'yml', 'to
 const imageTypes = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp']);
 const videoTypes = new Set(['mkv', 'webm', 'mp4', 'mov', 'm4v', 'avi', 'mpg', 'mpeg']);
 const audioTypes = new Set(['mp3', 'wav', 'flac', 'm4a', 'aac', 'opus', 'ogg']);
-const allowed = new Set([...textTypes, ...imageTypes, ...videoTypes, ...audioTypes, 'pdf', 'zip', 'docx', 'xlsx', 'pptx']);
+const webviewSourceTypes = new Map([
+  ['html', ['text/html']],
+  ['htm', ['text/html']],
+  ['svg', ['image/svg+xml', 'application/xml', 'text/xml']],
+]);
+const allowed = new Set([...textTypes, ...imageTypes, ...videoTypes, ...audioTypes, ...webviewSourceTypes.keys(), 'pdf', 'zip', 'docx', 'xlsx', 'pptx']);
+const binaryControlCharacters = /[\x00-\x08\x0b\x0c\x0e-\x1f]/;
 export const webUploadLimit = 50_000_000;
 export const previewLimit = 10_000_000;
 const sourceTypes = new Set([...textTypes, 'markdown', 'mmd', 'mermaid', 'py', 'js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'go', 'rs', 'c', 'h', 'cpp', 'hpp', 'java', 'kt', 'cs', 'rb', 'php', 'swift', 'sql', 'vue', 'html', 'htm', 'css', 'scss', 'sh', 'ps1', 'lua', 'pl', 'xml', 'svg', 'conf', 'cfg', 'gradle']);
@@ -61,6 +67,20 @@ async function zipEntries(file: string) {
 export async function validateUpload(file: string, name: string, mime: string) {
   const ext = extension(name);
   requireValue(allowed.has(ext), '不允许该文件类型', 415);
+  const webviewMimes = webviewSourceTypes.get(ext);
+  if (webviewMimes) {
+    requireValue(mime === 'application/octet-stream' || mime === 'text/plain' || webviewMimes.includes(mime), 'WebView 文件 MIME 不匹配', 415);
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    const decode = (bytes?: Buffer) => {
+      let text: string;
+      try { text = decoder.decode(bytes, { stream: bytes !== undefined }); }
+      catch { throw new AppError(415, 'WebView 文件必须为有效 UTF-8'); }
+      requireValue(!binaryControlCharacters.test(text), 'WebView 文件含二进制控制字符', 415);
+    };
+    for await (const bytes of createReadStream(file)) decode(bytes);
+    decode();
+    return { mime: 'text/plain; charset=utf-8', image: false };
+  }
   if (textTypes.has(ext)) {
     requireValue(['text/plain', 'text/markdown', 'text/csv', 'text/tab-separated-values', 'text/vtt', 'application/x-subrip',
       'text/srt', 'text/x-ssa', 'text/x-ass', 'application/json', 'application/yaml', 'application/x-yaml', 'text/yaml',
@@ -69,7 +89,7 @@ export async function validateUpload(file: string, name: string, mime: string) {
     let text: string;
     try { text = new TextDecoder('utf-8', { fatal: true }).decode(data); }
     catch { throw new AppError(415, '文本必须为有效UTF-8'); }
-    requireValue(!/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text), '文本含二进制控制字符', 415);
+    requireValue(!binaryControlCharacters.test(text), '文本含二进制控制字符', 415);
     try {
       if (ext === 'json') JSON.parse(text);
       if (ext === 'yaml' || ext === 'yml') yaml(text, { maxAliasCount: 20 });

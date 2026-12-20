@@ -296,6 +296,7 @@ export async function worker(config: WorkerConfig) {
     catch (error) { await handle.close(); throw error; }
     const name = String((request.query as any).path).split('/').pop()!;
     reply.header('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(name));
+    reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Content-Security-Policy', "sandbox; default-src 'none'");
     reply.type('application/octet-stream');
     return reply.send(handle.createReadStream({ autoClose: true }));
