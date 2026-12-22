@@ -33,7 +33,8 @@ export class TaskSlots {
     }));
     const rentals = this.db.prepare(`SELECT slot,expires,environment FROM rented_task_slots
       WHERE account=? AND (expires>? OR operation IS NOT NULL) ORDER BY slot`).all(account, now);
-    return { base, environments, rentals, now, total: environments.length * base + rentals.filter(row => Number(row.expires) > now).length };
+    return { base, environments, rentals, now, price: this.billing?.prices().prices.rental ?? taskRentalPrice,
+      total: environments.length * base + rentals.filter(row => Number(row.expires) > now).length };
   }
   quote(account: number, base: unknown, expiries: unknown, pricedAt = Date.now()) {
     const owner = this.db.prepare('SELECT username,milk FROM accounts WHERE id=? AND admin=0').get(account);
@@ -48,9 +49,10 @@ export class TaskSlots {
     });
     requireValue(expiries.every((expiry, index) => expiry === null || expiry > pricedAt ||
       Math.floor(expiry / 1000) === Math.floor(Number(previous[index]) / 1000)), '新增或修改的到期时间须晚于当前时间');
-    const changes = taskRentalChanges(previous, expiries, pricedAt);
+    const price = this.billing?.prices().prices.rental ?? taskRentalPrice;
+    const changes = taskRentalChanges(previous, expiries, pricedAt, price);
     const total = changes.reduce((sum, value) => sum + value, 0);
-    return { changes, total, pricedAt, previous, balance: Number(owner.milk), available: this.billing?.wallet(account).available ?? Number(owner.milk), username: String(owner.username) };
+    return { changes, total, pricedAt, previous, price, balance: Number(owner.milk), available: this.billing?.wallet(account).available ?? Number(owner.milk), username: String(owner.username) };
   }
   configure(account: number, base: unknown, expiries: unknown, settlement?: { pricedAt?: unknown; total?: unknown; previous?: unknown }) {
     this.db.exec('BEGIN IMMEDIATE');
@@ -101,9 +103,10 @@ export class TaskSlots {
       .run(account, environment, operation);
   }
 
-  receiveRental(account: number, reference: string, quantity: number, months: number, yuan: number, after?: () => void) {
+  receiveRental(account: number, reference: string, quantity: number, months: number, yuan: number, after?: () => void,
+    monthlyPrice = this.billing?.prices().prices.rental ?? taskRentalPrice) {
     requireValue(Number.isInteger(quantity) && quantity >= 1 && quantity <= 16 && Number.isInteger(months) &&
-      months >= 1 && months <= 1200 && yuan * 100 === quantity * months * taskRentalPrice, '请核对并行任务槽位实收金额');
+      months >= 1 && months <= 1200 && Math.round(yuan * 100) === quantity * months * monthlyPrice, '请核对并行任务槽位实收金额');
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const prior = this.db.prepare('SELECT * FROM task_slot_receipts WHERE reference=?').get(reference);

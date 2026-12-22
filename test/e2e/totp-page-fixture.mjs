@@ -27,6 +27,8 @@ const adminHistoryFixture = process.argv.includes('--admin-history');
 const managedAdminReads = process.argv.includes('--managed-admin-reads');
 const themeReview = process.argv.includes('--q261219-theme');
 const applicationReview = process.argv.includes('--q261220-3');
+const q261221 = process.argv.includes('--q261221-1');
+let compressionFixture;
 const mercuryReview = process.argv.includes('--mercury-visual');
 const managedReads = { accounts: 0, linux: 0, status: 0, accountsReturned: false };
 const historyHits = { milk: 0, activity: 0 };
@@ -85,6 +87,7 @@ const fixtureUploads = new Map();
 const fixtureBatch = { id: '', frozen: 0, completed: [], rejected: [], endRequests: 0 };
 const fixtureRules = new Map();
 const preferences = new Map();
+const directorySubmissions = [];
 let rewardSettings = { options: [4, 6, 8, 12], current: { hours: 8, amount: 15 }, next: null };
 let reminderRequested = false, reminderSnoozed = false, reminderLater = false, reminderShownAgain = false;
 let deleteAttempts = 0, quotaAttempts = 0, uploadShortages = 0, downloadShortages = 0, supportRedeemed = false;
@@ -93,6 +96,21 @@ const app = http.createServer(async (request, response) => {
   const alternate = url.searchParams.get('environment') === environments[1].id;
   const read = async () => { let text = ''; for await (const chunk of request) text += chunk; return JSON.parse(text || '{}'); };
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
+  if (q261221 && url.pathname === '/api/files/compression') {
+    if (request.method === 'POST') {
+      const submitted = await read();
+      if (submitted.path !== 'src' || submitted.scale !== 100 || submitted.quality !== 90) throw Error('压图表单参数无效');
+      compressionFixture = { id: submitted.id, source: submitted.path, directory: true, done: 0, skipped: 0, total: 3, state: 'queued' };
+      return json(compressionFixture);
+    }
+    return json({ jobs: compressionFixture ? [compressionFixture] : [], rate: 1 });
+  }
+  if (q261221 && url.pathname === '/api/files' && url.searchParams.get('path') === 'src') return json({ uploadRoot, files: [] });
+  if (q261221 && url.pathname === '/api/sessions/demo-session/messages' && request.method === 'POST') {
+    directorySubmissions.push((await read()).baseOutputDir ?? null);
+    return json({ accepted: true });
+  }
+  if (q261221 && url.pathname === '/api/fixture/q261221-1') return json(directorySubmissions);
   if (applicationReview && url.pathname === '/api/fixture/q261220-3') return json({ queueActions, submittedApplication });
   if (applicationReview && url.pathname === '/api/sessions/demo-session/queue') {
     const action = await read();

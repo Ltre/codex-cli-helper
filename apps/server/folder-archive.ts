@@ -5,9 +5,10 @@ import type { FileGuard } from './guard.js';
 import { parts } from './guard.js';
 import { AppError, requireValue } from './common.js';
 import { mebibyte } from '../../packages/storage-units.js';
+import { defaultPrices } from '../../packages/billing-prices.js';
 
-export function zipPrice(bytes: number, files: number, directories: number) {
-  return Math.ceil(bytes / (40 * mebibyte)) + Math.ceil(files / 100) + Math.ceil(directories / 200);
+export function zipPrice(bytes: number, files: number, directories: number, prices = defaultPrices) {
+  return Math.ceil(bytes / (40 * mebibyte)) * prices.zipBytes + Math.ceil(files / 100) * prices.zipFiles + Math.ceil(directories / 200) * prices.zipDirs;
 }
 
 export const folderDownloadLimit = 20_000_000;
@@ -24,7 +25,6 @@ export async function folderArchive(guard: FileGuard, value: unknown, limit = fo
     const children = await guard.parent(relative, async file => {
       const info = await lstat(file);
       requireValue(info.isDirectory() || info.isFile(), '打包范围包含链接或特殊文件');
-      requireValue(depth !== 0 || info.isDirectory(), '请选择要打包的目录');
       const size = info.isFile() ? info.size : 0;
       total += size;
       if (total > limit) throw new AppError(413, '目录大小超过 20 MB');
@@ -78,5 +78,5 @@ export async function folderArchive(guard: FileGuard, value: unknown, limit = fo
   footer.writeUInt32LE(central.reduce((sum, part) => sum + part.length, 0), 12); footer.writeUInt32LE(offset, 16);
   const directories = entries.filter(entry => entry.directory).length;
   return { name: names.at(-1)! + '.zip', data: Buffer.concat([...chunks, ...central, footer]),
-    price: zipPrice(total, entries.length - directories, directories) };
+    price: zipPrice(total, entries.length - directories, directories), total, files: entries.length - directories, directories };
 }

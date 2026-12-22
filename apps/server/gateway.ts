@@ -19,6 +19,9 @@ import { storagePrices, storagePriceVersion } from './milk-billing.js';
 import { isPaidOperation, PaidSlots } from './paid-slots.js';
 import { CustomerTasks, type WorkEvent } from './work-meter.js';
 import { TransferBilling, type MeteredTransfer } from './transfer-billing.js';
+import { folderDownloadLimit, zipPrice } from './folder-archive.js';
+import { compressionSpec } from './image-compression.js';
+import { CompressionJobs } from './compression-jobs.js';
 import { TaskSlots } from './task-slots.js';
 import { milkPerYuan, RechargeTickets } from './recharge-tickets.js';
 import { GeneralTickets } from './general-tickets.js';
@@ -61,13 +64,17 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const milkBilling = accounts.milkBilling;
   const tasks = new CustomerTasks(accounts.db, milkBilling);
   const transfers = new TransferBilling(accounts.db, milkBilling);
+  const compression = new CompressionJobs(accounts.db, milkBilling, async (owner, method, route, body) => {
+    const worker = await registered(owner.uid);
+    return jsonUpstream(worker.socket, method, route, body, { 'x-codex-environment': owner.environment }, route.endsWith('/quote') ? 45_000 : 5000);
+  });
   const taskSlots = new TaskSlots(accounts.db, accounts.milkBilling);
   accounts.db.exec(`CREATE TABLE IF NOT EXISTS subagent_read_marks(
     account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     environment TEXT NOT NULL REFERENCES environment_bindings(id) ON DELETE CASCADE,
     session TEXT NOT NULL, child TEXT NOT NULL, marker TEXT NOT NULL, PRIMARY KEY(account,environment,session,child));`);
   const runtimeSlots = accounts.runtimeSlots;
-  const finance = new CustomerFinance(accounts.db, runtimeSlots);
+  const finance = new CustomerFinance(accounts.db, runtimeSlots, () => milkBilling.prices().prices.rental);
   const sqliteBackups = new SqliteBackupArchive(config.stateDir);
   const recharge = new RechargeTickets(accounts.db, runtimeSlots, milkBilling, taskSlots);
   const generalTickets = new GeneralTickets(accounts.db);
@@ -121,6 +128,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   paidTimer?.unref();
   const transferTimer = audience === 'client' ? setInterval(() => transfers.expire(Date.now() - 24 * 60 * 60_000), 60_000) : undefined;
   transferTimer?.unref();
+  const compressionTimer = audience === 'client' ? setInterval(() => { void compression.tick().catch(() => {}); }, 2000) : undefined;
+  compressionTimer?.unref();
   const runtimeBilling = audience === 'client' ? setInterval(() => {
     try { runtimeSlots.tick(); } catch { /* Keep the durable billing cursor available for retry. */ }
     try { milkBilling.releaseMonthly(); } catch { /* Retry due credits on the next tick. */ }
@@ -379,6 +388,12 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     return audit.start(actor.id, '运营信息', {}).run('更新收款码及通知配置', () => recharge.configure((request.body as any) ?? {}));
   });
   app.get('/api/admin/operations/activity-rewards', async request => { auth(request, true); return milkBilling.activityPolicy(); });
+  app.get('/api/admin/operations/prices', async request => { auth(request, true); return milkBilling.prices(); });
+  app.put('/api/admin/operations/prices', async request => {
+    const admin = auth(request, true);
+    return audit.start(admin.id, '运营信息', {}).run('更新计费参数', () => milkBilling.setPrices(request.body));
+  });
+  app.get('/api/account/prices', async request => { auth(request); return milkBilling.prices(); });
   app.put('/api/admin/operations/activity-rewards', async request => {
     const admin = auth(request, true), { hours, amount } = (request.body ?? {}) as Record<string, unknown>;
     return audit.start(admin.id, '运营信息', {}).run('更新活跃奖励发放策略', () => milkBilling.setActivityPolicy(hours, amount));
@@ -459,6 +474,26 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     requireValue(environment, '运行环境未绑定', 409);
     transfers.finish(transfers.check((request.params as any).id, account.id, environment.id));
     return { ok: true };
+  });
+  app.get('/api/files/compression', async request => {
+    const account = auth(request), selected = clientEnvironment(account.id, (request.query as any).environment);
+    requireValue(selected, '运行环境未绑定', 409);
+    return { jobs: compression.list({ account: account.id, environment: selected.id, uid: selected.uid }),
+      rate: milkBilling.prices().prices.image };
+  });
+  app.post('/api/files/compression', async request => {
+    const account = auth(request), selected = clientEnvironment(account.id, (request.query as any).environment), body = request.body as any;
+    requireValue(selected, '运行环境未绑定', 409);
+    return compression.submit({ account: account.id, environment: selected.id, uid: selected.uid }, body?.id,
+      compressionSpec(body), account.storage_quota, () => {
+        requireValue(auth(request).id === account.id && clientEnvironment(account.id, selected.id)?.uid === selected.uid,
+          '运行环境已变更', 409);
+      }, body.expectedRate);
+  });
+  app.delete<{ Params: { id: string } }>('/api/files/compression/:id', async request => {
+    const account = auth(request), selected = clientEnvironment(account.id, (request.query as any).environment);
+    requireValue(selected, '运行环境未绑定', 409);
+    return compression.cancel({ account: account.id, environment: selected.id, uid: selected.uid }, request.params.id);
   });
   app.post('/api/account/storage/expand', async request => {
     const a = auth(request), body = request.body as any;
@@ -588,8 +623,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const actor = auth(request, true), id = Number((request.params as any).id);
     return audit.start(actor.id, '奶粉账户', { accountId: id }).run('登记人工收款并结算',
       async () => {
-        const { kind, yuan, reference, endAt } = (request.body as any) ?? {};
-        return milkBilling.receivePayment(id, { kind, yuan, reference, endAt });
+        const { kind, yuan, reference, endAt, expectedMilk } = (request.body as any) ?? {};
+        return milkBilling.receivePayment(id, { kind, yuan, reference, endAt, expectedMilk });
       });
   });
   function paidContext(request: any) {
@@ -624,7 +659,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.get('/api/sessions/:id/paid-slot', async request => {
     const { account, environment, session } = paidContext(request);
-    return { slot: paidSlots.list(account.id, environment.id, session) };
+    const { reserve, immediate } = milkBilling.prices().prices;
+    return { slot: paidSlots.list(account.id, environment.id, session), prices: { reserve, immediate } };
   });
   app.post('/api/sessions/:id/paid-slot', async request => {
     const { account, environment, session } = paidContext(request), body = request.body as any;
@@ -635,6 +671,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       { 'x-codex-environment': environment.id });
     auth(request);
     requireValue(clientEnvironment(account.id, environment.id)?.uid === environment.uid, '运行环境已变更', 409);
+    requireValue(body.expectedPrice === undefined || body.expectedPrice === milkBilling.prices().prices[body.kind as 'reserve' | 'immediate'],
+      '任务槽位价格已变化，请重新核对后提交', 409);
     tasks.connect(account.id, environment.id, environment.uid);
     const slot = paidSlots.submit({ id: body.id, account_id: account.id, environment: environment.id, uid: environment.uid, session_id: session, kind: body.kind });
     void paidSlots.tick().catch(() => {});
@@ -1111,9 +1149,11 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       try { await group.run(bindAction, async () => {
         await health(created.uid);
         requireValue(!deletingCustomers.has(created.uid), '该 Linux 客户正在清理，暂不能绑定', 409);
+        const worker = await registered(created.uid);
+        await group.run('安装产物路径规则', () => jsonUpstream(worker.socket, 'POST', '/internal/install-output-rule', {}));
         accounts.addEnvironment(target.id, created.uid, true);
       }); }
-      catch { return { ...created, bound: false, error: 'Linux账号已创建，但Worker健康检查/绑定未完成；保留结果，请勿重复创建' }; }
+      catch { return { ...created, bound: false, error: 'Linux账号已创建，但环境初始化或绑定未完成；保留结果，请勿重复创建' }; }
       return { ...created, bound: true };
     } finally { provisioningAccounts.delete(target.id); }
   });
@@ -1164,6 +1204,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     requireValue(environment, '账号尚未绑定可用运行环境', 409);
     const w = await registered(environment.uid);
     auth(request);
+    if (target === '/codex/logout') {
+      accounts.verifyCodexUnbind(a.id, (request.body as { totp?: unknown } | undefined)?.totp);
+      request.body = {};
+    }
     let route = target;
     if (target.includes(':id')) { const id = (request.params as any).id; requireValue(/^[a-f0-9]{64}$/.test(id), '会话ID无效'); route = target.replace(':id', id); }
     if (target.includes(':transfer')) { const id = (request.params as any).transfer; requireValue(/^[a-f0-9-]{36}$/.test(id), '上传标识无效'); route = target.replace(':transfer', id); }
@@ -1183,6 +1227,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const chunkFinish = target === '/uploads/chunks/:transfer/finish';
     const chunkPart = target === '/uploads/chunks/:transfer';
     const download = method === 'GET' && ['/files/download', '/desktop/file', '/files/folder-download'].includes(target);
+    const zipPrices = target === '/files/folder-download' ? milkBilling.prices().prices : undefined;
     function notifyDownloadShortage(error: unknown) {
       if (!download || target === '/desktop/file' || typeof query.downloadSocket !== 'string' ||
           !(error instanceof AppError) || error.code !== 'MILK_INSUFFICIENT') return false;
@@ -1229,7 +1274,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const operation = submission ? key ?? randomUUID() : undefined;
     if (operation) {
       tasks.connect(a.id, environment.id, environment.uid);
-      requireValue(milkBilling.hold(a.id, operation, 'codex_turn', 15) === 'open', '这条消息已处理，请查看会话', 409);
+      requireValue(milkBilling.holdMessage(a.id, operation) === 'open', '这条消息已处理，请查看会话', 409);
     }
     if (method !== 'GET' || target === '/files/download' || target === '/desktop/file') tasks.touch(environment.id);
     const headers = { 'x-codex-environment': environment.id, 'x-codex-task-slots': String(taskSlots.base(a.id)),
@@ -1277,9 +1322,15 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const kind = uploadFinished ? 'upload' : resetApplied ? 'consume_reset_card' : kinds[method + ' ' + target];
     const transferSuccess = response.statusCode! >= 200 && response.statusCode! < 300;
     if (target === '/files/folder-download' && transferSuccess) {
-      const price = Number(response.headers['x-codex-zip-price']), operation = randomUUID();
+      const operation = randomUUID();
       try {
-        requireValue(Number.isSafeInteger(price) && price > 0 && price <= 82, 'ZIP 打包报价无法确认', 502);
+        const inventory = response.headers['x-codex-zip-inventory'];
+        const counts = typeof inventory === 'string' && /^\d+,\d+,\d+$/.test(inventory) ? inventory.split(',').map(Number) : [];
+        const [bytes, files, directories] = counts;
+        const hasInventory = counts.length === 3 && bytes <= folderDownloadLimit && files + directories >= 1 && files + directories <= 4000;
+        const price = hasInventory ? zipPrice(bytes, files, directories, zipPrices) :
+          zipPrices?.zipBytes === 1 && zipPrices.zipFiles === 1 && zipPrices.zipDirs === 1 ? Number(response.headers['x-codex-zip-price']) : NaN;
+        requireValue(Number.isSafeInteger(price) && price > 0, 'ZIP 打包报价无法确认', 502);
         milkBilling.hold(a.id, operation, 'zip_pack', price);
         try { milkBilling.settle(a.id, operation, price); }
         catch (error) { milkBilling.release(a.id, operation); throw error; }
@@ -1420,6 +1471,6 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     reply.type(types[ext] || 'application/octet-stream'); return reply.send(handle.createReadStream());
   });
   app.addHook('preClose', async () => { closing = true; io.engine.close(); });
-  app.addHook('onClose', async () => { clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer); clearInterval(runtimeBilling); clearInterval(ticketNotify); clearInterval(previewCleanup); io.removeAllListeners(); await generalTickets.close(); await backupManager?.then(manager => manager.close(), () => {}); accounts.close(); await web?.close(); });
+  app.addHook('onClose', async () => { clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer); clearInterval(compressionTimer); clearInterval(runtimeBilling); clearInterval(ticketNotify); clearInterval(previewCleanup); io.removeAllListeners(); await compression.close(); await generalTickets.close(); await backupManager?.then(manager => manager.close(), () => {}); accounts.close(); await web?.close(); });
   return app;
 }

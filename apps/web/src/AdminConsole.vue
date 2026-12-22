@@ -69,7 +69,7 @@ async function recordPayment() {
   const endAt = paymentForm.end ? new Date(paymentForm.end).getTime() : undefined;
   await action('payment', async () => {
     await props.request('/admin/accounts/' + paymentTarget.value.id + '/payment', 'POST',
-      { kind: paymentForm.kind, yuan: paymentForm.yuan, reference: paymentForm.reference.trim(), endAt });
+      { kind: paymentForm.kind, yuan: paymentForm.yuan, reference: paymentForm.reference.trim(), endAt, expectedMilk: paymentPrice.value });
     paymentOpen.value = false;
     await refresh();
   });
@@ -307,7 +307,7 @@ const rentalOriginal = computed(() => {
   return Array.from({ length: rows.at(-1)?.slot ?? 0 }, (_, index) => rows.find(row => row.slot === index + 1)?.expires ?? null);
 });
 const rentalDates = computed(() => rentalExpiries.value.map(expiry => expiry ? new Date(expiry).getTime() : null));
-const rentalAdjustments = computed(() => taskRentalChanges(rentalOriginal.value, rentalDates.value, rentalPreviewAt.value));
+const rentalAdjustments = computed(() => taskRentalChanges(rentalOriginal.value, rentalDates.value, rentalPreviewAt.value, taskSlots.value?.price));
 const rentalTotal = computed(() => rentalAdjustments.value.reduce((sum, value) => sum + value, 0));
 const rentalLowBalance = computed(() => rentalTotal.value > 0 && (rentalAvailable.value ?? Number(editingAccount.value?.milk ?? 0)) - rentalTotal.value < 20);
 const rentalAmount = (value: number) => value > 0 ? '应扣 ' + value + 'g' : value < 0 ? '应退 ' + (-value) + 'g' : '差额 0g';
@@ -321,6 +321,7 @@ async function saveSlots() {
     const settlement = await props.request(endpoint + '/quote', 'POST', input);
     if (editingAccount.value?.id !== target.id) return;
     rentalPreviewAt.value = settlement.pricedAt;
+    if (taskSlots.value) taskSlots.value.price = settlement.price;
     rentalAvailable.value = settlement.available;
     target.milk = settlement.balance;
     if (settlement.total > 0 && settlement.available - settlement.total < 20) return;
@@ -534,7 +535,7 @@ onUnmounted(() => {
 <template>
   <main class="admin">
     <div v-show="!accountOpen" class="page-heading"><div><span class="eyebrow">管理控制台</span><h1>账号与环境<span class="heading-dot">.</span></h1><p>客户、独立环境与操作轨迹。</p></div><div class="page-meta"><span><b>{{ accounts.length }}</b> 客户账号</span><span><b>{{ accounts.filter(hasBinding).length }}</b> 已绑定</span></div></div>
-    <el-tabs v-show="!accountOpen" v-model="tab">
+    <el-tabs v-show="!accountOpen" v-model="tab" class="admin-main-tabs">
       <el-tab-pane label="客户账号" name="accounts">
         <section class="admin-panel">
           <div class="section-heading"><span class="section-index">01</span><div><h2>Web 账号</h2><p>创建客户的前台登录账号。</p></div></div>
@@ -733,7 +734,12 @@ onUnmounted(() => {
         </el-form-item>
         <el-form-item label="到期时间（本地时间，留空为长期有效）"><input v-model="accountForm.expires" type="datetime-local" /><el-button text @click="accountForm.expires = ''">清空</el-button></el-form-item>
         <el-form-item label="管理员备注"><el-input v-model="accountForm.note" type="textarea" :rows="3" maxlength="2000" /></el-form-item>
-        <el-form-item label="每个运行环境的网盘配额（MB）"><el-input-number v-model="accountForm.storageMb" :min="1" :max="1000000" :precision="0" /></el-form-item>
+        <el-form-item label="每个运行环境的网盘配额（MB）">
+          <el-input-number v-model="accountForm.storageMb" :min="1" :max="1000000" :precision="0" />
+          <el-select :model-value="accountForm.storageMb" aria-label="选择网盘扩容档位" @change="(size: number) => accountForm.storageMb = size">
+            <el-option v-for="(_, index) in 11" :key="index" :value="1024 + index * 512" :label="1 + index / 2 + ' GB'" />
+          </el-select>
+        </el-form-item>
         <el-alert v-if="notices['account-edit']" :title="notices['account-edit'].text" :type="notices['account-edit'].type" :closable="false" />
         <p v-if="notices['row-' + editingAccount.id]" class="row-result">{{ notices['row-' + editingAccount.id].text }}</p>
         <el-button type="primary" native-type="submit" :loading="pending['account-edit']">保存</el-button>

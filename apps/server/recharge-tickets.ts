@@ -75,7 +75,9 @@ export class RechargeTickets {
   }
   publicConfig() {
     const row = this.db.prepare('SELECT qr FROM recharge_operations WHERE id=1').get()!;
-    return { qr: row.qr, ...rechargeCatalog, slotPrices, slotYuanPrices, taskSlotYuan: taskRentalPrice / milkPerYuan };
+    const { version, prices } = this.billing.prices();
+    return { qr: row.qr, ...rechargeCatalog, recharge: this.billing.rechargePrices(prices),
+      version, slotPrices, slotYuanPrices, taskSlotYuan: prices.rental / milkPerYuan };
   }
   adminConfig() {
     const row = this.db.prepare('SELECT qr,bot,chat FROM recharge_operations WHERE id=1').get()!;
@@ -97,7 +99,7 @@ export class RechargeTickets {
     const taskSlots = body.taskSlots ?? 0, taskMonths = body.taskMonths ?? 1;
     requireValue((monthly || slots || exchange || taskSlots) && (monthly === 0 || rechargeCatalog.monthly.some(([price]) => price === monthly)) &&
       (exchange === 0 || rechargeCatalog.recharge.some(([price]) => price === exchange)) &&
-      [0, 1, 2, 3].includes(slots) && Number.isInteger(months) && months >= 1 && months <= 1200 &&
+      Number.isInteger(slots) && slots >= 0 && slots < slotPrices.length && Number.isInteger(months) && months >= 1 && months <= 1200 &&
       Number.isInteger(slotMonths) && slotMonths >= 1 && slotMonths <= 1200 && Number.isInteger(taskSlots) &&
       taskSlots >= 0 && taskSlots <= 16 && Number.isInteger(taskMonths) && taskMonths >= 1 && taskMonths <= 1200, '请选择有效的充值档位或槽位数');
     requireValue(this.publicConfig().qr, '该功能未开放', 409);
@@ -112,12 +114,15 @@ export class RechargeTickets {
     const slotQuote = slots ? this.runtime.quote(account, slots, slotMonths) : undefined;
     const slotMilk = slotQuote?.total ?? 0, slotYuan = slotMilk / milkPerYuan, monthlyYuan = monthly * months;
     requireValue(!slots || slotYuan > 0 && slotYuan === body.expectedSlotYuan, '槽位报价已变化，请重新核对所需金额', 409);
-    const exchangeMilk = rechargeCatalog.recharge.find(([price]) => price === exchange)?.[1] ?? 0;
-    const taskYuan = taskSlots * taskMonths * taskRentalPrice / milkPerYuan;
-    const yuan = monthlyYuan + slotYuan + exchange + taskYuan;
-    const items = JSON.stringify({ monthly, months, monthlyYuan, slots, slotMonths, slotYuan, exchange, exchangeMilk, slotMilk, taskSlots, taskMonths, taskYuan, slotQuote });
+    const policy = this.billing.prices();
+    requireValue(body.version === undefined || body.version === policy.version, '充值计费已变化，请刷新后重新核对', 409);
+    const exchangeMilk = this.billing.rechargePrices(policy.prices).find(([price]) => price === exchange)?.[1] ?? 0;
+    const taskRate = policy.prices.rental, taskYuan = taskSlots * taskMonths * taskRate / milkPerYuan;
+    const yuan = Math.round((monthlyYuan + slotYuan + exchange + taskYuan) * 100) / 100;
+    const items = JSON.stringify({ monthly, months, monthlyYuan, slots, slotMonths, slotYuan, exchange, exchangeMilk, slotMilk, taskSlots, taskMonths, taskYuan, taskRate, slotQuote });
     const proof = await Promise.all(body.proof.map((item: unknown) => picture(item, true)));
     requireValue(this.publicConfig().qr, '该功能未开放', 409);
+    requireValue(this.billing.prices().version === policy.version, '充值计费已变化，请刷新后重新核对', 409);
     requireValue(!slots || JSON.stringify(this.runtime.quote(account, slots, slotMonths)) === JSON.stringify(slotQuote), '槽位报价已变化，请重新核对所需金额', 409);
     try {
       this.db.prepare('INSERT INTO recharge_tickets(id,account,username,created,items,yuan,note,proof) VALUES(?,?,?,?,?,?,?,?)')
@@ -165,7 +170,7 @@ export class RechargeTickets {
     }
     if (kind === 'exchange' && items.exchange) return { account, reference, kind: 'exchange' as const, yuan: Number(items.exchange), milk: Number(items.exchangeMilk) };
     if (kind === 'parallel' && items.taskSlots) return { account, reference, kind: 'parallel' as const, yuan: Number(items.taskYuan),
-      quantity: Number(items.taskSlots), months: Number(items.taskMonths) };
+      quantity: Number(items.taskSlots), months: Number(items.taskMonths), rate: Number(items.taskRate ?? taskRentalPrice) };
     throw new AppError(409, '该工单没有申请此项目');
   }
   saveHandling(id: string, kind: string, note: unknown) {
@@ -184,9 +189,9 @@ export class RechargeTickets {
         '月费生效日期已变化，请重新核对', 409);
       this.billing.receivePayment(order.account, { kind: 'monthly', yuan: order.tier, months: order.months, reference: order.reference }, save);
     } else if (order.kind === 'exchange') {
-      this.billing.receivePayment(order.account, { kind: 'recharge', yuan: order.yuan, reference: order.reference }, save);
+      this.billing.receivePayment(order.account, { kind: 'recharge', yuan: order.yuan, reference: order.reference, issued: order.milk }, save);
     } else {
-      this.tasks.receiveRental(order.account, order.reference, order.quantity, order.months, order.yuan, save);
+      this.tasks.receiveRental(order.account, order.reference, order.quantity, order.months, order.yuan, save, order.rate);
     }
     return this.detail(id);
   }

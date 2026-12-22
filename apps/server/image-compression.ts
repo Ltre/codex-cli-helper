@@ -1,0 +1,192 @@
+import { randomUUID } from 'node:crypto';
+import { link, lstat, opendir, rename, unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { fileTypeFromBuffer } from 'file-type';
+import sharp from 'sharp';
+import { AppError, requireValue } from './common.js';
+import { checkVersion, type Files, webUploadLimit } from './files.js';
+import { parts } from './guard.js';
+import { isPaidOperation } from './paid-slots.js';
+
+const raster = /\.(?:png|jpe?g|webp|gif|avif|tiff?|bmp)$/i;
+const readableImages = new Set(['png', 'jpg', 'webp', 'gif', 'avif', 'tif', 'bmp']);
+export type CompressionSpec = { path: string; version: string; scale: number; quality: number; pngOnly: boolean };
+export type CompressionProgress = { done: number; skipped: number; total: number; destination: string | null;
+  state: 'running' | 'done' | 'failed' | 'cancelled'; error: string | null };
+
+export function compressionSpec(body: any): CompressionSpec {
+  const source = parts(body?.path).join('/');
+  requireValue(typeof body.version === 'string' && /^[a-f0-9]{64}$/.test(body.version), '源文件版本无效');
+  const { scale, quality } = body;
+  requireValue(Number.isInteger(scale) && scale >= 1 && scale <= 100 &&
+    Number.isInteger(quality) && quality >= 1 && quality <= 100, '缩小比例和压缩质量须为 1–100');
+  return { path: source, version: body.version, scale, quality, pngOnly: body.pngOnly === true };
+}
+
+export class ImageCompression {
+  private running = new Map<string, { controller: AbortController; completion: Promise<void> }>();
+  constructor(private files: Files, private db: DatabaseSync) {
+    db.exec(`CREATE TABLE IF NOT EXISTS image_compression_work(
+      id TEXT PRIMARY KEY, owner TEXT NOT NULL, state TEXT NOT NULL, total INTEGER NOT NULL,
+      done INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0, destination TEXT, error TEXT);
+      UPDATE image_compression_work SET state='failed', error='运行环境已重启，已保留输出' WHERE state='running';`);
+  }
+  private async inventory(source: string, pngOnly: boolean, signal?: AbortSignal) {
+    const paths: string[] = [];
+    let count = 0;
+    const walk = async (relative: string, depth: number) => {
+      signal?.throwIfAborted();
+      requireValue(++count <= 20_000 && depth <= 64, '目录超过单次压缩的文件数量或深度上限', 413);
+      const info = await this.files.upload.parent(relative, file => lstat(file));
+      if (!info.isDirectory()) {
+        requireValue(info.isFile(), '目录包含链接或特殊文件，无法安全复制', 415);
+        if ((pngOnly ? /\.png$/i : raster).test(relative)) paths.push(relative);
+        return;
+      }
+      await this.files.upload.directory(relative, async directory => {
+        for await (const entry of await opendir(directory)) {
+          if (!entry.name.startsWith('.upload-')) await walk(relative + '/' + entry.name, depth + 1);
+        }
+      });
+    };
+    await walk(source, 0);
+    return paths;
+  }
+  async quote(spec: CompressionSpec) {
+    const stat = await this.files.upload.parent(spec.path, file => lstat(file));
+    checkVersion(stat, spec.version);
+    const images = await this.inventory(spec.path, spec.pngOnly);
+    requireValue(images.length, spec.pngOnly ? '没有可转换的 PNG 图片' : '没有可压缩的图片');
+    return { total: images.length, directory: stat.isDirectory() };
+  }
+  status(owner: string, id: string) {
+    requireValue(isPaidOperation(id), '压缩任务标识无效');
+    const row = this.db.prepare('SELECT state,total,done,skipped,destination,error FROM image_compression_work WHERE id=? AND owner=?').get(id, owner);
+    requireValue(row, '压缩任务不存在', 404);
+    return row as CompressionProgress;
+  }
+  start(owner: string, id: string, spec: CompressionSpec, total: number, quota: number) {
+    requireValue(isPaidOperation(id) && Number.isSafeInteger(total) && total >= 1 && total <= 20_000 &&
+      Number.isSafeInteger(quota) && quota > 0, '压缩任务参数无效');
+    if (this.db.prepare('SELECT 1 FROM image_compression_work WHERE id=?').get(id)) return this.status(owner, id);
+    requireValue(this.running.size < 2, '正在执行的压缩任务较多', 429);
+    this.db.prepare("INSERT INTO image_compression_work(id,owner,state,total) VALUES(?,?,'running',?)").run(id, owner, total);
+    const controller = new AbortController();
+    const completion = this.process(id, spec, total, quota, controller.signal).finally(() => this.running.delete(id));
+    this.running.set(id, { controller, completion });
+    return this.status(owner, id);
+  }
+  cancel(owner: string, id: string) {
+    const state = this.status(owner, id);
+    this.running.get(id)?.controller.abort();
+    return state;
+  }
+  async close() {
+    for (const job of this.running.values()) job.controller.abort();
+    await Promise.allSettled([...this.running.values()].map(job => job.completion));
+  }
+  private async process(id: string, spec: CompressionSpec, total: number, quota: number, signal: AbortSignal) {
+    try {
+      const stat = await this.files.upload.parent(spec.path, file => lstat(file));
+      checkVersion(stat, spec.version);
+      let source = spec.path;
+      if (stat.isDirectory()) {
+        const destination = await this.withName(source, true, name => this.files.copyEntry(source, name, spec.version, quota, signal));
+        this.db.prepare('UPDATE image_compression_work SET destination=? WHERE id=?').run(destination, id);
+        source = destination;
+      }
+      const images = await this.inventory(source, spec.pngOnly, signal);
+      requireValue(images.length <= total, '源目录新增了图片，请重新提交以核对费用', 409);
+      for (const image of images) {
+        signal.throwIfAborted();
+        try {
+          const output = await this.compress(image, spec, stat.isDirectory(), quota, signal);
+          this.db.prepare('UPDATE image_compression_work SET done=done+1,destination=COALESCE(destination,?) WHERE id=?').run(output, id);
+        } catch (error: any) {
+          if (signal.aborted || error.code === 'STORAGE_QUOTA') throw error;
+          this.db.prepare('UPDATE image_compression_work SET skipped=skipped+1 WHERE id=?').run(id);
+        }
+      }
+      const done = this.db.prepare('SELECT done FROM image_compression_work WHERE id=?').get(id)?.done;
+      requireValue(done, '所选图片无法解码或已发生变化，未生成 JPG', 422);
+      this.db.prepare("UPDATE image_compression_work SET state='done' WHERE id=?").run(id);
+    } catch (error) {
+      this.db.prepare('UPDATE image_compression_work SET state=?, error=? WHERE id=?')
+        .run(signal.aborted ? 'cancelled' : 'failed', signal.aborted ? null :
+          error instanceof AppError ? error.message : '图片压缩未完成，已保留输出', id);
+    }
+  }
+  private async withName(source: string, directory: boolean, publish: (relative: string) => Promise<void>) {
+    const name = path.posix.basename(source), parent = path.posix.dirname(source);
+    const stem = directory ? name : name.slice(0, -path.posix.extname(name).length);
+    for (let index = 1; index <= 10_000; index++) {
+      const suffix = '_compress_' + index + (directory ? '' : '.jpg');
+      const chars = Array.from(stem);
+      while (Buffer.byteLength(chars.join('') + suffix) > 255) chars.pop();
+      const relative = path.posix.join(parent, chars.join('') + suffix);
+      const exists = await this.files.upload.parent(relative, file => lstat(file).then(() => true, (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      }));
+      if (exists) continue;
+      try { await publish(relative); return relative; }
+      catch (error: any) { if (error.code !== 'EEXIST') throw error; }
+    }
+    throw new AppError(409, '压缩输出名称已用完');
+  }
+  private async compress(source: string, spec: CompressionSpec, withinCopy: boolean, quota: number, signal: AbortSignal) {
+    const handle = await this.files.upload.read(source);
+    try {
+      const before = await handle.stat();
+      requireValue(before.size > 0 && before.size <= webUploadLimit, '图片超出单文件处理上限', 413);
+      const buffer = Buffer.alloc(before.size);
+      for (let start = 0; start < buffer.length;) {
+        const { bytesRead } = await handle.read(buffer, start, buffer.length - start, start);
+        requireValue(bytesRead > 0, '图片在读取期间变化', 409);
+        start += bytesRead;
+      }
+      const content = await fileTypeFromBuffer(buffer);
+      requireValue(content && readableImages.has(content.ext) && (!spec.pngOnly || content.ext === 'png'), '图片类型无法确认', 415);
+      const input = sharp(buffer, { failOn: 'error', limitInputPixels: 40_000_000 });
+      const meta = await input.metadata();
+      requireValue(meta.width && meta.height, '图片尺寸无法确认', 422);
+      const width = (meta.orientation ?? 1) >= 5 ? meta.height : meta.width;
+      const data = await input.rotate().flatten({ background: '#ffffff' })
+        .resize({ width: Math.max(1, Math.round(width * spec.scale / 100)), withoutEnlargement: true })
+        .jpeg({ quality: spec.quality }).toBuffer();
+      const publish = async (destination: string) => this.files.quota.run(async () => {
+        signal.throwIfAborted();
+        await this.files.quota.requireRoom(withinCopy ? Math.max(0, data.length - before.size) : data.length, quota);
+        signal.throwIfAborted();
+        await this.files.upload.parent(source, async original => {
+          const current = await lstat(original);
+          requireValue(current.dev === before.dev && current.ino === before.ino && current.ctimeMs === before.ctimeMs,
+            '图片在压缩期间变化', 409);
+          await this.files.upload.parent(destination, async file => {
+            const tmp = path.join(path.dirname(file), '.upload-' + randomUUID());
+            await writeFile(tmp, data, { mode: 0o600, flag: 'wx' });
+            try {
+              signal.throwIfAborted();
+              if (source === destination) await rename(tmp, file);
+              else {
+                await link(tmp, file);
+                if (withinCopy) {
+                  try { await unlink(original); }
+                  catch (error) { await unlink(file); throw error; }
+                }
+              }
+            } finally { await unlink(tmp).catch(() => {}); }
+          });
+        });
+      });
+      if (!withinCopy) return this.withName(source, false, publish);
+      const destination = source.replace(/\.[^.\/]+$/, '.jpg');
+      try { await publish(destination); return destination; }
+      catch (error: any) {
+        if (error.code !== 'EEXIST') throw error;
+        return this.withName(source, false, publish);
+      }
+    } finally { await handle.close(); }
+  }
+}

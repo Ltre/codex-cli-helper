@@ -150,7 +150,7 @@ async function purchase() {
               <el-table-column label="选定占用槽位" min-width="190"><template #default="{ row }">
                 <el-select :model-value="row.slot ?? -1" :disabled="pending" @change="(slot: number) => assign(row, slot)">
                   <el-option label="永久保留槽位" :value="0" />
-                  <el-option v-for="slot in 3" :key="slot" :label="'附加租用槽位 ' + slot + (slot > (plan?.current ?? 0) ? '（需租用）' : '')" :value="slot" />
+                  <el-option v-for="slot in plan!.fees.length - 1" :key="slot" :label="'附加租用槽位 ' + slot + (slot > (plan?.current ?? 0) ? '（需租用）' : '')" :value="slot" />
                   <el-option label="未分配槽位（闲置）" :value="-1" />
                 </el-select>
               </template></el-table-column>
@@ -177,7 +177,7 @@ async function purchase() {
         <div class="runtime-slot-columns purchase">
           <article><h3>调整方案</h3><p>目标附加租用槽位数量</p>
             <el-radio-group v-model="count" :disabled="pending || reviewOpen || cancelFrom !== undefined" class="runtime-slot-rates">
-              <el-radio v-for="slot in 3" :key="slot" :value="slot" border>{{ slot }} 个附加槽位 · {{ plan.fees[slot] }}g / 月</el-radio>
+              <el-radio v-for="slot in plan.fees.length - 1" :key="slot" :value="slot" border>{{ slot }} 个附加槽位 · {{ plan.fees[slot] }}g / 月</el-radio>
             </el-radio-group>
             <p>新增租用月数</p><el-input-number v-model="months" :min="plan.periods.length ? 0 : 1" :max="1200" :precision="0" :disabled="pending || reviewOpen || cancelFrom !== undefined" />
           </article>
@@ -250,7 +250,7 @@ async function purchase() {
 .runtime-slots article { min-width: 0; padding: 16px 20px; border: 1px solid var(--el-border-color-light); border-radius: 10px; }
 .runtime-slots aside article + article { margin-top: 16px; }
 .runtime-slot-kpis strong { display: block; margin-block: 10px; font-size: 24px; }
-.runtime-slot-rates { display: grid; gap: 8px; }
+.runtime-slot-rates { display: grid; gap: 8px; max-height: min(42dvh, 380px); overflow-y: auto; }
 .runtime-slot-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
 .runtime-slot-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .runtime-application-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding-block: 4px; border-bottom: 1px solid var(--el-border-color-lighter); }

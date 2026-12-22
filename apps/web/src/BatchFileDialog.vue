@@ -3,13 +3,14 @@ import { nextTick, onBeforeUnmount, ref } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import type { LoadFunction } from 'element-plus';
 type FileEntry = { path: string; name: string; directory: boolean; unsupported?: boolean; version: string };
-const props = defineProps<{ items: FileEntry[]; operation: 'copy' | 'move' | 'trash'; request: (url: string, method?: string, body?: any) => Promise<any> }>();
-const emit = defineEmits<{ close: []; done: [paths: string[]] }>();
-const folder = ref(''), treeVersion = ref(0), pending = ref(false), issues = ref<string[]>([]);
+const props = defineProps<{ items: FileEntry[]; operation: 'copy' | 'move' | 'trash' | 'select'; initialFolder?: string; request: (url: string, method?: string, body?: any) => Promise<any> }>();
+const emit = defineEmits<{ close: []; done: [paths: string[]]; select: [path: string] }>();
+const folder = ref(props.initialFolder ?? ''), treeVersion = ref(0), pending = ref(false), issues = ref<string[]>([]);
 const operation = ref(props.operation);
 const inline = ref<{ parent: string; name: string }>();
 const inlineInput = ref<HTMLInputElement>();
-const expanded = ref(['']);
+const segments = folder.value ? folder.value.split('/') : [];
+const expanded = ref(['', ...segments.map((_, index) => segments.slice(0, index + 1).join('/'))]);
 const menu = ref<{ path: string; x: number; y: number }>();
 const remaining = ref(props.items.slice());
 const load: LoadFunction = async (node, resolve, reject) => {
@@ -20,7 +21,7 @@ const load: LoadFunction = async (node, resolve, reject) => {
   } catch (error: any) { issues.value = [error.message]; reject(); }
 };
 function showMenu(event: MouseEvent | PointerEvent, node: FileEntry) {
-  if (!node.directory || pending.value) return;
+  if (operation.value === 'select' || !node.directory || pending.value) return;
   event.preventDefault();
   folder.value = node.path;
   menu.value = { path: node.path, x: Math.min(event.clientX, innerWidth - 160), y: Math.min(event.clientY, innerHeight - 48) };
@@ -28,7 +29,7 @@ function showMenu(event: MouseEvent | PointerEvent, node: FileEntry) {
 let hold: ReturnType<typeof setTimeout> | undefined, heldPoint: { x: number; y: number } | undefined;
 function clearHold() { clearTimeout(hold); heldPoint = undefined; }
 function startHold(event: PointerEvent, entry: FileEntry) {
-  if (event.pointerType !== 'touch') return;
+  if (operation.value === 'select' || event.pointerType !== 'touch') return;
   heldPoint = { x: event.clientX, y: event.clientY };
   hold = setTimeout(() => showMenu(event, entry), 520);
 }
@@ -85,6 +86,7 @@ async function multiLevel() {
   finally { pending.value = false; }
 }
 async function apply() {
+  if (operation.value === 'select') { emit('select', folder.value); return; }
   if (pending.value || !remaining.value.length) return;
   pending.value = true; issues.value = [];
   try {
@@ -104,30 +106,30 @@ onBeforeUnmount(clearHold);
 </script>
 
 <template>
-  <el-dialog :model-value="true" append-to-body align-center :title="operation === 'trash' ? '批量移入回收站' : `复制/移动 ${items.length} 项`" width="min(610px, 94vw)" class="batch-dialog" :before-close="close">
+  <el-dialog :model-value="true" append-to-body align-center :title="operation === 'select' ? '指定产物保存基准目录' : operation === 'trash' ? '批量移入回收站' : `复制/移动 ${items.length} 项`" width="min(610px, 94vw)" class="batch-dialog" :before-close="close">
     <div @click="menu = undefined">
       <template v-if="operation === 'trash'">
         <p>确定将以下项目移入回收站吗？</p>
         <ul class="batch-items"><li v-for="item in remaining" :key="item.path">{{ item.name }}</li></ul>
       </template>
       <template v-else>
-        <div class="batch-methods"><button type="button" :aria-pressed="operation === 'copy'" @click="operation = 'copy'">复制到</button><button type="button" :aria-pressed="operation === 'move'" @click="operation = 'move'">移动到</button></div>
-        <p>点击选择目标。右键或长按目录可新建子目录。</p>
+        <div v-if="operation !== 'select'" class="batch-methods"><button type="button" :aria-pressed="operation === 'copy'" @click="operation = 'copy'">复制到</button><button type="button" :aria-pressed="operation === 'move'" @click="operation = 'move'">移动到</button></div>
+        <p>{{ operation === 'select' ? '选择网盘根目录或其子目录。' : '点击选择目标。右键或长按目录可新建子目录。' }}</p>
         <el-tree ref="tree" :key="treeVersion" class="batch-tree" lazy :load="load" node-key="path" :props="{ label: 'name' }"
           :expand-on-click-node="true" :default-expanded-keys="expanded" :current-node-key="folder" @node-click="(node: FileEntry) => { folder = node.path; }">
           <template #default="{ data }"><span class="batch-node" :class="{ 'node-selected': folder === data.path }" @contextmenu.stop="showMenu($event, data)" @pointerdown="startHold($event, data)" @pointermove="moveHold" @pointerup="clearHold" @pointercancel="clearHold"><span aria-hidden="true">📁</span>{{ data.name }}</span></template>
         </el-tree>
         <form v-if="inline" class="batch-inline" @submit.prevent="saveInline"><span aria-hidden="true">📁</span><input ref="inlineInput" v-model="inline.name" aria-label="新建目录名称" @keydown.esc.stop="inline = undefined"><el-button size="small" native-type="submit" :loading="pending">创建</el-button><el-button size="small" @click="inline = undefined">取消</el-button></form>
         <output class="batch-path" aria-label="已选目标目录">/{{ folder }}</output>
-        <button class="batch-action" type="button" :disabled="pending" @click="multiLevel">创建多级目录并选中</button>
-        <button class="batch-action" type="button" :disabled="pending" @click.stop="newFolder">在所选目录新建子目录</button>
+        <button v-if="operation !== 'select'" class="batch-action" type="button" :disabled="pending" @click="multiLevel">创建多级目录并选中</button>
+        <button v-if="operation !== 'select'" class="batch-action" type="button" :disabled="pending" @click.stop="newFolder">在所选目录新建子目录</button>
       </template>
       <ul v-if="issues.length" class="batch-items batch-errors"><li v-for="issue in issues" :key="issue">{{ issue }}</li></ul>
       <button v-if="menu" type="button" class="tree-context" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @click.stop="newFolder">新建子目录</button>
     </div>
     <template #footer>
       <el-button :disabled="pending" @click="close">取消</el-button>
-      <el-button :type="operation === 'trash' ? 'danger' : 'primary'" :loading="pending" @click="apply">{{ operation === 'trash' ? '确认' : operation === 'copy' ? '复制' : '移动' }}</el-button>
+      <el-button :type="operation === 'trash' ? 'danger' : 'primary'" :loading="pending" @click="apply">{{ operation === 'select' || operation === 'trash' ? '确认' : operation === 'copy' ? '复制' : '移动' }}</el-button>
     </template>
   </el-dialog>
 </template>

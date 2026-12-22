@@ -182,6 +182,19 @@
     background: #fff3e8;
   }
   .composer .composer-send-controls button[type='submit'] { border-radius: 11px; }
+  .composer.composer-compact {
+    --composer-control-height: 26.4px;
+    --composer-options-inset: 12px;
+  }
+  .composer.composer-compact :is(.composer-options .el-select__wrapper, .composer-tools .el-button, .composer-output-dir, .model-error .el-button) {
+    height: var(--composer-control-height);
+    min-height: 0;
+    padding-block: 0;
+  }
+  .composer.composer-compact :is(.composer-context, .composer-speed) {
+    top: calc(var(--composer-options-inset) + 1px);
+    height: var(--composer-control-height);
+  }
   .composer .composer-send-controls button[type='submit']:not(:disabled),
   .el-button--primary:not(.is-plain, .is-text, .is-disabled), .customer-form > button:not(:disabled) {
     background-image: var(--mercury-send-fill);
@@ -284,15 +297,18 @@
     .workspace .message small, .workspace .message-actions { font-size: 13px; }
     .workspace .codex-progress { font-size: 14px; }
     .workspace .composer { padding: 15px 16px 13px; }
+    .composer.composer-compact {
+      --composer-control-height: 35.2px;
+      --composer-options-inset: 15px;
+    }
     .composer .composer-options { gap: 7px; padding-inline-end: 82px; }
-    .composer .composer-options .el-select__wrapper { min-height: 40px; font-size: 15px; }
+    .composer .composer-options .el-select__wrapper { font-size: 15px; }
     .composer .composer-policy { --composer-option-width: 130px; }
-    .composer .composer-context { top: 14px; right: 55px; }
-    .composer .composer-speed { top: 14px; right: 13px; }
+    .composer .composer-context { right: 55px; }
+    .composer .composer-speed { right: 13px; }
     .composer .composer-editor .el-textarea__inner { font-size: 16px; line-height: 22px; }
     .composer .composer-tools { margin-top: 8px; }
     .composer .composer-tools :is(.composer-attachments-tools, .composer-send-controls, .composer-turn-controls) > .el-button {
-      height: 40px;
       padding-inline: 11px;
       font-size: 15px;
     }

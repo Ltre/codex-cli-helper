@@ -4,6 +4,7 @@ import { onMounted, ref } from 'vue';
 import { displayTime } from './display-time';
 import { readRechargeImage } from './recharge-image';
 import { pendingRechargeProjects } from '../../../packages/recharge-projects';
+import { priceGroups, type BillingPrices } from '../../../packages/billing-prices';
 
 const props = defineProps<{ mode: 'operations' | 'tickets'; request: (url: string, method?: string, body?: unknown) => Promise<any> }>();
 const info = ref<any>(), rows = ref<any[]>([]), ticket = ref<any>();
@@ -13,6 +14,7 @@ const projectQuote = ref<any>(), receivedProject = ref<number>();
 type RewardPolicy = { hours: number; amount: number };
 type RewardSettings = { options: number[]; current: RewardPolicy; next: (RewardPolicy & { starts: number }) | null };
 const rewards = ref<RewardSettings>(), rewardHours = ref<number>(), rewardAmount = ref<number>();
+const billing = ref<{ version: number; prices: BillingPrices }>();
 const projects = [
   { key: 'monthly', selected: 'monthly', label: '基础月费' },
   { key: 'exchange', selected: 'exchange', label: '奶粉兑换' },
@@ -27,14 +29,18 @@ async function act(work: () => Promise<void>) {
 }
 async function load() {
   if (props.mode === 'operations') {
-    const [infoResult, rewardResult] = await Promise.all([
-      props.request('/admin/operations'), props.request('/admin/operations/activity-rewards'),
+    const [infoResult, rewardResult, priceResult] = await Promise.all([
+      props.request('/admin/operations'), props.request('/admin/operations/activity-rewards'), props.request('/admin/operations/prices'),
     ]);
     info.value = infoResult;
     showRewards(rewardResult);
+    billing.value = priceResult;
     chat.value = info.value.chat ?? '';
     qr.value = undefined; token.value = '';
   } else rows.value = await props.request('/admin/recharge-tickets');
+}
+async function savePrices() {
+  await act(async () => { billing.value = await props.request('/admin/operations/prices', 'PUT', billing.value); });
 }
 function showRewards(value: RewardSettings) {
   rewards.value = value;
@@ -138,6 +144,20 @@ async function resolve(status: 'processed' | 'returned') {
           <el-input-number v-model="rewardAmount" aria-label="每次发放克数" :min="1" :max="1000000000" :precision="0" />
         </el-form-item>
         <el-button type="primary" native-type="submit" :disabled="!rewardHours || !rewardAmount" :loading="pending">保存活跃奖励策略</el-button>
+      </el-form>
+    </section>
+    <section v-if="billing" class="billing-price-settings">
+      <h3>计费参数</h3>
+      <el-form label-position="top" @submit.prevent="savePrices">
+        <fieldset v-for="group in priceGroups" :key="group.title">
+          <legend>{{ group.title }}</legend>
+          <div class="billing-price-fields">
+            <el-form-item v-for="[key, label] in group.fields" :key="key" :label="label">
+              <el-input-number v-model="billing.prices[key]" :min="key === 'debt' ? 0 : 1" :max="1000000" :precision="0" :aria-label="label" />
+            </el-form-item>
+          </div>
+        </fieldset>
+        <el-button type="primary" native-type="submit" :loading="pending">保存计费参数</el-button>
       </el-form>
     </section>
     </template>

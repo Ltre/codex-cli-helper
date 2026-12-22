@@ -31,7 +31,7 @@ test('binary migration applies current tier prices to legacy purchases', async (
     book.db.exec("DELETE FROM milk_billing_settings WHERE key='storage_binary_migration'");
     const billing = new MilkBilling(book.db);
     assert.equal(billing.storageOptions(paidId).quota, 1.5 * gibibyte);
-    assert.deepEqual(billing.storageOptions(paidId).options.map(option => option.amount), [1400, 2700, 4900]);
+    assert.deepEqual(billing.storageOptions(paidId).options.map(option => option.amount), [1400, 2700, 3900, 5000, 6000, 6900, 7700, 8400, 9000]);
     assert.equal(billing.purchaseStorage(paidId, randomUUID(), 1.5 * gibibyte, 2 * gibibyte, storagePriceVersion).balance, 3600);
     assert.equal(new MilkBilling(book.db).storageOptions(paidId).quota, 2 * gibibyte);
   } finally { book.close(); }
@@ -47,7 +47,8 @@ test('a migrated 2 GB account ignores the old 4500g credit and settles the quote
     book.db.prepare('INSERT INTO milk_storage_credit VALUES(?,4500)').run(id);
     const billing = new MilkBilling(book.db);
     const quote = billing.storageOptions(id);
-    assert.deepEqual(quote.options, [{ bytes: target, amount: 1300 }, { bytes: 3 * gibibyte, amount: 3500 }]);
+    assert.deepEqual(quote.options.slice(0, 2), [{ bytes: target, amount: 1300 }, { bytes: 3 * gibibyte, amount: 2500 }]);
+    assert.deepEqual(quote.options.at(-1), { bytes: 6 * gibibyte, amount: 7600 });
     const operation = randomUUID();
     assert.throws(() => billing.purchaseStorage(id, operation, current, target, 2), /价格已变化/);
     assert.equal(billing.wallet(id).balance, 15000);
@@ -55,7 +56,7 @@ test('a migrated 2 GB account ignores the old 4500g credit and settles the quote
     const result = billing.purchaseStorage(id, operation, current, target, quote.version);
     assert.equal(result.balance, 13700);
     assert.equal(result.quota, target);
-    assert.deepEqual(result.options, [{ bytes: 3 * gibibyte, amount: 2200 }]);
+    assert.deepEqual(result.options[0], { bytes: 3 * gibibyte, amount: 1200 });
     assert.equal(billing.purchaseStorage(id, operation, current, target, quote.version).balance, 13700);
     assert.deepEqual(book.db.prepare('SELECT amount FROM milk_billing_ledger WHERE account_id=?').all(id).map(row => row.amount), [1300]);
   } finally { book.close(); }

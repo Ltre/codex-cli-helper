@@ -9,7 +9,7 @@ import { Approvals } from './approvals.js';
 import { isApprovalPolicy, type ApprovalPolicy } from '../../packages/approval-policy.js';
 import { UserInputs } from './user-input.js';
 import { applyProgress, type Progress } from './turn-progress.js';
-import { composeRules, Rules, type AppliedRule, type RuleMessage, type RuleSnapshot } from './rules.js';
+import { composeRules, legacyOutputDirectoryMarker, Rules, type AppliedRule, type RuleMessage, type RuleSnapshot } from './rules.js';
 import type { WorkMeter } from './work-meter.js';
 import { checkModelPolicy, openModelPolicy, type ModelPolicy } from './model-policy.js';
 type Thread = { id: string; nativeId: string; title: string; modified: string; pinned: boolean; pendingFirstTurn?: number | null; rolloutId?: string; webOnly?: boolean };
@@ -26,7 +26,7 @@ type Live = {
   contextCompacting?: boolean;
 };
 type MessageAttachment = { path: string; image: boolean };
-type QueuedMessage = { id: string; owner: string; body: { text: string; model?: string; effort?: string; policy?: string; messageText?: string; references?: string[]; fast?: boolean; operation?: string }; images: string[]; rules?: RuleSnapshot };
+type QueuedMessage = { id: string; owner: string; body: { text: string; model?: string; effort?: string; policy?: string; messageText?: string; references?: string[]; fast?: boolean; operation?: string; baseOutputDir?: string }; images: string[]; rules?: RuleSnapshot };
 export class Conversations {
   private db: DatabaseSync;
   private jobs = new Map<string, { owner: string; policy: string; live: Live; cli: Codex; paid: boolean;
@@ -67,7 +67,7 @@ export class Conversations {
   private modelPolicies = new Map<string, ModelPolicy>();
   setModelPolicy(owner: string, rules: ModelPolicy) { this.modelPolicies.set(owner, rules); }
   constructor(private config: WorkerConfig, private rollouts: Rollouts, private open = (cwd: string) => new Codex(config.homeDir, cwd), private rules?: Rules,
-    private meter?: WorkMeter) {
+    private meter?: WorkMeter, private outputDirectory?: (value: unknown) => Promise<string>) {
     this.db = new DatabaseSync(path.join(config.stateDir, 'conversations.sqlite'));
     this.db.exec('CREATE TABLE IF NOT EXISTS web_threads(id TEXT PRIMARY KEY,native_id TEXT UNIQUE NOT NULL,title TEXT NOT NULL,modified TEXT NOT NULL,pinned INTEGER NOT NULL DEFAULT 0); CREATE TABLE IF NOT EXISTS pins(id TEXT PRIMARY KEY,pinned INTEGER NOT NULL);');
     const columns = this.db.prepare('PRAGMA table_info(web_threads)').all();
@@ -86,8 +86,10 @@ export class Conversations {
       phase TEXT NOT NULL, started INTEGER NOT NULL);`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS web_rule_messages(
       id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, owner TEXT NOT NULL, turn_id TEXT, item_id TEXT,
-      metadata TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0
+      metadata TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0, output_directory_used INTEGER
     ); CREATE INDEX IF NOT EXISTS web_rule_messages_thread ON web_rule_messages(thread_id,owner,accepted);`);
+    if (!this.db.prepare('PRAGMA table_info(web_rule_messages)').all().some(column => column.name === 'output_directory_used'))
+      this.db.exec('ALTER TABLE web_rule_messages ADD COLUMN output_directory_used INTEGER');
   }
   setSlotLimit(limit: number) {
     requireValue(Number.isInteger(limit) && limit >= 1 && limit <= 16, '任务槽位无效');
@@ -252,13 +254,18 @@ export class Conversations {
     const prior = this.db.prepare('SELECT metadata FROM web_rule_messages WHERE thread_id=? AND owner=? AND accepted=1 ORDER BY rowid DESC LIMIT 1').get(id, owner);
     return prior ? (JSON.parse(String(prior.metadata)) as RuleMessage).appliedRules : [];
   }
-  private compose(id: string, owner: string, body: any, snapshot?: RuleSnapshot) {
-    if (!snapshot) return;
-    return composeRules(snapshot, this.lastAppliedRules(id, owner), typeof body.messageText === 'string' ? body.messageText : body.text, body.text);
+  private compose(id: string, owner: string, body: any, snapshot?: RuleSnapshot, baseDirectory?: string) {
+    // Check when the message actually reaches Codex, after any earlier queued message.
+    const cancelDirectory = baseDirectory === undefined && this.db.prepare(`SELECT 1 FROM web_rule_messages
+      WHERE thread_id=? AND owner=? AND accepted=1 AND (output_directory_used=1 OR
+        (output_directory_used IS NULL AND instr(metadata, ?) > 0)) LIMIT 1`).get(id, owner, legacyOutputDirectoryMarker);
+    if (!snapshot && baseDirectory === undefined && !cancelDirectory) return;
+    return composeRules(snapshot ?? [], this.lastAppliedRules(id, owner),
+      typeof body.messageText === 'string' ? body.messageText : body.text, body.text, cancelDirectory ? null : baseDirectory);
   }
-  private saveRuleMessage(id: string, owner: string, metadata: RuleMessage | undefined, turnId?: string) {
-    if (metadata) this.db.prepare('INSERT INTO web_rule_messages(id,thread_id,owner,turn_id,metadata) VALUES(?,?,?,?,?)')
-      .run(metadata.messageId, id, owner, turnId ?? null, JSON.stringify(metadata));
+  private saveRuleMessage(id: string, owner: string, metadata: RuleMessage | undefined, usedOutputDirectory: boolean, turnId?: string) {
+    if (metadata) this.db.prepare('INSERT INTO web_rule_messages(id,thread_id,owner,turn_id,metadata,output_directory_used) VALUES(?,?,?,?,?,?)')
+      .run(metadata.messageId, id, owner, turnId ?? null, JSON.stringify(metadata), Number(usedOutputDirectory));
   }
   private settleRule(metadata: RuleMessage | undefined, turnId?: string, accepted = true) {
     if (!metadata) return;
@@ -590,6 +597,8 @@ export class Conversations {
     requireValue(!this.compactions.has(id), '正在压缩上下文，请稍后发送', 409);
     requireValue(typeof body?.text === 'string' && body.text.length <= 32_000 && (body.text.trim() || images.length), '请输入消息或选择图片');
     requireValue(body.mode === undefined || body.mode === 'queue' || body.mode === 'steer', '消息发送方式无效');
+    requireValue(body.baseOutputDir === undefined || this.outputDirectory, '当前运行环境不支持指定基准目录');
+    const baseDirectory = body.baseOutputDir === undefined ? undefined : await this.outputDirectory!(body.baseOutputDir);
     const policy = body.policy ?? this.modelPreference(id)?.policy ?? 'request';
     requireValue(body.fast === undefined || typeof body.fast === 'boolean', '推理速度无效');
     requireValue(isApprovalPolicy(policy), '审批策略无效');
@@ -612,12 +621,12 @@ export class Conversations {
       if (prepared?.length) await this.rules?.verify(prepared);
       requireValue(running.live.busy && running.live.turnId === body.expectedTurnId && !this.accountChanging, '当前回合已变化，请重新发送', 409);
       const turnId = running.live.turnId;
-      const metadata = this.compose(id, owner, body, prepared);
+      const metadata = this.compose(id, owner, body, prepared, baseDirectory);
       const messageId = metadata?.messageId ?? randomUUID();
       const row: Followup = { id: messageId, text: userText, attachments: this.uploadAttachments(images, body.references),
         order: 0, awaitingNativeId: true, ...(metadata && { ruleMessage: metadata }) };
       running.steers.set(messageId, { text: metadata?.composedPrompt ?? body.text, images, row });
-      this.saveRuleMessage(id, owner, metadata, turnId);
+      this.saveRuleMessage(id, owner, metadata, baseDirectory !== undefined, turnId);
       try {
         await running.cli.request('turn/steer', { threadId: t.nativeId, expectedTurnId: turnId, input: inputs(metadata), clientUserMessageId: messageId });
       } catch (error) { running.steers.delete(messageId); this.settleRule(metadata, undefined, false); throw cliError(error); }
@@ -638,7 +647,7 @@ export class Conversations {
       requireValue(running.owner === owner, '该会话正在由其它连接处理', 409);
       const pending = this.queued.get(id) ?? [];
       requireValue(pending.length < 8, '最多可以排队 8 条消息', 409);
-      pending.push({ id: randomUUID(), owner, body: { text: body.text, messageText: body.messageText, references: body.references, model: body.model, effort: body.effort, policy, fast: body.fast, operation }, images, rules: prepared });
+      pending.push({ id: randomUUID(), owner, body: { text: body.text, messageText: body.messageText, references: body.references, model: body.model, effort: body.effort, policy, fast: body.fast, operation, baseOutputDir: body.baseOutputDir }, images, rules: prepared });
       if (operation) this.meter?.record(owner, id, '', operation, 'queued', operation + ':queued', requested);
       this.queued.set(id, pending);
       this.update(running);
@@ -667,6 +676,8 @@ export class Conversations {
     const cli = this.open(cwd);
     let nativeId = t.nativeId;
     let metadata: RuleMessage | undefined;
+    let startStage = 'initialize', oversizedFrame = false;
+    cli.on('frameDropped', () => { oversizedFrame = true; });
     const live: Live = {
       busy: true, userText: '', nativeUserItems: true,
       status: '正在连接Codex', revision: ++this.revision, progress: [], messages: [],
@@ -805,14 +816,17 @@ export class Conversations {
     });
     try {
       await cli.ready;
+      startStage = 'account/read';
       const identity = await cli.request('account/read', { refreshToken: false });
       requireValue(identity.account || identity.requiresOpenaiAuth === false, '该运行环境没有可用的 Codex 登录状态，请在工作台登录', 409);
       try {
+        startStage = 'thread/resume';
         await cli.request('thread/resume', { threadId: nativeId, cwd, excludeTurns: true, approvalPolicy: 'on-request', sandbox: 'danger-full-access' });
       } catch (error) {
         // The native rollout may not exist until the first turn. Only recover a Web draft with that exact response.
         const isDraft = t.webOnly && (t.pendingFirstTurn === 1 || (t.pendingFirstTurn == null && t.title === '新会话'));
         if (!isDraft || !(error instanceof Error) || error.message !== 'no rollout found for thread id ' + nativeId) throw error;
+        startStage = 'thread/start';
         nativeId = await this.startThread(cli, cwd);
         const savedTitle = this.db.prepare('SELECT title FROM web_thread_titles WHERE id=?').get(id)?.title;
         if (typeof savedTitle === 'string') {
@@ -821,9 +835,11 @@ export class Conversations {
         }
         this.db.prepare('UPDATE web_threads SET native_id=?,pending_first_turn=1 WHERE id=?').run(nativeId, id);
       }
+      startStage = 'prepare';
       if (prepared?.length) await this.rules?.verify(prepared);
-      metadata = this.compose(id, owner, body, prepared);
-      this.saveRuleMessage(id, owner, metadata);
+      metadata = this.compose(id, owner, body, prepared, baseDirectory);
+      this.saveRuleMessage(id, owner, metadata, baseDirectory !== undefined);
+      startStage = 'turn/start';
       const result = await cli.request('turn/start', { threadId: nativeId, input: inputs(metadata), approvalPolicy: policy === 'request' ? 'on-request' : 'never',
         sandboxPolicy: policy === 'readonly' ? { type: 'readOnly', networkAccess: false } : { type: 'externalSandbox', networkAccess: 'enabled' },
         ...(metadata && { clientUserMessageId: metadata.messageId }),
@@ -840,8 +856,18 @@ export class Conversations {
       return { accepted: true, state: this.live(id, owner) };
     } catch (error) {
       this.settleRule(metadata, undefined, false);
-      const failure = cliError(error);
+      const translated = cliError(error);
+      const errorKind = error instanceof CodexRpcError ? 'RPC_' + (error.code ?? 'UNKNOWN') :
+        error instanceof Error && error.message === 'CLI timeout' ? 'TIMEOUT' : 'FAILED';
+      const failure = translated.statusCode === 502 && startStage === 'thread/resume'
+        ? new AppError(502, oversizedFrame ? '原会话恢复响应过大，输入和会话记录已保留' :
+          errorKind === 'TIMEOUT' ? 'Codex 恢复原会话超时，输入和会话记录已保留' :
+          'Codex 无法恢复原会话，输入和会话记录已保留', 'CODEX_RESUME_FAILED') : translated;
+      if (translated.statusCode === 502) console.warn('Codex request failed (%s, %s, oversized=%s)', startStage, errorKind, oversizedFrame);
       const started = !!live.turnId;
+      if (!started && startStage !== 'turn/start' && operation &&
+          !this.queued.get(id)?.some(entry => entry.body.operation === operation))
+        this.meter?.record(owner, id, '', operation, 'release', operation + ':release');
       finish(started ? failure.message : undefined, false);
       if (!started) {
         if (previous) this.jobs.set(id, previous);
@@ -893,7 +919,7 @@ export class Conversations {
       if (key) this.meter?.record(owner, id, '', key, 'release', key + ':release');
       this.update(job);
       const attachments = this.uploadAttachments(entry.images, entry.body.references);
-      return { text: entry.body.messageText ?? entry.body.text, attachments };
+      return { text: entry.body.messageText ?? entry.body.text, attachments, baseOutputDir: entry.body.baseOutputDir };
     } else if (operation === 'steer') {
       const pending = this.queued.get(id);
       const entry = pending?.find(item => item.owner === owner && item.id === entryId);

@@ -194,7 +194,9 @@ export class Accounts {
       const step = matchTotp(a.totp_pending, code); requireValue(step >= 0, 'TOTP验证码无效', customer ? 422 : 401);
       const result = this.db.prepare('UPDATE accounts SET totp_secret=totp_pending,totp_last_step=?,totp_bound_at=?,totp_pending=NULL,totp_pending_session=NULL,totp_pending_expires=NULL WHERE id=? AND totp_secret IS NULL AND totp_pending_session=?').run(step, Date.now(), id, digest(token));
       requireValue(result.changes === 1, '绑定状态已改变', 409);
-      this.revoke(id); this.revokeClientDevices(id);
+      if (customer) this.logout(token);
+      else this.revoke(id);
+      this.revokeClientDevices(id);
       const session = this.issue(this.get(id)!, customer ? 'client' : 'admin', true);
       this.db.exec('COMMIT');
       return session;
@@ -204,6 +206,14 @@ export class Accounts {
     const a = this.get(id);
     requireValue(a && !a.admin, '客户账号不存在', 404);
     return { enabled: !!a.totp_secret, boundAt: a.totp_bound_at };
+  }
+  verifyCodexUnbind(id: number, code: unknown) {
+    const account = this.get(id);
+    requireValue(account && !account.admin && account.totp_secret, '请先绑定两步验证密钥，再解绑 Codex 账号', 409);
+    const step = matchTotp(account.totp_secret, code);
+    requireValue(step >= 0 && step > account.totp_last_step &&
+      this.db.prepare('UPDATE accounts SET totp_last_step=? WHERE id=? AND totp_secret=? AND totp_last_step<?')
+        .run(step, id, account.totp_secret, step).changes === 1, 'TOTP无效、已使用或已过期', 422);
   }
   totpReminder(id: number, choice?: TotpReminderChoice, now = Date.now()) {
     const customer = this.get(id);

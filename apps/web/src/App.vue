@@ -462,7 +462,7 @@ onUnmounted(() => {
   <main v-if="!separatePage && account && !account.admin && account.enabled && !settings && !activeEnvironment" class="login"><h1>环境尚未绑定</h1><p>请管理员准备运行环境并绑定。</p><el-button @click="run(refreshEnvironments)">检查绑定</el-button></main>
   <div v-if="!separatePage && account && !account.admin && account.enabled" :inert="settings || undefined">
     <KeepAlive :key="account.id" :max="8">
-      <ClientWorkspace v-if="activeEnvironment" :key="account.id + ':' + activeEnvironment" :request="api" :csrf="csrf" :account-id="account.id" :environment="activeEnvironment"
+      <ClientWorkspace v-if="activeEnvironment" :key="account.id + ':' + activeEnvironment" :request="api" :csrf="csrf" :account-id="account.id" :environment="activeEnvironment" :compact-composer="clientTheme === 'mercury-gray-3'"
         :environment-label="environments.find(item => item.id === activeEnvironment)?.label" :auth-revision="codexAuthRevision[activeEnvironment] || 0" :covered="settings || Boolean(screensaver)"
         @wallet="applyWallet" @storage-limit="offerBillingGuide('storage')" @recharge-needed="offerBillingGuide('milk')" />
     </KeepAlive>

@@ -29,9 +29,11 @@ import (
 )
 
 type accountView struct {
-	client   *webClient
-	selected environment
-	panes    map[string]*filePane
+	client              *webClient
+	selected            environment
+	panes               map[string]*filePane
+	readingEnvironments bool
+	latestEnvironments  []environment
 }
 
 type filePane struct {
@@ -69,6 +71,8 @@ type queuedTask struct {
 }
 
 type desktopUI struct {
+	localHome, localScope                                                                       string
+	localFolders                                                                                map[string]string
 	directorySizeJob                                                                            *directorySizeJob
 	pausedAccounts                                                                              map[accountKey]bool
 	overlay, dialog, queueCard, queueContent, queueStrip                                        *unison.Panel
@@ -229,6 +233,7 @@ func startUI(address string) (*desktopUI, error) {
 	ui := &desktopUI{window: window, address: endpoint.String(), dataDir: dataDir, endpointSettings: settings,
 		config: endpointSessionFile(dataDir, endpoint.String()), pausedAccounts: make(map[accountKey]bool),
 		thumbnailCache: make(map[string]*unison.Image), thumbnailPending: make(map[string]bool)}
+	ui.loadLocalFolders()
 	if icon := brandImage(); icon != nil {
 		window.SetTitleIcons([]*unison.Image{icon})
 	}
@@ -262,6 +267,7 @@ func startUI(address string) (*desktopUI, error) {
 	ui.contents.AddChild(ui.body)
 	window.SetContent(ui.contents)
 	unison.InvokeTaskAfter(ui.refreshVisiblePanes, directoryRefreshInterval)
+	unison.InvokeTaskAfter(ui.refreshEnvironments, environmentRefreshInterval)
 	ui.contents.DrawOverCallback = drawWindowEdge
 	window.MouseDownCallback = func(where geom.Point, _, _ int, _ mod.Modifiers) bool {
 		if ui.accountPopup != nil && !where.In(ui.accountPopup.RectToRoot(ui.accountPopup.ContentRect(false))) &&
@@ -325,6 +331,7 @@ func startUI(address string) (*desktopUI, error) {
 		home = "."
 	}
 	ui.local = ui.newPane(nil, environment{})
+	ui.localHome = home
 	ui.local.directory = home
 	ui.remoteSlot, ui.fileView = row(1), row(1)
 	ui.fileView.SetLayout(transferLayout{ui: ui})
@@ -448,6 +455,7 @@ func (ui *desktopUI) checkSessions() {
 }
 
 func (ui *desktopUI) display() {
+	ui.restoreLocalFolder()
 	ui.closeAccountPopup()
 	if ui.current == nil && ui.accountToggle != nil {
 		ui.accountToggle.RemoveFromParent()
@@ -926,6 +934,9 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 	}
 	pane.loading = true
 	pane.navigationVersion++
+	version := pane.navigationVersion
+	scope := ui.localScope
+	restoring := account == nil && preserveHistory && scope != "" && !pane.loaded
 	var client *webClient
 	if account != nil {
 		client = account.client
@@ -936,12 +947,19 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 		var err error
 		if account == nil {
 			entries, err = localFiles(directory)
+			if err != nil && restoring && directory != ui.localHome {
+				directory = ui.localHome
+				entries, err = localFiles(directory)
+			}
 		} else {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
 			entries, err = client.files(ctx, env.ID, directory)
 		}
 		unison.InvokeTask(func() {
+			if pane.navigationVersion != version {
+				return
+			}
 			pane.loading = false
 			if !ui.window.IsValid() || account != nil && account.client != client {
 				return
@@ -979,6 +997,9 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 				pane.entryViews = nil
 			}
 			pane.directory, pane.loaded = directory, true
+			if account == nil && scope != "" && directory != ui.localFolders[scope] {
+				ui.rememberLocalFolder(scope, directory)
+			}
 			pane.updateEntries(entries)
 			ui.drawPane(pane, account, env)
 			if account != nil {

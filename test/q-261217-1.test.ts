@@ -88,8 +88,9 @@ test('future environment cancellation preserves current rights and refunds only 
     const slots = book.runtimeSlots;
     const purchase = slots.quote(account, 3, 5);
     slots.purchase(account, { operation: randomUUID(), slots: 3, months: 5, expected: purchase.total });
-    const [, next, candidate] = purchase.details;
-    assert.throws(() => slots.quote(account, 3, 0, Date.now(), next.month), /未来/);
+    const [current, next, candidate] = purchase.details;
+    assert.throws(() => slots.quote(account, 3, 0, Date.now(), current.month), /只能从次月起/);
+    assert.equal(slots.quote(account, 3, 0, Date.now(), next.month).total, -11200);
     const quote = slots.quote(account, 3, 0, Date.now(), candidate.month);
     assert.equal(quote.total, -8400);
     const input = { operation: randomUUID(), slots: 3, months: 0, expected: quote.total, cancelFrom: candidate.month, expectedDetails: quote.details };

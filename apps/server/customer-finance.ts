@@ -40,7 +40,7 @@ function filters(account: number, query: Record<string, string>) {
 }
 
 export class CustomerFinance {
-  constructor(private db: DatabaseSync, private runtime: RuntimeSlots) {}
+  constructor(private db: DatabaseSync, private runtime: RuntimeSlots, private taskRate = () => taskRentalPrice) {}
   private customer(id: number) {
     const account = this.db.prepare('SELECT username,milk,storage_quota FROM accounts WHERE id=? AND admin=0').get(id);
     requireValue(account, '客户账号不存在', 404);
@@ -105,7 +105,8 @@ export class CustomerFinance {
     const runtimeDue = runtimeRenewalNeeded ? Math.max(0, runtime.fees[runtime.current] - (prepaid?.paid ?? 0)) : 0;
     const runtimeUntil = runtime.leases.length ? Math.min(...runtime.leases.map(lease => lease.expires)) : undefined;
     const rented = this.db.prepare('SELECT slot,expires FROM rented_task_slots WHERE account=? AND expires>? ORDER BY slot').all(account, now);
-    const taskDue = rented.filter(slot => Number(slot.expires) < nextMonthEnd).length * taskRentalPrice;
+    const rate = this.taskRate();
+    const taskDue = rented.filter(slot => Number(slot.expires) < nextMonthEnd).length * rate;
     const plans = `SELECT tier,starts,ends FROM milk_monthly_periods p WHERE account=?
       AND NOT EXISTS (SELECT 1 FROM milk_cash_refunds r WHERE r.reference=p.reference AND r.period=p.period)`;
     const plan = this.db.prepare(plans + ' AND starts<=? AND ends>? ORDER BY starts DESC LIMIT 1').get(account, now, now);
@@ -113,7 +114,7 @@ export class CustomerFinance {
       .get(account, nextMonthEnd, nextMonth);
     const planDue = nextPlan ? 0 : null;
     const forecast = { fixed: taskDue + runtimeDue, idle, daily: runtime.idleDaily,
-      idleNext: idle * runtime.idleDaily * nextDays, runtimeDue, taskDue, planDue, runtimeSlots: runtime.current,
+      idleNext: idle * runtime.idleDaily * nextDays, runtimeDue, taskDue, taskRate: rate, planDue, runtimeSlots: runtime.current,
       runtimeRenewalNeeded, runtimeUntil, rented, plan, nextPlan, capacity: customer.storage_quota };
     const net = Number(core.debit) - Number(core.refund);
     const daily = activeDays ? monthNet / activeDays : 0;

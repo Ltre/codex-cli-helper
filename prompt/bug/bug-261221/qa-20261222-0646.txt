@@ -1,0 +1,79 @@
+问：【排查】生成图片倍数最终显示双倍的问题
+
+	SG_TX服务器的前台web向codex提交一个问题"生成两张图到傻逼"，完整提示词是：
+		```
+		【本系统附加规则】
+		[WEB_RULE_MESSAGE:1989f87c-c6ab-4be6-87b3-4a799fab68a8]
+		此列表是当前生效的规则集合。路径条目需读取，带正文条目直接使用正文。
+		规则路径 "/home/已脱敏-liuq2/mydir/codex/rules/文件和目录路径规则.md" · user
+		只读取明确指定的规则。任何时候均不得写入 ~/mydir/codex/rules 内的任何条目。
+		【用户原始请求】
+		生成两张图到傻逼
+		```
+	这里截取一些中间过程：
+		```
+		搜索内容completed 退出码 0
+		/bin/bash -lc "find /home/已脱敏-liuq2/.codex/generated_images/01a29a6f-07c7-7260-8dcc-41560957927d -maxdepth 1 -type f -name '*.png' -printf '%f
+		'"
+		/home/已脱敏-liuq2/mydir/codex/workspace
+		exec-5502cf5a-99e0-482d-91d8-99b8878e511f.png
+		exec-b52b6515-b96b-46ae-8ffb-db35c8c9bf82.png
+				
+		终端命令completed 退出码 0
+		/bin/bash -lc 'mkdir -p /home/已脱敏-liuq2/mydir/codex/upload/傻逼 && cp /home/已脱敏-liuq2/.codex/generated_images/01a29a6f-07c7-7260-8dcc-41560957927d/exec-b52b6515-b96b-46ae-8ffb-db35c8c9bf82.png /home/已脱敏-liuq2/mydir/codex/upload/傻逼/雨夜书店.png && cp /home/已脱敏-liuq2/.codex/generated_images/01a29a6f-07c7-7260-8dcc-41560957927d/exec-5502cf5a-99e0-482d-91d8-99b8878e511f.png /home/已脱敏-liuq2/mydir/codex/upload/傻逼/云海灯塔.png && file /home/已脱敏-liuq2/mydir/codex/upload/傻逼/*.png'
+		/home/已脱敏-liuq2/mydir/codex/workspace
+		/home/已脱敏-liuq2/mydir/codex/upload/傻逼/云海灯塔.png: PNG image data, 1672 x 941, 8-bit/color RGB, non-interlaced
+		/home/已脱敏-liuq2/mydir/codex/upload/傻逼/雨夜书店.png: PNG image data, 1536 x 1024, 8-bit/color RGB, non-interlaced
+		```
+	最终回答内容：
+		```
+		已用内置 imagegen 生成并保存两张插画：
+
+		- [雨夜书店.png](/home/已脱敏-liuq2/mydir/codex/upload/傻逼/雨夜书店.png) — 雨夜里有一只橘猫的温暖书店。
+		- [云海灯塔.png](/home/已脱敏-liuq2/mydir/codex/upload/傻逼/云海灯塔.png) — 日出时漂浮在云海上的灯塔岛。
+		```
+	
+	可以看到最终回答的原文只有两张存在我要求保存位置的图片。
+	不过看到最终回答里附带的图片预览组件里显示的是4张，如此截图`prompt/bug/bug-261221/Snipaste_2026-12-22_06-23-25.jpg`所示。我知道其中两张是来自`/home/已脱敏-liuq2/mydir/codex/upload/傻逼`，属于是从`/home/已脱敏-liuq2/.codex/generated_images/01a29a6f-07c7-7260-8dcc-41560957927d/`复制过去的。
+	问题在于"4张"会误导不懂的用户。
+	我的建议是："4张"恢复成显示"2张"，优先使用原生成目录（例如`.codex/generated_images`，不要写死一定是这个目录）内的图片用作预览来源，而被拷贝到用户指定目录的则作为备用预览来源。
+	这个技术上到底能不能实现？是不是要靠监听从原生成目录里复制图片的动作？
+	
+
+	你先查清楚，不要改代码，只讨论方案
+
+
+
+
+答：
+
+	我会对照截图和源码，查清最终预览为什么把两张图算成四张，再判断能否区分原图和交付副本。这轮只排查和讨论，不改产品代码。
+
+	运行了命令
+
+	已查看 1 张图像
+
+	运行了命令
+
+	**能实现。按图片内容去重即可，不需要监听复制动作。**
+
+	### 为什么显示 4 张
+
+	最终回复的图集先收集本回合生图事件里的 **2 张原图**，再把回复正文里的 **2 个网盘图片链接**加入预览。现在的去重只比较预览 URL。原图和副本的路径、来源不同，所以同一张图占了两个位置。我用相同结构在本地复现了 `2 张原图 + 2 个网盘链接 = 4 个预览项`。 [预览收集逻辑](E:/Workspaces/github/Ltre/codex-cli-helper/apps/web/src/ClientWorkspace.vue:699) · [图集计数](E:/Workspaces/github/Ltre/codex-cli-helper/apps/web/src/MessageGallery.vue:18)
+
+	### 建议怎么做
+
+	- **一张图只占一个预览位置。** 只比对本回合的生图结果和最终回复引用的网盘图片。先按文件大小筛选，再由服务端比较内容指纹。确认内容相同后，把两条路径归到同一个预览项。本例就会显示 **「生成图片 2 张」**。如果网盘里的图经过裁剪或压缩，内容已变，就保留为独立预览。
+	- **原图优先，网盘副本兜底。** 原图路径从生图完成事件的 `savedPath` 获取，再由 Worker 校验允许读取的来源。现有代码在归类和读取两处写死了 `.codex/generated_images`，实现时应统一使用可配置的来源。已经配对的原图以后被清理或读不到时，同一个预览位置可以切到副本。正文里的网盘下载链接继续指向你指定的交付文件。 [生图事件](E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/turn-progress.ts:106) · [来源归类](E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/conversations.ts:280) · [预览读取](E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/worker.ts:371)
+
+	目录监听能告诉系统「这里有文件变动」，但无法可靠判断新文件是从哪张图复制来的。项目的生图清理功能已经用**大小筛选加内容指纹**确认网盘里是否有相同成品。图集可以复用这个比对思路，只检查当前回合的候选文件，避免扫描整个网盘。 [现有副本比对](E:/Workspaces/github/Ltre/codex-cli-helper/apps/server/generated-images.ts:78)
+
+	本轮只做了源码排查和本地复现，未修改代码，也未读取 SG_TX 的原始图片。
+
+
+
+结论：
+
+
+
+	那就按这个方案改。只比对当前回合的原图和交付文件，内容相同才合并。原图路径用生图事件返回的 savedPath，别写死目录。预览优先用原图，读不到再用已配对的副本，正文下载链接保留，不用监听复制。

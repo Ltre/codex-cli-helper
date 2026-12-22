@@ -1,6 +1,6 @@
 import multipart from '@fastify/multipart';
 import path from 'node:path';
-import { readFile, readlink, readdir, stat, statfs } from 'node:fs/promises';
+import { readFile, readlink, readdir, realpath, stat, statfs } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { server } from './http.js';
 import { checkVersion, Files, previewLimit, textContent, webUploadLimit } from './files.js';
@@ -21,7 +21,7 @@ import sharp from 'sharp';
 import { folderArchive } from './folder-archive.js';
 import { Readable } from 'node:stream';
 import { defaultStorageQuota } from './storage-quota.js';
-import { Rules } from './rules.js';
+import { defaultOutputRule, Rules } from './rules.js';
 import { installSkill, installedSkills, reviewSkill, uninstallSkill } from './skills.js';
 import { PaidTurns } from './paid-turns.js';
 import { isPaidOperation, paidMessageOperation } from './paid-slots.js';
@@ -30,6 +30,7 @@ import { HomeStorage } from './home-storage.js';
 import { GeneratedImages } from './generated-images.js';
 import { WorkerBackupSources } from './backup-sources.js';
 import { addWorkerWebviewRoute } from './webview-routes.js';
+import { compressionSpec, ImageCompression } from './image-compression.js';
 async function hasUidCodex(uid: number) {
   if (process.platform !== 'linux') return false;
   for (const pid of await readdir('/proc')) {
@@ -53,8 +54,21 @@ export async function worker(config: WorkerConfig) {
   await rules.initializeGuide().catch(() => { app.log.warn('Rule directory could not be initialized'); });
   const loginDb = new DatabaseSync(path.join(config.stateDir, 'client-activity.sqlite'));
   const meter = new WorkMeter(loginDb);
+  const compression = new ImageCompression(files, loginDb);
   meter.recover();
-  const conversations = new Conversations(config, rollouts, undefined, rules, meter);
+  const conversations = new Conversations(config, rollouts, undefined, rules, meter, async value => {
+    const segments = parts(value, true);
+    try {
+      const expected = path.join(files.upload.root, ...segments);
+      return await files.upload.directory(segments.join('/'), async directory => {
+        requireValue(await realpath(directory) === expected, '指定的基准目录已变化，请重新选择', 409);
+        return expected;
+      });
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw new AppError(409, '指定的基准目录不存在或无法访问，请重新选择');
+    }
+  });
   const paidTurns = new PaidTurns(loginDb);
   const activity = new ClientActivity(loginDb);
   const codexAccount = new CodexAccount(() => new Codex(config.homeDir, config.homeDir), owner => {
@@ -71,6 +85,25 @@ export async function worker(config: WorkerConfig) {
   await app.register(multipart, { limits: { fileSize: webUploadLimit + 1, files: 1, fields: 0, parts: 1 }, throwFileSizeLimit: false });
   app.addContentTypeParser('application/octet-stream', (_request, payload, done) => done(null, payload));
   app.get('/health', async () => ({ ok: true, uid: config.uid }));
+  app.post('/internal/install-output-rule', async () => {
+    const content = await readFile(new URL('./' + defaultOutputRule, import.meta.url), 'utf8');
+    await rules.installDefaultOutputRule(content);
+    return { ok: true };
+  });
+  let scanningCompression = false;
+  app.post('/internal/compression/quote', async request => {
+    owner(request);
+    requireValue(!scanningCompression, '正在核对其他图片目录，请稍后重试', 429);
+    scanningCompression = true;
+    try { return await compression.quote(compressionSpec(request.body)); }
+    finally { scanningCompression = false; }
+  });
+  app.post<{ Params: { id: string } }>('/internal/compression/:id', async request => {
+    const { spec, total, quota } = request.body as any;
+    return compression.start(owner(request), request.params.id, compressionSpec(spec), total, quota);
+  });
+  app.get<{ Params: { id: string } }>('/internal/compression/:id', async request => compression.status(owner(request), request.params.id));
+  app.delete<{ Params: { id: string } }>('/internal/compression/:id', async request => compression.cancel(owner(request), request.params.id));
   const owner = (request: { headers: Record<string, string | string[] | undefined> }) => String(request.headers['x-codex-environment'] ?? '');
   const storageLimit = (request: { headers: Record<string, string | string[] | undefined> }) => Number(request.headers['x-codex-storage-quota'] ?? defaultStorageQuota);
   const contentBytes = (value: unknown) => typeof value === 'string' && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0;
@@ -310,6 +343,7 @@ export async function worker(config: WorkerConfig) {
       if (!result) return reply.redirect('/desktop-download', 303);
       return reply.type('application/zip').header('Cache-Control', 'private, no-store')
         .header('X-Codex-Zip-Price', result.price)
+        .header('X-Codex-Zip-Inventory', [result.total, result.files, result.directories].join(','))
         .header('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(result.name)).send(result.data);
     } finally { archiveJobs--; }
   });
@@ -462,6 +496,6 @@ export async function worker(config: WorkerConfig) {
     if (result.outcome === 'reset') reply.header('X-Codex-Reset-Applied', '1');
     return result;
   });
-  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); conversations.close(); loginDb.close(); await backupSources.close(); await rules.close(); await chunks.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });
+  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); conversations.close(); await compression.close(); loginDb.close(); await backupSources.close(); await rules.close(); await chunks.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });
   return app;
 }

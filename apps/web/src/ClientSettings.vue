@@ -252,10 +252,20 @@ async function signOutCodex() {
   const environment = props.environment;
   logoutBusy.value = true; logoutError.value = logoutResult.value = '';
   try {
-    try { await ElMessageBox.confirm('解绑当前运行环境的 Codex 账号？会话、文件与技能仍会保留。', '解绑 Codex 账号', { confirmButtonText: '解绑 Codex', cancelButtonText: '取消' }); }
-    catch { return; }
+    if (!props.totpEnabled) {
+      try { await ElMessageBox.confirm('请先绑定两步验证密钥，再解绑 Codex 账号。', '需要两步验证', { confirmButtonText: '去绑定', cancelButtonText: '取消' }); }
+      catch { return; }
+      await startTotpBinding();
+      return;
+    }
+    let totp: string;
+    try {
+      totp = (await ElMessageBox.prompt('输入当前 6 位动态验证码，确认解绑此运行环境的 Codex 账号。', '解绑 Codex 账号', {
+        confirmButtonText: '验证并解绑', cancelButtonText: '取消', inputPattern: /^\d{6}$/, inputErrorMessage: '请输入 6 位动态验证码',
+      })).value;
+    } catch { return; }
     if (environment !== props.environment) return;
-    await props.request(scoped('/codex/logout', environment), 'POST', {});
+    await props.request(scoped('/codex/logout', environment), 'POST', { totp });
     bindingCache.delete(environment);
     emit('codexLogout', environment);
     if (environment === props.environment) {
@@ -458,6 +468,8 @@ async function submitPassword() {
 .client-settings h1 { font-size: 24px; margin: 0; }
 .settings-card { margin: 12px 0; padding: 16px; border: 1px solid var(--app-line); border-radius: 8px; background: var(--app-surface); }
 .billing-card { position: relative; }
+.storage-options { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+.storage-options :deep(.el-button) { margin: 0; }
 .slot-settings summary { cursor: pointer; }
 .slot-settings summary h2 { display: inline; margin-inline-start: 4px; }
 .slot-settings-content { color: var(--app-muted); font-size: .88rem; margin-block-start: 8px; }

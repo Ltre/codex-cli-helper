@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { requireValue } from './common.js';
 import type { MilkBilling } from './milk-billing.js';
 
-export const runtimeSlotFees = [0, 1200, 2000, 2800];
+export const runtimeSlotFees = [0, 1200, 2000, 2800, 3600, 4400, 5200, 6000, 6800, 7600, 8400, 9200];
 const fees = runtimeSlotFees;
 const offset = 8 * 60 * 60_000;
 const dayMs = 86_400_000;
@@ -92,7 +92,7 @@ export class RuntimeSlots {
     this.db.prepare('DELETE FROM runtime_slot_idle WHERE environment=?').run(environment);
   }
   assign(account: number, environment: string, slot: unknown) {
-    requireValue(slot === null || Number.isInteger(slot) && Number(slot) >= 0 && Number(slot) <= 3, '运行环境槽位无效');
+    requireValue(slot === null || Number.isInteger(slot) && Number(slot) >= 0 && Number(slot) < fees.length, '运行环境槽位无效');
     return this.transaction(() => {
       this.account(account);
       this.collectIdle(account);
@@ -127,12 +127,12 @@ export class RuntimeSlots {
       }
       return { slot, expires };
     });
-    return { environments, current, leases, periods: periods.map(row => ({ ...row, starts: monthStart(row.month) })), fees, idleDaily: 20, cancellableFrom: now + 2 };
+    return { environments, current, leases, periods: periods.map(row => ({ ...row, starts: monthStart(row.month) })), fees, idleDaily: 20, cancellableFrom: now + 1 };
   }
   quote(account: number, slotValue: unknown, monthValue: unknown, now = Date.now(), cancelFrom?: unknown) {
     this.account(account);
-    requireValue(typeof slotValue === 'number' && Number.isInteger(slotValue) && slotValue >= 1 && slotValue <= 3 &&
-      typeof monthValue === 'number' && Number.isInteger(monthValue) && monthValue >= 0 && monthValue <= 1200, '请选择 1～3 个附加槽位及有效租用月数');
+    requireValue(typeof slotValue === 'number' && Number.isInteger(slotValue) && slotValue >= 1 && slotValue < fees.length &&
+      typeof monthValue === 'number' && Number.isInteger(monthValue) && monthValue >= 0 && monthValue <= 1200, '请选择 1～11 个附加槽位及有效租用月数');
     const month = monthAt(now);
     const existing = this.db.prepare('SELECT month,slots,paid,valid_until FROM runtime_slot_months WHERE account=? AND month>=? ORDER BY month')
       .all(account, month) as unknown as Period[];
@@ -140,8 +140,8 @@ export class RuntimeSlots {
     const currentSlots = currentPeriod?.slots ?? 0;
     const activeSlots = currentPeriod?.valid_until != null && currentPeriod.valid_until <= now ? 0 : currentSlots;
     if (cancelFrom !== undefined) {
-      requireValue(typeof cancelFrom === 'number' && Number.isSafeInteger(cancelFrom) && cancelFrom >= month + 2 &&
-        existing.some(row => row.month === cancelFrom) && monthValue === 0, '只能从未来第二个月起撤销已购买的租期', 409);
+      requireValue(typeof cancelFrom === 'number' && Number.isSafeInteger(cancelFrom) && cancelFrom >= month + 1 &&
+        existing.some(row => row.month === cancelFrom) && monthValue === 0, '只能从次月起撤销已购买的租期', 409);
       const details = existing.map(row => {
         const cancel = row.month >= cancelFrom;
         return { month: row.month, starts: monthStart(row.month), before: row.slots, slots: cancel ? 0 : row.slots,

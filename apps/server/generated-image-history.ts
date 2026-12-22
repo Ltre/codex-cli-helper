@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { createZstdDecompress } from 'node:zlib';
 import type { Stats } from 'node:fs';
 import type { FileGuard } from './guard.js';
-import { requireValue } from './common.js';
+import { AppError, requireValue } from './common.js';
 
 export const imageRoot = '.codex/generated_images';
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
@@ -246,8 +246,11 @@ export async function indexedImageReferences(guard: FileGuard, context: ImageCon
       requireValue(identity(await lstat(path.join(directory, file))) === expected, '原生历史索引在扫描期间变化', 409);
       stop();
       const result = await run(process.execPath, ['--input-type=module', '-e', indexReader, path.join(guard.root, '.codex', file),
-        expected, JSON.stringify(tables)], { timeout: stop.remaining(), maxBuffer: 8 * 1024 ** 2 }).catch(() => {
-        requireValue(false, '原生历史索引未能完整扫描，引用范围无法确认', 409);
+        expected, JSON.stringify(tables)], { timeout: stop.remaining(), maxBuffer: 8 * 1024 ** 2 }).catch((error: any) => {
+        const reason = error.code === 2 ? '索引文件身份变化' : error.code === 3 ? '索引表结构或记录类型不兼容' :
+          error.code === 4 ? '索引扫描数据超过 512 MiB' : error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? '引用清单超过输出上限' :
+          error.killed ? '索引扫描耗尽本次时间预算' : /SQLITE_BUSY|database is locked/i.test(error.stderr ?? '') ? '索引当前被占用' : '索引读取失败';
+        throw new AppError(409, '原生历史索引未能完整扫描，引用范围无法确认（' + file + ' · ' + reason + '）', 'IMAGE_INDEX_SCAN_FAILED');
       });
       stop();
       const found = JSON.parse(result.stdout) as { threads: string[]; files: string[]; directories: string[] };

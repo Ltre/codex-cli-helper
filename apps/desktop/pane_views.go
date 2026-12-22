@@ -150,7 +150,7 @@ func (ui *desktopUI) selectEnvironmentButton(account *accountView) *unison.Butto
 		popup := row(1)
 		popup.SetBorder(unison.NewCompoundBorder(unison.NewLineBorder(desktopLine, geom.NewUniformSize(8), geom.NewUniformInsets(1), false), unison.NewEmptyBorder(geom.NewUniformInsets(5))))
 		surface(popup, desktopCard, 8)
-		for _, env := range account.client.account.Environments {
+		for _, env := range account.environments() {
 			key := button(shorten(env.String(), 18), func() {
 				account.selected = env
 				ui.display()

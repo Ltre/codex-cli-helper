@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -77,7 +78,11 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     close() { this.closed = true; }
   }
   const config = { uid: 1000, socket: '', homeDir: home, sessionsDir: path.join(home, '.codex/sessions'), uploadDir: home, trashDir: home, stateDir: path.join(home, 'state') };
-  const rollouts = new Rollouts(config.sessionsDir), c = new Conversations(config, rollouts, (() => { const f = new Fixture(); connections.push(f); return f; }) as any);
+  const rollouts = new Rollouts(config.sessionsDir), c = new Conversations(config, rollouts,
+    (() => { const f = new Fixture(); connections.push(f); return f; }) as any, undefined, undefined, async value => {
+      assert.ok(typeof value === 'string' && !value.includes('..'));
+      return '/upload/' + value;
+    });
   try {
     const { id } = await c.create(); await c.pin(id, true); assert.equal((await c.list())[0].pinned, true);
     await assert.rejects(c.send(id, { text: 'hi', model: 'test-model', effort: 'bogus' }, []), /推理强度/);
@@ -153,6 +158,29 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     await c.controlQueue(id, 'clear', 'environment-a');
     const cleared = c.live(id, 'environment-a');
     assert.deepEqual('queued' in cleared && cleared.queued, []);
+    await c.send(id, { mode: 'queue', text: 'queued file', baseOutputDir: 'first' }, [], 'environment-a');
+    const queueWithFirst = c.live(id, 'environment-a');
+    assert.ok('queueEntries' in queueWithFirst);
+    const first = queueWithFirst.queueEntries[0];
+    const recovered = await c.controlQueue(id, 'withdraw', 'environment-a', first.id);
+    assert.equal(recovered.baseOutputDir, 'first');
+    await c.send(id, { mode: 'queue', text: 'another file', baseOutputDir: 'second' }, [], 'environment-a');
+    const queueWithSecond = c.live(id, 'environment-a');
+    assert.ok('queueEntries' in queueWithSecond);
+    const second = queueWithSecond.queueEntries[0];
+    await c.controlQueue(id, 'steer', 'environment-a', second.id, 'turn-test');
+    const wrapped = calls.filter(call => call.method === 'turn/steer').at(-1).params.input[0].text;
+    assert.ok(wrapped.includes('"/upload/second"') && !wrapped.includes('/upload/first'));
+    await c.send(id, { mode: 'steer', text: 'continue at the default root', expectedTurnId: 'turn-test' }, [], 'environment-a');
+    const reset = calls.filter(call => call.method === 'turn/steer').at(-1).params.input[0].text;
+    assert.match(reset, /【本次任务必须取消之前的产物保存基准目录补充规则】/);
+    assert.match(reset, /~\/mydir\/codex\/upload/);
+    assert.doesNotMatch(reset, /\/upload\/second/);
+    const db = new DatabaseSync(path.join(config.stateDir, 'conversations.sqlite'));
+    try {
+      // Old accepted rule metadata predates the structured directory flag.
+      db.prepare('UPDATE web_rule_messages SET output_directory_used=NULL WHERE output_directory_used=1').run();
+    } finally { db.close(); }
     const renamed = await c.rename(id, 'My title');
     assert.equal(renamed.title, 'My title');
     assert.equal((await c.list())[0].title, 'My title');
@@ -165,6 +193,7 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     assert.equal(loadedPreference.policy, 'full');
     await c.send(id, { text: 'full access in this environment' }, [], 'environment-a');
     const fullTurn = calls.filter(x => x.method === 'turn/start').at(-1).params;
+    assert.match(fullTurn.input[0].text, /【本次任务必须取消之前的产物保存基准目录补充规则】/);
     assert.equal(fullTurn.approvalPolicy, 'never');
     assert.equal(fullTurn.sandboxPolicy.type, 'externalSandbox');
     const fullCli = connections.at(-1)!;

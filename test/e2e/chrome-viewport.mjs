@@ -73,6 +73,14 @@ try {
     const { checkGeneralTickets } = await import('./general-tickets-browser.mjs');
     featureChecks = await checkGeneralTickets(send, process.argv.includes('--check-q261220-3-admin'));
   }
+  if (process.argv.includes('--check-q261221-1')) {
+    const { checkQ261221 } = await import('./workspace-261221-browser.mjs');
+    featureChecks = await checkQ261221(send);
+  }
+  if (process.argv.includes('--check-composer-controls')) {
+    const { checkComposerControls } = await import('./workspace-261221-browser.mjs');
+    featureChecks = { ...featureChecks, composer: await checkComposerControls(send) };
+  }
   if (process.argv.includes('--check-upload-batch-settlement')) {
     const { result, exceptionDetails } = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
       const until = async (read, message) => {

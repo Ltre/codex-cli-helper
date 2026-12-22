@@ -100,9 +100,9 @@ export class CustomerTasks {
     if (event.owner !== source.environment || !Number.isSafeInteger(event.seq) || !Number.isSafeInteger(event.at)) return;
     if (this.db.prepare('SELECT 1 FROM customer_task_events WHERE environment=? AND seq=?').get(source.environment, event.seq)) return;
     if (event.at >= source.since) {
-      if (event.operation && ['sent', 'commentary', 'final'].includes(event.kind)) {
+      if (event.operation && (event.kind === 'sent' || event.kind === 'commentary' || event.kind === 'final')) {
         this.billing.chargeMessage(source.account, event.operation, source.environment + ':' + event.key,
-          event.kind, event.kind === 'final' ? 4 : 1, event.at);
+          event.kind, event.at);
       } else if (event.kind === 'release' && event.operation) this.billing.release(source.account, event.operation);
     }
     this.db.exec('BEGIN IMMEDIATE');

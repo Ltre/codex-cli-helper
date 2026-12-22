@@ -125,7 +125,7 @@ const balancePlot = computed(() => {
               due: data.forecast.planDue, dueLabel: data.forecast.nextPlan ? '下月已有 ' + data.forecast.nextPlan.tier + ' 元套餐' : '下月未登记套餐' },
             { label: '附加运行环境槽位', spec: data.forecast.runtimeSlots + ' 个', until: data.forecast.runtimeUntil,
               due: data.forecast.runtimeDue, renewalNeeded: data.forecast.runtimeRenewalNeeded },
-            ...data.forecast.rented.map((row: any) => ({ label: '附加并行任务槽位 #' + row.slot, spec: '500g/月', until: row.expires })),
+            ...data.forecast.rented.map((row: any) => ({ label: '附加并行任务槽位 #' + row.slot, spec: '1 个', until: row.expires })),
             { label: '网盘容量', spec: formatStorageMB(data.forecast.capacity), due: 0 },
           ]">
             <el-table-column prop="label" label="收费项目" /><el-table-column prop="spec" label="当前规格" />
@@ -136,7 +136,7 @@ const balancePlot = computed(() => {
           </el-table>
           <p>并行任务槽位预计续费 {{ fmt(data.forecast.taskDue) }} · 闲置环境 {{ data.forecast.idle }} 个 · 每环境 {{ fmt(data.forecast.daily) }}/天</p>
           <p>预计下月闲置费用 {{ fmt(data.forecast.idleNext) }} · 预计下月合计 {{ fmt(data.forecast.fixed === null ? null : data.forecast.fixed + data.forecast.idleNext) }}</p>
-          <small>按当前资源和预付有效期估算。余额可用天数按本月 {{ data.core.activeDays ?? 0 }} 个有扣费记录的日期计算日均净消费。</small>
+          <small>按当前资源和预付有效期估算。附加并行槽位按当前 {{ data.forecast.taskRate }}g/月/个预测。余额可用天数按本月 {{ data.core.activeDays ?? 0 }} 个有扣费记录的日期计算日均净消费。</small>
         </section>
         <section v-if="data.rental?.periods.length" class="finance-rental-periods">
           <h3>运行环境槽位租期</h3>

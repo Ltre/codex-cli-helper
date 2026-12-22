@@ -2,11 +2,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import { AppError, requireValue } from './common.js';
 import { defaultStorageQuota } from './storage-quota.js';
 import { gibibyte, mebibyte } from '../../packages/storage-units.js';
+import { defaultPrices, priceKeys, rechargeTiers, type BillingPrices } from '../../packages/billing-prices.js';
 
 export const trafficBlockBytes = 10 * mebibyte;
 export const messagePrice = 1;
-export const storagePrices = new Map([[defaultStorageQuota, 0], [1.5 * gibibyte, 1800], [2 * gibibyte, 3200], [2.5 * gibibyte, 4500], [3 * gibibyte, 6700]]);
-export const storagePriceVersion = 3;
+export const storagePrices = new Map([0, 1800, 3200, 4500, 5700, 6800, 7800, 8700, 9500, 10200, 10800]
+  .map((price, index) => [defaultStorageQuota + index * gibibyte / 2, price]));
+export const storagePriceVersion = 4;
 const rechargeRates = new Map([[10, 1000], [20, 2050], [50, 5200], [100, 10500], [200, 21200], [300, 31850], [500, 53200]]);
 const monthlyRates = new Map([[30, 3000], [50, 5100], [80, 8500]]);
 export const monthlyTaskSlots = new Map([[30, 1], [50, 2], [80, 3]]);
@@ -50,6 +52,9 @@ export class MilkBilling {
         purpose TEXT NOT NULL, amount INTEGER NOT NULL, balance INTEGER NOT NULL, occurred INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS milk_billing_settings(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS milk_price_policy(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,prices TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS milk_turn_prices(id TEXT PRIMARY KEY REFERENCES milk_holds(id) ON DELETE CASCADE,
+        sent INTEGER NOT NULL,commentary INTEGER NOT NULL,final INTEGER NOT NULL,debt INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS milk_storage_entitlements(
         account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
         quota INTEGER NOT NULL, operation_id TEXT NOT NULL UNIQUE
@@ -117,7 +122,7 @@ export class MilkBilling {
   paymentOptions(account: number) {
     const owner = this.db.prepare('SELECT expires_at FROM accounts WHERE id=? AND admin=0').get(account);
     requireValue(owner, '客户账号不存在', 404);
-    return { ...rechargeCatalog, expiresAt: owner.expires_at };
+    return { ...rechargeCatalog, recharge: this.rechargePrices(), expiresAt: owner.expires_at };
   }
   monthlyPeriods(account: number) {
     return this.db.prepare(`SELECT tier,starts,ends,milk,released FROM milk_monthly_periods p WHERE account=? AND ends>?
@@ -268,12 +273,34 @@ export class MilkBilling {
       }
     });
   }
-  receivePayment(account: number, input: { kind?: unknown; yuan?: unknown; reference?: unknown; endAt?: unknown; months?: number }, after?: () => void) {
+  prices() {
+    const row = this.db.prepare('SELECT version,prices FROM milk_price_policy WHERE id=1').get();
+    return { version: Number(row?.version ?? 1), prices: row
+      ? { ...defaultPrices, ...JSON.parse(String(row.prices)) } as BillingPrices : { ...defaultPrices } };
+  }
+  setPrices(input: any) {
+    return this.atomically(() => {
+      const policy = this.prices();
+      requireValue(input?.version === policy.version, '计费配置已变化，请刷新后重新核对', 409);
+      requireValue(input.prices && priceKeys.every(key => Number.isSafeInteger(input.prices[key]) &&
+        input.prices[key] >= (key === 'debt' ? 0 : 1) && input.prices[key] <= 1_000_000), '请填写有效的整数计费参数');
+      const prices = Object.fromEntries(priceKeys.map(key => [key, input.prices[key]])) as BillingPrices;
+      const version = policy.version + 1;
+      this.db.prepare('INSERT INTO milk_price_policy VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,prices=excluded.prices')
+        .run(version, JSON.stringify(prices));
+      return { version, prices };
+    });
+  }
+  rechargePrices(prices = this.prices().prices) {
+    return rechargeTiers.map(yuan => [yuan, prices[`recharge${yuan}`]] as [number, number]);
+  }
+  receivePayment(account: number, input: { kind?: unknown; yuan?: unknown; reference?: unknown; endAt?: unknown; months?: number;
+    issued?: number; expectedMilk?: unknown }, after?: () => void) {
     const { kind, yuan, reference, endAt, months } = input;
     requireValue((kind === 'recharge' || kind === 'monthly') && typeof yuan === 'number', '请选择收款用途和档位');
     requireValue(typeof reference === 'string' && /^[a-zA-Z0-9_.:-]{3,100}$/.test(reference),
       '转账参考号须为 3～100 位英文字母、数字或 _.:-，不能含空格');
-    const amount = (kind === 'monthly' ? monthlyRates : rechargeRates).get(yuan);
+    const amount = kind === 'monthly' ? monthlyRates.get(yuan) : input.issued ?? new Map(this.rechargePrices()).get(yuan);
     requireValue(amount !== undefined && (kind === 'recharge' || months !== undefined || typeof endAt === 'number' && Number.isSafeInteger(endAt)),
       '未确认的收款档位或有效期');
     return this.atomically(() => {
@@ -285,6 +312,8 @@ export class MilkBilling {
         after?.();
         return { ...this.wallet(account), issued: previous.issued, fee: previous.fee, expiresAt: previous.end_at, repeated: true };
       }
+      requireValue(kind !== 'recharge' || input.expectedMilk === undefined || input.expectedMilk === amount,
+        '充值兑换比例已变化，请重新打开收款表单核对', 409);
       const fee = 0, now = Date.now();
       const quote = kind === 'monthly' && months !== undefined ? this.monthlyQuote(account, yuan, months, now) : undefined;
       if (!quote) this.paymentOptions(account);
@@ -378,20 +407,22 @@ export class MilkBilling {
     requireValue(row, '客户账号不存在', 404);
     return { ...row, available: row.balance - row.frozen };
   }
-  chargeMessage(account: number, hold: string, event: string, kind: string, amount: number, at: number) {
+  chargeMessage(account: number, hold: string, event: string, kind: 'sent' | 'commentary' | 'final', at: number) {
     return this.atomically(() => {
       const purpose = 'codex_' + kind;
       if (this.db.prepare('SELECT 1 FROM milk_billing_ledger WHERE operation_id=? UNION ALL SELECT 1 FROM milk_charge_exceptions WHERE event=?').get(event, event)) return;
       const reservation = this.getHold(hold);
       if (!reservation || reservation.account_id !== account || reservation.state !== 'open' || reservation.purpose !== 'codex_turn') return;
-      const remaining = reservation.amount - reservation.amount_settled;
-      const floor = kind === 'final' ? -50 : -45;
+      const price = this.db.prepare('SELECT sent,commentary,final,debt FROM milk_turn_prices WHERE id=?').get(hold) as
+        Pick<BillingPrices, 'sent' | 'commentary' | 'final' | 'debt'> | undefined ?? defaultPrices;
+      const remaining = reservation.amount - reservation.amount_settled, amount = price[kind];
+      const floor = kind === 'final' ? -price.debt : Math.min(0, price.final + 1 - price.debt);
       if (this.wallet(account).available + remaining - amount < floor) {
         this.db.prepare('INSERT INTO milk_charge_exceptions VALUES(?,?,?,?,?,?)').run(event, account, purpose, amount, at, '欠费上限，未扣款');
         return;
       }
       this.db.prepare('UPDATE accounts SET milk=milk-? WHERE id=?').run(amount, account);
-      const capture = Math.min(amount, kind === 'commentary' ? Math.max(remaining - 4, 0) : remaining);
+      const capture = Math.min(amount, kind === 'commentary' ? Math.max(remaining - price.final, 0) : remaining);
       this.db.prepare('UPDATE milk_holds SET amount_settled=amount_settled+?,updated=? WHERE id=?').run(capture, Date.now(), hold);
       this.db.prepare(`INSERT INTO milk_billing_ledger(account_id,username,operation_id,purpose,amount,balance,occurred)
         SELECT id,username,?,?,?,milk,? FROM accounts WHERE id=?`).run(event, purpose, amount, at, account);
@@ -414,9 +445,19 @@ export class MilkBilling {
   holdPaidTurn(account: number, slot: string, message: string, purpose: string, amount: number, apply: () => void) {
     return this.atomically(() => {
       this.openHold(account, slot, purpose, amount, apply);
-      this.openHold(account, message, 'codex_turn', 15);
+      this.openMessageHold(account, message);
     });
   }
+  holdMessage(account: number, id: string) {
+    return this.atomically(() => this.openMessageHold(account, id));
+  }
+  private openMessageHold(account: number, id: string) {
+    const previous = this.getHold(id);
+    const { sent, commentary, final, debt } = this.prices().prices;
+    return this.openHold(account, id, 'codex_turn', previous?.amount ?? Math.max(15, sent + final), () =>
+      this.db.prepare('INSERT INTO milk_turn_prices VALUES(?,?,?,?,?)').run(id, sent, commentary, final, debt));
+  }
+  holdAmount(id: string) { return this.getHold(id)?.amount; }
   private openHold(account: number, id: string, purpose: string, amount: number, apply?: () => void) {
     requireValue(operationKey.test(id) && /^[a-z_]{1,32}$/.test(purpose) && Number.isSafeInteger(amount) && amount > 0, '计费授权参数无效');
       const prior = this.getHold(id);
@@ -441,7 +482,8 @@ export class MilkBilling {
       requireValue(row.state === 'open', '计费授权已经释放', 409);
       apply?.();
       const now = Date.now();
-      const changed = this.db.prepare('UPDATE accounts SET milk=milk-? WHERE id=? AND milk>=?').run(amount, account, amount);
+      const changed = this.db.prepare('UPDATE accounts SET milk=milk-? WHERE id=? AND (milk>=? OR ?=\'image_compression\')')
+        .run(amount, account, amount, row.purpose);
       requireValue(changed.changes === 1, '账户余额已变化，待核对', 409);
       this.db.prepare("UPDATE milk_holds SET state='settled',amount_settled=?,updated=? WHERE id=?").run(amount, now, id);
       const balance = this.wallet(account);

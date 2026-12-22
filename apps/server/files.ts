@@ -165,34 +165,42 @@ export class Files {
   }
   async directorySizes(paths: unknown) {
     requireValue(Array.isArray(paths) && paths.length <= 12 && paths.every(item => typeof item === 'string'), '目录统计请求无效');
-    const results: { path: string; bytes: number | null }[] = [];
+    const results: { path: string; bytes: number | null; files?: number; directories?: number }[] = [];
     const signal = AbortSignal.timeout(2500);
-    for (const relative of paths) results.push({ path: relative, bytes: await this.directoryBytes(relative, signal).catch(() => null) });
+    for (const relative of paths) {
+      const stats = await this.directoryStats(relative, signal).catch(() => null);
+      results.push({ path: relative, ...(stats ?? { bytes: null }) });
+    }
     return { results };
   }
   async desktopDirectorySize(relative: unknown, signal: AbortSignal) {
     parts(relative);
     if (this.desktopSizeBusy) return { bytes: null };
     this.desktopSizeBusy = true;
-    try { return { bytes: await this.directoryBytes(relative as string, AbortSignal.any([signal, AbortSignal.timeout(75_000)])).catch(() => null) }; }
+    try { return { bytes: (await this.directoryStats(relative as string, AbortSignal.any([signal, AbortSignal.timeout(75_000)])).catch(() => null))?.bytes ?? null }; }
     finally { this.desktopSizeBusy = false; }
   }
-  private async directoryBytes(relative: string, signal: AbortSignal, device?: number): Promise<number> {
+  private async directoryStats(relative: string, signal: AbortSignal, device?: number): Promise<{ bytes: number; files: number; directories: number }> {
     signal.throwIfAborted();
     return this.upload.directory(relative, async directory => {
       const root = await lstat(directory);
       requireValue(root.isDirectory() && (device === undefined || root.dev === device), '目录已变化');
-      let bytes = 0;
+      const result = { bytes: 0, files: 0, directories: 0 };
       for await (const entry of await opendir(directory)) {
         signal.throwIfAborted();
         if (entry.isSymbolicLink() || entry.name.startsWith('.upload-')) continue;
-        if (entry.isDirectory()) bytes += await this.directoryBytes(relative + '/' + entry.name, signal, root.dev);
+        if (entry.isDirectory()) {
+          const child = await this.directoryStats(relative + '/' + entry.name, signal, root.dev);
+          result.bytes += child.bytes;
+          result.files += child.files;
+          result.directories += child.directories + 1;
+        }
         else if (entry.isFile()) {
           const stat = await lstat(path.join(directory, entry.name));
-          if (stat.isFile()) bytes += stat.size;
+          if (stat.isFile()) { result.bytes += stat.size; result.files++; }
         }
       }
-      return bytes;
+      return result;
     });
   }
   async readText(relative: string) {
@@ -257,12 +265,14 @@ export class Files {
     }
     return { results };
   }
-  private async copyEntry(source: string, destination: string, expected: string, quota: number) {
+  async copyEntry(source: string, destination: string, expected: string, quota: number, compressionSignal?: AbortSignal) {
     return this.upload.parent(destination, target => this.quota.run(async () => {
       const stage = path.join(path.dirname(target), '.upload-' + randomUUID());
       let entries = 0, bytes = 0;
       const copy = async (relative: string, output: string, depth: number): Promise<void> => {
-        requireValue(++entries <= 2000 && depth <= 32, '目录过大，请使用桌面客户端', 413);
+        compressionSignal?.throwIfAborted();
+        requireValue(++entries <= (compressionSignal ? 20_000 : 2000) && depth <= (compressionSignal ? 64 : 32),
+          '目录超过单次处理上限', 413);
         await this.upload.parent(relative, async file => {
           const stat = await lstat(file);
           if (!depth) checkVersion(stat, expected);
@@ -277,13 +287,14 @@ export class Files {
           }
           requireValue(stat.isFile(), '目录包含链接或特殊文件', 415);
           bytes += stat.size;
-          requireValue(bytes <= 100 * 1024 ** 2, '复制内容过大，请使用桌面客户端', 413);
+          requireValue(bytes <= (compressionSignal ? quota : 100 * 1024 ** 2), '复制内容过大，请检查网盘容量', 413);
           const handle = await this.upload.read(relative);
           try {
             requireValue(fileVersion(await handle.stat()) === fileVersion(stat), '源文件已变化', 409);
             const dest = await open(output, 'wx', 0o600);
             try {
               if (stat.size) for await (const chunk of handle.createReadStream({ end: stat.size - 1, autoClose: false })) {
+                compressionSignal?.throwIfAborted();
                 await dest.writeFile(chunk);
               }
               await dest.sync();
@@ -295,7 +306,9 @@ export class Files {
       };
       try {
         await copy(source, stage, 0);
+        compressionSignal?.throwIfAborted();
         await this.quota.requireRoom(bytes, quota);
+        compressionSignal?.throwIfAborted();
         if ((await lstat(stage)).isDirectory()) {
           requireValue(process.platform === 'linux', '当前系统不支持目录复制', 501);
           await this.publishDirectory(stage, target);

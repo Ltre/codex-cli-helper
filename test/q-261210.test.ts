@@ -19,6 +19,7 @@ test('customer TOTP retains the full session age and cannot replay binding, chal
     const password = 'fixture only password 0123';
     await db.create('client-test', password);
     const before = await db.login('client-test', password);
+    const other = await db.login('client-test', password);
     assert.equal(before.maxAge, 30 * 24 * 60 * 60);
     const enrollment = db.beginTotp(before.account.id, before.token, true);
     const step = Math.floor(Date.now() / 30_000);
@@ -27,6 +28,7 @@ test('customer TOTP retains the full session age and cannot replay binding, chal
     const binding = db.confirmTotp(before.account.id, before.token, totpCode(enrollment.secret, step - 1), true);
     assert.equal(binding.maxAge, before.maxAge);
     assert.equal(db.session(before.token), undefined);
+    assert.equal(db.session(other.token)?.id, before.account.id);
     await assert.rejects(db.login('client-test', password), /TOTP/);
     const challenge = await db.login('client-test', password, true);
     assert.ok('challenge' in challenge);

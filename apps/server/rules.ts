@@ -16,6 +16,10 @@ const maxPromptBytes = 384 * 1024;
 const sessionKey = /^[a-f0-9]{64}$/;
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const journalName = '.rules-operation.json';
+export const defaultOutputRule = 'path-base-on-CODEX_UPLOAD v2.md';
+const outputDirectoryHeading = '【本次任务的产物保存基准目录补充规则】';
+const outputDirectoryIntro = '本规则是 `path-base-on-CODEX_UPLOAD v2.md` 的专项补充，仅在本次任务中生效，不替代或废止原有规则。';
+export const legacyOutputDirectoryMarker = JSON.stringify(outputDirectoryHeading + '\n\n' + outputDirectoryIntro).slice(1, -1);
 
 function fileName(candidate: unknown) {
   const names = parts(candidate);
@@ -47,6 +51,17 @@ export class Rules {
     this.directory = path.join(home, 'mydir', 'codex', 'rules');
   }
   async initializeGuide() { await this.init(); }
+  installDefaultOutputRule(content: string) {
+    return this.run(async () => {
+      const existing = await this.read(defaultOutputRule, true);
+      if (existing === undefined) await this.write(defaultOutputRule, content, true);
+      else requireValue(existing === content, '现有基准目录规则内容不同，已保留', 409);
+      const config = (await this.config()).value;
+      if (config.rules.some(rule => rule.file === defaultOutputRule)) return;
+      config.rules.push({ file: defaultOutputRule, enabled: true, injectContent: true });
+      await this.write('user-rules.json', JSON.stringify(configuration(config, 'user'), null, 2));
+    });
+  }
   private async init() {
     if (!this.guard) {
       await privateDirectory(this.directory);
@@ -202,10 +217,10 @@ export class Rules {
   async close() { await this.pending; await this.guard?.close(); }
 }
 
-export function composeRules(snapshot: RuleSnapshot, previous: AppliedRule[], originalPrompt: string, messageText: string): RuleMessage | undefined {
+export function composeRules(snapshot: RuleSnapshot, previous: AppliedRule[], originalPrompt: string, messageText: string, baseDirectory?: string | null): RuleMessage | undefined {
   const active = new Set(snapshot.map(item => item.rule.filename));
   const changed = previous.some(rule => !active.has(rule.filename));
-  if (!snapshot.length && !changed) return;
+  if (!snapshot.length && !changed && baseDirectory === undefined) return;
   const messageId = randomUUID();
   const explanation = changed ? '规则集合已变化。此前指定、但本次未列出的规则不再作为当前任务的额外约束。若无条目，则此前附加的规则已全部取消。' : '';
   const rules = snapshot.map(({ rule, content }) => [
@@ -217,7 +232,30 @@ export function composeRules(snapshot: RuleSnapshot, previous: AppliedRule[], or
     '此列表是当前生效的规则集合。路径条目需读取，带正文条目直接使用正文。',
     explanation, rules, '只读取明确指定的规则。任何时候均不得写入 ~/mydir/codex/rules 内的任何条目。',
     '【用户原始请求】', messageText,
+    baseDirectory === undefined ? '' : baseDirectory === null ? cancelOutputDirectorySupplement : outputDirectorySupplement(baseDirectory),
   ].filter(Boolean).join('\n');
   requireValue(Buffer.byteLength(composedPrompt) <= maxPromptBytes, '规则注入后消息超过 384 KiB，请减少全文注入规则', 413);
   return { messageId, originalPrompt, composedPrompt, appliedRules: snapshot.map(item => item.rule), changed };
+}
+
+const cancelOutputDirectorySupplement = [
+  '\n【本次任务必须取消之前的产物保存基准目录补充规则】', '',
+  '本次未指定产物保存基准目录。即使是继续之前的任务，也必须忽略历史消息、摘要和计划中的旧基准目录。',
+  '本次新产物默认保存到 `~/mydir/codex/upload`。相对保存路径从该默认根目录解析，并保留本次要求的子目录与文件名。',
+  '本次明确指定的绝对路径或 `~` 路径，以及读取和原位编辑，仍按 `path-base-on-CODEX_UPLOAD v2.md` 处理。',
+].join('\n');
+
+function outputDirectorySupplement(directory: string) {
+  return [
+    '\n' + outputDirectoryHeading, '', outputDirectoryIntro, '',
+    '客户端已显式指定本次任务的产物保存基准目录为：', '',
+    JSON.stringify(directory).replace(/[`\u2028\u2029]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0')), '',
+    '1. 仅在解析本次任务生成产物的相对保存路径及未指定保存位置的情形时，使用上述目录替代原有的默认基础目录。该保存基准优先于用户提示词中其他相对保存基准的约定。',
+    '2. 用户明确指定以 `/` 或 `~` 开头的保存路径时，仍严格按照原有 `path-base-on-CODEX_UPLOAD v2.md` 规则解析。',
+    '3. 完整保留用户对产物子目录、目录层级、分类方式、拆分方式、文件命名规律、编号、格式及其他保存细节的要求。不得扁平化目录结构，不得重复拼接基准目录，不得擅自增加无关目录。',
+    '4. 原有 `path-base-on-CODEX_UPLOAD v2.md` 规则中关于读取、查找、查看、上传、提取、下载等操作的路径解析方式保持不变。本规则不改变 Codex 工作目录，不改变已有文件的原位编辑位置，也不影响项目内部资源引用关系。对于本次任务已生成的文件，后续操作应使用其实际保存路径。',
+    '5. 对于相对保存路径，不得通过上级目录引用逃逸至指定基准目录之外。',
+    '6. 任务结束前核实最终产物的实际保存位置，并按原有规则向用户展示解析后的完整路径。', '',
+    '除上述产物保存基准目录的局部覆盖外，原有 `path-base-on-CODEX_UPLOAD v2.md` 规则及用户任务中的其他要求继续有效。',
+  ].join('\n');
 }

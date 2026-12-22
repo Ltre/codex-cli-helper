@@ -53,7 +53,7 @@ export class PaidSlots {
         existing.session_id === slot.session_id && existing.kind === slot.kind, '预约标识已被使用', 409);
       return existing;
     }
-    this.billing.holdPaidTurn(slot.account_id, slot.id, paidMessageOperation(slot.id), 'paid_slot_' + slot.kind, paidSlotPrice[slot.kind], () => {
+    this.billing.holdPaidTurn(slot.account_id, slot.id, paidMessageOperation(slot.id), 'paid_slot_' + slot.kind, this.billing.prices().prices[slot.kind], () => {
       requireValue(!this.db.prepare("SELECT 1 FROM paid_slots WHERE account_id=? AND environment=? AND session_id=? AND state IN ('waiting','starting','active')")
         .get(slot.account_id, slot.environment, slot.session_id), '该会话已有预约或临时任务', 409);
       this.db.prepare('INSERT INTO paid_slots VALUES(?,?,?,?,?,?,?, ?,NULL,NULL)')
@@ -109,7 +109,7 @@ export class PaidSlots {
       const result = await this.run(slot, slot.state === 'starting' && this.available(slot));
       if (result.accepted) {
         const target = result.state === 'done' || result.state === 'failed' ? result.state : 'active';
-        if (slot.state === 'starting') this.billing.settle(slot.account_id, slot.id, paidSlotPrice[slot.kind],
+        if (slot.state === 'starting') this.billing.settle(slot.account_id, slot.id, this.billing.holdAmount(slot.id) ?? paidSlotPrice[slot.kind],
           () => this.transition(slot.id, target, result.failure));
         else if (target !== 'active') this.transition(slot.id, target, result.failure);
       } else if (result.state === 'failed') {

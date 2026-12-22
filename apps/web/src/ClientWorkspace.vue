@@ -11,6 +11,9 @@ import PromptLibrary from './PromptLibrary.vue';
 import ComposerGlow from './ComposerGlow.vue';
 import RuleLibrary from './RuleLibrary.vue';
 import BatchFileDialog from './BatchFileDialog.vue';
+import MessageGallery from './MessageGallery.vue';
+import ImageCompressionPanel from './ImageCompressionPanel.vue';
+import ComposerOutputDirectory from './ComposerOutputDirectory.vue';
 import ConversationQuestion from './ConversationQuestion.vue';
 import CachedImage from './CachedImage.vue';
 import { clearMediaCache } from './media-cache';
@@ -30,6 +33,7 @@ const props = defineProps<{
   environmentLabel?: string;
   authRevision?: number;
   covered?: boolean;
+  compactComposer?: boolean;
 }>();
 const error = ref('');
 const isActive = ref(false);
@@ -71,7 +75,7 @@ function batchFinished(paths: string[]) {
   void run(refreshFiles);
 }
 function openFile(file: any) {
-  if (file.directory) void run(async () => { directory.value = file.path; await refreshFiles(); });
+  if (file.directory) void run(() => navigateDirectory(file.path));
   else if (file.size < 10_000_000) previewFile.value = file;
 }
 function openWebview(path: string) {
@@ -88,7 +92,7 @@ function openWebview(path: string) {
 const events = ref<ConversationMessage[]>([]), cursor = ref(0), generation = ref(''), uploadRoot = ref('');
 type UploadRow = { id: string; file?: File; name: string; progress: number; state: 'waiting' | 'sending' | 'done' | 'failed'; result?: UploadedFile; error?: string; draft?: string; order: number; directory?: string; batch?: { id: string; expected: number; started: boolean } };
 type Attachment = { path: string; name: string; image: boolean; order: number };
-type Draft = { text: string; attachments: Attachment[] };
+type Draft = { text: string; attachments: Attachment[]; baseOutputDir?: string; withdrawnBaseOutputDir?: string | null };
 const uploads = ref<UploadRow[]>([]), trash = ref<any[]>([]), showingUploads = ref(false);
 const storageKey = 'session:' + props.accountId + ':' + props.environment;
 const drafts = reactive(new Map<string,Draft>());
@@ -98,7 +102,23 @@ function draftFor(session: string) {
 }
 function saveDraft(session: string) {
   const value = draftFor(session);
-  remember(storageKey + ':draft:' + session, value.text || value.attachments.length ? value : undefined);
+  remember(storageKey + ':draft:' + session, value.text || value.attachments.length || value.baseOutputDir !== undefined ||
+    value.withdrawnBaseOutputDir !== undefined ? value : undefined);
+}
+function draftOutputDirectory(value: Draft) {
+  // A withdrawn message can have explicitly had no directory, even if one is now selected.
+  return value.withdrawnBaseOutputDir === undefined ? value.baseOutputDir : value.withdrawnBaseOutputDir ?? undefined;
+}
+const baseOutputDir = computed(() => draftOutputDirectory(draftFor(selected.value)));
+const baseDirectoryPicker = ref<string>();
+watch(selected, () => { baseDirectoryPicker.value = undefined; });
+function setBaseOutputDir(value?: string, session = selected.value) {
+  if (session !== selected.value) return;
+  const source = draftFor(session);
+  source.baseOutputDir = value;
+  source.withdrawnBaseOutputDir = undefined;
+  baseDirectoryPicker.value = undefined;
+  saveDraft(session);
 }
 const draft = computed({ get: () => draftFor(selected.value).text, set: text => { draftFor(selected.value).text = text; saveDraft(selected.value); } });
 const attachments = computed(() => draftFor(selected.value).attachments);
@@ -108,6 +128,8 @@ const fastTurn = ref(initialPreference.fast);
 const defaultPolicy = remembered<Exclude<ApprovalPolicy, 'full'>>(storageKey + ':policy', 'request');
 const policy = ref<ApprovalPolicy>(isApprovalPolicy(initialPreference.policy) ? initialPreference.policy : defaultPolicy);
 const quota = ref<any>(), quotaError = ref(''), live = ref<LiveTurn>();
+const activeProgressLabel = computed(() => live.value?.progress.reduce((label, step) =>
+  !step.done && step.label !== '正在处理' ? step.label : label, '') || '等待 Codex 提供处理摘要');
 const pendingSubmission = shallowRef<{ session: string; rows: ConversationMessage[]; live?: LiveTurn }>();
 const submissionHere = computed(() => pendingSubmission.value?.session === selected.value ? pendingSubmission.value : undefined);
 const queuedLive = computed(() => submissionHere.value ? submissionHere.value.live : live.value);
@@ -163,9 +185,10 @@ async function sendMessage(steer = false) {
   pendingSubmission.value = { session: id, rows: transcript.value, live: live.value };
   let source = draftFor(id);
   const text = source.text, currentAttachments = source.attachments.slice(), modelId = model.value, intensity = effort.value;
+  const baseDirectory = draftOutputDirectory(source), withdrawnBaseDirectory = source.withdrawnBaseOutputDir;
   const strategy = policy.value;
   const message = { text, images: currentAttachments.filter(i => i.image).map(i => i.path), files: currentAttachments.filter(i => !i.image).map(i => i.path), policy: strategy, fast: useFast,
-    operationId: crypto.randomUUID(),
+    operationId: crypto.randomUUID(), baseOutputDir: baseDirectory,
     mode: steer ? 'steer' : 'queue', ...(steer ? { expectedTurnId } : {}),
     ...(modelId ? { model: modelId } : {}), ...(intensity ? { effort: intensity } : {}) };
   try {
@@ -173,8 +196,9 @@ async function sendMessage(steer = false) {
       const r = await api('/sessions', 'POST', { preferences: preferenceBody() });
       id = r.id;
       if (!selected.value && source.text === text && source.attachments.length === currentAttachments.length &&
-          source.attachments.every((item, index) => item.path === currentAttachments[index].path)) {
-        drafts.set(id, { text, attachments: currentAttachments.slice() });
+          source.attachments.every((item, index) => item.path === currentAttachments[index].path) &&
+          source.withdrawnBaseOutputDir === withdrawnBaseDirectory && draftOutputDirectory(source) === baseDirectory) {
+        drafts.set(id, { ...source, text, attachments: currentAttachments.slice() });
         drafts.delete(''); remember(storageKey + ':draft:', undefined);
         source = draftFor(id); saveDraft(id);
         pendingSubmission.value = { session: id, rows: [] };
@@ -185,6 +209,7 @@ async function sendMessage(steer = false) {
     const result: { accepted?: boolean; state?: LiveTurn } = await api('/sessions/' + id + '/messages', 'POST', message);
     if (!result.accepted) throw new Error('未收到发送确认，请核对会话后重试');
     if (source.text === text) source.text = '';
+    if (source.withdrawnBaseOutputDir === withdrawnBaseDirectory) source.withdrawnBaseOutputDir = undefined;
     source.attachments = source.attachments.filter(item => !currentAttachments.some(sent => sent.path === item.path));
     saveDraft(source === draftFor(id) ? id : '');
     if (id === selected.value) {
@@ -195,7 +220,7 @@ async function sendMessage(steer = false) {
   } catch (e: any) {
     if (cancelled(e)) return;
     if (e.code === 'TASK_SLOTS_FULL' && id === selected.value) {
-      slotOffer.value = { session: id, id: crypto.randomUUID(), message };
+      slotOffer.value = { session: id, id: crypto.randomUUID(), message, withdrawnBaseDirectory };
     }
     if (e.status === 409 && /Codex 登录状态/.test(e.message)) { available.value = false; void signIn.value?.retry(); }
     if (id === selected.value || !selected.value) composerError.value = e.message;
@@ -204,9 +229,10 @@ async function sendMessage(steer = false) {
   }
   finally { pendingSubmission.value = undefined; sending.value = false; }
 }
-const slotOffer = ref<{ session: string; id: string; message: { text: string; files: string[]; images: string[] } }>();
+const slotOffer = ref<{ session: string; id: string; message: { text: string; files: string[]; images: string[]; baseOutputDir?: string }; withdrawnBaseDirectory?: string | null }>();
 const paidSlot = ref<{ id: string; kind: string; state: string; failure?: string }>();
 const applyingSlot = ref(false);
+const paidSlotPrices = ref({ reserve: 2, immediate: 80 });
 const applyingSlotKind = ref<'reserve' | 'immediate'>();
 const submittedSlots = new Map<string, NonNullable<typeof slotOffer.value>>();
 let slotReadAt = 0;
@@ -219,12 +245,14 @@ async function readPaidSlot() {
     const result = await api('/sessions/' + session + '/paid-slot');
     if (session === selected.value) {
       paidSlot.value = result.slot;
+      if (result.prices) paidSlotPrices.value = result.prices;
       const submitted = submittedSlots.get(session);
       if (submitted && result.slot?.id === submitted.id && ['active', 'done', 'failed', 'cancelled'].includes(result.slot.state)) {
         submittedSlots.delete(session);
         if (['active', 'done'].includes(result.slot.state)) {
           const source = draftFor(session);
           if (source.text === submitted.message.text) source.text = '';
+          if (source.withdrawnBaseOutputDir === submitted.withdrawnBaseDirectory) source.withdrawnBaseOutputDir = undefined;
           source.attachments = source.attachments.filter(item => ![...submitted.message.files, ...submitted.message.images].includes(item.path));
           saveDraft(session);
           following.value = true;
@@ -238,16 +266,18 @@ async function requestPaidSlot(kind: 'reserve' | 'immediate') {
   if (!offer || applyingSlot.value) return;
   applyingSlot.value = true;
   try {
-    if (kind === 'immediate') await ElMessageBox.confirm('花费 80g 奶粉，立即为本次任务创建临时槽位？', '立即执行确认',
+    const expectedPrice = paidSlotPrices.value[kind];
+    if (kind === 'immediate') await ElMessageBox.confirm('花费 ' + expectedPrice + 'g 奶粉，立即为本次任务创建临时槽位？', '立即执行确认',
       { confirmButtonText: '确认执行', cancelButtonText: '取消' });
     if (offer.session !== selected.value || offer !== slotOffer.value) return;
     const source = draftFor(offer.session);
-    if (source.text !== offer.message.text || source.attachments.length !== offer.message.files.length + offer.message.images.length ||
+    if (source.text !== offer.message.text || draftOutputDirectory(source) !== offer.message.baseOutputDir ||
+        source.withdrawnBaseOutputDir !== offer.withdrawnBaseDirectory || source.attachments.length !== offer.message.files.length + offer.message.images.length ||
         source.attachments.some(file => ![...offer.message.files, ...offer.message.images].includes(file.path))) {
       composerError.value = '输入内容已修改，请重新发送后再预约。'; slotOffer.value = undefined; return;
     }
     applyingSlotKind.value = kind;
-    const result = await api('/sessions/' + offer.session + '/paid-slot', 'POST', { id: offer.id, kind, message: offer.message });
+    const result = await api('/sessions/' + offer.session + '/paid-slot', 'POST', { id: offer.id, kind, message: offer.message, expectedPrice });
     submittedSlots.set(offer.session, offer);
     if (offer.session === selected.value) { paidSlot.value = result.slot; slotOffer.value = undefined; composerError.value = ''; }
   } catch (error: any) {
@@ -281,6 +311,7 @@ async function controlQueue(operation: 'retry' | 'clear' | 'steer' | 'withdraw',
       const result = await api('/sessions/' + id + '/queue', 'POST', { operation, entryId, expectedTurnId: live.value?.turnId });
       if (operation === 'withdraw') {
         source.text = [result.text, source.text].filter(Boolean).join('\n\n');
+        source.withdrawnBaseOutputDir = result.baseOutputDir ?? null;
         for (const item of result.attachments ?? []) referenceFile({ ...item, name: item.path.split('/').at(-1) }, id);
         saveDraft(id);
       }
@@ -357,7 +388,38 @@ let transientHistoryFailures = 0;
 function transientHistory(error: any) {
   return error instanceof TypeError || error?.name === 'TimeoutError' || [502, 503, 504].includes(error?.status);
 }
-const panelMode = ref<'files' | 'trash' | 'subagents'>('files');
+const panelMode = ref<'files' | 'trash' | 'compression' | 'subagents'>('files');
+const compression = ref<InstanceType<typeof ImageCompressionPanel>>();
+type MenuFile = { path: string; name: string; version: string; directory: boolean; unsupported?: boolean; realPath: string };
+const fileMenu = ref<{ file: MenuFile; x: number; y: number }>();
+let holdFileTimer: ReturnType<typeof setTimeout> | undefined, fileOrigin: { x: number; y: number } | undefined, fileLongPress = 0;
+function openFileMenu(event: MouseEvent, file: MenuFile) {
+  if (file.unsupported) return;
+  event.preventDefault();
+  const origin = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect();
+  fileMenu.value = { file, x: Math.max(6, Math.min(event.clientX || origin?.left || 0, innerWidth - 185)),
+    y: Math.max(6, Math.min(event.clientY || origin?.top || 0, innerHeight - 265)) };
+}
+function clearFileHold() { clearTimeout(holdFileTimer); fileOrigin = undefined; }
+function holdFile(event: PointerEvent, file: MenuFile) {
+  clearFileHold();
+  if (event.pointerType !== 'touch' || file.unsupported) return;
+  fileOrigin = { x: event.clientX, y: event.clientY };
+  holdFileTimer = setTimeout(() => { fileLongPress = Date.now(); openFileMenu(event, file); }, 550);
+}
+function moveFileHold(event: PointerEvent) {
+  if (fileOrigin && Math.hypot(event.clientX - fileOrigin.x, event.clientY - fileOrigin.y) > 8) clearFileHold();
+}
+const imageCandidates = (file: MenuFile) => file.directory || /\.(?:png|jpe?g|webp|gif|avif|tiff?|bmp)$/i.test(file.name);
+function compressionDirectory(target: string) {
+  void run(async () => {
+    await navigateDirectory(target);
+    panelMode.value = 'files';
+    if (narrow.value) showTab('files');
+  });
+}
+watch(panelMode, () => { fileMenu.value = undefined; clearFileHold(); });
+onUnmounted(clearFileHold);
 const subagents = ref<{ id: string; nativeId?: string; title: string; marker: string; revision?: string; state?: string }[]>([]);
 const hasSubagents = computed(() => subagents.value.length > 0 || sessions.value.some(session => session.id === selected.value && session.hasSubagents) ||
   live.value?.progress.some(step => step.agent || step.label.startsWith('协作操作')) === true);
@@ -594,6 +656,45 @@ const renderedTranscript = computed(() => {
   while (begin > 0 && rows[begin - 1]?.step && rows[begin - 1].turnId === rows[begin]?.turnId) begin--;
   return rows.slice(begin);
 });
+const sentOpen = ref(false), sentWidth = ref(0), sentGlow = ref('');
+const sentMessages = computed(() => visibleTranscript.value.filter(item => item.role === 'user').slice().reverse());
+const sentKey = (item: ConversationMessage) => item.ruleMessage?.messageId ??
+  (item.turnId && item.itemId ? item.turnId + ':' + item.itemId : item.id);
+const sentSegmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' });
+function sentExcerpt(item: ConversationMessage) {
+  const text = item.ruleMessage?.originalPrompt ?? item.text;
+  return Array.from(sentSegmenter.segment(text || '［附件］'), part => part.segment).slice(0, 15).join('') + '...';
+}
+let sentRevision = 0, sentTimer: ReturnType<typeof setTimeout> | undefined;
+watch(selected, () => { sentOpen.value = false; sentGlow.value = ''; sentRevision++; clearTimeout(sentTimer); });
+onUnmounted(() => { sentRevision++; clearTimeout(sentTimer); });
+function openSent() {
+  sentWidth.value = Math.round((historyBox.value?.closest('.conversation')?.clientWidth ?? innerWidth) * .65);
+  sentOpen.value = true;
+}
+async function jumpSent(item: ConversationMessage) {
+  const rows = visibleTranscript.value, index = rows.findIndex(row => sentKey(row) === sentKey(item));
+  if (index < 0) return;
+  const revision = ++sentRevision;
+  sentOpen.value = false;
+  sentGlow.value = '';
+  clearTimeout(sentTimer);
+  following.value = false;
+  historyLimit.value = Math.max(historyLimit.value, rows.slice(index).filter(row => row.role !== 'operation').length);
+  await nextTick();
+  const view = historyBox.value, key = sentKey(item);
+  const block = [...view?.querySelectorAll<HTMLElement>('[data-sent-key]') ?? []].find(node => node.dataset.sentKey === key);
+  if (!view || !block || revision !== sentRevision) return;
+  const top = Math.max(0, Math.min(view.scrollHeight - view.clientHeight, view.scrollTop + block.getBoundingClientRect().top - view.getBoundingClientRect().top - 10));
+  view.scrollTo({ top, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+  const deadline = performance.now() + 850;
+  while (revision === sentRevision && Math.abs(view.scrollTop - top) > 2 && performance.now() < deadline)
+    await new Promise(requestAnimationFrame);
+  if (revision !== sentRevision) return;
+  if (Math.abs(view.scrollTop - top) > 2) view.scrollTo({ top, behavior: 'instant' });
+  sentGlow.value = key;
+  sentTimer = setTimeout(() => { sentGlow.value = ''; }, 2000);
+}
 const hasOlder = computed(() => olderCursor.value !== null || renderedTranscript.value.length < visibleTranscript.value.length);
 const imagesByReply = computed(() => replyImages(visibleTranscript.value, live.value?.busy ? live.value.turnId : undefined));
 const attachedSteps = computed(() => new Set([...imagesByReply.value.values()].flat().map(preview)));
@@ -633,12 +734,30 @@ watch([messages, () => live.value?.revision], async () => { await nextTick(); to
 const fileNotice = ref('');
 async function run(action: () => Promise<any>) { error.value = ''; try { return await action(); } catch (e: any) { if (cancelled(e) || !isActive.value) return; error.value = e.message || '操作失败'; ElNotification({ title: '操作未完成', message: error.value, type: 'error', position: 'bottom-right', duration: 10000 }); } }
 let listedDirectory: string | undefined, fileListRevision = 0;
+let directoryRequest: AbortController | undefined;
 const fileUpdatesVisible = ref(!document.hidden && navigator.onLine);
 async function refreshFiles(signal?: AbortSignal) {
   const requested = directory.value;
+  if (directoryRequest) return;
   const revision = ++fileListRevision;
   const result = await api('/files?path=' + encodeURIComponent(requested), 'GET', undefined, signal);
-  if (directory.value !== requested || revision !== fileListRevision) return;
+  if (directoryRequest || directory.value !== requested || revision !== fileListRevision) return;
+  applyFileListing(requested, result);
+}
+async function navigateDirectory(requested: string) {
+  directoryRequest?.abort();
+  const request = new AbortController();
+  directoryRequest = request;
+  ++fileListRevision;
+  try {
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]);
+    const result = await api('/files?path=' + encodeURIComponent(requested), 'GET', undefined, signal);
+    if (directoryRequest !== request || request.signal.aborted) return;
+    directory.value = requested;
+    applyFileListing(requested, result);
+  } finally { if (directoryRequest === request) directoryRequest = undefined; }
+}
+function applyFileListing(requested: string, result: { files: any[]; uploadRoot?: string }) {
   const sameDirectory = listedDirectory === requested;
   const existing = new Map((sameDirectory ? files.value : []).map(file => [file.path, file]));
   const updated = result.files.map((file: any) => {
@@ -705,14 +824,14 @@ async function readHistory(immediate = false) {
   } finally { if (historyController === controller) historyController = undefined; }
 }
 
-async function loadOlder() {
+async function loadOlder(fetchNext = false) {
   const view = historyBox.value, id = selected.value;
   if (!view || !id || submissionHere.value || !historyLoaded.value || !hasOlder.value || loadingOlder.value || Date.now() - lastOlder < 180) return;
   const controller = new AbortController(), version = generation.value;
   olderController = controller; loadingOlder.value = true; following.value = false;
   const height = view.scrollHeight, top = view.scrollTop;
   try {
-    if (renderedTranscript.value.length === transcript.value.length && olderCursor.value !== null) {
+    if ((fetchNext || renderedTranscript.value.length === transcript.value.length) && olderCursor.value !== null) {
       const query = new URLSearchParams({ newest: '25', before: String(olderCursor.value), generation: version, timeline: '1' });
       const page = await api('/sessions/' + id + '/events?' + query, 'GET', undefined, controller.signal);
       if (controller.signal.aborted || id !== selected.value || version !== generation.value) return;
@@ -946,7 +1065,7 @@ async function start() {
   }
 }
 async function folder() { const name = prompt('新建文件夹名称'); if (!name) return; await run(async () => { await api('/files/folder', 'POST', { path: [directory.value, name].filter(Boolean).join('/') }); await refreshFiles(); }); }
-async function renameFile(file: any) { const name = prompt('新的文件名', file.name); if (!name || name === file.name) return; await run(async () => { await api('/files/rename', 'POST', { source: file.path, destination: [directory.value, name].filter(Boolean).join('/') }); await refreshFiles(); }); }
+async function renameFile(file: MenuFile) { const name = prompt('新名称', file.name); if (!name || name === file.name) return; await run(async () => { await api('/files/rename', 'POST', { source: file.path, destination: [...file.path.split('/').slice(0, -1), name].join('/'), expected: file.version }); await refreshFiles(); }); }
 async function renameSession(session: { id: string; title: string }) {
   let title: string;
   try {
@@ -973,7 +1092,7 @@ async function emptyTrash() {
     finally { trash.value = (await api('/trash')).entries; }
   }); } finally { trashBusy.value = false; }
 }
-const directorySizes = ref<Record<string, number | null>>({});
+const directorySizes = ref<Record<string, { bytes: number | null; files?: number; directories?: number }>>({});
 watch([directory, panelMode, files, isActive], ([_, mode, entries, active], __, cleanup) => {
   if (!active || mode !== 'files') return;
   const abort = new AbortController();
@@ -983,7 +1102,7 @@ watch([directory, panelMode, files, isActive], ([_, mode, entries, active], __, 
     for (let index = 0; index < folders.length && !abort.signal.aborted; index += 4) {
       try {
         const { results } = await api('/files/directory-sizes', 'POST', { paths: folders.slice(index, index + 4) }, abort.signal);
-        if (!abort.signal.aborted) for (const item of results) directorySizes.value[item.path] = item.bytes;
+        if (!abort.signal.aborted) for (const item of results) directorySizes.value[item.path] = item;
       } catch { return; }
     }
   }, 120);
@@ -991,7 +1110,7 @@ watch([directory, panelMode, files, isActive], ([_, mode, entries, active], __, 
 });
 watch(directory, () => { directorySizes.value = {}; });
 function directorySize(path: string) {
-  const bytes = directorySizes.value[path];
+  const bytes = directorySizes.value[path]?.bytes;
   if (bytes === null) return '目录 · 大小暂不可用';
   if (bytes === undefined) return '目录';
   const unit = bytes < 1024 ? [1, 'B'] as const : bytes < 1024 ** 2 ? [1024, 'KB'] as const : [1024 ** 2, 'MB'] as const;
@@ -1181,6 +1300,7 @@ function suspend() {
   available.value = false;
   liveController?.abort();
   historyController?.abort(); historyController = undefined;
+  directoryRequest?.abort(); directoryRequest = undefined;
   olderController?.abort(); olderController = undefined; loadingOlder.value = false;
   logController?.abort(); logOpen.value = false;
   clearTimeout(liveTimer);
@@ -1244,11 +1364,14 @@ onUnmounted(() => {
           <span class="title-marquee"><span ref="titleText">{{ currentTitle }}</span><span v-if="titleOverflow" aria-hidden="true">{{ currentTitle }}</span></span>
         </h2>
         <small v-if="live?.busy" role="status">{{ live.status }}</small>
-        <el-button v-if="selected" class="conversation-log-button" text size="small" @click="openLog">log</el-button>
+        <div v-if="selected" class="conversation-log-button conversation-history-tools">
+          <el-button text size="small" @click="openSent">查看已发</el-button><span aria-hidden="true">|</span>
+          <el-button text size="small" @click="openLog">log</el-button>
+        </div>
       </div>
       <el-alert v-if="historyWarning" title="历史暂时无法读取" :description="historyWarning" type="warning" show-icon @close="dismissHistory" />
       <div ref="historyBox" class="conversation-history" @scroll.passive="rememberPosition" @load.capture="toLatest">
-        <button v-if="selected && hasOlder" type="button" class="load-older" :disabled="loadingOlder" @click="loadOlder">{{ loadingOlder ? '正在加载更早消息…' : '加载更早消息' }}</button>
+        <button v-if="selected && hasOlder" type="button" class="load-older" :disabled="loadingOlder" @click="loadOlder()">{{ loadingOlder ? '正在加载更早消息…' : '加载更早消息' }}</button>
         <p v-if="!selected" class="conversation-empty">选择左侧会话，或直接输入消息开始新会话。</p>
         <p v-else-if="!messages.length && !historyWarning" class="conversation-empty">{{ historyLoaded ? '还没有可显示的消息。' : '正在读取会话…' }}</p>
         <template v-for="m in messages" :key="m.turnId && m.itemId ? m.turnId + ':' + m.itemId + ':' + m.role : m.id">
@@ -1262,18 +1385,22 @@ onUnmounted(() => {
             <small v-else-if="m.step.text">{{ m.step.text }}</small>
           </div>
           <details v-else-if="m.step && (m.step.text || m.step.output || m.step.image && m.step.imageSource)" class="codex-progress" :open="!m.step.done">
-            <summary><span aria-hidden="true" class="operation-dot" :class="{ working: !m.step.done }"></span><template v-if="m.step.agent"><span class="agent-avatar" :style="{ '--agent-hue': avatar(m.step.agent.id).hue }" aria-hidden="true">{{ avatar(m.step.agent.id).glyph }}</span>{{ agentName(m.step.agent) }} · {{ m.step.agent.state }}</template><template v-else>{{ m.step.label }}<template v-if="m.step.agents?.length"> · {{ m.step.agents.map(agentName).join('、') }}</template></template><small>{{ m.step.status || (m.step.done ? '已完成' : '执行中') }}</small></summary>
+            <summary><span aria-hidden="true" class="operation-dot" :class="{ working: !m.step.done }"></span><template v-if="m.step.agent"><span class="agent-avatar" :style="{ '--agent-hue': avatar(m.step.agent.id).hue }" aria-hidden="true">{{ avatar(m.step.agent.id).glyph }}</span>{{ agentName(m.step.agent) }} · {{ m.step.agent.state }}</template><template v-else>{{ m.step.label }}<template v-if="m.step.agents?.length"> · {{ m.step.agents.map(agentName).join('、') }}</template></template><small>{{ m.step.label === '正在处理' || m.step.label === '思考摘要' ? (m.step.done ? '✔' : '执行中') : m.step.status || (m.step.done ? '已完成' : '执行中') }}</small></summary>
             <pre v-if="m.step.text">{{ m.step.text }}</pre>
             <pre v-if="m.step.output">{{ m.step.output }}</pre>
             <button v-if="m.step.image && m.step.imageSource && !failedImages.has(preview(m.step))" class="image-preview" type="button" @click="imageDialog = preview(m.step)">
               <CachedImage :source="preview(m.step)" :account="accountId" alt="已查看的图片" loading="lazy" @error="markBroken(preview(m.step))" />
             </button>
           </details>
-          <div v-else-if="m.step" class="codex-progress codex-progress-label"><span aria-hidden="true" class="operation-dot" :class="{ working: !m.step.done }"></span>{{ m.step.label }}<small>{{ m.step.status || (m.step.done ? '已完成' : '执行中') }}</small></div>
-          <article v-else class="message" :class="m.role">
+          <div v-else-if="m.step" class="codex-progress codex-progress-label"><span aria-hidden="true" class="operation-dot" :class="{ working: !m.step.done }"></span>{{ m.step.label }}<small>{{ m.step.label === '正在处理' ? (m.step.done ? '✔' : activeProgressLabel) : m.step.status || (m.step.done ? '已完成' : '执行中') }}</small></div>
+          <article v-else class="message" :class="m.role" :data-sent-key="m.role === 'user' ? sentKey(m) : undefined">
+            <ComposerGlow v-if="m.role === 'user' && sentGlow === sentKey(m)" :active="true" :cycle="1000" :fade-out="0" />
             <small>{{ m.role === 'user' ? '你' : 'Codex' }}{{ m.time ? ' · ' + displayTime(m.time) : '' }}</small>
             <div v-html="m.html" @click="messageAction"></div>
-            <div v-if="m.previews.length" class="message-images">
+            <MessageGallery v-if="m.role === 'assistant' && m.previews.length > 1 && (m.phase === 'final_answer' || imagesByReply.has(m.id))"
+              :sources="m.previews" :account="accountId" :failed="failedImages" @enlarge="imageDialog = $event"
+              @failed="markBroken" @retry="failedImages.delete($event)" />
+            <div v-else-if="m.previews.length" class="message-images">
               <template v-for="source in m.previews" :key="source">
                 <button v-if="!failedImages.has(source)" class="image-preview" type="button" @click="imageDialog = source">
                   <CachedImage :source="source" :account="accountId" alt="会话图片" loading="lazy" @error="markBroken(source)" />
@@ -1324,6 +1451,7 @@ onUnmounted(() => {
         </details>
         <p v-if="live?.busy" class="conversation-working" role="status"><span class="operation-dot working" aria-hidden="true"></span>{{ live.status }}</p>
         <el-alert v-if="live?.error && live.turnId" :key="live.turnId + ':' + live.error" :title="live.error" type="error" show-icon />
+        <p v-if="contextCompacting" class="conversation-compacting-note" role="status"><span class="operation-dot working" aria-hidden="true"></span>上下文压缩中，请稍候…</p>
       </div>
       <button v-if="selected && !following" type="button" class="conversation-follow" @click="following = true; toLatest()">↓ 回到最新消息</button>
       <el-dialog :model-value="!!imageDialog" title="图片预览" width="min(900px, 94vw)" align-center append-to-body @close="imageDialog = ''">
@@ -1353,9 +1481,16 @@ onUnmounted(() => {
           <p v-else>这段会话没有可补查的操作日志。</p>
         </template>
       </el-dialog>
+      <el-dialog v-model="sentOpen" title="查看已发" :width="sentWidth + 'px'" class="sent-history-dialog" append-to-body align-center>
+        <p v-if="!sentMessages.length">暂无已发送消息。</p>
+        <ol class="sent-history-list"><li v-for="item in sentMessages" :key="sentKey(item)">
+          <button type="button" @click="jumpSent(item)">{{ sentExcerpt(item) }}</button>
+        </li></ol>
+        <el-button v-if="olderCursor !== null" text :loading="loadingOlder" @click="loadOlder(true)">加载更早消息</el-button>
+      </el-dialog>
       <div v-if="slotOffer || paidSlot && ['waiting', 'starting', 'failed'].includes(paidSlot.state)" class="paid-slot-actions">
         <template v-if="slotOffer">
-          <el-button :disabled="applyingSlot" @click="requestPaidSlot('reserve')">预约空闲槽位 · 2g</el-button>
+          <el-button :disabled="applyingSlot" @click="requestPaidSlot('reserve')">预约空闲槽位 · {{ paidSlotPrices.reserve }}g</el-button>
           <el-button :disabled="applyingSlot" @click="requestPaidSlot('immediate')">等不及了，现在执行</el-button>
           <span v-if="applyingSlotKind" role="status">{{ applyingSlotKind === 'immediate' ? '正在分配一次性钞能力任务槽位中' : '正在预约公共备用任务槽位' }}</span>
         </template>
@@ -1367,7 +1502,7 @@ onUnmounted(() => {
       <p v-if="availableMilk !== undefined && availableMilk < 200" class="milk-balance-notice" role="status">
         {{ availableMilk < 15 ? '可用奶粉不足 15g，请充值后发送新消息。' : '奶粉余额不足 200g，请及时充值。' }}
       </p>
-      <form v-if="available" class="composer" @submit.prevent="sendMessage()" @input="activity" @dragover="dragComposerFiles" @drop.stop="dropComposerFiles">
+      <form v-if="available" class="composer" :class="{ 'composer-compact': compactComposer }" @submit.prevent="sendMessage()" @input="activity" @dragover="dragComposerFiles" @drop.stop="dropComposerFiles">
         <button type="button" class="composer-context" :class="{ 'context-compacting': contextCompacting }"
           :disabled="contextCompacting || contextLocked || live?.contextPercent === undefined" :title="contextLabel" :aria-label="contextLabel" @click="compactContext">
           <svg v-if="contextLocked" viewBox="0 0 24 24" aria-hidden="true">
@@ -1384,6 +1519,7 @@ onUnmounted(() => {
         </button>
         <ComposerGlow :active="!!submissionHere" />
         <div class="composer-options">
+          <ComposerOutputDirectory :directory="baseOutputDir" @choose="baseDirectoryPicker = selected" @clear="setBaseOutputDir()" />
           <el-select v-model="policy" class="composer-policy" :class="{ 'composer-policy-full': policy === 'full' }" aria-label="审批策略" :disabled="loadingPreferences || savingPreferences" @change="savePreference()"><el-option label="请求批准" value="request" /><el-option label="帮我批准" value="auto" /><el-option label="只读" value="readonly" /><el-option class="composer-policy-full" label="完全访问" value="full" /></el-select>
           <el-select v-model="model" :style="{ '--composer-option-width': 'calc(' + Math.min(22, String(selectedModel?.label || model || '默认模型').length) + 'ch + 42px)' }" placeholder="默认模型" aria-label="Codex模型" :disabled="!modelList.length || loadingPreferences || savingPreferences" @change="savePreference(true)"><el-option v-for="m in modelList" :key="m.model" :label="m.label" :value="m.model" /></el-select>
           <el-select v-model="effort" :style="{ '--composer-option-width': 'calc(' + Math.max(5, effort.length) + 'ch + 30px)' }" placeholder="强度" aria-label="推理强度" :disabled="!selectedModel?.efforts?.length || loadingPreferences || savingPreferences" @change="savePreference()"><el-option v-for="e in selectedModel?.efforts || []" :key="e" :value="e" :label="e" /></el-select>
@@ -1432,6 +1568,7 @@ onUnmounted(() => {
       <div class="file-main-tabs" aria-label="右栏视图">
         <button type="button" :aria-pressed="panelMode === 'files'" @click="panelMode = 'files'">我的文件</button>
         <button type="button" :aria-pressed="panelMode === 'trash'" @click="showTrash">回收站</button>
+        <button type="button" :aria-pressed="panelMode === 'compression'" @click="panelMode = 'compression'">压图</button>
         <button v-if="hasSubagents" type="button" class="agent-workspace-tab" :aria-pressed="panelMode === 'subagents'" @click="openSubagents()">子代理
           <ComposerGlow :active="agentTabNotice && panelMode !== 'subagents'" :cycle="1150" :halo=".36" />
         </button>
@@ -1470,19 +1607,19 @@ onUnmounted(() => {
           <div v-for="item in trash" :key="item.id" class="trash-row"><span>{{ item.path }}</span><el-button @click="restore(item.id)">恢复文件</el-button></div>
         </div>
       </template>
-      <template v-else>
+      <template v-else-if="panelMode === 'files'">
       <el-alert v-if="fileNotice" :title="fileNotice" :type="fileNotice.includes('失败') ? 'error' : 'success'" show-icon @close="fileNotice = ''" />
       <el-alert v-if="uploadError" :title="uploadError" type="error" show-icon @close="uploadError = ''" />
       <div class="toolbar">
-        <el-button @click="run(async () => { directory = directory.split('/').slice(0,-1).join('/'); await refreshFiles(); })" :disabled="showingUploads || !directory">上级</el-button>
+        <el-button @click="run(() => navigateDirectory(directory.split('/').slice(0,-1).join('/')))" :disabled="showingUploads || !directory">上级</el-button>
         <el-button @click="run(refreshFiles)">刷新</el-button><el-button :disabled="showingUploads" @click="folder">新建目录</el-button>
         <el-button :type="showingUploads ? 'primary' : 'default'" @click="showingUploads = !showingUploads">{{ showingUploads ? '返回文件夹' : '最近上传' }}</el-button>
       </div>
       <label class="upload"><span class="upload-title">上传文件 <span aria-hidden="true">↥</span></span><small>拖入文件或点击选择 · 单个文件最多 50 MB</small><input type="file" aria-label="选择要上传的文件" multiple @change="chooseFiles($event, false)" /></label>
       <nav v-if="!showingUploads" class="breadcrumb" aria-label="当前文件路径">
         <div class="breadcrumb-path">
-          <button type="button" :aria-current="!crumbs.length ? 'page' : undefined" @click="run(async () => { directory = ''; await refreshFiles(); })">根目录</button>
-          <template v-for="(crumb, index) in crumbs" :key="crumb.path"><span aria-hidden="true">/</span><button type="button" :aria-current="index === crumbs.length - 1 ? 'page' : undefined" @click="run(async () => { directory = crumb.path; await refreshFiles(); })">{{ crumb.name }}</button></template>
+          <button type="button" :aria-current="!crumbs.length ? 'page' : undefined" @click="run(() => navigateDirectory(''))">根目录</button>
+          <template v-for="(crumb, index) in crumbs" :key="crumb.path"><span aria-hidden="true">/</span><button type="button" :aria-current="index === crumbs.length - 1 ? 'page' : undefined" @click="run(() => navigateDirectory(crumb.path))">{{ crumb.name }}</button></template>
         </div>
         <div class="file-sort">
           <button type="button" :title="priorityLabels[filePriority]" :aria-label="priorityLabels[filePriority] + '，点击切换'" @click="filePriority = (filePriority + 1) % 3">{{ ['⇅', '▰↑', '▤↑'][filePriority] }}</button>
@@ -1522,7 +1659,9 @@ onUnmounted(() => {
       </div>
       <template v-else>
         <small v-if="files.length >= 2000">当前只显示前2000项，请进入子目录查看。</small>
-        <div v-for="f in sortedFiles" :key="f.path" class="file">
+        <div v-for="f in sortedFiles" :key="f.path" class="file" @contextmenu.stop="openFileMenu($event, f)"
+          @pointerdown="holdFile($event, f)" @pointermove="moveFileHold" @pointerup="clearFileHold" @pointercancel="clearFileHold"
+          @click.capture="(event: MouseEvent) => { if (Date.now() - fileLongPress < 600) { event.preventDefault(); event.stopPropagation(); } }">
           <div class="file-head">
             <input v-if="!f.unsupported" v-model="checked" type="checkbox" :value="f.path" :aria-label="'选择' + f.name" />
             <button class="file-name" :disabled="f.unsupported || (!f.directory && f.size >= 10_000_000)" @click="openFile(f)">
@@ -1531,7 +1670,13 @@ onUnmounted(() => {
               <svg v-else viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.5h7l3 3v12H5z M12 2.5v4h3" /></svg>
               <span>{{ f.name }}</span>
             </button>
-            <small>{{ f.unsupported ? '不支持链接' : f.directory ? directorySize(f.path) : Math.ceil(f.size / 1024) + ' KB' }}</small>
+            <small>{{ f.unsupported ? '不支持链接' : f.directory ? directorySize(f.path) : Math.ceil(f.size / 1024) + ' KB' }}
+              <span v-if="f.directory && directorySizes[f.path]?.files !== undefined" class="directory-counts"
+                :aria-label="directorySizes[f.path].directories + ' 个子目录，' + directorySizes[f.path].files + ' 个文件'">
+                <span aria-hidden="true">{{ directorySizes[f.path].directories }} <svg viewBox="0 0 20 20"><path d="M2 5h6l2 2h8v9H2Z"/></svg>
+                  {{ directorySizes[f.path].files }} <svg viewBox="0 0 20 20"><path d="M5 2.5h7l3 3v12H5z M12 2.5v4h3"/></svg></span>
+              </span>
+            </small>
           </div>
           <div v-if="!f.unsupported" class="file-actions">
             <el-button text @click="copy(f.realPath)">路径</el-button><el-button text @click="showPrompts(f)">提示词</el-button>
@@ -1545,6 +1690,9 @@ onUnmounted(() => {
       </template>
       </div>
       </template>
+      <ImageCompressionPanel ref="compression" :request="api" :active="isActive" :visible="panelMode === 'compression'"
+        @navigate="compressionDirectory" @show-jobs="panelMode = 'compression'"
+        @problem="error => { if (error.code === 'MILK_INSUFFICIENT') notifyMilkShortage('压图未开始', error.message); }" />
     </section>
   </main>
   </div>
@@ -1555,6 +1703,20 @@ onUnmounted(() => {
     </button>
   </nav>
   <BatchFileDialog v-if="batchFile" v-bind="batchFile" :request="api" @close="batchFile = undefined" @done="batchFinished" />
+  <BatchFileDialog v-if="baseDirectoryPicker !== undefined" operation="select" :items="[]" :request="api" :initial-folder="baseOutputDir"
+    @close="baseDirectoryPicker = undefined" @select="value => setBaseOutputDir(value, baseDirectoryPicker)" />
+  <Teleport to="body">
+    <div v-if="fileMenu" class="file-context-backdrop" @click.self="fileMenu = undefined" @contextmenu.prevent>
+      <div class="file-context-menu" role="group" aria-label="文件操作" :style="{ left: fileMenu.x + 'px', top: fileMenu.y + 'px' }" @keydown.esc.stop="fileMenu = undefined">
+        <button type="button" @click="renameFile(fileMenu.file); fileMenu = undefined">重命名</button>
+        <a :href="'/api' + scoped('/files/folder-download?path=' + encodeURIComponent(fileMenu.file.path))" target="_blank" rel="noopener" @click="fileMenu = undefined">ZIP 下载</a>
+        <button v-if="fileMenu.file.directory || /\.png$/i.test(fileMenu.file.name)" type="button" @click="compression?.open(fileMenu.file, true); fileMenu = undefined">PNG 批量转 JPG</button>
+        <button type="button" @click="copy(fileMenu.file.realPath); fileMenu = undefined">路径</button>
+        <button type="button" @click="showPrompts(fileMenu.file); fileMenu = undefined">提示词</button>
+        <button v-if="imageCandidates(fileMenu.file)" type="button" @click="compression?.open(fileMenu.file); fileMenu = undefined">批量压缩图片</button>
+      </div>
+    </div>
+  </Teleport>
   <UploadFilePreview v-if="previewFile" :file="previewFile" :account="accountId" :environment="environment" :request="api"
     :previous="previewPosition > 0" :next="previewPosition >= 0 && previewPosition + 1 < previewableFiles.length" @navigate="switchPreview"
     @close="previewFile = undefined" @saved="run(refreshFiles)" />
