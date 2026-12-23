@@ -369,6 +369,13 @@ Environment=HOME=$customer_home CODEX_HOME=$customer_home/.codex
 UNIT
     /usr/bin/systemctl daemon-reload
     [[ $(/usr/bin/systemctl show -p User --value "codex-web-worker@$worker_uid.service") == "$worker_uid" ]] || fail 'Worker有效运行身份不符，未启动。'
+    shell_provision=/usr/local/lib/codexch-customer-shell/provision
+    if [[ -e $shell_provision || -L $shell_provision ]]; then
+        trusted_dir /usr/local/lib/codexch-customer-shell
+        [[ -f $shell_provision && ! -L $shell_provision && $(stat -c '%u:%g:%a' "$shell_provision") == 0:0:755 ]] ||
+            fail '独立运维授权程序不可信。'
+        "$shell_provision" grant "$worker_uid"
+    fi
     /usr/bin/systemctl enable --now "codex-web-worker@$worker_uid.socket"
     printf 'Worker UID %s 配置与Socket已准备；就绪仍需应用健康检查。\n' "$worker_uid"
     ;;

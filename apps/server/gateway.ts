@@ -205,14 +205,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     return a;
   }
   function clientEnvironment(accountId: number, selected: unknown) {
-    const bindings = usableEnvironments(accountId);
-    if (selected !== undefined) {
-      requireValue(typeof selected === 'string' && /^[a-f0-9]{32}$/.test(selected), '运行环境无效', 403);
-      const match = bindings.find(item => item.id === selected);
-      requireValue(match, '该运行环境未绑定或已解绑', 403);
-      return match;
-    }
-    return bindings[0];
+    requireValue(typeof selected === 'string' && /^[a-f0-9]{32}$/.test(selected), '须指定有效运行环境', 403);
+    const match = usableEnvironments(accountId).find(item => item.id === selected);
+    requireValue(match, '该运行环境未绑定或已解绑', 403);
+    return match;
   }
   async function registered(uid: number) {
     requireValue(Number.isInteger(uid) && uid >= 1000 && uid < 65534, 'Worker无效');
@@ -1258,7 +1254,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (target.includes(':transfer')) { const id = (request.params as any).transfer; requireValue(/^[a-f0-9-]{36}$/.test(id), '上传标识无效'); route = target.replace(':transfer', id); }
     if (target === '/codex/skills/:name') route = `/codex/skills/${encodeURIComponent((request.params as { name: string }).name)}`;
     const qs = new URLSearchParams(); const query = request.query as any;
-    for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail', 'line', 'session', 'file', 'child', 'names']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
+    for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail', 'imageHistory', 'line', 'session', 'file', 'child', 'names']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
     if (target === '/files/changes' && query.after !== undefined) {
       requireValue(typeof query.after === 'string', '目录变更游标无效');
       qs.set('after', query.after);
@@ -1413,7 +1409,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       loginImports.set(environment.id, Date.now());
       void collectLogins(a.id, environment).catch(() => {});
     }
-    for (const name of ['content-type', 'content-disposition', 'content-security-policy', 'content-length', 'cache-control', 'x-content-type-options']) if (response.headers[name]) reply.header(name, response.headers[name]!);
+    for (const name of ['content-type', 'content-disposition', 'content-security-policy', 'content-length', 'cache-control', 'x-content-type-options', 'x-codex-preview-source']) if (response.headers[name]) reply.header(name, response.headers[name]!);
     if (target === '/files/folder-download' && response.statusCode === 303) reply.header('Location', '/desktop-download');
     if (download && transfer) {
       const metered = transfer;

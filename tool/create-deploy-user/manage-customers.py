@@ -78,11 +78,15 @@ def process_info(pid, uid):
     name = (proc/'comm').read_text(errors='replace').strip()[:80]
     cgroups = [line.split(':', 2)[-1] for line in (proc/'cgroup').read_text().splitlines()]
     worker = any(re.fullmatch(rf'/system\.slice/(?:system-codex(?:\\x2d|-)web(?:\\x2d|-)worker\.slice/)?codex-web-worker@{uid}\.service(?:/.*)?', group) for group in cgroups)
+    customer_unit = 'codexch-customer-shelld@' + pwd.getpwuid(uid).pw_name + '.service'
+    customer_shell = any(group.startswith('/system.slice/') and customer_unit in group.split('/') for group in cgroups)
     session = any(re.fullmatch(rf'/user\.slice/user-{uid}\.slice/session-[a-zA-Z0-9]+\.scope(?:/.*)?', group) for group in cgroups)
     privileged = credentials != [uid]*4 or any(int(status.get(capability, '0'), 16) for capability in ('CapPrm', 'CapEff', 'CapAmb'))
     zombie = fields[0] == 'Z'
     can_stop = (session or worker) and not privileged and not zombie and hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal')
-    if worker:
+    if customer_shell:
+        description = '独立客户运维会话，删除该环境时会先关闭。'
+    elif worker:
         description = '本项目 Worker 或其子进程。将停止该客户的 Worker 和监听 Socket，避免立即重启。该环境的任务和传输可能中断。'
     elif zombie:
         description = '已退出的僵尸进程；需要由父进程回收。'
@@ -90,7 +94,8 @@ def process_info(pid, uid):
         description = '该客户登录会话中的进程。停止会中断该进程当前任务，未保存的数据可能丢失。'
     else:
         description = '系统、共享服务或无法确认的进程；请由服务器管理员核对。'
-    return {'pid': pid, 'name': name, 'started': fields[19], 'worker': worker, 'canStop': can_stop, 'description': description}
+    return {'pid': pid, 'name': name, 'started': fields[19], 'worker': worker, 'customerShell': customer_shell,
+            'canStop': can_stop, 'description': description}
 
 def stop_process(uid, reference):
     pid_text, ticks = reference.split(':')
@@ -169,7 +174,7 @@ def inspect(uid):
                 processes.append(info)
         except (FileNotFoundError, ProcessLookupError):
             pass
-    other_processes = [p for p in processes if not p['worker']]
+    other_processes = [p for p in processes if not p['worker'] and not p['customerShell']]
     if other_processes:
         blockers.append('仍有非Worker客户进程，请先结束对应客户会话后重新扫描')
     progress('worker')
@@ -231,6 +236,11 @@ def main():
     require(plan['token'] == sys.argv[3] and plan['expires'] > time.time() and plan['fingerprint'] == fingerprint and plan['name'] == a.pw_name and not blockers, '扫描已过期或状态改变，请重新扫描核对')
     # Consume confirmation before mutations; errors require a fresh scan, never a blind retry.
     filename.unlink()
+    provision = pathlib.Path('/usr/local/lib/codexch-customer-shell/provision')
+    if os.path.lexists(provision):
+        trusted(provision.parent)
+        trusted(provision, False)
+        command([str(provision), 'revoke', str(uid), a.pw_name])
     progress('stop-worker')
     command(['/usr/bin/systemctl', 'stop', f'codex-web-worker@{uid}.socket', f'codex-web-worker@{uid}.service'], accepted=(0, 5))
     command(['/usr/bin/systemctl', 'disable', f'codex-web-worker@{uid}.socket'], accepted=(0, 1, 5))

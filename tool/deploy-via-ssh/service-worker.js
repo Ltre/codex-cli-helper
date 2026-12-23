@@ -39,9 +39,11 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET' || url.origin !== self.location.origin || url.search) return;
   if (request.mode === 'navigate' && url.pathname === '/') {
     event.respondWith((async () => {
+      const installed = await caches.match('/', { cacheName }).catch(() => undefined);
+      if (await verified(installed?.clone(), release.hashes['/']).catch(() => false)) return installed;
       const network = await fetch('/', { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(2500) }).catch(() => undefined);
       if (await verified(network?.clone(), release.hashes['/'])) return network;
-      return await caches.match('/', { cacheName }) ?? network ?? Response.error();
+      return network ?? Response.error();
     })());
     return;
   }

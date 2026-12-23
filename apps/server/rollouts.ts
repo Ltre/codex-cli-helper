@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { FileGuard } from './guard.js';
 import { AppError, requireValue } from './common.js';
-import { completedProgress, type Progress } from './turn-progress.js';
+import { completedProgress, isNativeImageGeneration, type Progress } from './turn-progress.js';
 const maxRecord = 16 * 1024 ** 2;
 const pageBytes = 4 * 1024 ** 2;
 type Message = { id: string; role: 'user' | 'assistant' | 'operation'; text: string; time?: string; turnId?: string; itemId?: string; step?: Progress; images?: string[]; phase?: 'final_answer' };
@@ -241,6 +241,43 @@ export class Rollouts {
   async log(id: string) {
     const page = await this.read(id, 0, undefined, true);
     return { text: page.log.join('\n\n'), truncated: page.truncated || !!page.skipped };
+  }
+  async generatedImage(reference: string, savedPath: string) {
+    const match = /^([a-f0-9]{64}):(\d+):(\d+):(\d+)$/.exec(reference);
+    if (!match) return;
+    const [, id, device, inode, number] = match, start = Number(number);
+    if (!Number.isSafeInteger(start) || !this.files.has(id)) return;
+    const guard = await this.ready();
+    const handle = await guard.read(this.files.get(id)!).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (!handle) return;
+    try {
+      const info = await handle.stat();
+      if (String(info.dev) !== device || String(info.ino) !== inode || start >= info.size) return;
+      const block = Buffer.alloc(64 * 1024), fragments: Buffer[] = [];
+      if (start && ((await handle.read(block, 0, 1, start - 1)).bytesRead !== 1 || block[0] !== 10)) return;
+      for (let size = 0; size < maxRecord && start + size < info.size;) {
+        const { bytesRead } = await handle.read(block, 0, Math.min(block.length, maxRecord - size), start + size);
+        if (!bytesRead) return;
+        const data = block.subarray(0, bytesRead), end = data.indexOf(10);
+        fragments.push(Buffer.from(end < 0 ? data : data.subarray(0, end)));
+        if (end >= 0) {
+          let row;
+          try { row = JSON.parse(Buffer.concat(fragments).toString('utf8')); } catch { return; }
+          const event = row?.payload, item = event?.item;
+          if (row?.type !== 'event_msg' || event?.type !== 'item_completed' || item?.status !== 'completed' || item.failure ||
+              !isNativeImageGeneration(item) ||
+              (item.savedPath ?? item.saved_path) !== savedPath || typeof item.result !== 'string') return;
+          const value = item.result.replace(/^data:image\/(?:png|jpeg|webp|gif|avif|bmp);base64,/, '');
+          if (!value || value.length % 4 || /[^a-zA-Z0-9+/=]/.test(value)) return;
+          const image = Buffer.from(value, 'base64');
+          if (image.toString('base64') === value) return image;
+          return;
+        }
+        size += bytesRead;
+      }
+    } finally { await handle.close(); }
   }
   private async read(id: string, cursor: number, expectedGeneration?: string, forLog = false, includeOperations = false) {
     requireValue(/^[a-f0-9]{64}$/.test(id) && Number.isSafeInteger(cursor) && cursor >= 0, '会话或游标无效');

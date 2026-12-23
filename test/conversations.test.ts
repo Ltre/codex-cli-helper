@@ -85,6 +85,10 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     });
   try {
     const { id } = await c.create(); await c.pin(id, true); assert.equal((await c.list())[0].pinned, true);
+    const beforeRename = calls.length;
+    assert.deepEqual(await c.rename(id, '发送前标题'), { title: '发送前标题' });
+    assert.equal((await c.list())[0].title, '发送前标题');
+    assert.equal(calls.length, beforeRename);
     await assert.rejects(c.send(id, { text: 'hi', model: 'test-model', effort: 'bogus' }, []), /推理强度/);
     await c.savePreferences(id, { model: 'test-model', effort: 'high' });
     assert.equal((await c.getPreferences(id) as any).model, 'test-model');
@@ -96,7 +100,8 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     assert.equal(receipt.state.userText, 'hi');
     assert.equal('userItemId' in receipt.state, false);
     const cli = connections[connections.length - 1]; cli.emit('notification', { method: 'item/agentMessage/delta', params: { threadId: 'different-thread', delta: 'CROSS ACCOUNT' } }); assert.equal(c.live(id).text, '');
-    assert.deepEqual(calls.filter(c => c.connection === cli).map(c => c.method), ['account/read', 'thread/resume', 'thread/start', 'turn/start']);
+    assert.deepEqual(calls.filter(c => c.connection === cli).map(c => c.method), ['account/read', 'thread/resume', 'thread/start', 'turn/start', 'thread/name/set']);
+    assert.equal(calls.find(c => c.method === 'thread/name/set').params.name, '发送前标题');
     assert.equal(calls.find(c => c.method === 'turn/start').params.threadId, 'test-native-thread');
     cli.emit('notification', { method: 'item/agentMessage/delta', params: { threadId: 'test-native-thread', delta: 'increment' } }); assert.equal(c.live(id, 'environment-a').text, 'increment');
     const revision = c.live(id, 'environment-a').revision;

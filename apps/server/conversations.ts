@@ -8,7 +8,7 @@ import { assistantMarker, contextUsagePercent, Rollouts } from './rollouts.js';
 import { Approvals } from './approvals.js';
 import { isApprovalPolicy, type ApprovalPolicy } from '../../packages/approval-policy.js';
 import { UserInputs } from './user-input.js';
-import { applyProgress, type Progress } from './turn-progress.js';
+import { applyProgress, isNativeImageGeneration, type Progress } from './turn-progress.js';
 import { composeRules, legacyOutputDirectoryMarker, Rules, type AppliedRule, type RuleMessage, type RuleSnapshot } from './rules.js';
 import type { WorkMeter } from './work-meter.js';
 import { generatedPreviewRoot } from './preview-pairs.js';
@@ -131,7 +131,7 @@ export class Conversations {
     const visible = rows.filter(row => !hiddenIds.has(row.id) && !hiddenNative.has(row.nativeId));
     if (refreshTitles && Date.now() - this.lastNameCheck >= 12_000) {
       this.lastNameCheck = Date.now();
-      await this.refreshNativeTitles(visible.filter(row => row.nativeId)).catch(() => {});
+      await this.refreshNativeTitles(visible.filter(row => row.nativeId && row.pendingFirstTurn !== 1)).catch(() => {});
     }
     const titles = new Map(this.db.prepare('SELECT id,title FROM web_thread_titles').all().map(row => [row.id, row.title]));
     for (const r of visible) {
@@ -282,11 +282,13 @@ export class Conversations {
     const candidate = step.image;
     if (!candidate) return;
     delete step.image;
-    const roots = { generated: path.join(this.config.homeDir, generatedPreviewRoot(this.config)), upload: this.config.uploadDir } as const;
+    const roots = { generated: path.join(this.config.homeDir, generatedPreviewRoot(this.config)), upload: this.config.uploadDir,
+      workspace: path.join(this.config.homeDir, 'mydir/codex/workspace') } as const;
     for (const [source, root] of Object.entries(roots)) {
       if (!path.isAbsolute(candidate)) return;
       const relative = path.relative(root, candidate);
       if (!relative || path.isAbsolute(relative) || relative.split(path.sep).some(part => part === '..')) continue;
+      if (source === 'workspace' && relative.split(path.sep).some(part => part.startsWith('.'))) continue;
       step.image = relative.split(path.sep).join('/');
       step.imageSource = source as keyof typeof roots;
       return;
@@ -314,7 +316,10 @@ export class Conversations {
         ...(images?.length ? { attachments: this.uploadAttachments(images) } : {}) }];
     });
     if (!timeline) return { ...page, events: publicEvents };
-    for (const event of publicEvents) if (event.step) this.scopeImage(event.step);
+    for (const event of publicEvents) if (event.step) {
+      this.scopeImage(event.step);
+      if (event.step.imageSource && event.step.imageState === 'completed') Object.assign(event.step, { imageHistory: event.id });
+    }
     if (before !== undefined || cursor && !page.reset) return { ...page, events: publicEvents };
     const snapshots = this.db.prepare('SELECT snapshot FROM web_turns WHERE thread_id=? AND owner=? ORDER BY started DESC LIMIT ?').all(id, owner, newest === undefined ? 32 : 6);
     return { ...page, events: publicEvents, turns: snapshots.reverse().map(row => ({ ...JSON.parse(String(row.snapshot)), approvals: [] })) };
@@ -327,6 +332,11 @@ export class Conversations {
   async rename(id: string, value: unknown) {
     requireValue(typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 120 && !/[\x00-\x1f\x7f]/.test(value), '标题需为 1～120 个字符');
     const thread = await this.thread(id), title = value.trim();
+    if (thread.pendingFirstTurn === 1 || thread.webOnly && thread.pendingFirstTurn == null && thread.title === '新会话') {
+      this.db.prepare('INSERT INTO web_thread_titles VALUES(?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title').run(id, title);
+      this.recordNativeName(thread.nativeId, title);
+      return { title };
+    }
     requireValue(thread.nativeId, '此会话缺少原生 ID，无法设置原生标题', 409);
     const active = this.jobs.get(id);
     const ownClient = !active?.live.busy;
@@ -795,7 +805,7 @@ export class Conversations {
           }
           this.agentReferences.set(id, known);
         }
-        if (p.item?.type === 'imageView' || p.item?.type === 'imageGeneration' && method === 'item/completed') {
+        if (p.item?.type === 'imageView' || isNativeImageGeneration(p.item) && method === 'item/completed') {
           const step = live.progress.find(item => item.id === p.item.id);
           if (step) this.scopeImage(step);
         }
@@ -829,11 +839,6 @@ export class Conversations {
         if (!isDraft || !(error instanceof Error) || error.message !== 'no rollout found for thread id ' + nativeId) throw error;
         startStage = 'thread/start';
         nativeId = await this.startThread(cli, cwd);
-        const savedTitle = this.db.prepare('SELECT title FROM web_thread_titles WHERE id=?').get(id)?.title;
-        if (typeof savedTitle === 'string') {
-          await cli.request('thread/name/set', { threadId: nativeId, name: savedTitle });
-          this.nativeNames.set(nativeId, savedTitle);
-        }
         this.db.prepare('UPDATE web_threads SET native_id=?,pending_first_turn=1 WHERE id=?').run(nativeId, id);
       }
       startStage = 'prepare';
@@ -854,6 +859,19 @@ export class Conversations {
       confirmUserMessage();
       this.update(job);
       this.db.prepare('UPDATE web_threads SET title=CASE WHEN title=? THEN ? ELSE title END,modified=?,pending_first_turn=0 WHERE id=?').run('新会话', body.text.trim().slice(0, 70) || '图片会话', new Date().toISOString(), id);
+      if (t.pendingFirstTurn === 1 || t.webOnly && t.pendingFirstTurn == null) {
+        const saved = this.db.prepare('SELECT title FROM web_thread_titles WHERE id=?').get(id)?.title;
+        if (typeof saved === 'string') {
+          try {
+            const revision = this.nativeNameRevisions.get(nativeId);
+            await cli.request('thread/name/set', { threadId: nativeId, name: saved });
+            if (this.nativeNameRevisions.get(nativeId) === revision) {
+              this.recordNativeName(nativeId, saved);
+              this.db.prepare('INSERT OR IGNORE INTO web_title_migrated VALUES(?)').run(id);
+            }
+          } catch { /* The turn was accepted. Native title reconciliation retries on the next list. */ }
+        }
+      }
       return { accepted: true, state: this.live(id, owner) };
     } catch (error) {
       this.settleRule(metadata, undefined, false);

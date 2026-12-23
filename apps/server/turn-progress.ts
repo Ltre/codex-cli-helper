@@ -1,6 +1,6 @@
 export type AgentProgress = { id: string; name: string; state: string };
 export type Progress = { id: string; label: string; text?: string; output?: string; done?: boolean; status?: string; agent?: AgentProgress; agents?: AgentProgress[];
-  order?: number; image?: string; imageSource?: 'upload' | 'generated'; imageState?: 'running' | 'completed' | 'failed' };
+  order?: number; image?: string; imageSource?: 'upload' | 'generated' | 'workspace'; imageState?: 'running' | 'completed' | 'failed' };
 const collaboration: Record<string, string> = { spawnAgent: '委派子代理', sendInput: '发送输入', resumeAgent: '恢复代理', wait: '等待代理',
   closeAgent: '结束代理', sendMessage: '通知其他代理', followupTask: '追问代理', interruptAgent: '中断代理', listAgents: '查看代理' };
 const agentStatus: Record<string, string> = { pendingInit: '等待启动', started: '开始执行', running: '执行中', interacted: '已互动',
@@ -63,6 +63,11 @@ function collaborationDetails(item: any) {
   return strings(collaboration[item.tool], item.prompt, item.model, item.reasoningEffort, ...statuses);
 }
 
+export function isNativeImageGeneration(item: any) {
+  return Boolean(item && (item.type === 'ImageGeneration' || item.type === 'imageGeneration' ||
+    (item.type === 'Extension' || item.type === 'extension') && item.kind === 'image_gen.generation'));
+}
+
 export function applyProgress(progress: Progress[], method: string, params: any, order?: number) {
   function step(id: string, label: string) {
     let row = progress.find(row => row.id === id);
@@ -73,7 +78,9 @@ export function applyProgress(progress: Progress[], method: string, params: any,
     }
     return row;
   }
-  const item = params.item;
+  const rawItem = params.item;
+  const item = isNativeImageGeneration(rawItem)
+    ? { ...rawItem, type: 'imageGeneration', savedPath: rawItem.savedPath ?? rawItem.saved_path } : rawItem;
   function removeEmptyReasoning(id: string) {
     const index = progress.findIndex(row => row.id === id && row.label === '正在处理' && !row.text);
     if (index >= 0) progress.splice(index, 1);

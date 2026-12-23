@@ -54,6 +54,219 @@ feat: 增加历史消息五连点调试，SG_TX 旧图现场根因待确认
 - 类型检查、生产构建、内容配对定向测试及隔离浏览器五连点、主备源和剪贴板复制验收通过。未发布、未操作 Git 写入或 SSH 隧道。
 ```
 
+## 2026-12-23 10:19 +08:00｜Q-261223-1 发布与旧图复验
+
+条目 ID Q-261223-1，R01 开发续作。原始提问时间未提供，首次现场记录 10:19 +08:00，正式答复记录为 10:56 +08:00 左右。项目 `dev/2612-s3 / 3841f6abe187da37b894e5455fc29c638e0fc53d`。见 [工作检查点](../../doc/dev-progress/status.md) 和 [当天日志](../../doc/dev-log/dev-20261223.md)。
+
+[用户问题原文]
+
+用户提供了 [Q-261223-1 最终十条原文](../prompt-261201.md#新已优化旧的提示词-q-261223-1-问) 及第二处两条失败诊断。现场诊断保存在 [人工验收](../../doc/acceptance/20261223-R01-manual-SG_TX旧图预览与诊断.md)。账号凭据留在本机受保护配置。
+
+你要确认7张原图确实是从原会话运行记录里提取，而不是通过一些偏门的办法来解决问题
+再看看你上一轮有没有用了一些偏门的办法相关的问题，解决机制会不会影响到整体正常的预览图读取逻辑？
+你这次的处理到底是不是属于通用逻辑，还是一种让代码逻辑变乱的特殊补丁？
+
+你别他妈的靠修复数据就算解决问题！否则还有更多的要修复！应该解决根因！如果能从原会话的运行记录里拿到文件数据，那就应该就此解决！
+
+工作中补充原文，发送时刻未提供，顺序如下。
+
+修数据只是临时解决，你还应该找到根本原因，彻底解决
+
+确认三台机器都空闲，直接发布！
+
+[可见分析摘要]
+
+旧版使用真实原图路径但 ENOENT 后没有原生历史回退。确认为通用缺口。已经核对同 UID 七张历史与磁盘文件完全一致，另一旧回合的原生 PNG 在磁盘仍缺失时能直接读取。副本必须匹配内容，普通网盘文件不会凭图片数量或接近的路径替换。用户确认三台空闲后完成发布。
+
+[操作与测试记录]
+
+`npm test` 143 PASS，4 SKIP。类型检查、生产构建、Chrome 隔离浏览器、SG_TX Linux 定向用例及真实历史读图通过。SG_TEST、SG_TX、SG_PROD 发布前后通过健康和版本核验。SG_PROD Node 公网请求超时，Windows curl IPv4 复测 HTTPS 首页、JS、新版本和匿名预览均通过。computer-use 及 CUA 检查既有 PWA 均在 Windows 内核初始化失败（os error 3），没有重开 PWA，无管理员安装凭据。详见[验收](../../doc/acceptance/20261223-R01-auto-Q-261223-1-旧图与工作台.md)。
+
+[AI 正式回答原文]
+
+## 三台发布
+
+**SG_TEST、SG_TX、SG_PROD 均已发布新版。** 发布前确认三台空闲，发布后核对了前后台源站、公网首页及版本接口。三个公网入口的匿名预览请求均正确返回 401。[发布与逐项验收](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261223-R01-auto-Q-261223-1-旧图与工作台.md>)
+
+## 历史图片根因
+
+七张图确实从原会话的原生生图完成事件提取，已逐张核对路径和内容。磁盘上的七张 PNG 与事件中的原始字节完全一致，交付 ZIP 里的五张 JPG 保持独立。
+
+旧版在原文件缺失时直接返回 404，即使原会话记录里还保存着完整图像。新版优先读取实际输出位置，找不到原文件时从对应回合的记录读取原始图像，也支持已确认同内容的交付副本。没有按客户或会话写特例。这次也在 SG_TX 核对了另一个出错回合。原生 PNG 仍能从历史读取，缺失的网盘文件 `fart-cloud-2.png` 尚无对应内容。原图当初为何从磁盘消失仍待核实。Windows 控制工具初始化遇到路径错误，已登录 PWA 的最终显示尚未复验。[旧图工单](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/tickets/202612/[处理中]0012-SG_TX旧会话图片预览失败.md>)
+
+## 验证与待办
+
+143 项自动回归通过，4 项跳过。Chrome 夹具验证了多标签页环境隔离、PWA 手动更新和代码全文预览。第 3 条独立运维 Shell 已通过协议测试，三台仍需一次 root 初始化才能使用。
+
+```text
+fix: 从原会话记录读取缺失图片并完善 Web 工作台
+```
+
+```text
+修复历史图预览，完善 PWA 更新、多标签页隔离和批量压图。
+完成 SG_TEST、SG_TX、SG_PROD 发布与健康核验。
+独立运维 Shell 待 root 初始化，旧图待登录态 PWA 复验。
+```
+
+[本次已修改文件与增删行数]
+
+| 路径 | 增删 | 本轮起始基准 |
+| --- | ---: | --- |
+| `apps/server/conversations.ts` | +28/-10 | 起始文件 |
+| `apps/server/gateway.ts` | +6/-10 | 起始文件 |
+| `apps/server/home-storage.ts` | +5/-2 | 起始文件 |
+| `apps/server/image-compression.ts` | +65/-14 | 起始文件 |
+| `apps/server/preview-pairs.ts` | +21/-4 | 起始文件 |
+| `apps/server/rollouts.ts` | +38/-1 | 起始文件 |
+| `apps/server/turn-progress.ts` | +9/-2 | 起始文件 |
+| `apps/server/worker.ts` | +20/-4 | 起始文件 |
+| `apps/web/src/App.vue` | +61/-12 | 起始文件 |
+| `apps/web/src/ClientWorkspace.vue` | +141/-39 | 起始文件 |
+| `apps/web/src/conversation-content.ts` | +9/-6 | 起始文件 |
+| `apps/web/src/HomeStorage.vue` | +2/-2 | 起始文件 |
+| `apps/web/src/ImageCompressionPanel.vue` | +10/-4 | 起始文件 |
+| `apps/web/src/MessageGallery.vue` | +1/-0 | 起始文件 |
+| `apps/web/src/theme/layout.css` | +9/-2 | 起始文件 |
+| `doc/acceptance/20261223-R01-auto-Q-261223-1-旧图与工作台.md` | +31/-0 | 本轮新文件 |
+| `doc/acceptance/20261223-R01-manual-SG_TX旧图预览与诊断.md` | +14/-0 | 起始文件 |
+| `doc/dev-log/dev-20261223.md` | +73/-0 | 起始文件 |
+| `doc/dev-progress/acceptance-snapshot/acceptance-20261223-104113.md` | +422/-0 | 本轮新文件，内容为起始快照 |
+| `doc/dev-progress/acceptance.md` | +1/-0 | 起始文件 |
+| `doc/dev-progress/R01.md` | +6/-0 | 起始文件 |
+| `doc/dev-progress/status-snapshot/status-20261223-104113.md` | +468/-0 | 本轮新文件，内容为起始快照 |
+| `doc/dev-progress/status.md` | +11/-5 | 起始文件 |
+| `doc/tickets/202612/[处理中]0012-SG_TX旧会话图片预览失败.md` | +8/-0 | 起始文件 |
+| `prompt/QA-log/QA-20261223.clog` | +115/-0 | 起始文件 |
+| `prompt/routemap/change-requests/20261223-Q-261223-1-旧图读取与环境隔离.md` | +7/-0 | 本轮新文件 |
+| `test/conversations.test.ts` | +6/-1 | 起始文件 |
+| `test/core.test.ts` | +1/-1 | 起始文件 |
+| `test/customer-shell-protocol.py` | +70/-0 | 本轮新文件 |
+| `test/e2e/chrome-viewport.mjs` | +4/-0 | 起始文件 |
+| `test/e2e/pwa-release-browser.mjs` | +5/-1 | 起始文件 |
+| `test/e2e/pwa-release-fixture.mjs` | +6/-1 | 起始文件 |
+| `test/e2e/totp-page-fixture.mjs` | +7/-2 | 起始文件 |
+| `test/e2e/workspace-261223-browser.mjs` | +54/-0 | 本轮新文件 |
+| `test/q-261223-1.test.ts` | +154/-0 | 本轮新文件 |
+| `tool/create-deploy-user/manage-customers.py` | +13/-3 | 起始文件 |
+| `tool/create-deploy-user/manage-services.sh` | +7/-0 | 起始文件 |
+| `tool/customer-shell/customer-shell.py` | +352/-0 | 本轮新文件 |
+| `tool/customer-shell/install.sh` | +81/-0 | 本轮新文件 |
+| `tool/customer-shell/provision.py` | +113/-0 | 本轮新文件 |
+| `tool/customer-shell/README.md` | +15/-0 | 本轮新文件 |
+| `tool/deploy-via-ssh/service-worker.js` | +3/-1 | 起始文件 |
+
+[可复制 Git title 和 description]
+
+```text
+fix: 从原会话记录读取缺失图片并完善 Web 工作台
+```
+
+```text
+修复历史图预览，完善 PWA 更新、多标签页隔离和批量压图。
+完成 SG_TEST、SG_TX、SG_PROD 发布与健康核验。
+独立运维 Shell 待 root 初始化，旧图待登录态 PWA 复验。
+```
+
+始终沿用原分支，未执行暂存、提交、推送、切换或重开 SSH 隧道。
+
+## 2026-12-23 10:59–11:16 +08:00｜Q-261223-1 第 3 条启用与剩余验收
+
+条目 Q-261223-1 第 3 条补充。用户原始发送时间未提供，按现场记录时间归档。起始分支和 HEAD 为 `dev/2612-s3 / 3841f6abe187da37b894e5455fc29c638e0fc53d`。见[检查点](../../doc/dev-progress/status.md)和[开发日志](../../doc/dev-log/dev-20261223.md)。
+
+[用户问题原文]
+
+操你妈！你提到“第 3 条独立运维 Shell 已通过协议测试，三台仍需一次 root 初始化才能使用。” 那你他妈刚才在执行过程中怎么不问我？让我去root执行初始化？
+
+都他妈不知道你还有哪些事要做但没做！
+
+你还要把Q-261223的第3条需求的初始化补丁，也集成到 tool/create-deploy-user 脚本中，这样我在新机器用root执行 tool/create-deploy-user目录内的脚本能一次性安装齐所有辅助程序或服务
+
+用户另提供三台 root 执行回执及 SG_TEST 补装结果。终端私有地址及完整具体客户列表仅保留在原始聊天，验收记录保存原错误、监听数量和匿名口径。
+
+[AI 可见分析及实际操作]
+
+已把 root 交接发给用户，既有服务器通过独立升级启用。用户回报 SG_TEST 遇到历史手工账号 Worker 登记及归档权限问题，已定位并修正。三台用实际 Linux 客户身份验证。新机一体化脚本已接入原入口，整理所有现场未验项目。详情见[现场验收](../../doc/acceptance/20261223-R01-manual-Q-261223-1-独立运维Shell初始化.md)。
+
+[AI 正式回答原文]
+
+**三台的独立运维 Shell 都已启用。** SG_TEST、SG_TX、SG_PROD 分别有 6、4、2 个客户通过实际 EXEC 验证，三台的真实交互终端 PTY 也都通过。SG_TEST 初次失败是批量同步被两条手工 Linux 账号的旧 Worker 登记中断。现在会跳过这些账号，继续同步符合授权条件的客户。 [安装与验收记录](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261223-R01-manual-Q-261223-1-独立运维Shell初始化.md>)
+
+## 新机器一次初始化
+
+已集成到 `tool/create-deploy-user`。将[新机安装包](<E:/Workspaces/github/Ltre/codex-cli-helper/dist/q261223-create-deploy-user-bootstrap.tar.gz>)复制到服务器，在 root 管理的目录解压，再运行以下命令。
+
+```sh
+cd create-deploy-user
+sh create-deploy-user.sh
+```
+
+这一步会预检 Python 和 systemd，安装 Deploy 账号、受限辅助程序和独立运维 Shell。归档的 Linux 属主和权限已校验，整套入口尚未在全新 VPS 从零执行。
+
+## 这轮还没做完的事
+
+| 范围 | 还缺什么 |
+| --- | --- |
+| 第 3 条 | 全新 VPS 初装实测、实际新建和删除客户时的授权联动、服务重启恢复，以及业务组件停机时的隔离验收。 |
+| 历史图片 | SG_TX 已登录 PWA 中两条旧回复的最终显示。原生图回退已经实机读到数据，原文件为何消失、普通网盘缺失图片的来源仍未查清。 |
+| 第 4、8 条 | SG_TX 真实 PWA 更新耗时，以及跨标签页、断线重连时真实 Codex 长任务的现场验收。 |
+| 第 5、7、10 条 | 手机长按防选字、线上五连点调试入口、窄屏代码全文浮层的实机复验。 |
+| 第 9 条 | HOME 扫描瞬态故障已在测试中复现并修正。原始日志没有逐项文件名或错误码，现场那两项仍无法确认。 |
+
+三台业务发布和第 3 条现有客户的 EXEC、PTY 已核验。 [逐项验收](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261223-R01-auto-Q-261223-1-旧图与工作台.md>)
+
+```text
+fix: 将独立运维 Shell 集成到 Deploy 一次性初始化
+```
+
+```text
+修正历史手工 Worker 中断客户授权同步的问题。
+为新机安装包校验 Linux 权限，验证三台现有客户的 EXEC 和 PTY。
+保留全新 VPS 安装、客户生命周期和其他现场复验待办。
+```
+
+[本次已修改文件与增删行数]
+
+| 动作 | 文件 | 增删 |
+| --- | --- | --- |
+| 修改 | `doc/acceptance/20261223-R01-auto-Q-261223-1-旧图与工作台.md` | +4/-0 |
+| 新增 | `doc/acceptance/20261223-R01-manual-Q-261223-1-独立运维Shell初始化.md` | +15/-0 |
+| 修改 | `doc/deploy/r01-build-and-deploy.md` | +1/-1 |
+| 修改 | `doc/dev-log/dev-20261223.md` | +53/-0 |
+| 修改 | `doc/dev-progress/R01.md` | +4/-0 |
+| 修改 | `doc/dev-progress/acceptance.md` | +1/-0 |
+| 新增 | `doc/dev-progress/acceptance-snapshot/acceptance-20261223-111324.md` | +423/-0 |
+| 修改 | `doc/dev-progress/status.md` | +6/-0 |
+| 新增 | `doc/dev-progress/status-snapshot/status-20261223-110053.md` | +474/-0 |
+| 修改 | `prompt/QA-log/QA-20261223.clog` | +98/-0 |
+| 修改 | `prompt/routemap/change-requests/20261223-Q-261223-1-旧图读取与环境隔离.md` | +1/-0 |
+| 修改 | `test/customer-shell-protocol.py` | +9/-8 |
+| 新增 | `test/deploy/customer-shell-provision.py` | +71/-0 |
+| 修改 | `tool/create-deploy-user/README.md` | +4/-4 |
+| 修改 | `tool/create-deploy-user/TEST-STEPS.md` | +3/-1 |
+| 修改 | `tool/create-deploy-user/create-deploy-user.sh` | +12/-3 |
+| 移动 | `tool/customer-shell/customer-shell.py → tool/create-deploy-user/customer-shell/customer-shell.py` | +0/-0 |
+| 移动并修改 | `tool/customer-shell/install.sh → tool/create-deploy-user/customer-shell/install.sh` | +41/-8 |
+| 移动并修改 | `tool/customer-shell/provision.py → tool/create-deploy-user/customer-shell/provision.py` | +18/-5 |
+| 修改 | `tool/customer-shell/README.md` | +1/-1 |
+| 新增兼容入口 | `tool/customer-shell/install.sh` | +6/-0 |
+| 生成二进制归档 | `dist/q261223-create-deploy-user-bootstrap.tar.gz` | N/A |
+| 本机诊断脚本 | `.local/q261223-check-customer-shell.mjs、q261223-root-handoff.sh、q261223-stage-customer-shell.mjs、q261223-build-bootstrap.py` | 见本机目录 |
+| 生成历史升级归档 | `dist/q261223-customer-shell-ops.tar.gz` | N/A |
+
+[可复制 Git title 和 description]
+
+```text
+fix: 将独立运维 Shell 集成到 Deploy 一次性初始化
+```
+
+```text
+修正历史手工 Worker 中断客户授权同步的问题。
+为新机安装包校验 Linux 权限，验证三台现有客户的 EXEC 和 PTY。
+保留全新 VPS 安装、客户生命周期和其他现场复验待办。
+```
+
+未执行 Git 暂存、提交、推送或分支操作。
+
 
 ========================================
 SG_TX 历史七张图片只读复查 / 排查 / 非开发轮次

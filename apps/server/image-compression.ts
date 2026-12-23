@@ -33,16 +33,30 @@ function bmpInput(buffer: Buffer) {
   }
   return sharp(rgb, { raw: { width, height: rows, channels: 3 }, limitInputPixels: maxPixels });
 }
-export type CompressionSpec = { path: string; version: string; scale: number; quality: number; pngOnly: boolean };
+type SelectedFile = { path: string; version: string };
+export type CompressionSpec = { path: string; version: string; scale: number; quality: number; pngOnly: boolean; selection?: SelectedFile[] };
 export type CompressionProgress = { done: number; skipped: number; total: number; destination: string | null;
   state: 'running' | 'done' | 'failed' | 'cancelled'; error: string | null };
 
 export function compressionSpec(body: any): CompressionSpec {
-  const source = parts(body?.path).join('/');
-  requireValue(typeof body.version === 'string' && /^[a-f0-9]{64}$/.test(body.version), '源文件版本无效');
+  const validVersion = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  const list = body?.selection;
+  const source = parts(body?.path, list !== undefined).join('/');
   const { scale, quality } = body;
   requireValue(Number.isInteger(scale) && scale >= 1 && scale <= 100 &&
     Number.isInteger(quality) && quality >= 1 && quality <= 100, '缩小比例和压缩质量须为 1–100');
+  if (list !== undefined) {
+    requireValue(Array.isArray(list) && list.length >= 1 && list.length <= 200, '请选择 1 到 200 个文件或目录');
+    const selection: SelectedFile[] = list.map(item => {
+      const relative = parts(item?.path).join('/');
+      const parent = relative.split('/').slice(0, -1).join('/');
+      requireValue(parent === source && validVersion(item?.version), '所选项不在当前目录或文件版本无效');
+      return { path: relative, version: item.version };
+    });
+    requireValue(new Set(selection.map(item => item.path)).size === selection.length, '所选文件或目录重复');
+    return { path: source, version: '', scale, quality, pngOnly: false, selection };
+  }
+  requireValue(validVersion(body?.version), '源文件版本无效');
   return { path: source, version: body.version, scale, quality, pngOnly: body.pngOnly === true };
 }
 
@@ -54,7 +68,7 @@ export class ImageCompression {
       done INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0, destination TEXT, error TEXT);
       UPDATE image_compression_work SET state='failed', error='运行环境已重启，已保留输出' WHERE state='running';`);
   }
-  private async inventory(source: string, pngOnly: boolean, signal?: AbortSignal) {
+  private async inventory(sources: string[], pngOnly: boolean, signal?: AbortSignal) {
     const paths: string[] = [];
     let count = 0;
     const walk = async (relative: string, depth: number) => {
@@ -72,13 +86,19 @@ export class ImageCompression {
         }
       });
     };
-    await walk(source, 0);
+    for (const source of sources) await walk(source, 0);
     return paths;
   }
   async quote(spec: CompressionSpec) {
+    if (spec.selection) {
+      for (const row of spec.selection) await this.checkSelected(row);
+      const images = await this.inventory(spec.selection.map(row => row.path), false);
+      requireValue(images.length, '没有可压缩的图片');
+      return { total: images.length, directory: true };
+    }
     const stat = await this.files.upload.parent(spec.path, file => lstat(file));
     checkVersion(stat, spec.version);
-    const images = await this.inventory(spec.path, spec.pngOnly);
+    const images = await this.inventory([spec.path], spec.pngOnly);
     requireValue(images.length, spec.pngOnly ? '没有可转换的 PNG 图片' : '没有可压缩的图片');
     return { total: images.length, directory: stat.isDirectory() };
   }
@@ -108,22 +128,53 @@ export class ImageCompression {
     for (const job of this.running.values()) job.controller.abort();
     await Promise.allSettled([...this.running.values()].map(job => job.completion));
   }
+  private async checkSelected(row: SelectedFile) {
+    const info = await this.files.upload.parent(row.path, file => lstat(file));
+    checkVersion(info, row.version);
+    requireValue(info.isFile() || info.isDirectory(), '只能压缩普通文件或目录', 415);
+    return info;
+  }
+  private async copySelection(id: string, spec: CompressionSpec, quota: number, signal: AbortSignal) {
+    for (const row of spec.selection!) { signal.throwIfAborted(); await this.checkSelected(row); }
+    const digits = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit',
+      day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+    let destination = '';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      signal.throwIfAborted();
+      const fields = Object.fromEntries(digits.formatToParts(new Date()).map(part => [part.type, part.value]));
+      destination = path.posix.join(spec.path, '压图(多选)-' + fields.year + fields.month + fields.day + fields.hour + fields.minute + fields.second);
+      try { await this.files.mkdir(destination); break; }
+      catch (error: any) {
+        if (attempt === 2 || error.code !== 'EEXIST') throw error;
+        await new Promise(resolve => setTimeout(resolve, 1000 - Date.now() % 1000 + 10));
+      }
+    }
+    this.db.prepare('UPDATE image_compression_work SET destination=? WHERE id=?').run(destination, id);
+    for (const row of spec.selection!) {
+      signal.throwIfAborted();
+      await this.files.copyEntry(row.path, destination + '/' + path.posix.basename(row.path), row.version, quota, signal);
+    }
+    return destination;
+  }
   private async process(id: string, spec: CompressionSpec, total: number, quota: number, signal: AbortSignal) {
     try {
-      const stat = await this.files.upload.parent(spec.path, file => lstat(file));
-      checkVersion(stat, spec.version);
       let source = spec.path;
-      if (stat.isDirectory()) {
-        const destination = await this.withName(source, true, name => this.files.copyEntry(source, name, spec.version, quota, signal));
-        this.db.prepare('UPDATE image_compression_work SET destination=? WHERE id=?').run(destination, id);
-        source = destination;
+      let directory = Boolean(spec.selection);
+      if (spec.selection) source = await this.copySelection(id, spec, quota, signal);
+      else {
+        directory = (await this.checkSelected(spec)).isDirectory();
+        if (directory) {
+          const destination = await this.withName(source, true, name => this.files.copyEntry(source, name, spec.version, quota, signal));
+          this.db.prepare('UPDATE image_compression_work SET destination=? WHERE id=?').run(destination, id);
+          source = destination;
+        }
       }
-      const images = await this.inventory(source, spec.pngOnly, signal);
+      const images = await this.inventory([source], spec.pngOnly, signal);
       requireValue(images.length <= total, '源目录新增了图片，请重新提交以核对费用', 409);
       for (const image of images) {
         signal.throwIfAborted();
         try {
-          const output = await this.compress(image, spec, stat.isDirectory(), quota, signal);
+          const output = await this.compress(image, spec, directory, quota, signal);
           this.db.prepare('UPDATE image_compression_work SET done=done+1,destination=COALESCE(destination,?) WHERE id=?').run(output, id);
         } catch (error: any) {
           if (signal.aborted || error.code === 'STORAGE_QUOTA') throw error;

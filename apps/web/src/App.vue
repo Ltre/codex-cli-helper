@@ -293,32 +293,60 @@ async function confirmTotp() { if (!totpQr.value) return; await run(async () => 
 
 const activeEnvironment = ref('');
 const environments = computed<{id: string; label: string}[]>(() => account.value?.environments || []);
+const availableEnvironment = computed(() => environments.value.some(env => env.id === activeEnvironment.value));
+function hashEnvironment() {
+  let hash: string;
+  try { hash = decodeURIComponent(location.hash); } catch { return location.hash.startsWith('#[env=') ? ':invalid:' : undefined; }
+  if (!hash.startsWith('#[env=')) return undefined;
+  return /^#\[env=([a-f0-9]{32})\]$/.exec(hash)?.[1] ?? ':invalid:';
+}
+function environmentState(id: string, persist: boolean) {
+  if (id !== activeEnvironment.value) settings.value = false;
+  activeEnvironment.value = id;
+  if (!persist || !availableEnvironment.value || !account.value || account.value.admin || separatePage) return;
+  const key = 'environment:' + account.value.id;
+  try { sessionStorage.setItem(key, id); } catch { /* The URL still binds the current tab. */ }
+  remember(key, id);
+  history.replaceState(history.state, '', location.pathname + location.search + '#[env=' + id + ']');
+}
+function onEnvironmentHash() {
+  if (separatePage || !account.value || account.value.admin) return;
+  const selected = hashEnvironment();
+  if (selected !== undefined) environmentState(selected, true);
+  else if (availableEnvironment.value) environmentState(activeEnvironment.value, true);
+}
 const manageEnvironment = ':manage:';
 function selectEnvironment(id: string) {
   if (id === manageEnvironment) {
     void settingsPanel.value?.openRuntimeOverview();
     return;
   }
-  activeEnvironment.value = id;
+  if (environments.value.some(item => item.id === id)) environmentState(id, true);
 }
 async function refreshEnvironments() {
   if (!account.value || account.value.admin) return;
+  const epoch = identityEpoch, previous = account.value.id;
   const result = await api('/me');
+  if (epoch !== identityEpoch) return;
   acceptIdentity(result);
   if (!account.value.enabled) settings.value = false;
-  if (!environments.value.some(item => item.id === activeEnvironment.value)) await start();
+  if (previous !== account.value.id || !activeEnvironment.value) await start();
 }
-watch(activeEnvironment, id => {
-  if (id && account.value && !account.value.admin) remember('environment:' + account.value.id, id);
+watch(availableEnvironment, available => {
+  if (!available && activeEnvironment.value) settings.value = false;
 });
 async function start() {
   if (account.value?.admin) {
     if (account.value.totpSetupRequired && enrollmentAllowed.value && !totpQr.value) await beginTotp();
     return;
   }
-  if (!account.value) return;
-  const prior = remembered('environment:' + account.value.id, '') || sessionStorage.getItem('environment:' + account.value.id);
-  activeEnvironment.value = environments.value.find(it => it.id === prior)?.id || environments.value[0]?.id || '';
+  if (!account.value || separatePage) return;
+  const key = 'environment:' + account.value.id;
+  let prior: string | null = null;
+  try { prior = sessionStorage.getItem(key); } catch { /* URL binding remains available. */ }
+  const recent = remembered(key, '');
+  const initial = environments.value.find(env => env.id === recent) ?? environments.value[0];
+  environmentState(hashEnvironment() ?? (prior || initial?.id || ''), true);
 }
 async function logout() {
   if (signingOut.value) return;
@@ -345,6 +373,7 @@ async function copy(value: string) { await run(async () => { await navigator.cli
 async function initialize() {
   initializing.value = true; error.value = '';
   try {
+    const identity = supportPage ? undefined : api('/me').then(value => ({ value }), error => ({ error }));
     const state = await api('/bootstrap');
     if (state.surface !== 'client' && state.surface !== 'admin') throw new Error('无法识别当前入口');
     surface.value = state.surface; enrollmentAllowed.value = state.enrollmentAllowed; bootstrap.value = state.required;
@@ -360,7 +389,12 @@ async function initialize() {
         return;
       } catch (reason: any) { error.value = reason.message || '支持链接无法使用'; }
     }
-    try { const r = await api('/me'); acceptIdentity(r); await start(); }
+    try {
+      const result = await identity;
+      if (result && 'error' in result) throw result.error;
+      acceptIdentity(result ? result.value : await api('/me'));
+      await start();
+    }
     catch (e: any) {
       if (e.status !== 401) throw e;
       if (surface.value === 'admin' && bootstrap.value && enrollmentAllowed.value) await beginTotp();
@@ -370,6 +404,7 @@ async function initialize() {
 }
 onMounted(initialize);
 onMounted(() => {
+  window.addEventListener('hashchange', onEnvironmentHash);
   window.addEventListener('keydown', closeSettingsOnEscape);
   document.addEventListener('visibilitychange', checkTotpReminder);
   window.addEventListener('online', checkTotpReminder);
@@ -390,6 +425,7 @@ function closeSettingsOnEscape(event: KeyboardEvent) {
   settings.value = false;
 }
 onUnmounted(() => {
+  window.removeEventListener('hashchange', onEnvironmentHash);
   clearInterval(statusTimer); clearTimeout(balanceTimer);
   window.removeEventListener('keydown', closeSettingsOnEscape);
   document.removeEventListener('visibilitychange', checkTotpReminder);
@@ -405,7 +441,8 @@ onUnmounted(() => {
       </linearGradient>
     </defs>
   </svg>
-  <header class="app-header" :class="{ 'client-header': surface !== 'admin' }" @click="headerClick">
+  <header class="app-header" :class="{ 'client-header': surface !== 'admin' }"
+    @pointerdown.self="event => { if (surface === 'client' && event.button === 0) event.preventDefault(); }" @click="headerClick">
     <a v-if="surface !== 'admin'" class="brand brand-home" href="/" aria-label="Codex 托儿所" @click="brandHome"><img class="client-brand-icon" src="/favicon.png" alt="" width="36" height="36"><strong>Codex 托儿所</strong></a>
     <a v-else class="brand brand-home" href="/"><span class="brand-mark" aria-hidden="true">&gt;_</span><div><strong>Codex 辅助工作台</strong><small>管理后台</small></div></a>
     <div v-if="account" class="header-user">
@@ -464,18 +501,27 @@ onUnmounted(() => {
   <WebUpdate v-if="surface === 'client' && !separatePage" />
   <LoggedInDevices v-if="devicesOpen && account && !account.admin" :username="account.username" :totp-enabled="account.totpEnabled"
     :request="api" @close="devicesOpen = false" @current-ended="devicesOpen = false; clearAccount()" />
-  <ClientSettings v-if="!separatePage && account && !account.admin && account.enabled" v-show="settings" v-model:theme="clientTheme" ref="settingsPanel" :key="account.id" :active="settings" :request="api" :environment="activeEnvironment" :totp-enabled="account.totpEnabled"
+  <ClientSettings v-if="!separatePage && account && !account.admin && account.enabled" v-show="settings" v-model:theme="clientTheme" ref="settingsPanel" :key="account.id + ':' + activeEnvironment" :active="settings" :request="api" :environment="availableEnvironment ? activeEnvironment : ''" :totp-enabled="account.totpEnabled"
     @close="settings = false" @identity="acceptIdentity" @codex-logout="codexLoggedOut" @environments="run(refreshEnvironments)" @wallet="applyWallet" />
-  <main v-if="!separatePage && account && !account.admin && account.enabled && !settings && !activeEnvironment" class="login"><h1>环境尚未绑定</h1><p>请管理员准备运行环境并绑定。</p><el-button @click="run(refreshEnvironments)">检查绑定</el-button></main>
+  <main v-if="!separatePage && account && !account.admin && account.enabled && !settings && !availableEnvironment" class="login">
+    <h1>{{ activeEnvironment ? '指定的运行环境不可用' : '环境尚未绑定' }}</h1>
+    <p>{{ activeEnvironment ? '请检查绑定或手动选择其他运行环境。' : '请管理员准备运行环境并绑定。' }}</p>
+    <el-button @click="run(refreshEnvironments)">检查绑定</el-button>
+  </main>
   <div v-if="!separatePage && account && !account.admin && account.enabled" :inert="settings || undefined">
     <KeepAlive :key="account.id" :max="8">
-      <ClientWorkspace v-if="activeEnvironment" :key="account.id + ':' + activeEnvironment" :request="api" :csrf="csrf" :account-id="account.id" :environment="activeEnvironment" :compact-composer="clientTheme === 'mercury-gray-3'"
+      <ClientWorkspace v-if="availableEnvironment" :key="account.id + ':' + activeEnvironment" :request="api" :csrf="csrf" :account-id="account.id" :environment="activeEnvironment" :compact-composer="clientTheme === 'mercury-gray-3'"
         :environment-label="environments.find(item => item.id === activeEnvironment)?.label" :auth-revision="codexAuthRevision[activeEnvironment] || 0" :covered="settings || Boolean(screensaver)"
         @wallet="applyWallet" @storage-limit="offerBillingGuide('storage')" @recharge-needed="offerBillingGuide('milk')" />
     </KeepAlive>
   </div>
   <button v-if="screensaver" type="button" class="client-screensaver" aria-label="退出屏保" @click="screensaver = ''" @keydown.esc="screensaver = ''">
     <img :src="screensaver" alt="">
+    <span class="debug-help">
+      <strong>调试信息</strong>
+      <span>连续单击消息卡片右上角 5 次，查看该消息的调试信息。</span>
+      <span>连续单击会话列表或对话顶部的标题 5 次，查看该会话的调试信息。</span>
+    </span>
   </button>
   <MilkHistory v-model="walletOpen" :request="api" :show-milk-jar="!separatePage" @wallet="applyWallet" @milk-jar="openMilkJar" />
   <el-dialog v-model="billingGuideOpen" :title="billingGuide === 'storage' ? '网盘容量超限' : '奶粉不足'" append-to-body align-center width="min(430px, 94vw)" :before-close="() => closeBillingGuide(false)">
@@ -508,4 +554,7 @@ onUnmounted(() => {
 :global(.milk-shortage-notification) { max-inline-size: calc(100vw - 32px); }
 .client-screensaver { position: fixed; inset: 0; z-index: 8000; width: 100%; height: 100%; display: block; border: 0; padding: 0; background: #0c1020; cursor: pointer; }
 .client-screensaver img { display: block; width: 100%; height: 100%; object-fit: fill; }
+.debug-help { position: absolute; inset: max(12px, env(safe-area-inset-top)) auto auto max(12px, env(safe-area-inset-left));
+  display: grid; gap: 6px; max-width: min(400px, 85vw); padding: 12px 16px; border-radius: 10px; color: #f4f7ff;
+  background: #111a2ee6; text-align: left; user-select: none; }
 </style>

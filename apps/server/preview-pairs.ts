@@ -14,7 +14,8 @@ export function generatedPreviewRoot(config: WorkerConfig) {
 
 export class PreviewPairs {
   private checking = false;
-  constructor(private db: DatabaseSync, private home: FileGuard, private upload: FileGuard, private root: string) {
+  constructor(private db: DatabaseSync, private home: FileGuard, private upload: FileGuard, private root: string,
+    private historyImage?: (record: string, absolute: string) => Promise<Buffer | undefined>) {
     db.exec(`CREATE TABLE IF NOT EXISTS preview_image_digests(
       source TEXT NOT NULL,path TEXT NOT NULL,version TEXT NOT NULL,size INTEGER NOT NULL,digest TEXT NOT NULL,
       checked INTEGER NOT NULL,PRIMARY KEY(source,path)
@@ -26,13 +27,18 @@ export class PreviewPairs {
       return [...new Set(value.map(item => parts(item).join('/')))];
     };
     const generated = list(body?.generated), uploads = list(body?.uploads);
+    const references = new Map<string, string>();
+    for (const name of generated) {
+      const value = Object.hasOwn(body?.history ?? {}, name) ? body.history[name] : undefined;
+      if (typeof value === 'string' && value.length <= 120) references.set(name, value);
+    }
     requireValue(!this.checking, '正在比对其他图片，请稍后重试', 429);
     this.checking = true;
     try {
-      return await this.compare(generated, uploads);
+      return await this.compare(generated, uploads, references);
     } finally { this.checking = false; }
   }
-  private async compare(generated: string[], uploads: string[]) {
+  private async compare(generated: string[], uploads: string[], references: Map<string, string>) {
     const read = this.db.prepare('SELECT version,size,digest FROM preview_image_digests WHERE source=? AND path=?');
     const save = this.db.prepare(`INSERT INTO preview_image_digests VALUES(?,?,?,?,?,?)
       ON CONFLICT(source,path) DO UPDATE SET version=excluded.version,size=excluded.size,digest=excluded.digest,checked=excluded.checked`);
@@ -45,7 +51,18 @@ export class PreviewPairs {
       let handle;
       try { handle = await (source === 'generated' ? this.home : this.upload).read(key); }
       catch (error) {
-        if (source === 'generated' && (error as NodeJS.ErrnoException).code === 'ENOENT') return prior;
+        if (source === 'generated' && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+          const record = references.get(relative);
+          if (!record || !matches?.size || remaining < 1024 ** 2 || Date.now() >= deadline) return prior;
+          const image = await this.historyImage?.(record, path.join(this.home.root, key));
+          if (image) {
+            remaining -= image.length;
+            sizes.generated[relative] = image.length;
+            if (matches.has(image.length)) return { size: image.length, digest: createHash('sha256').update(image).digest('hex') };
+            return;
+          }
+          return prior;
+        }
         if (error instanceof AppError || ['ENOENT', 'EACCES', 'EPERM', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) return;
         throw error;
       }

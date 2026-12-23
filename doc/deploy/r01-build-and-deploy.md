@@ -13,7 +13,7 @@ qrcode是前端构建依赖，浏览器本地生成二维码，不调用外部�
 ## 全新 VPS 首次部署清单
 
 1. **系统前置｜服务器管理员。** 准备由 systemd 管理的 Linux、SSH/SFTP、sudo、Bash、Python 3、OpenSSL、GNU 基础命令、`flock` 和解包工具。Linux x86_64 自动准备私有 Node 22.23.5 时还需 `curl`、`tar`、`xz` 和访问 Node/npm 下载源。其他架构先提供符合版本范围的项目私有 Node.js 和 npm。确认回环端口 3210、3211 可用。公网 HTTPS 可在回环验收后接入。
-2. **root 一次性初始化｜VPS root。** 从同一已审核版本取得整个 `tool/create-deploy-user/` 目录，放入 root 控制的目录，例如 `/root/codex-web-bootstrap/`。进入该目录执行 `sh create-deploy-user.sh`。它准备 `codex-web-deploy`、发布目录、受限 sudo 规则和下表中的三个辅助程序。创建新 Deploy 账号时脚本会在终端提示设置本机密码。SSH 登录仍遵循服务器原有策略，使用密钥时另行配置 Deploy 的授权公钥，再实际测试 SSH 连接。如需核对权限，从 Deploy 可读取的已审核副本运行 `sh check-deploy-user.sh`。
+2. **root 一次性初始化｜VPS root。** 从同一已审核版本取得整个 `tool/create-deploy-user/` 目录，包含 `customer-shell/`，放入 root 控制的目录，例如 `/root/codex-web-bootstrap/`。进入该目录执行 `sh create-deploy-user.sh`。它准备 `codex-web-deploy`、发布目录、受限 sudo 规则、现有三个辅助程序和独立运维 Shell。创建新 Deploy 账号时脚本在终端提示设置密码。SSH 登录遵循服务器原有策略。核对权限时，从 Deploy 可读取的已审核副本运行 `sh check-deploy-user.sh`。
 3. **发布｜选择 Windows SSH 或 VPS 源码入口。** Windows 运行 `deploy.ps1 -Profile <名称>`，默认从本地 `.local/deploy-setup/deploy-setup.json` 读取 SSH 连接及桌面线路，脚本会为该目标编译桌面 EXE。也可以用 `codex-web-deploy` 登录 VPS，在源码的 `tool/deploy` 目录直接运行 `sh deploy.sh`，无需发布配置即可构建和发布 Web 与服务端。两种方式共用版本切换及前后台健康检查。详见[Windows SSH 发布](../tool/deploy-via-ssh/README.md)及[VPS 源码发布](../tool/deploy/README.md)。
 4. **服务准备（`prepare`）｜由 SSH 发布按需触发。** 首次发布就会调用已安装的受限入口，准备 `codex-web-gateway`、systemd 定义、Gateway 配置、状态目录及管理 Socket，然后启动并验证两路 Gateway。标准流程无需先单独运行 `create-gateway-user.sh`，也无需照搬旧 VPS 的任何 Worker UID。
 5. **管理员首次绑定与客户开通｜管理后台。** 用[本机 SSH 预览隧道](../tool/localtest-via-ssh-tunnel/README.md)访问后台并绑定管理员 TOTP。再建立 Web 客户，从后台创建并绑定其普通 Linux 运行环境。创建账号、准备 Worker、检查 Worker 就绪、绑定环境按此顺序进行。客户前台完成当前环境的 Codex 登录。复核前后台、真实会话及桌面上传和下载。准备未完成时保留原 UID 后续续办。

@@ -24,6 +24,8 @@ export async function checkPwaRelease(send) {
     if (document.querySelector('meta[name="codex-web-build"]').content !== first) throw Error('就绪后页面被自动刷新');
     return first;
   });
+  await evaluate(() => fetch('/fixture-pwa/delay-shell', { method: 'POST' }).then(response => response.ok));
+  const began = Date.now();
   await evaluate(() => { document.querySelector('.web-update').click(); });
   let actual;
   const deadline = Date.now() + 12_000;
@@ -35,6 +37,8 @@ export async function checkPwaRelease(send) {
     await new Promise(resolve => setTimeout(resolve, 65));
   }
   if (!actual || actual === first) throw Error('点击后未加载已验证的新版');
+  const updateMs = Date.now() - began;
+  if (updateMs >= 2200) throw Error('已安装的新版仍在等待网络首页：' + updateMs + ' ms');
   const cacheClean = await evaluate(async () => {
     for (const name of await caches.keys()) {
       const cache = await caches.open(name);
@@ -43,5 +47,5 @@ export async function checkPwaRelease(send) {
     return true;
   });
   if (!cacheClean) throw Error('业务接口进入了静态缓存');
-  return { firstInstalled: true, badVersionRejected: true, updatedByClick: true, apiNotCached: true };
+  return { firstInstalled: true, badVersionRejected: true, updatedByClick: true, apiNotCached: true, updateMs };
 }

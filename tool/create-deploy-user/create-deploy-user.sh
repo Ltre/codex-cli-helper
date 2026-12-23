@@ -1,5 +1,5 @@
 #!/bin/sh
-# root 一次性准备Deploy发布/后台管理身份；客户业务Gateway仍由codex-web-gateway运行。
+# root 一次性准备 Deploy、受限辅助入口及独立运维 Shell。
 (
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -18,6 +18,8 @@ customers_file=/opt/codex-web-provision/manage-customers
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 services_source=$script_dir/manage-services.sh
 customers_source=$script_dir/manage-customers.py
+shell_source=$script_dir/customer-shell
+shell_installer=$shell_source/install.sh
 service_rule='codex-web-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service'
 previous_rule='codex-web-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service, NOLOG_INPUT: NOSETENV: /opt/codex-web-provision/create-user ""'
 sudo_rule='codex-web-deploy ALL=(root) NOPASSWD: NOSETENV: /usr/bin/systemctl start codex-web-gateway.service, /usr/bin/systemctl stop codex-web-gateway.service, /usr/bin/systemctl restart codex-web-gateway.service, NOLOG_INPUT: /opt/codex-web-provision/create-user "", /opt/codex-web-provision/manage-services ""'
@@ -33,7 +35,11 @@ done
 [ -x /bin/bash ] || fail '缺少 Bash。'
 [ -x /usr/sbin/useradd ] && [ -x /usr/sbin/chpasswd ] || fail '账号工具绝对路径不符。'
 # 安装包必须先由操作者核对可信来源；不能靠注释标记把普通用户可改的代码提为root入口。
-for source_file in "$script_dir/$(basename -- "$0")" "$services_source" "$customers_source"; do
+[ -d "$shell_source" ] && [ ! -L "$shell_source" ] &&
+    [ "$(stat -c %u "$shell_source")" = 0 ] || fail '请同步完整、由 root 管理的 create-deploy-user 目录，包含 customer-shell 子目录。'
+mode=$(stat -c %a "$shell_source")
+[ "$((0$mode & 0022))" -eq 0 ] || fail 'customer-shell 目录允许非 root 写入。'
+for source_file in "$script_dir/$(basename -- "$0")" "$services_source" "$customers_source" "$shell_installer"; do
     [ -f "$source_file" ] && [ ! -L "$source_file" ] && [ "$(stat -c %u "$source_file")" = 0 ] || fail '配套源文件须为root所有的非链接普通文件。'
     mode=$(stat -c %a "$source_file")
     [ "$((0$mode & 0022))" -eq 0 ] || fail '源文件允许非root写入，请使用已审核的root私有副本。'
@@ -46,6 +52,7 @@ while :; do
     [ "$source_parent" = / ] && break
     source_parent=$(dirname -- "$source_parent")
 done
+/bin/bash -p "$shell_installer" --check || fail '独立运维 Shell 预检失败，尚未修改账号或配置。'
 for parent in / /etc /opt /etc/sudoers.d /home; do
     [ -d "$parent" ] && [ ! -L "$parent" ] || fail "目录异常：$parent"
     [ "$(stat -c %u:%g "$parent")" = 0:0 ] || fail "目录不由 root 所有：$parent"
@@ -267,8 +274,10 @@ if [ "$new_user" = yes ]; then
 else
     echo '已有 Deploy 账号的密码保持不变；如需设置，由 root 执行 passwd codex-web-deploy。'
 fi
+stage='安装独立运维 Shell'
+/bin/bash -p "$shell_installer"
 stage='完成'
-echo 'Deploy账号、发布目录及限定sudo已准备；未检查/创建/启动业务服务。'
+echo 'Deploy 账号、发布目录、限定 sudo 和独立运维 Shell 已准备。'
 id "$deploy_user"
 echo '已有账号密码保持不变；Gateway准备、Worker、Node、站点等在部署阶段处理。'
 )

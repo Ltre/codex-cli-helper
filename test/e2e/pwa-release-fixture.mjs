@@ -29,13 +29,17 @@ try {
   const index = await readFile(path.join(next, 'index.html'), 'utf8');
   const brokenAsset = /src="(\/assets\/[^\"]+\.js)"/.exec(index)?.[1];
   assert.ok(brokenAsset);
-  let target = first, bad = false, blocked = 0;
+  let target = first, bad = false, blocked = 0, delayedShell = false;
   const types = { '.html': 'text/html', '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png',
     '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml' };
   server = createServer(async (request, response) => {
     const route = new URL(request.url, 'http://127.0.0.1').pathname;
     response.setHeader('cache-control', 'no-store');
     if (route.startsWith('/fixture-pwa/') && request.method === 'POST') {
+      if (route.endsWith('/delay-shell')) {
+        delayedShell = true;
+        return response.writeHead(204).end();
+      }
       target = next; bad = route.endsWith('/bad');
       return response.writeHead(204).end();
     }
@@ -54,6 +58,7 @@ try {
       return response.writeHead(503).end();
     }
     const file = route === '/' ? 'index.html' : route === '/api/web/build-version' ? 'web-release.json' : route.slice(1);
+    if (route === '/' && delayedShell) await new Promise(resolve => setTimeout(resolve, 4000));
     if (file.startsWith('api/')) return response.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"fixture login"}');
     if (!/^(assets\/)?[\w.-]+$/.test(file) || file === '..') return response.writeHead(404).end();
     try { response.writeHead(200, { 'content-type': types[path.extname(file)] ?? 'application/octet-stream' }).end(await readFile(path.join(target, file))); }

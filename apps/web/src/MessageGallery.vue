@@ -17,6 +17,7 @@ let requestQueue = Promise.resolve();
 async function readImage(attempt: PreviewAttempt, bytes: number | undefined, state: ImageLoad, signal: AbortSignal) {
   const response = await fetch(attempt.url, { credentials: 'same-origin', signal });
   attempt.status = response.status;
+  attempt.history = response.headers.get('x-codex-preview-source') === 'history';
   if (!response.ok) {
     attempt.phase = 'http';
     const size = Number(response.headers.get('content-length'));

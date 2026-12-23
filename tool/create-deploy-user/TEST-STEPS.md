@@ -4,14 +4,16 @@
 
 旧环境清理结果以doc/dev-progress/status.md为准，不重复运行只针对旧状态的临时删除脚本。将已审核的创建源码放在root管理的目录（例如/root/create-deploy-user/）；两个源文件及从该目录到根目录的全部父目录不能由非root改写。普通用户目录中的源码会被拒绝，不能靠注释标记或单纯改属主来确认最初来源可信。
 
-将create-deploy-user.sh、manage-services.sh、delete-deploy-user.sh和check-deploy-user.sh放在同一目录。管理员/root先做语法检查，再创建或就地补权：
+使用同版完整目录，包括 `customer-shell/` 子目录。管理员可先做语法检查，再一次初始化：
 
 ~~~sh
 sh -n create-deploy-user.sh
 sh -n delete-deploy-user.sh
 sh -n check-deploy-user.sh
 bash -n manage-services.sh
+bash -n customer-shell/install.sh
 sh create-deploy-user.sh
+systemctl list-unit-files 'codexch-customer-shelld@*'
 ~~~
 
 失败时先看输出的阶段并核对现场，不能假定已回滚。root可用getent passwd codex-web-deploy及visudo -c确认账号/政策；修正原因后重跑，已知现有UID/HOME/密码保留。如果账号已创建但首次密码尚未设置完成，无论在哪个阶段失败，都由root单独执行passwd codex-web-deploy；重跑脚本不会自动重设已有账号密码。

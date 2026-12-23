@@ -37,6 +37,17 @@ const props = defineProps<{
 }>();
 const error = ref('');
 const isActive = ref(false);
+let activation = 0;
+let confirmations = 0;
+async function whileActive<T>(prompt: Promise<T>) {
+  const current = activation;
+  confirmations++;
+  try {
+    const result = await prompt;
+    if (current !== activation || !isActive.value) throw sessionAborted();
+    return result;
+  } finally { confirmations--; }
+}
 function notifyMilkShortage(title: string, message: string, duration = 10000) {
   if (!isActive.value) return;
   emit('rechargeNeeded');
@@ -96,14 +107,18 @@ type Draft = { text: string; attachments: Attachment[]; baseOutputDir?: string; 
 const uploads = ref<UploadRow[]>([]), trash = ref<any[]>([]), showingUploads = ref(false);
 const storageKey = 'session:' + props.accountId + ':' + props.environment;
 const drafts = reactive(new Map<string,Draft>());
+const draftKey = (session: string) => 'codex-draft:' + storageKey + ':' + session;
 function draftFor(session: string) {
-  if (!drafts.has(session)) drafts.set(session, remembered(storageKey + ':draft:' + session, { text: '', attachments: [] }));
+  if (!drafts.has(session)) {
+    let draft = remembered<Draft>(storageKey + ':draft:' + session, { text: '', attachments: [] });
+    try { draft = JSON.parse(sessionStorage.getItem(draftKey(session)) ?? 'null') ?? draft; } catch { /* A draft is available in memory. */ }
+    drafts.set(session, draft);
+  }
   return drafts.get(session)!;
 }
 function saveDraft(session: string) {
   const value = draftFor(session);
-  remember(storageKey + ':draft:' + session, value.text || value.attachments.length || value.baseOutputDir !== undefined ||
-    value.withdrawnBaseOutputDir !== undefined ? value : undefined);
+  try { sessionStorage.setItem(draftKey(session), JSON.stringify(value)); } catch { /* A draft is available in memory. */ }
 }
 function draftOutputDirectory(value: Draft) {
   // A withdrawn message can have explicitly had no directory, even if one is now selected.
@@ -144,7 +159,7 @@ async function newSession() { await run(async () => { const r = await api('/sess
 async function pinSession(s: any) { await run(async () => { await api('/sessions/' + s.id + '/pin', 'PUT', { pinned: !s.pinned }); await refreshSessions(); sessionNotice.value = s.pinned ? '已取消置顶。' : '会话已置顶。'; }); }
 async function deleteSession(s: any) {
   if (deletingSessions.has(s.id)) return;
-  try { await ElMessageBox.confirm('永久删除“' + s.title + '”及其派生子会话？Codex原始会话记录也会删除，无法恢复。', '删除Codex会话', { type: 'warning', confirmButtonText: '永久删除', cancelButtonText: '取消' }); } catch { return; }
+  try { await whileActive(ElMessageBox.confirm('永久删除“' + s.title + '”及其派生子会话？Codex原始会话记录也会删除，无法恢复。', '删除Codex会话', { type: 'warning', confirmButtonText: '永久删除', cancelButtonText: '取消' })); } catch { return; }
   await run(async () => {
     if (deletingSessions.has(s.id) || removedSessions.has(s.id)) return;
     deletingSessions.add(s.id);
@@ -155,9 +170,9 @@ async function deleteSession(s: any) {
         if (result.warning) removed = result.warning;
         void clearMediaCache(props.accountId);
       } catch (error: any) {
-        if (!error.message?.includes('从 Web 列表移除')) throw error;
+        if (!error.message?.includes('从 Web 列表移除') || !isActive.value) throw error;
         deletingSessions.delete(s.id);
-        try { await ElMessageBox.confirm(error.message, '移除 Web 列表条目', { confirmButtonText: '仅从列表移除', cancelButtonText: '取消' }); }
+        try { await whileActive(ElMessageBox.confirm(error.message, '移除 Web 列表条目', { confirmButtonText: '仅从列表移除', cancelButtonText: '取消' })); }
         catch { return; }
         deletingSessions.add(s.id);
         await api('/sessions/' + s.id + '/hide', 'POST');
@@ -166,6 +181,7 @@ async function deleteSession(s: any) {
       removedSessions.add(s.id);
       sessions.value = sessions.value.filter(session => session.id !== s.id);
       drafts.delete(s.id); remember(storageKey + ':draft:' + s.id, undefined);
+      try { sessionStorage.removeItem(draftKey(s.id)); } catch { /* In-memory draft was removed. */ }
       sessionNotice.value = removed;
       if (selected.value === s.id) await choose('');
       void refreshSessions().catch(() => {});
@@ -200,6 +216,7 @@ async function sendMessage(steer = false) {
           source.withdrawnBaseOutputDir === withdrawnBaseDirectory && draftOutputDirectory(source) === baseDirectory) {
         drafts.set(id, { ...source, text, attachments: currentAttachments.slice() });
         drafts.delete(''); remember(storageKey + ':draft:', undefined);
+        try { sessionStorage.removeItem(draftKey('')); } catch { /* In-memory draft was removed. */ }
         source = draftFor(id); saveDraft(id);
         pendingSubmission.value = { session: id, rows: [] };
         void choose(id);
@@ -267,8 +284,8 @@ async function requestPaidSlot(kind: 'reserve' | 'immediate') {
   applyingSlot.value = true;
   try {
     const expectedPrice = paidSlotPrices.value[kind];
-    if (kind === 'immediate') await ElMessageBox.confirm('花费 ' + expectedPrice + 'g 奶粉，立即为本次任务创建临时槽位？', '立即执行确认',
-      { confirmButtonText: '确认执行', cancelButtonText: '取消' });
+    if (kind === 'immediate') await whileActive(ElMessageBox.confirm('花费 ' + expectedPrice + 'g 奶粉，立即为本次任务创建临时槽位？', '立即执行确认',
+      { confirmButtonText: '确认执行', cancelButtonText: '取消' }));
     if (offer.session !== selected.value || offer !== slotOffer.value) return;
     const source = draftFor(offer.session);
     if (source.text !== offer.message.text || draftOutputDirectory(source) !== offer.message.baseOutputDir ||
@@ -398,6 +415,7 @@ function beginFileMenuBatch(operation: 'copy' | 'move') {
   if (file && !file.unsupported) batchFile.value = { items: [file], operation };
 }
 let holdFileTimer: ReturnType<typeof setTimeout> | undefined, fileOrigin: { x: number; y: number } | undefined, fileLongPress = 0;
+const fileHolding = ref(false);
 function openFileMenu(event: MouseEvent, file: MenuFile) {
   if (file.unsupported) return;
   event.preventDefault();
@@ -405,10 +423,11 @@ function openFileMenu(event: MouseEvent, file: MenuFile) {
   fileMenu.value = { file, x: Math.max(6, Math.min(event.clientX || origin?.left || 0, innerWidth - 185)),
     y: Math.max(6, Math.min(event.clientY || origin?.top || 0, innerHeight - 265)) };
 }
-function clearFileHold() { clearTimeout(holdFileTimer); fileOrigin = undefined; }
+function clearFileHold() { clearTimeout(holdFileTimer); fileOrigin = undefined; fileHolding.value = false; }
 function holdFile(event: PointerEvent, file: MenuFile) {
   clearFileHold();
   if (event.pointerType !== 'touch' || file.unsupported) return;
+  fileHolding.value = true;
   fileOrigin = { x: event.clientX, y: event.clientY };
   holdFileTimer = setTimeout(() => { fileLongPress = Date.now(); openFileMenu(event, file); }, 550);
 }
@@ -554,7 +573,20 @@ function dismissHistory() {
   historyWarning.value = '';
 }
 const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
-const fullCode = ref<{ text: string; language: string }>();
+const fullCode = ref<{ text: string; language: string; html: string }>();
+const fullCodeWrap = ref(false);
+async function highlightFullCode(opened: NonNullable<typeof fullCode.value>) {
+  if (!opened.language || opened.text.length > 200_000) return;
+  try {
+    const { codeToHtml } = await import('shiki/bundle/web');
+    const html = await codeToHtml(opened.text, { lang: opened.language, theme: 'github-dark' });
+    if (fullCode.value === opened) {
+      const document = new DOMParser().parseFromString(html, 'text/html');
+      opened.html = DOMPurify.sanitize(document.querySelector('code')?.innerHTML ?? opened.html,
+        { ALLOWED_TAGS: ['span'], ALLOWED_ATTR: ['class', 'style'] });
+    }
+  } catch { /* Unknown languages retain the original code text. */ }
+}
 for (const rule of ['fence', 'code_block'] as const) {
   const render = md.renderer.rules[rule]!;
   md.renderer.rules[rule] = (...args) => '<div class="message-code"><div class="message-code-actions">' +
@@ -573,7 +605,10 @@ function messageAction(event: MouseEvent) {
   if (!button || !block) return;
   if (button.dataset.codeAction === 'expand') {
     const code = block.querySelector('code');
-    fullCode.value = { text: code?.textContent ?? '', language: code?.className ?? '' };
+    fullCodeWrap.value = false;
+    fullCode.value = { text: code?.textContent ?? '', language: code?.className?.replace(/^language-/, '') ?? '',
+      html: DOMPurify.sanitize(code?.innerHTML ?? '', { ALLOWED_TAGS: ['span'], ALLOWED_ATTR: ['class', 'style'] }) };
+    void highlightFullCode(fullCode.value);
     return;
   }
   if (button.dataset.codeAction === 'wrap') button.setAttribute('aria-pressed', String(block.classList.toggle('wrap-code')));
@@ -597,7 +632,13 @@ md.renderer.rules.link_open = (tokens, index, options, _env, self) => {
 };
 const image = md.renderer.rules.image!;
 md.renderer.rules.image = (tokens, index, options, env, self) => {
-  const url = download(tokens[index].attrGet('src') || '');
+  const href = tokens[index].attrGet('src') || '';
+  const previewUrl = reference(href);
+  if (previewUrl?.startsWith('/api/files/preview?')) {
+    env.previews?.add(previewUrl);
+    return '';
+  }
+  const url = download(href);
   if (url) {
     const relative = new URLSearchParams(url.slice(url.indexOf('?') + 1)).get('path');
     if (relative && raster(relative)) {
@@ -669,7 +710,7 @@ const renderedTranscript = computed(() => {
   return rows.slice(begin);
 });
 const sentOpen = ref(false), sentWidth = ref(0), sentGlow = ref('');
-const sentMessages = computed(() => visibleTranscript.value.filter(item => item.role === 'user').slice().reverse());
+const sentMessages = computed(() => visibleTranscript.value.filter(item => item.role === 'user'));
 const sentKey = (item: ConversationMessage) => item.ruleMessage?.messageId ??
   (item.turnId && item.itemId ? item.turnId + ':' + item.itemId : item.id);
 const sentSegmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' });
@@ -683,6 +724,14 @@ onUnmounted(() => { sentRevision++; clearTimeout(sentTimer); });
 function openSent() {
   sentWidth.value = Math.round((historyBox.value?.closest('.conversation')?.clientWidth ?? innerWidth) * .65);
   sentOpen.value = true;
+  const id = selected.value;
+  void (async () => {
+    while (sentOpen.value && selected.value === id && olderCursor.value !== null) {
+      const prior = olderCursor.value;
+      await loadOlder(true, true);
+      if (olderCursor.value === prior) break;
+    }
+  })();
 }
 async function jumpSent(item: ConversationMessage) {
   const rows = visibleTranscript.value, index = rows.findIndex(row => sentKey(row) === sentKey(item));
@@ -716,22 +765,34 @@ const messages = computed(() => renderedTranscript.value.map(message => {
   const blocks = md.parse(previews.size && message.text === '［图片］' ? '' : message.text, {});
   for (const block of blocks) for (const token of block.children ?? []) {
     if (token.type !== 'link_open') continue;
-    const url = download(token.attrGet('href') ?? '');
+    const href = token.attrGet('href') ?? '', previewUrl = reference(href);
+    if (previewUrl?.startsWith('/api/files/preview?')) { previews.add(previewUrl); continue; }
+    const url = download(href);
     const relative = url && new URLSearchParams(url.slice(url.indexOf('?') + 1)).get('path');
     if (relative && raster(relative)) previews.add(imagePreviewLink(relative, 'upload', props.environment));
   }
   const rendered = md.renderer.render(blocks, md.options, { previews });
-  return { ...message, html: DOMPurify.sanitize(rendered, { ADD_ATTR: ['target'] }), previews: [...previews] };
+  const unique = new Map<string, string>();
+  for (const source of previews) {
+    const url = new URL(source, location.origin);
+    const history = url.searchParams.has('imageHistory');
+    url.searchParams.delete('imageHistory');
+    if (history || !unique.has(url.href)) unique.set(url.href, source);
+  }
+  return { ...message, html: DOMPurify.sanitize(rendered, { ADD_ATTR: ['target'] }), previews: [...unique.values()] };
 }));
 type PairResult = { pairs: { generated: string; upload: string }[]; sizes: Record<string, Record<string, number>> };
 const galleryMatches = ref(new Map<string, PairResult>());
 const galleryChecks = computed(() => messages.value.filter(message => message.role === 'assistant' &&
     (message.phase === 'final_answer' || imagesByReply.value.has(message.id)) && message.previews.length)
   .map(message => {
-    const candidates = { generated: [] as string[], uploads: [] as string[] };
+    const candidates = { generated: [] as string[], uploads: [] as string[], history: Object.create(null) as Record<string, string> };
     for (const source of message.previews) {
       const query = new URL(source, location.origin).searchParams, name = query.get('path');
-      if (name) candidates[query.get('source') === 'generated' ? 'generated' : 'uploads'].push(name);
+      if (name && query.get('source') === 'generated') candidates.generated.push(name);
+      if (name && query.get('source') === 'upload') candidates.uploads.push(name);
+      const history = query.get('imageHistory');
+      if (name && history && query.get('source') === 'generated') candidates.history[name] = history;
     }
     return { id: message.id, key: JSON.stringify([message.id, candidates]), candidates };
   }));
@@ -758,14 +819,14 @@ const galleryByMessage = computed(() => {
     const copies = new Map<string, string[]>();
     const aliases = new Set<string>();
     for (const pair of match.pairs) {
-      const original = imagePreviewLink(pair.generated, 'generated', props.environment);
+      const original = pair.generated;
       const copy = imagePreviewLink(pair.upload, 'upload', props.environment);
       copies.set(original, [...(copies.get(original) ?? []), copy]);
       aliases.add(copy);
     }
     return [message.id, message.previews.filter(url => !aliases.has(url)).map(url => {
       const query = new URL(url, location.origin).searchParams;
-      return { url, alternatives: copies.get(url) ?? [],
+      return { url, alternatives: query.get('source') === 'generated' ? copies.get(query.get('path') ?? '') ?? [] : [],
         bytes: match.sizes[query.get('source') ?? '']?.[query.get('path') ?? ''] };
     })] as const;
   }));
@@ -774,9 +835,24 @@ const galleryContext = computed(() => JSON.stringify([props.accountId, props.env
 const previewAttempts = shallowRef<{ messageId: string; attempt: PreviewAttempt }[]>([]);
 const debugMessage = ref<Pick<ConversationMessage, 'id' | 'role' | 'time' | 'turnId' | 'itemId'>>();
 let debugClicks = { id: '', count: 0, last: 0 };
+const debugSession = ref('');
+let titleClicks = { id: '', count: 0, last: 0 };
+function inspectSessionTitle(id: string, entry: string) {
+  if (!id) return;
+  const now = performance.now(), key = entry + ':' + id;
+  const count = titleClicks.id === key && now - titleClicks.last <= 650 ? titleClicks.count + 1 : 1;
+  titleClicks = { id: key, count: count === 5 ? 0 : count, last: now };
+  if (count !== 5) return;
+  const session = sessions.value.find(item => item.id === id);
+  debugSession.value = [
+    '环境 ID  ' + props.environment, '会话 ID  ' + id, '标题  ' + (session?.title ?? currentTitle.value),
+    ...(selected.value === id && live.value?.turnId ? ['回合 ID  ' + live.value.turnId] : []),
+  ].join('\n');
+}
 watch(galleryContext, () => {
   previewAttempts.value = [];
   debugMessage.value = undefined;
+  debugSession.value = '';
   debugClicks = { id: '', count: 0, last: 0 };
 }, { flush: 'sync' });
 function recordPreviewAttempt(messageId: string, attempt: PreviewAttempt) {
@@ -802,7 +878,7 @@ const messageDebugText = computed(() => {
     return [
       `第 ${attempt.index + 1} 张 ${attempt.fallback ? '备用源' : '主源'} (${query.get('source')})`,
       JSON.stringify(query.get('path')), attempt.status === undefined ? '' : `HTTP ${attempt.status}`,
-      attempt.code, stages[attempt.phase],
+      attempt.code, attempt.history && attempt.phase === 'ready' ? '从原会话记录加载成功' : stages[attempt.phase],
     ].filter(Boolean).join(' · ');
   });
   return [
@@ -815,7 +891,7 @@ const messageDebugText = computed(() => {
 function raster(path: string) { return /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(path); }
 const failedImages = ref(new Set<string>());
 const imageDialog = ref('');
-function preview(step: ConversationStep) { return imagePreviewLink(step.image!, step.imageSource!, props.environment); }
+function preview(step: ConversationStep) { return imagePreviewLink(step.image!, step.imageSource!, props.environment, step.imageHistory); }
 function markBroken(source: string) { failedImages.value = new Set(failedImages.value).add(source); }
 const historyBox = ref<HTMLElement>();
 const following = ref(true);
@@ -925,11 +1001,11 @@ async function readHistory(immediate = false) {
   } finally { if (historyController === controller) historyController = undefined; }
 }
 
-async function loadOlder(fetchNext = false) {
+async function loadOlder(fetchNext = false, sentIndex = false) {
   const view = historyBox.value, id = selected.value;
-  if (!view || !id || submissionHere.value || !historyLoaded.value || !hasOlder.value || loadingOlder.value || Date.now() - lastOlder < 180) return;
+  if (!view || !id || submissionHere.value || !historyLoaded.value || !hasOlder.value || loadingOlder.value || !sentIndex && Date.now() - lastOlder < 180) return;
   const controller = new AbortController(), version = generation.value;
-  olderController = controller; loadingOlder.value = true; following.value = false;
+  olderController = controller; loadingOlder.value = true; if (!sentIndex) following.value = false;
   const height = view.scrollHeight, top = view.scrollTop;
   try {
     if ((fetchNext || renderedTranscript.value.length === transcript.value.length) && olderCursor.value !== null) {
@@ -940,9 +1016,11 @@ async function loadOlder(fetchNext = false) {
       events.value = [...page.events.filter((item: ConversationMessage) => !ids.has(item.id)), ...events.value];
       olderCursor.value = page.older ?? null;
     }
-    historyLimit.value += 10;
-    await nextTick();
-    if (!controller.signal.aborted && selected.value === id) view.scrollTop = top + view.scrollHeight - height;
+    if (!sentIndex) {
+      historyLimit.value += 10;
+      await nextTick();
+      if (!controller.signal.aborted && selected.value === id) view.scrollTop = top + view.scrollHeight - height;
+    }
   } catch (error: any) {
     if (!cancelled(error) && id === selected.value) historyWarning.value = error.message;
   } finally {
@@ -975,8 +1053,8 @@ async function compactContext() {
   const id = selected.value, percent = live.value?.contextPercent;
   if (!id || percent === undefined || contextCompacting.value || contextLocked.value) return;
   try {
-    await ElMessageBox.confirm(`当前上下文空间剩余 ${100 - percent}%，是否执行压缩？`, '压缩会话上下文',
-      { confirmButtonText: '执行压缩', cancelButtonText: '取消' });
+    await whileActive(ElMessageBox.confirm(`当前上下文空间剩余 ${100 - percent}%，是否执行压缩？`, '压缩会话上下文',
+      { confirmButtonText: '执行压缩', cancelButtonText: '取消' }));
   } catch { return; }
   if (selected.value !== id || contextCompacting.value || contextLocked.value) return;
   manualCompaction.value = id;
@@ -1054,6 +1132,7 @@ async function choose(id: string) {
   void readHistory(true);
   imageDialog.value = '';
   remember(storageKey, id);
+  try { sessionStorage.setItem(storageKey, id); } catch { /* Keep the active session in component state. */ }
   loadingPreferences.value = true;
   model.value = '';
   effort.value = '';
@@ -1162,7 +1241,9 @@ async function start() {
   await Promise.all([refreshFiles(), refreshSessions()]);
   if (!opened) {
     opened = true;
-    const prior = remembered(storageKey, '') || sessionStorage.getItem(storageKey);
+    let tabSession: string | null = null;
+    try { tabSession = sessionStorage.getItem(storageKey); } catch { /* Fall back to the remembered session. */ }
+    const prior = tabSession ?? remembered(storageKey, '');
     if (prior && sessions.value.some(s => s.id === prior)) await choose(prior);
   }
 }
@@ -1171,10 +1252,10 @@ async function renameFile(file: MenuFile) { const name = prompt('新名称', fil
 async function renameSession(session: { id: string; title: string }) {
   let title: string;
   try {
-    const answer = await ElMessageBox.prompt('输入会话标题', '修改会话标题', {
+    const answer = await whileActive(ElMessageBox.prompt('输入会话标题', '修改会话标题', {
       inputValue: session.title, inputValidator: value => !!value.trim() && value.trim().length <= 120 || '请输入 1～120 个字符',
       confirmButtonText: '保存', cancelButtonText: '取消',
-    });
+    }));
     title = answer.value;
   } catch { return; }
   await run(async () => { await api('/sessions/' + session.id + '/title', 'PUT', { title }); await refreshSessions(); });
@@ -1185,8 +1266,8 @@ const trashBusy = ref(false);
 async function emptyTrash() {
   if (trashBusy.value) return;
   try {
-    await ElMessageBox.confirm('永久删除回收站内的所有文件和目录？删除后无法恢复。', '清空回收站',
-      { type: 'warning', confirmButtonText: '永久清空', cancelButtonText: '取消' });
+    await whileActive(ElMessageBox.confirm('永久删除回收站内的所有文件和目录？删除后无法恢复。', '清空回收站',
+      { type: 'warning', confirmButtonText: '永久清空', cancelButtonText: '取消' }));
   } catch { return; }
   trashBusy.value = true;
   try { await run(async () => {
@@ -1399,6 +1480,8 @@ watch([isActive, available, fileUpdatesVisible, panelMode, showingUploads, direc
 });
 function suspend() {
   isActive.value = false;
+  activation++;
+  if (confirmations) ElMessageBox.close();
   available.value = false;
   liveController?.abort();
   historyController?.abort(); historyController = undefined;
@@ -1409,6 +1492,9 @@ function suspend() {
   socket?.disconnect();
   if (timer) clearInterval(timer);
   showingPrompts.value = false;
+  fileMenu.value = undefined; clearFileHold();
+  batchFile.value = undefined; fullCode.value = undefined; sentOpen.value = false; debugMessage.value = undefined;
+  imageDialog.value = ''; previewFile.value = undefined; baseDirectoryPicker.value = undefined;
 }
 onDeactivated(suspend);
 onUnmounted(() => {
@@ -1442,7 +1528,7 @@ onUnmounted(() => {
           @command="(command: string) => command === 'rename' ? renameSession(s) : command === 'pin' ? pinSession(s) : deleteSession(s)">
           <button class="session" :class="{ active: selected === s.id, 'session-deleting': deletingSessions.has(s.id) }" :aria-pressed="selected === s.id" @pointerdown="flashSession"
             :aria-busy="deletingSessions.has(s.id)" :disabled="deletingSessions.has(s.id)"
-            :title="[s.title, displayTime(s.modified)].filter(Boolean).join('\n')" @click="choose(s.id)">
+            :title="[s.title, displayTime(s.modified)].filter(Boolean).join('\n')" @click="inspectSessionTitle(s.id, 'list'); choose(s.id)">
             <strong><span v-if="s.busy || selected === s.id && live?.busy" class="session-running" aria-label="执行中"></span>{{ s.pinned ? '⌃ ' : '' }}{{ sessionTitlePreview(s.title) }}</strong>
             <ComposerGlow v-if="deletingSessions.has(s.id)" active :cycle="1150" :halo=".36" />
           </button>
@@ -1462,7 +1548,8 @@ onUnmounted(() => {
     </section>
     <section class="panel conversation" :inert="narrow && mobileTab !== 'conversation' || undefined">
       <div class="panel-heading">
-        <h2 ref="titleBox" class="conversation-title" :class="{ 'title-overflow': titleOverflow }" :title="currentTitle">
+        <h2 ref="titleBox" class="conversation-title" :class="{ 'title-overflow': titleOverflow }" :title="currentTitle"
+          @pointerdown.left.prevent @click="inspectSessionTitle(selected, 'heading')">
           <span class="title-marquee"><span ref="titleText">{{ currentTitle }}</span><span v-if="titleOverflow" aria-hidden="true">{{ currentTitle }}</span></span>
         </h2>
         <small v-if="live?.busy" role="status">{{ live.status }}</small>
@@ -1594,6 +1681,13 @@ onUnmounted(() => {
           <el-button @click="copyConfirmed($event.currentTarget as HTMLButtonElement, messageDebugText)">复制调试信息</el-button>
         </template>
       </el-dialog>
+      <el-dialog :model-value="Boolean(debugSession)" title="会话调试信息" width="min(760px, 94vw)" align-center append-to-body destroy-on-close
+        class="conversation-log-dialog" @close="debugSession = ''">
+        <pre>{{ debugSession }}</pre>
+        <template #footer>
+          <el-button @click="copyConfirmed($event.currentTarget as HTMLButtonElement, debugSession)">复制调试信息</el-button>
+        </template>
+      </el-dialog>
       <el-dialog v-model="sentOpen" title="查看已发" :width="sentWidth + 'px'" class="sent-history-dialog" append-to-body align-center>
         <p v-if="!sentMessages.length">暂无已发送消息。</p>
         <ol class="sent-history-list"><li v-for="item in sentMessages" :key="sentKey(item)">
@@ -1650,7 +1744,7 @@ onUnmounted(() => {
         <div class="composer-tools">
           <div class="composer-attachments-tools">
             <PromptLibrary ref="promptLibrary" :request="request" :active="isActive" />
-            <RuleLibrary ref="ruleLibrary" :request="api" :environment="environmentLabel || ''" :sessions="sessions" :session="selected" @new-session="newSession" />
+            <RuleLibrary v-if="isActive" ref="ruleLibrary" :request="api" :environment="environmentLabel || ''" :sessions="sessions" :session="selected" @new-session="newSession" />
             <el-dropdown class="composer-library-menu" trigger="click" placement="top-start" :teleported="false" popper-class="composer-library-popup" @command="openComposerMenu">
               <el-button class="composer-library-toggle" aria-label="更多输入选项"><span class="composer-library-icon" aria-hidden="true"></span></el-button>
               <template #dropdown>
@@ -1750,6 +1844,7 @@ onUnmounted(() => {
         <div>
           <el-button @click="beginBatch('copy')">复制</el-button>
           <el-button @click="beginBatch('move')">移动</el-button>
+          <el-button :disabled="!checkedFiles.some(imageCandidates)" @click="compression?.openSelection(directory, checkedFiles)">压图</el-button>
           <el-button type="danger" plain @click="beginBatch('trash')">批量删</el-button>
         </div>
       </div>
@@ -1772,7 +1867,7 @@ onUnmounted(() => {
       </div>
       <template v-else>
         <small v-if="files.length >= 2000">当前只显示前2000项，请进入子目录查看。</small>
-        <div v-for="f in sortedFiles" :key="f.path" class="file" @contextmenu.stop="openFileMenu($event, f)"
+        <div v-for="f in sortedFiles" :key="f.path" class="file" :class="{ 'file-selection-locked': fileHolding || fileMenu }" @contextmenu.stop="openFileMenu($event, f)"
           @pointerdown="holdFile($event, f)" @pointermove="moveFileHold" @pointerup="clearFileHold" @pointercancel="clearFileHold"
           @click.capture="(event: MouseEvent) => { if (Date.now() - fileLongPress < 600) { event.preventDefault(); event.stopPropagation(); } }">
           <div class="file-head">
@@ -1818,7 +1913,14 @@ onUnmounted(() => {
   <BatchFileDialog v-if="batchFile" v-bind="batchFile" :request="api" @close="batchFile = undefined" @done="batchFinished" />
   <el-dialog :model-value="!!fullCode" title="代码全文" append-to-body align-center width="55vw"
     :fullscreen="narrow" class="full-code-dialog" @close="fullCode = undefined">
-    <pre v-if="fullCode" class="full-code-content"><code :class="fullCode.language">{{ fullCode.text }}</code></pre>
+    <template v-if="fullCode">
+      <div class="full-code-toolbar">
+        <strong>{{ fullCode.language || '纯文本' }}</strong>
+        <el-button :aria-pressed="fullCodeWrap" :type="fullCodeWrap ? 'primary' : 'default'" @click="fullCodeWrap = !fullCodeWrap">自动换行</el-button>
+        <el-button @click="copy(fullCode.text)">复制代码</el-button>
+      </div>
+      <pre class="full-code-content" :class="{ 'full-code-wrap': fullCodeWrap }"><code v-html="fullCode.html"></code></pre>
+    </template>
   </el-dialog>
   <BatchFileDialog v-if="baseDirectoryPicker !== undefined" operation="select" :items="[]" :request="api" :initial-folder="baseOutputDir"
     @close="baseDirectoryPicker = undefined" @select="value => setBaseOutputDir(value, baseDirectoryPicker)" />

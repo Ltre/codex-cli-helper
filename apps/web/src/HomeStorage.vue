@@ -83,8 +83,8 @@ async function vacuum(name: string) {
       </div>
       <el-alert v-if="error" :title="error" type="error" show-icon />
       <template v-if="snapshot">
-        <el-alert v-if="snapshot.limited || snapshot.skipped.inaccessible || snapshot.skipped.mounts" type="warning"
-          :title="'本次统计存在未扫描项。跨挂载 ' + snapshot.skipped.mounts + ' · 无法读取 ' + snapshot.skipped.inaccessible" />
+        <el-alert v-if="snapshot.limited || snapshot.skipped.inaccessible || snapshot.skipped.mounts || snapshot.skipped.changed" type="warning"
+          :title="'本次统计存在未扫描项。跨挂载 ' + snapshot.skipped.mounts + ' · 无法读取 ' + snapshot.skipped.inaccessible + (snapshot.skipped.changed ? ' · 扫描期间已变化 ' + snapshot.skipped.changed : '')" />
         <el-tabs v-model="tab">
           <el-tab-pane label="存储总览" name="overview">
             <div class="home-metrics">

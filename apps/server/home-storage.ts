@@ -37,7 +37,7 @@ export class HomeStorage {
       const size: Size = { allocated: 0, logical: 0 }, groups: Record<string, Size> = {
         网盘: { ...size }, Codex: { ...size }, 回收站: { ...size }, 其他: { ...size },
       };
-      const largest: (Size & { path: string })[] = [], skipped = { links: 0, mounts: 0, inaccessible: 0 };
+      const largest: (Size & { path: string })[] = [], skipped = { links: 0, mounts: 0, inaccessible: 0, changed: 0 };
       const roots = [this.config.uploadDir, path.join(this.config.homeDir, '.codex'), this.config.trashDir].map(directory =>
         path.relative(this.config.homeDir, directory).split(path.sep).join('/'));
       const classify = (relative: string) => Object.keys(groups)[roots.findIndex(dir => relative === dir || relative.startsWith(dir + '/'))] ?? '其他';
@@ -76,7 +76,10 @@ export class HomeStorage {
               }
             });
           }
-        }, true).catch(() => { skipped.inaccessible++; });
+        }, true).catch((error: NodeJS.ErrnoException) => {
+          if (relative && (error.code === 'ENOENT' || error.code === 'ESTALE')) skipped.changed++;
+          else skipped.inaccessible++;
+        });
       };
       await walk('', 0);
       const readSize = async (file: string) => this.guard.parent(file, async entry => {

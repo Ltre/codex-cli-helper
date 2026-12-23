@@ -11,7 +11,8 @@ const clientView = process.argv.includes('--client') || clientWorkspace;
 const managedTerminal = process.argv.includes('--managed-terminal');
 const q2 = process.argv.includes('--q2-feedback');
 const chatRegression = process.argv.includes('--chat-regression');
-const messageDebug = process.argv.includes('--message-debug');
+const q261223 = process.argv.includes('--q261223');
+const messageDebug = process.argv.includes('--message-debug') || q261223;
 const expandedRound = process.argv.includes('--q208-2');
 const uploadBatchReview = process.argv.includes('--upload-batch-settlement');
 const fileViewReview = process.argv.includes('--q209-1');
@@ -98,11 +99,15 @@ const app = http.createServer(async (request, response) => {
   const read = async () => { let text = ''; for await (const chunk of request) text += chunk; return JSON.parse(text || '{}'); };
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
   if (messageDebug && url.pathname === '/api/sessions/demo-session/events') return json({ cursor: 3, generation: '1:2', events: [
+    ...(q261223 ? [
+      { id: 'debug-earlier', turnId: 'earlier-turn', role: 'user', text: '最早的消息', time: '2026-12-22T02:00:00Z' },
+    ] : []),
     { id: 'debug-user', turnId: 'debug-turn', role: 'user', text: '诊断测试问题' },
     { id: 'debug-image', turnId: 'debug-turn', role: 'operation', text: '', step: { id: 'debug-image', label: '生成图片',
       imageState: 'completed', imageSource: 'generated', image: 'thread/original.png' } },
     { id: 'debug-answer', itemId: 'debug-native-item', turnId: 'debug-turn', role: 'assistant', phase: 'final_answer',
-      text: '[诊断测试图片](' + uploadRoot + '/copy.png)' },
+      text: '[诊断测试图片](' + uploadRoot + '/copy.png)' +
+        (q261223 ? '\n\n```javascript\nconst sample = "keep indents";\n  console.log(sample);\n```' : '') },
   ] });
   if (messageDebug && url.pathname === '/api/files/preview-pairs') return json({ pairs: [{ generated: 'thread/original.png', upload: 'copy.png' }], sizes: {} });
   if (messageDebug && url.pathname === '/api/files/preview' && url.searchParams.get('source') === 'generated') {

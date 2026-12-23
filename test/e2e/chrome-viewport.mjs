@@ -69,6 +69,10 @@ try {
     const { checkPwaRelease } = await import('./pwa-release-browser.mjs');
     featureChecks = await checkPwaRelease(send);
   }
+  if (process.argv.includes('--check-q261223')) {
+    const { checkQ261223 } = await import('./workspace-261223-browser.mjs');
+    featureChecks = await checkQ261223(send, url);
+  }
   if (process.argv.includes('--check-q261220-2')) {
     const { checkWorkspaceShortcuts } = await import('./workspace-shortcuts-browser.mjs');
     featureChecks = await checkWorkspaceShortcuts(send);

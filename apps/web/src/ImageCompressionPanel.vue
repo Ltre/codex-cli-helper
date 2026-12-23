@@ -8,7 +8,7 @@ const props = defineProps<{ request: (url: string, method?: string, body?: unkno
   visible: boolean; active: boolean }>();
 const emit = defineEmits<{ navigate: [path: string]; showJobs: []; problem: [error: any] }>();
 const jobs = ref<Job[]>([]), rate = ref<number>(), problem = ref('');
-const dialog = ref<{ entry: Entry; id: string }>(), focusedJob = ref<string>();
+const dialog = ref<{ entry: Entry; id: string; selection?: Entry[] }>(), focusedJob = ref<string>();
 const scale = ref(100), quality = ref(90), saving = ref(false);
 const current = computed(() => jobs.value.find(job => job.id === focusedJob.value));
 const states = { queued: '排队中', running: '正在压缩', done: '已完成', failed: '压缩失败', cancelled: '已取消' };
@@ -47,14 +47,19 @@ function open(entry: Entry) {
   focusedJob.value = undefined;
   dialog.value = { entry, id: crypto.randomUUID() };
 }
+function openSelection(path: string, selection: Entry[]) {
+  if (!props.active || !selection.length) return;
+  open({ path, name: '已选 ' + selection.length + ' 项', version: '' });
+  dialog.value!.selection = selection.map(({ path, name, version }) => ({ path, name, version }));
+}
 async function start() {
   if (!dialog.value || saving.value) return;
-  const { entry, id } = dialog.value;
+  const { entry, id, selection } = dialog.value;
   saving.value = true;
   problem.value = '';
   try {
     const job = await props.request('/files/compression', 'POST', { id, path: entry.path, version: entry.version,
-      scale: scale.value, quality: quality.value, expectedRate: rate.value });
+      scale: scale.value, quality: quality.value, expectedRate: rate.value, ...(selection && { selection }) });
     jobs.value = [job, ...jobs.value.filter(row => row.id !== job.id)];
     focusedJob.value = job.id;
     dialog.value = undefined;
@@ -69,7 +74,8 @@ async function cancel(job: Job) {
 }
 function minimize() { focusedJob.value = undefined; emit('showJobs'); }
 function closeDialog() { if (!saving.value) dialog.value = undefined; }
-defineExpose({ open });
+watch(() => props.active, active => { if (!active) { dialog.value = undefined; focusedJob.value = undefined; } });
+defineExpose({ open, openSelection });
 </script>
 
 <template>

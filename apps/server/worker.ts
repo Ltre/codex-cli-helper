@@ -79,7 +79,7 @@ export async function worker(config: WorkerConfig) {
   const desktop = new DesktopFiles(config);
   const homeFiles = await new FileGuard(config.homeDir).init();
   const previewRoot = generatedPreviewRoot(config);
-  const previewPairs = new PreviewPairs(loginDb, homeFiles, files.upload, previewRoot);
+  const previewPairs = new PreviewPairs(loginDb, homeFiles, files.upload, previewRoot, (reference, absolute) => rollouts.generatedImage(reference, absolute));
   app.post('/files/preview-pairs', async request => {
     owner(request);
     return previewPairs.check(request.body);
@@ -390,11 +390,27 @@ export async function worker(config: WorkerConfig) {
     } finally { await handle.close(); }
   });
   app.get('/files/preview', async (request, reply) => {
-    const query = request.query as { path?: string; source?: string; download?: string; thumbnail?: string };
-    requireValue(query.source === 'upload' || query.source === 'generated', '无效的图片来源');
+    const query = request.query as { path?: string; source?: string; download?: string; thumbnail?: string; imageHistory?: string };
+    requireValue(query.source === 'upload' || query.source === 'generated' || query.source === 'workspace', '无效的图片来源');
     const names = parts(query.path);
+    if (query.source === 'workspace') requireValue(names.every(name => !name.startsWith('.')), '隐藏文件不可预览', 403);
     const guard = query.source === 'upload' ? files.upload : homeFiles;
-    const handle = await guard.read(query.source === 'upload' ? names.join('/') : previewRoot + '/' + names.join('/'));
+    const relative = (query.source === 'upload' ? '' : query.source === 'workspace' ? 'mydir/codex/workspace/' : previewRoot + '/') + names.join('/');
+    const handle = await guard.read(relative).catch(async (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' && typeof query.imageHistory === 'string' && query.thumbnail !== '1') {
+        const image = await rollouts.generatedImage(query.imageHistory, path.join(guard.root, relative));
+        const type = image && await fileTypeFromBuffer(image.subarray(0, 4100)).catch(() => undefined);
+        if (image && type && ['png', 'jpg', 'webp', 'gif', 'avif', 'bmp'].includes(type.ext)) {
+          reply.header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff').header('X-Codex-Preview-Source', 'history')
+            .header('Content-Security-Policy', "sandbox; default-src 'none'")
+            .header('Content-Disposition', (query.download === '1' ? 'attachment' : 'inline') + "; filename*=UTF-8''" + encodeURIComponent(names.at(-1)!))
+            .type(type.mime).send(image);
+          return;
+        }
+      }
+      throw error;
+    });
+    if (!handle) return reply;
     try {
       const size = (await handle.stat()).size;
       requireValue(size > 0 && size <= 100 * 1024 ** 2, '图片大小超出预览范围', 415);

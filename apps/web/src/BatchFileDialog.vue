@@ -130,7 +130,7 @@ onBeforeUnmount(clearHold);
     <template #footer>
       <p v-if="operation === 'select'" class="base-directory-note">
         本次设定，可能无法对之前已经下达的需求生效。<br>
-        这是不可抗力，需求能否被遵循，取决于LLM的智力。
+        这是不可抗力，此后需求能否被遵循，取决于LLM的智力。
       </p>
       <el-button :disabled="pending" @click="close">取消</el-button>
       <el-button :type="operation === 'trash' ? 'danger' : 'primary'" :loading="pending" @click="apply">{{ operation === 'select' || operation === 'trash' ? '确认' : operation === 'copy' ? '复制' : '移动' }}</el-button>

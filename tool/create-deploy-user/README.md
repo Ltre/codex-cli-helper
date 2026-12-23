@@ -1,6 +1,6 @@
 # root 一次性初始化与 Deploy 账号准备
 
-当前先准备可SSH登录和发布程序的codex-web-deploy账号。账号测试通过后才进入实际部署；本工具不要求Gateway/Worker/Node/站点已存在，不查询或启动业务服务。
+本入口一次准备可 SSH 登录的 `codex-web-deploy`、受限辅助程序及独立运维 Shell。账号测试通过后再进入业务部署。
 
 ## 创建或给现有账号补权
 
@@ -12,11 +12,11 @@
 sh create-deploy-user.sh
 ~~~
 
-从同一个已审核版本取得本目录的完整副本，在 root 控制的目录（如 `/root/create-deploy-user/`）执行。主脚本及同目录的 `manage-services.sh`、`manage-customers.py` 都必须存在。三个源文件及其全部父目录须为 root 所有，组和其他用户都无写权限。源文件须为普通文件。
+从同一个已审核版本取得本目录的完整副本，包含 `customer-shell/` 子目录，在 root 控制的目录（如 `/root/create-deploy-user/`）执行。源码及其全部父目录须由 root 管理，组和其他用户均不可写。系统须运行 systemd，并提供 Python 3.9 或更高版本。脚本在修改账号前检查配套脚本、解释器及 systemd。
 
 现有匹配账号保留UID、HOME和密码；新账号使用Bash、私有组、HOME0700并交互设置密码。创建/校正发布目录/opt/codex-web-monitor为Deploy所有0755，仅Deploy可写。
 
-一次安装的权限是：固定Gateway start/stop/restart，以及root维护的create-user/manage-services两个无命令行参数的受限入口。不加入root/sudo/docker组，不给任意Shell、useradd或systemctl权限。安装入口只是准备授权，不执行其中的服务/Worker/TLS操作。辅助程序root:root0700，Deploy不能改写或直接读取；可审查本目录源码。
+一次安装包括固定 Gateway 启停权限、三个 root 辅助程序，以及通过 Unix Socket 访问经授权的普通客户账号的独立运维 Shell。首次运行时安装 systemd 模板，已有合规客户则补录监听。Gateway、Worker、Node 和 TLS 仍由业务发布流程准备。 [运维 Shell 用法](../customer-shell/README.md)
 
 Gateway 随后由 SSH 发布按需调用 `prepare` 时准备。客户辅助程序只创建普通 Linux 身份，Worker 准备及 Web 绑定由部署后的客户开通流程完成。[全新 VPS 首次部署清单](../../doc/r01-build-and-deploy.md#全新-vps-首次部署清单)
 
@@ -60,6 +60,6 @@ sh delete-deploy-user.sh --apply  # root执行，先退出全部Deploy会话
 
 ## 新服务器与已有服务器
 
-新服务器按本目录的最新版完整包执行一次 root 初始化。创建器会安装包含显式 HOME 掩蔽和桌面 `noexec` 配置的 Worker 生成器。后续部署由 Deploy 执行。后台开通客户或用受限命令登记 Worker 时，会按同一模板创建桌面目录并生成服务配置。新服务器无需另跑旧版辅助程序的更新命令。
+新服务器只需运行一次本目录的 `sh create-deploy-user.sh`。业务部署后，后台开通客户或使用受限入口登记 Worker 时，同步维护客户的独立运维 Socket。历史登记中的手工 Linux 用户会被跳过，仅按已受管的普通客户身份补录。
 
 已安装旧生成器的服务器，升级时由管理员更新一次 `/opt/codex-web-provision/manage-services`。若这次变更只涉及已经登记的 Worker 的实例配置，用受限的 `worker <UID>` 命令刷新对应实例并按需重启。正常发布检测到全局服务模板变化时，会准备新定义并刷新已有 Worker。
