@@ -146,7 +146,9 @@ test('HOME scan counts disappearing WAL sidecars as changed and preserves a stab
     const first = await homeStorage.scan();
     assert.equal(first.skipped.changed, 2);
     assert.equal(first.skipped.inaccessible, 0);
-    assert.equal((await homeStorage.scan()).skipped.changed, 0);
+    const next = await homeStorage.scan();
+    assert.equal(next.skipped.changed, 0);
+    assert.deepEqual(await homeStorage.quotaUsage(), { allocated: next.size.allocated, complete: true });
   } finally {
     await guard.close(); db.close();
     await rm(home, { recursive: true, force: true });

@@ -60,6 +60,20 @@ export async function checkQ261221(send) {
       const chooseItem = text => [...document.querySelectorAll('.el-dropdown-menu__item')].find(el => visible(el) && el.textContent.trim() === text);
       (await wait(() => chooseItem('指定产物保存基准目录'), '指定菜单未打开')).click();
       const tree = await wait(() => dialog('指定产物保存基准目录'), '目录选择器未打开');
+      const info = tree.querySelector('button[aria-label="指定基准目录使用说明"]');
+      const note = tree.querySelector('.base-directory-note');
+      if (!info || !note || info.getBoundingClientRect().right > note.getBoundingClientRect().left) {
+        throw Error('说明按钮未显示在提示左侧');
+      }
+      info.click();
+      const guide = await wait(() => {
+        const panel = document.querySelector('.base-directory-guide');
+        return visible(panel) && panel;
+      }, '基准目录说明面板未打开');
+      if (!guide.textContent.includes('项目输出/reports/summary.txt') || !guide.textContent.includes('上下文摘要')) {
+        throw Error('基准目录说明面板未显示机制和注意事项');
+      }
+      info.click();
       const child = await wait(() => [...tree.querySelectorAll('.batch-node')].find(row => row.textContent.trim().endsWith('src')), '目录选择器未列出子目录');
       child.click();
       button('确认', tree).click();
@@ -89,7 +103,7 @@ export async function checkQ261221(send) {
       button('开始压缩', compression).click();
       (await wait(() => button('最小化'), '没有显示压图进度')).click();
       await wait(() => document.querySelector('.compression-jobs')?.textContent.includes('排队中'), '压图标签页没有显示任务');
-      return { sentHistory: true, baseDirectoryPicker: true, rememberedBaseDirectory: true, clearBaseDirectory: true, compressionQueue: true };
+      return { sentHistory: true, baseDirectoryPicker: true, baseDirectoryHelp: true, rememberedBaseDirectory: true, clearBaseDirectory: true, compressionQueue: true };
     }).toString() + ')()',
     awaitPromise: true, returnByValue: true,
   });

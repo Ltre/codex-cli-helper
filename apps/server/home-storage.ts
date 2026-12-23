@@ -33,28 +33,54 @@ export class HomeStorage {
     requireValue(!this.scanning && !this.executing, '已有存储扫描或维护正在运行', 409);
     this.scanning = true;
     try {
-      const root = await lstat(this.config.homeDir), seen = new Set<string>();
-      const size: Size = { allocated: 0, logical: 0 }, groups: Record<string, Size> = {
-        网盘: { ...size }, Codex: { ...size }, 回收站: { ...size }, 其他: { ...size },
-      };
-      const largest: (Size & { path: string })[] = [], skipped = { links: 0, mounts: 0, inaccessible: 0, changed: 0 };
-      const roots = [this.config.uploadDir, path.join(this.config.homeDir, '.codex'), this.config.trashDir].map(directory =>
-        path.relative(this.config.homeDir, directory).split(path.sep).join('/'));
-      const classify = (relative: string) => Object.keys(groups)[roots.findIndex(dir => relative === dir || relative.startsWith(dir + '/'))] ?? '其他';
-      const deadline = Date.now() + 20_000;
-      let count = 0, limited = false;
-      const walk = async (relative: string, depth: number): Promise<void> => {
-        if (limited) return;
-        if (++count > 100_000 || depth > 80 || Date.now() > deadline) { limited = true; return; }
-        await this.guard.parent(relative, async entry => {
-          const stat = await lstat(entry);
-          if (stat.dev !== root.dev) { skipped.mounts++; return; }
-          if (stat.isSymbolicLink()) { skipped.links++; return; }
-          const inode = stat.dev + ':' + stat.ino, group = groups[classify(relative)];
-          if (!seen.has(inode)) {
-            seen.add(inode);
-            const allocated = Number.isFinite(stat.blocks) ? stat.blocks * 512 : stat.size;
-            size.allocated += allocated; group.allocated += allocated;
+      const { device, ...inventory } = await this.measure(true);
+      const readSize = async (file: string) => this.guard.parent(file, async entry => {
+        const stat = await lstat(entry);
+        return stat.isFile() && stat.dev === device ? stat.size : null;
+      }).catch(() => null);
+      const dbs = (await Promise.all(nativeDatabases.map(async name => {
+        const relative = '.codex/' + name, size = await readSize(relative);
+        if (size === null) return;
+        const wal = await readSize(relative + '-wal');
+        const metadata = await this.sqliteMetadata(relative).catch(() => null);
+        return { name, size, wal, metadata };
+      }))).filter(Boolean);
+      return { home: this.config.homeDir, scanned: Date.now(), ...inventory, databases: dbs,
+        trash: this.files.deleted().length, sessions: await this.conversations.storageSessions() };
+    } finally { this.scanning = false; }
+  }
+
+  async quotaUsage() {
+    requireValue(!this.scanning && !this.executing, '已有存储扫描或维护正在运行', 409);
+    const { size, skipped, limited } = await this.measure(false);
+    return { allocated: size.allocated, complete: !limited && !skipped.mounts && !skipped.inaccessible && !skipped.changed };
+  }
+  private async measure(details: boolean) {
+    const root = await lstat(this.config.homeDir), seen = new Set<string>();
+    const size: Size = { allocated: 0, logical: 0 }, groups: Record<string, Size> = {
+      网盘: { ...size }, Codex: { ...size }, 回收站: { ...size }, 其他: { ...size },
+    };
+    const largest: (Size & { path: string })[] = [], skipped = { links: 0, mounts: 0, inaccessible: 0, changed: 0 };
+    const roots = [this.config.uploadDir, path.join(this.config.homeDir, '.codex'), this.config.trashDir].map(directory =>
+      path.relative(this.config.homeDir, directory).split(path.sep).join('/'));
+    const classify = (relative: string) => Object.keys(groups)[roots.findIndex(dir => relative === dir || relative.startsWith(dir + '/'))] ?? '其他';
+    const deadline = Date.now() + 20_000;
+    let count = 0, limited = false;
+    const walk = async (relative: string, depth: number): Promise<void> => {
+      if (limited) return;
+      if (++count > 100_000 || depth > 80 || Date.now() > deadline || (!details && (this.scanning || this.executing))) { limited = true; return; }
+      await this.guard.parent(relative, async entry => {
+        const stat = await lstat(entry);
+        if (stat.dev !== root.dev) { skipped.mounts++; return; }
+        if (stat.isSymbolicLink()) { skipped.links++; return; }
+        const inode = stat.dev + ':' + stat.ino;
+        if (!seen.has(inode)) {
+          seen.add(inode);
+          const allocated = Number.isFinite(stat.blocks) ? stat.blocks * 512 : stat.size;
+          size.allocated += allocated;
+          if (details) {
+            const group = groups[classify(relative)];
+            group.allocated += allocated;
             if (stat.isFile()) {
               size.logical += stat.size; group.logical += stat.size;
               if (relative && !/^(?:\.ssh|\.gnupg|\.config|\.local\/share\/keyrings)(?:\/|$)/.test(relative) &&
@@ -66,36 +92,24 @@ export class HomeStorage {
               }
             }
           }
-          if (stat.isDirectory()) {
-            await this.guard.directory(relative, async directory => {
-              const opened = await lstat(directory);
-              if (opened.dev !== root.dev || opened.ino !== stat.ino) { skipped.mounts++; return; }
-              for await (const child of await opendir(directory)) {
-                if (limited) break;
-                await walk([relative, child.name].filter(Boolean).join('/'), depth + 1);
-              }
-            });
-          }
-        }, true).catch((error: NodeJS.ErrnoException) => {
-          if (relative && (error.code === 'ENOENT' || error.code === 'ESTALE')) skipped.changed++;
-          else skipped.inaccessible++;
-        });
-      };
-      await walk('', 0);
-      const readSize = async (file: string) => this.guard.parent(file, async entry => {
-        const stat = await lstat(entry);
-        return stat.isFile() && stat.dev === root.dev ? stat.size : null;
-      }).catch(() => null);
-      const dbs = (await Promise.all(nativeDatabases.map(async name => {
-        const relative = '.codex/' + name, size = await readSize(relative);
-        if (size === null) return;
-        const wal = await readSize(relative + '-wal');
-        const metadata = await this.sqliteMetadata(relative).catch(() => null);
-        return { name, size, wal, metadata };
-      }))).filter(Boolean);
-      return { home: this.config.homeDir, scanned: Date.now(), size, groups, largest, skipped, limited, databases: dbs,
-        trash: this.files.deleted().length, sessions: await this.conversations.storageSessions() };
-    } finally { this.scanning = false; }
+        }
+        if (stat.isDirectory()) {
+          await this.guard.directory(relative, async directory => {
+            const opened = await lstat(directory);
+            if (opened.dev !== root.dev || opened.ino !== stat.ino) { skipped.mounts++; return; }
+            for await (const child of await opendir(directory)) {
+              if (limited) break;
+              await walk([relative, child.name].filter(Boolean).join('/'), depth + 1);
+            }
+          });
+        }
+      }, true).catch((error: NodeJS.ErrnoException) => {
+        if (relative && (error.code === 'ENOENT' || error.code === 'ESTALE')) skipped.changed++;
+        else skipped.inaccessible++;
+      });
+    };
+    await walk('', 0);
+    return { device: root.dev, size, groups, largest, skipped, limited };
   }
   private async sqliteMetadata(relative: string) {
     // Use a separate read-only subprocess so SQLite cannot block the Worker event loop.

@@ -126,6 +126,7 @@ export async function worker(config: WorkerConfig) {
     if (typeof rules === 'string') conversations.setModelPolicy(owner(request), readModelPolicy(JSON.parse(rules)));
   });
   app.get('/internal/home-storage', async () => homeStorage.scan());
+  app.get('/internal/home-storage/usage', async () => homeStorage.quotaUsage());
   app.get<{ Params: { id: string } }>('/internal/backup/:id', async (request, reply) => {
     async function* inventory() {
       try {

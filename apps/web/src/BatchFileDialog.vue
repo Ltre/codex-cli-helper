@@ -128,10 +128,29 @@ onBeforeUnmount(clearHold);
       <button v-if="menu" type="button" class="tree-context" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @click.stop="newFolder">新建子目录</button>
     </div>
     <template #footer>
-      <p v-if="operation === 'select'" class="base-directory-note">
-        本次设定，可能无法对之前已经下达的需求生效。<br>
-        这是不可抗力，此后需求能否被遵循，取决于LLM的智力。
-      </p>
+      <div v-if="operation === 'select'" class="base-directory-notice">
+        <el-popover trigger="click" placement="top-start" width="min(360px, calc(100vw - 38px))">
+          <template #reference>
+            <el-button circle class="base-directory-info" aria-label="指定基准目录使用说明">i</el-button>
+          </template>
+          <section class="base-directory-guide" aria-label="指定基准目录使用说明">
+            <h3>指定基准目录</h3>
+            <p>为当前运行环境的产物指定网盘保存起点。选中「项目输出」后，要求保存到 <code>reports/summary.txt</code>，目标应为 <code>项目输出/reports/summary.txt</code>。</p>
+            <dl>
+              <dt>什么时候生效</dt>
+              <dd>系统在每条消息发送时校验所选目录，并把它作为补充规则附到该条消息。选择会保留到你重新指定或清除。已发出的任务沿用发送时的设置。</dd>
+              <dt>影响哪些路径</dt>
+              <dd>影响新产物的相对保存路径和未指定保存位置的产物。读取来源、已有文件的原位编辑、以 <code>/</code> 或 <code>~</code> 开头的路径仍按原有规则解析。</dd>
+              <dt>结果为什么会不同</dt>
+              <dd>这是给模型的路径指示。旧消息和上下文摘要、已经开始的操作、含糊或互相冲突的路径要求，都可能影响模型理解。请写清要保存的相对路径和文件名，完成后在网盘核对实际位置。</dd>
+            </dl>
+          </section>
+        </el-popover>
+        <p class="base-directory-note">
+          本次设定，可能无法对之前已经下达的需求生效。<br>
+          这是不可抗力，此后需求能否被遵循，取决于LLM的智力。
+        </p>
+      </div>
       <el-button :disabled="pending" @click="close">取消</el-button>
       <el-button :type="operation === 'trash' ? 'danger' : 'primary'" :loading="pending" @click="apply">{{ operation === 'select' || operation === 'trash' ? '确认' : operation === 'copy' ? '复制' : '移动' }}</el-button>
     </template>
@@ -139,7 +158,15 @@ onBeforeUnmount(clearHold);
 </template>
 
 <style scoped>
-.base-directory-note { color: var(--el-color-danger); text-align: start; line-height: 1.6; margin: 0 0 14px; }
+.base-directory-notice { display: flex; align-items: flex-start; gap: 9px; margin: 0 0 14px; text-align: start; }
+.base-directory-note { color: var(--el-color-danger); line-height: 1.6; margin: 0; }
+.base-directory-info { flex: none; width: 28px; height: 28px; border-color: var(--el-color-primary-light-5); color: var(--el-color-primary); font: italic 700 16px Georgia, serif; }
+.base-directory-info:hover, .base-directory-info:focus-visible { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
+.base-directory-guide { max-height: min(55dvh, 340px); overflow: auto; padding: 3px; line-height: 1.6; overflow-wrap: anywhere; }
+.base-directory-guide h3 { margin: 0 0 6px; font-size: 15px; color: var(--el-text-color-primary); }
+.base-directory-guide p, .base-directory-guide dl { margin: 0; }
+.base-directory-guide dt { margin-top: 8px; font-weight: 650; color: var(--el-text-color-primary); }
+.base-directory-guide dd { margin: 2px 0 0; }
 .batch-items, .batch-tree { max-height: 48dvh; overflow: auto; overflow-wrap: anywhere; }
 .batch-tree { min-height: min(24dvh, 210px); border: 1px solid #cdd7e3; border-radius: 9px; padding: 9px; }
 .batch-node { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; border-radius: 5px; padding-inline: 7px; line-height: 26px; }

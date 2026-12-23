@@ -539,3 +539,90 @@ feat: 增加历史消息五连点调试，SG_TX 旧图现场根因待确认
 - 核对现有原图优先逻辑并复现新旧图集的缓存差异。SG_TX 发布身份无法读取目标客户的 SQLite、Rollout 和原图，线上故障仍待确认。
 - 类型检查、生产构建、内容配对定向测试及隔离浏览器五连点、主备源和剪贴板复制验收通过。未发布、未操作 Git 写入或 SSH 隧道。
 ```
+
+## 2026-12-23 12:33–12:44 +08:00｜基准目录说明、HOME 告警与 Shell 复验
+
+续接 R01。原始用户提问时间未提供。首次记录 12:33 +08:00，回复以现场记录归档。分支 dev/2612-s3，HEAD 3841f6a，起始已有工作区差异。见 [进度](../../doc/dev-progress/status.md) 和 [开发日志](../../doc/dev-log/dev-20261223.md)。
+
+[用户问题原文与后续补充]
+
+1、前台web在`指定产物保存基准目录`对话框中，要在`本次设定，可能无法.....`的红字位置左边加上一个视觉上可点击的圆形i按钮，点击i按钮会再弹出一个小的提示面板，用以说明关于指定基准目录的能力、注意事项、缺陷（例如LLM理解结果的不确定性、上下文影响、用户提示词如果撰写不当也可能造成异常等等）、机制原理等等。
+2、当某个运行环境的HOME目录范围占用硬盘总量距离对应的web客户网盘配额低于200MB时，发送告警信息（web客户、运行环境用户名、服务器所在的profile如SG_TX、当前环境HOME总占用硬盘大小、web客户网盘配额）到telegram。
+3、现在用刚启用的独立运维 Shell 上 SG_TX 继续查在liuQ-2环境下的那两条旧回复，弄清原图为什么从磁盘消失，再用已登录的 PWA 验证新版到底能不能显示。别靠补文件算解决，也别让我开开发者工具。
+
+不要看PWA了，先实现1、2需求
+
+然后测试运维独立shell是否可用
+
+不要在提“「商品素材」”这种很第三方业务性的不通用词汇
+
+[可见分析及验证]
+
+信息按钮已放到红字左侧。告警按当前客户配额减物理占用，重复不足一次发报。三台独立运维 Shell 复验有效。按明确指示暂停线上 PWA，旧图只读取证。具体测试和发布边界见[验收](../../doc/acceptance/20261223-R01-auto-基准目录说明与HOME容量告警.md)。
+
+[AI 正式回答原文]
+
+## 1. 基准目录说明
+
+红字左侧已加上圆形 **i** 按钮。点击可查看相对路径怎么解析、设置何时生效，以及历史上下文、含糊或冲突的提示词为何可能影响结果。示例改用「项目输出」和 `reports/summary.txt`。本地 Chrome 已验证弹窗、目录选择和清除指定值。
+
+## 2. HOME 容量告警
+
+每 15 分钟检查一次。**网盘配额减去该运行环境 HOME 的实际磁盘占用，低于 200 MB 时触发。** 告警发往后台已配置的 Telegram 渠道，包含 Web 客户、Linux 运行环境用户名、服务器 Profile、HOME 占用和网盘配额。同一环境确认余量恢复后才会重新触发。
+
+## 3. 独立运维 Shell
+
+SG_TEST、SG_TX、SG_PROD 各有 **6、4、2 个客户**通过实际 EXEC 核验，三台的 PTY 交互和拒绝 root 目标也通过。
+
+本地构建及类型检查通过，完整回归 **144 项通过、4 项跳过**。第 1、2 条尚未发布，Telegram 用模拟渠道验证。SG_TX 旧图按要求暂停 PWA 验收，现有只读证据还无法确定文件消失的原因。[验收记录](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261223-R01-auto-基准目录说明与HOME容量告警.md>)
+
+```text
+feat: 增加基准目录说明和 HOME 容量 Telegram 告警
+```
+
+```text
+增加通用目录示例和提示词机制说明。
+按 HOME 实际磁盘占用和网盘配额触发告警，持久化去重状态。
+完成本地回归与三台独立运维 Shell 复验，新增功能尚未发布。
+```
+
+[本次文件增删]
+
+| 路径 | 增删 |
+| --- | ---: |
+| `apps/server/gateway.ts` | +34/-7 |
+| `apps/server/home-storage-alerts.ts` | +74/-0 |
+| `apps/server/home-storage.ts` | +65/-51 |
+| `apps/server/worker.ts` | +1/-0 |
+| `apps/web/src/BatchFileDialog.vue` | +32/-5（保留既有红字） |
+| `doc/acceptance/20261223-R01-auto-基准目录说明与HOME容量告警.md` | +12/-0 |
+| `doc/dev-log/dev-20261223.md` | +51/-0 |
+| `doc/dev-progress/R01.md` | +4/-0 |
+| `doc/dev-progress/acceptance.md` | +1/-0 |
+| `doc/dev-progress/acceptance-snapshot/acceptance-20261223-124001.md` | +424/-0 |
+| `doc/dev-progress/status.md` | +4/-1 |
+| `doc/dev-progress/status-snapshot/status-20261223-124001.md` | +480/-0 |
+| `doc/tickets/202612/[处理中]0012-SG_TX旧会话图片预览失败.md` | +4/-0 |
+| `prompt/QA-log/QA-20261223.clog` | +87/-0 |
+| `prompt/routemap/change-requests/20261223-基准目录说明与HOME容量告警.md` | +9/-0 |
+| `test/e2e/workspace-261221-browser.mjs` | +15/-1 |
+| `test/home-storage-alerts.test.ts` | +64/-0 |
+| `test/q-261223-1.test.ts` | +3/-1 |
+| `.local/q261223-ops-readonly.mjs` | +23/-0 |
+| `.local/q261223-ops-inventory.sh` | +32/-0 |
+| `.local/q261223-output-directory-help-browser.mjs` | +19/-0 |
+| `dist/ 生产构建与本机 Chrome 产物` | 生成（文件以构建清单为准，截图为二进制） |
+
+[可复制 Git title 和 description]
+
+```text
+feat: 增加基准目录说明和 HOME 容量 Telegram 告警
+```
+
+```text
+增加通用目录示例和提示词机制说明。
+按 HOME 实际磁盘占用和网盘配额触发告警，持久化去重状态。
+完成本地回归与三台独立运维 Shell 复验，新增功能尚未发布。
+```
+
+未执行 Git 暂存、提交、推送或分支操作。

@@ -32,6 +32,7 @@ import { Backups, coreBackupSources, type BackupSource } from './backups.js';
 import type { BackupItem } from './backup-sources.js';
 import { Webviews } from './webview.js';
 import { addWebviewRoutes } from './webview-routes.js';
+import { HomeStorageAlerts, homeStorageAlertInterval } from './home-storage-alerts.js';
 
 // A tunnel preserves a literal loopback Host. Reverse proxies must not qualify for enrollment.
 export function directLoopback(request: any) {
@@ -321,15 +322,17 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       }
     }
   }
+  async function webRelease() {
+    requireValue(web, '前端尚未构建', 503);
+    const handle = await web.read('web-release.json');
+    try { return JSON.parse(await handle.readFile('utf8')) as { web_build_id?: string; profile?: string }; }
+    finally { await handle.close(); }
+  }
   const loginImports = new Map<string, number>();
   app.get('/api/bootstrap', async request => ({ required: audience === 'admin' && !accounts.adminConfigured(), surface: audience, enrollmentAllowed: await canEnroll(request) }));
   app.get('/api/web/build-version', async (_request, reply) => {
-    requireValue(web, '前端尚未构建', 503);
-    const handle = await web.read('web-release.json');
-    try {
-      const { web_build_id, profile } = JSON.parse(await handle.readFile('utf8'));
-      return reply.header('Cache-Control', 'no-store').send({ web_build_id, profile });
-    } finally { await handle.close(); }
+    const { web_build_id, profile } = await webRelease();
+    return reply.header('Cache-Control', 'no-store').send({ web_build_id, profile });
   });
   app.post('/api/login', async (request, reply) => {
     const body = request.body as any; requireValue(body, '请求无效');
@@ -1473,6 +1476,22 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   let web: FileGuard | undefined;
   try { web = await new FileGuard(webRoot).init(); } catch { /* 未构建时API仍可测试，不能冒充已交付UI */ }
+  const homeAlerts = audience === 'client' ? new HomeStorageAlerts(accounts.db, async () => {
+    const release = await webRelease().catch(() => undefined);
+    return typeof release?.profile === 'string' && /^[\w.-]{1,64}$/.test(release.profile) ? release.profile : '未标记';
+  }, async ({ environment, uid }, signal) => {
+    if (deletingCustomers.has(uid)) return;
+    const worker = await registered(uid);
+    const identity = (await identities()).find(user => user.uid === uid && user.home === worker.homeDir);
+    if (!identity) return;
+    const result = await jsonUpstream(worker.socket, 'GET', '/internal/home-storage/usage', undefined,
+      { 'x-codex-environment': environment }, 25_000, signal);
+    if (deletingCustomers.has(uid)) return;
+    return { allocated: result.allocated, complete: result.complete === true, linuxUser: identity.username };
+  }) : undefined;
+  const checkHomeAlerts = () => { void homeAlerts?.check().catch(() => {}); };
+  const firstHomeAlert = homeAlerts ? setTimeout(checkHomeAlerts, 60_000).unref() : undefined;
+  const homeAlertTimer = homeAlerts ? setInterval(checkHomeAlerts, homeStorageAlertInterval).unref() : undefined;
   if (audience === 'client') addWebviewRoutes(app, { webviews, auth, clientEnvironment, registered, upstream, readUpstreamJson, web });
   app.get('/api/desktop/download', async (request, reply) => {
     auth(request);
@@ -1514,6 +1533,14 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     reply.type(types[ext] || 'application/octet-stream'); return reply.send(handle.createReadStream());
   });
   app.addHook('preClose', async () => { closing = true; io.engine.close(); });
-  app.addHook('onClose', async () => { clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer); clearInterval(compressionTimer); clearInterval(runtimeBilling); clearInterval(ticketNotify); clearInterval(previewCleanup); io.removeAllListeners(); await compression.close(); await generalTickets.close(); await backupManager?.then(manager => manager.close(), () => {}); accounts.close(); await web?.close(); });
+  app.addHook('onClose', async () => {
+    clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer);
+    clearInterval(compressionTimer); clearInterval(runtimeBilling); clearInterval(ticketNotify); clearInterval(previewCleanup);
+    clearTimeout(firstHomeAlert); clearInterval(homeAlertTimer);
+    io.removeAllListeners();
+    await homeAlerts?.close(); await compression.close(); await generalTickets.close();
+    await backupManager?.then(manager => manager.close(), () => {});
+    accounts.close(); await web?.close();
+  });
   return app;
 }
