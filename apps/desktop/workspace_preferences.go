@@ -15,6 +15,54 @@ import (
 
 const environmentRefreshInterval = 15 * time.Second
 
+type workspaceLocation struct {
+	Origin      string
+	Account     int
+	Environment string
+}
+
+func (ui *desktopUI) loadWorkspaceLocation() {
+	data, err := os.ReadFile(filepath.Join(ui.dataDir, "last-workspace.json"))
+	if err == nil {
+		_ = json.Unmarshal(data, &ui.lastWorkspace)
+	}
+}
+
+func (ui *desktopUI) restoreWorkspaceLocation() {
+	for _, account := range ui.accounts {
+		key := account.client.key()
+		if key.origin != ui.lastWorkspace.Origin || key.id != ui.lastWorkspace.Account {
+			continue
+		}
+		for _, env := range account.environments() {
+			if env.ID == ui.lastWorkspace.Environment {
+				account.selected = env
+				break
+			}
+		}
+		ui.current = account
+		return
+	}
+}
+
+func (ui *desktopUI) saveWorkspaceLocation() {
+	if ui.checking || ui.current == nil {
+		return
+	}
+	key := ui.current.client.key()
+	location := workspaceLocation{key.origin, key.id, ui.current.selected.ID}
+	if location == ui.lastWorkspace {
+		return
+	}
+	data, err := json.Marshal(location)
+	if err == nil {
+		err = writeWorkspacePreference(ui.dataDir, "last-workspace.json", data)
+	}
+	if err == nil {
+		ui.lastWorkspace = location
+	}
+}
+
 func (account *accountView) environments() []environment {
 	if account.latestEnvironments != nil {
 		return account.latestEnvironments
@@ -109,10 +157,14 @@ func (ui *desktopUI) writeLocalFolders() error {
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(ui.dataDir, 0700); err != nil {
+	return writeWorkspacePreference(ui.dataDir, "local-folders.json", data)
+}
+
+func writeWorkspacePreference(directory, name string, data []byte) error {
+	if err := os.MkdirAll(directory, 0700); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(ui.dataDir, ".folders-")
+	file, err := os.CreateTemp(directory, ".workspace-")
 	if err != nil {
 		return err
 	}
@@ -124,5 +176,5 @@ func (ui *desktopUI) writeLocalFolders() error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), filepath.Join(ui.dataDir, "local-folders.json"))
+	return os.Rename(file.Name(), filepath.Join(directory, name))
 }

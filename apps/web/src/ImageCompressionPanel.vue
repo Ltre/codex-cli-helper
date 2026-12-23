@@ -8,7 +8,7 @@ const props = defineProps<{ request: (url: string, method?: string, body?: unkno
   visible: boolean; active: boolean }>();
 const emit = defineEmits<{ navigate: [path: string]; showJobs: []; problem: [error: any] }>();
 const jobs = ref<Job[]>([]), rate = ref<number>(), problem = ref('');
-const dialog = ref<{ entry: Entry; id: string; pngOnly: boolean }>(), focusedJob = ref<string>();
+const dialog = ref<{ entry: Entry; id: string }>(), focusedJob = ref<string>();
 const scale = ref(100), quality = ref(90), saving = ref(false);
 const current = computed(() => jobs.value.find(job => job.id === focusedJob.value));
 const states = { queued: '排队中', running: '正在压缩', done: '已完成', failed: '压缩失败', cancelled: '已取消' };
@@ -40,21 +40,21 @@ watch([() => props.visible, () => props.active, dialog, focusedJob], () => {
   else void refresh();
 });
 onUnmounted(stopPolling);
-function open(entry: Entry, pngOnly = false) {
+function open(entry: Entry) {
   scale.value = 100;
   quality.value = 90;
   problem.value = '';
   focusedJob.value = undefined;
-  dialog.value = { entry, pngOnly, id: crypto.randomUUID() };
+  dialog.value = { entry, id: crypto.randomUUID() };
 }
 async function start() {
   if (!dialog.value || saving.value) return;
-  const { entry, pngOnly, id } = dialog.value;
+  const { entry, id } = dialog.value;
   saving.value = true;
   problem.value = '';
   try {
     const job = await props.request('/files/compression', 'POST', { id, path: entry.path, version: entry.version,
-      scale: scale.value, quality: quality.value, pngOnly, expectedRate: rate.value });
+      scale: scale.value, quality: quality.value, expectedRate: rate.value });
     jobs.value = [job, ...jobs.value.filter(row => row.id !== job.id)];
     focusedJob.value = job.id;
     dialog.value = undefined;
@@ -89,7 +89,7 @@ defineExpose({ open });
     </article>
   </div>
   <el-dialog :model-value="!!dialog || !!current" append-to-body width="min(480px, 94vw)"
-    :title="dialog?.pngOnly ? 'PNG 批量转 JPG' : '批量压缩图片'" :close-on-click-modal="!saving"
+    title="批量压缩到JPG" :close-on-click-modal="!saving"
     :close-on-press-escape="!saving" :show-close="!saving" @close="closeDialog(); focusedJob = undefined">
     <template v-if="dialog">
       <p>{{ dialog.entry.name }}</p>

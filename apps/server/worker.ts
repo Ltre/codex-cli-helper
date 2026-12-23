@@ -31,6 +31,7 @@ import { GeneratedImages } from './generated-images.js';
 import { WorkerBackupSources } from './backup-sources.js';
 import { addWorkerWebviewRoute } from './webview-routes.js';
 import { compressionSpec, ImageCompression } from './image-compression.js';
+import { generatedPreviewRoot, PreviewPairs } from './preview-pairs.js';
 async function hasUidCodex(uid: number) {
   if (process.platform !== 'linux') return false;
   for (const pid of await readdir('/proc')) {
@@ -77,6 +78,12 @@ export async function worker(config: WorkerConfig) {
   const terminal = new CustomerTerminal(config);
   const desktop = new DesktopFiles(config);
   const homeFiles = await new FileGuard(config.homeDir).init();
+  const previewRoot = generatedPreviewRoot(config);
+  const previewPairs = new PreviewPairs(loginDb, homeFiles, files.upload, previewRoot);
+  app.post('/files/preview-pairs', async request => {
+    owner(request);
+    return previewPairs.check(request.body);
+  });
   const backupSources = new WorkerBackupSources(config, homeFiles, () => files.trashBackupRevision());
   const homeStorage = new HomeStorage(config, homeFiles, conversations, files, loginDb, () => hasUidCodex(config.uid));
   const generatedImages = new GeneratedImages(loginDb, homeFiles, files.upload, config.uid,
@@ -358,10 +365,24 @@ export async function worker(config: WorkerConfig) {
       : await homeFiles.read((query.source === 'workspace' ? 'mydir/codex/workspace/' : '') + names.join('/'));
     try {
       const size = (await handle.stat()).size;
-      requireValue(size <= 2 * 1024 ** 2, '文件太大，无法预览', 413);
+      const name = names.at(-1)!;
+      if (query.source === 'upload' && size > 0 && size < previewLimit) {
+        const header = Buffer.alloc(Math.min(size, 4100));
+        const { bytesRead } = await handle.read(header, 0, header.length, 0);
+        const format = await fileTypeFromBuffer(header.subarray(0, bytesRead)).catch(() => undefined);
+        const media = /^(image|video|audio)\//.exec(format?.mime ?? '')?.[1];
+        if (media && (media !== 'image' || /^(?:jpg|png|gif|webp|avif|bmp)$/.test(format!.ext))) return { name, media };
+        if (format) return { name, unsupported: true };
+      }
+      if (size > 2 * 1024 ** 2) return { name, unsupported: true };
       const buffer = Buffer.alloc(size);
       const { bytesRead } = await handle.read(buffer, 0, size, 0);
-      const text = textContent(buffer.subarray(0, bytesRead));
+      let text: string;
+      try { text = textContent(buffer.subarray(0, bytesRead)); }
+      catch (error) {
+        if (error instanceof AppError && error.message === '仅支持 UTF-8 文本') return { name, unsupported: true };
+        throw error;
+      }
       const lines = text.split(/\r?\n/);
       requireValue(line <= lines.length, '文件已变化，行号超出范围', 416);
       const first = Math.max(1, line - 35), last = Math.min(lines.length, line + 220);
@@ -373,7 +394,7 @@ export async function worker(config: WorkerConfig) {
     requireValue(query.source === 'upload' || query.source === 'generated', '无效的图片来源');
     const names = parts(query.path);
     const guard = query.source === 'upload' ? files.upload : homeFiles;
-    const handle = await guard.read(query.source === 'upload' ? names.join('/') : '.codex/generated_images/' + names.join('/'));
+    const handle = await guard.read(query.source === 'upload' ? names.join('/') : previewRoot + '/' + names.join('/'));
     try {
       const size = (await handle.stat()).size;
       requireValue(size > 0 && size <= 100 * 1024 ** 2, '图片大小超出预览范围', 415);

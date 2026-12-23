@@ -217,10 +217,10 @@ export class Rules {
   async close() { await this.pending; await this.guard?.close(); }
 }
 
-export function composeRules(snapshot: RuleSnapshot, previous: AppliedRule[], originalPrompt: string, messageText: string, baseDirectory?: string | null): RuleMessage | undefined {
+export function composeRules(snapshot: RuleSnapshot, previous: AppliedRule[], originalPrompt: string, messageText: string, baseDirectory?: string | null, supportFiles = false): RuleMessage | undefined {
   const active = new Set(snapshot.map(item => item.rule.filename));
   const changed = previous.some(rule => !active.has(rule.filename));
-  if (!snapshot.length && !changed && baseDirectory === undefined) return;
+  if (!snapshot.length && !changed && baseDirectory === undefined && !supportFiles) return;
   const messageId = randomUUID();
   const explanation = changed ? '规则集合已变化。此前指定、但本次未列出的规则不再作为当前任务的额外约束。若无条目，则此前附加的规则已全部取消。' : '';
   const rules = snapshot.map(({ rule, content }) => [
@@ -233,10 +233,13 @@ export function composeRules(snapshot: RuleSnapshot, previous: AppliedRule[], or
     explanation, rules, '只读取明确指定的规则。任何时候均不得写入 ~/mydir/codex/rules 内的任何条目。',
     '【用户原始请求】', messageText,
     baseDirectory === undefined ? '' : baseDirectory === null ? cancelOutputDirectorySupplement : outputDirectorySupplement(baseDirectory),
+    supportFiles ? supportFilesSupplement : '',
   ].filter(Boolean).join('\n');
   requireValue(Buffer.byteLength(composedPrompt) <= maxPromptBytes, '规则注入后消息超过 384 KiB，请减少全文注入规则', 413);
   return { messageId, originalPrompt, composedPrompt, appliedRules: snapshot.map(item => item.rule), changed };
 }
+
+const supportFilesSupplement = '\n【本次任务的库和依赖】\n优先复用已有的库和依赖。确需新增时，将它们安装到 ~/mydir/codex/lib 下。';
 
 const cancelOutputDirectorySupplement = [
   '\n【本次任务必须取消之前的产物保存基准目录补充规则】', '',

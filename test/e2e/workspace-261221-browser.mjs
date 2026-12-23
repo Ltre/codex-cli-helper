@@ -52,7 +52,8 @@ export async function checkQ261221(send) {
       if ([...sent.textContent.trim().slice(0, -3)].length !== 15) throw Error('摘要字符数量与要求不一致');
       sent.click();
       await wait(() => document.querySelector('.message.user .composer-glow.tracing'), '已发消息未定位或未播放光龙');
-      const chooser = await wait(() => document.querySelector('.composer-output-dir'), '基准目录入口缺失');
+      const chooserButton = () => document.querySelector('.composer-output-dir:not(.locked)');
+      const chooser = await wait(chooserButton, '基准目录入口缺失');
       const badge = () => chooser.querySelector('.composer-directory-check');
       if (badge()) throw Error('未指定时仍显示对勾');
       chooser.click();
@@ -72,17 +73,18 @@ export async function checkQ261221(send) {
       }
       await submit('第一次保存');
       await submit('第二次保存');
-      if (chooser.title !== '/src' || !badge()) throw Error('发送后未保留目录或对勾');
-      chooser.click();
+      const restoredChooser = await wait(chooserButton, '任务完成后未恢复基准目录按钮');
+      if (restoredChooser.title !== '/src' || !restoredChooser.querySelector('.composer-directory-check')) throw Error('发送后未保留目录或对勾');
+      restoredChooser.click();
       (await wait(() => chooseItem('清除指定值'), '缺少清除入口')).click();
-      await wait(() => chooser.title === '未指定基准目录' && !badge(), '清除指定值后仍显示对勾');
+      await wait(() => restoredChooser.title === '未指定基准目录' && !restoredChooser.querySelector('.composer-directory-check'), '清除指定值后仍显示对勾');
       await submit('恢复默认保存');
       const dirs = await (await fetch('/api/fixture/q261221-1')).json();
       if (JSON.stringify(dirs) !== JSON.stringify(['src', 'src', null])) throw Error('发送时未正确继承或清除基准目录');
       const file = await wait(() => [...document.querySelectorAll('.files .file')].find(row => row.querySelector('.file-name')?.textContent.trim() === 'src'), '网盘目录不存在');
       file.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 1000, clientY: 200 }));
-      (await wait(() => button('批量压缩图片', document.querySelector('.file-context-menu') ?? document), '缺少压图菜单项')).click();
-      const compression = await wait(() => dialog('批量压缩图片'), '压图对话框未打开');
+      (await wait(() => button('批量压缩到JPG', document.querySelector('.file-context-menu') ?? document), '缺少压图菜单项')).click();
+      const compression = await wait(() => dialog('批量压缩到JPG'), '压图对话框未打开');
       if (!compression.textContent.includes('100%') || !compression.textContent.includes('90%')) throw Error('压图默认参数错误');
       button('开始压缩', compression).click();
       (await wait(() => button('最小化'), '没有显示压图进度')).click();

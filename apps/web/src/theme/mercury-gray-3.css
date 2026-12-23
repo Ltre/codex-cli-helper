@@ -249,6 +249,8 @@
     border-width: 0 1px 1px 0;
     transform: translateY(-1px) rotate(45deg);
   }
+  .workspace .breadcrumb-path, .workspace .breadcrumb-path button { font-size: 14px; }
+  .workspace .breadcrumb-path button[aria-current] { font-weight: 680; }
   .workspace .file-name .file-folder-icon { fill: #495a71; stroke: #465870; }
   .workspace .file-folder-icon path + path { fill: url(#mercury-folder-front) #7689a1; stroke: #71829a; }
   .workspace .file-actions .el-button:not(.el-button--danger) { color: var(--app-muted); }
@@ -282,11 +284,11 @@
     .workspace > .session-list { padding-inline: 22px; }
     .workspace .session-list .side-scroll { padding-inline-end: 0; }
     .workspace .panel-heading { margin-bottom: 12px; }
-    .workspace .panel-heading h2, .workspace .breadcrumb button[aria-current] { font-size: 19px; font-weight: 680; }
+    .workspace .panel-heading h2 { font-size: 19px; font-weight: 680; }
     .workspace .panel-heading .el-button { font-size: 15px; }
     .workspace .new-session { height: 42px; margin-block: 12px 14px; font-size: 16px; font-weight: 650; }
     .workspace .session { min-height: 47px; margin-block: 4px; padding-inline: 13px; }
-    .workspace .session strong { font-size: 16px; font-weight: 600; }
+    .workspace .session strong { font-size: 14px; font-weight: 600; }
     .quota-badge { font-size: 13px; padding-top: 15px; }
     .quota-badge svg { width: 40px; height: 40px; }
 
@@ -322,7 +324,7 @@
     .workspace .upload small { font-size: 13px; }
     .workspace .file { padding: 14px 3px; }
     .workspace .file-head input[type='checkbox'] { width: 16px; height: 16px; }
-    .workspace .file-name { font-size: 16px; font-weight: 600; }
+    .workspace .file-name { font-size: 14px; font-weight: 600; }
     .workspace .file-name .file-folder-icon { width: 23px; height: 23px; }
     .workspace .file small { font-size: 12px; }
     .workspace .file-actions { gap: 10px; padding-inline-start: 25px; }

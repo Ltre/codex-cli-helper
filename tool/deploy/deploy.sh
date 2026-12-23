@@ -18,6 +18,9 @@ trap 'rm -rf -- "$stage/source"' EXIT
 umask 022
 printf '本次服务器暂存目录：%s\n' "$stage"
 mkdir -p -- "$stage/source/apps" "$stage/source/doc" "$stage/dist" "$stage/scripts" "$stage/tool/create-deploy-user"
+mkdir -p -- "$stage/source/prompt/resource/session-setting"
+cp -R -- "$source_root/prompt/resource/session-setting/target-folder" "$stage/source/prompt/resource/session-setting/"
+cp -R -- "$source_root/prompt/resource/托儿索" "$source_root/prompt/resource/icon" "$source_root/prompt/resource/screenshot" "$stage/source/prompt/resource/"
 cp -- "$source_root/package.json" "$source_root/package-lock.json" "$stage/"
 cp -- "$source_root/scripts/check-node-version.mjs" "$stage/scripts/"
 cp -- "$source_root/package.json" "$source_root/package-lock.json" "$source_root/tsconfig.json" "$stage/source/"
@@ -27,4 +30,5 @@ cp -R -- "$source_root/doc/biz" "$source_root/doc/usage" "$stage/source/doc/"
 cp -R -- "$source_root/tool/manage-service" "$stage/tool/"
 cp -- "$source_root/tool/create-deploy-user/manage-services.sh" "$stage/tool/create-deploy-user/"
 cp -- "$source_root/tool/deploy-via-ssh/deploy-release.sh" "$source_root/tool/deploy-via-ssh/prune-releases.py" "$stage/"
+cp -- "$source_root/tool/deploy-via-ssh/prepare-web-release.mjs" "$source_root/tool/deploy-via-ssh/service-worker.js" "$stage/"
 sh "$stage/deploy-release.sh" "$id" --from-source

@@ -46,6 +46,7 @@ function Invoke-ProjectBuild([string]$Executable, [bool]$NeedsPasswordClient) {
 }
 
 $deployment = Read-DeployProfile $ConfigFile $Profile
+if ($deployment.Name -notmatch '^[A-Za-z0-9_.-]{1,64}$') { throw 'Profile 名称只能包含字母、数字、下划线、点和连字符。' }
 $connection = Resolve-DeployConnection $deployment
 $serverHost = $connection.HostName
 $sshKeygen = (Get-Command ssh-keygen.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
@@ -89,7 +90,7 @@ try {
     $releaseItems = @('dist/server', 'dist/web', 'package.json', 'package-lock.json', 'scripts/check-node-version.mjs', 'tool/manage-service', 'tool/create-deploy-user/manage-services.sh')
     $tarArguments = @('-czf', $archive, '-C', $workspaceRoot) + $releaseItems
     $tarArguments += @('-C', $temp, 'dist/desktop/CodexDesktop.exe')
-    $tarArguments += @('-C', $PSScriptRoot, 'deploy-release.sh', 'prune-releases.py')
+    $tarArguments += @('-C', $PSScriptRoot, 'deploy-release.sh', 'prune-releases.py', 'prepare-web-release.mjs', 'service-worker.js')
     Write-Host '正在打包并计算 SHA-256。'
     & $tar @tarArguments
     if ($LASTEXITCODE -ne 0) { throw '发布打包失败。' }
@@ -99,7 +100,7 @@ try {
     try { $sha = [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
     finally { $stream.Dispose(); $hasher.Dispose() }
     $prepare = 'set -eu; test "$(id -un)" = codex-web-deploy; test -d /opt/codex-web-monitor; test ! -L /opt/codex-web-monitor; test -w /opt/codex-web-monitor; test "$(stat -c %u /opt/codex-web-monitor)" = "$(id -u)"; umask 077; mkdir ' + $serverStage
-    $release = "set -eu; umask 022; cd $serverStage; printf '%s  %s\n' '$sha' release.tar.gz | sha256sum -c -; tar -xzf release.tar.gz; sh ./deploy-release.sh '$id'"
+    $release = "set -eu; umask 022; cd $serverStage; printf '%s  %s\n' '$sha' release.tar.gz | sha256sum -c -; tar -xzf release.tar.gz; CODEX_WEB_PROFILE='$($deployment.Name)' sh ./deploy-release.sh '$id'"
     $remoteStarted = $true
     Write-Host "开始发布 profile $($deployment.Name)，本次暂存目录 $serverStage，发布包 $archiveBytes B。"
     if ($passwordAuth) {

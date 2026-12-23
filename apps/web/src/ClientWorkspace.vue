@@ -23,7 +23,7 @@ import { displayTime } from './display-time';
 import { cancelled, remember, remembered, sessionAborted } from './browser-state';
 import { endUploadBatch, uploadChunks, type UploadedFile } from './chunk-transfer';
 import { useMobileTabSwipe } from './mobile-tab-swipe';
-import { imagePreviewLink, localReferenceLink, mergeTranscript, replyImages, sessionTitlePreview, uploadDownloadLink, type ConversationMessage, type ConversationStep, type LiveTurn, type RuleMessage } from './conversation-content';
+import { imagePreviewLink, localReferenceLink, mergeTranscript, replyImages, sessionTitlePreview, uploadDownloadLink, type ConversationMessage, type ConversationStep, type LiveTurn, type PreviewAttempt, type RuleMessage } from './conversation-content';
 const emit = defineEmits<{ wallet: [value: { balance: number; available: number }]; storageLimit: []; rechargeNeeded: [] }>();
 const props = defineProps<{
   request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any>;
@@ -113,7 +113,7 @@ const baseOutputDir = computed(() => draftOutputDirectory(draftFor(selected.valu
 const baseDirectoryPicker = ref<string>();
 watch(selected, () => { baseDirectoryPicker.value = undefined; });
 function setBaseOutputDir(value?: string, session = selected.value) {
-  if (session !== selected.value) return;
+  if (session !== selected.value || contextLocked.value) return;
   const source = draftFor(session);
   source.baseOutputDir = value;
   source.withdrawnBaseOutputDir = undefined;
@@ -392,6 +392,11 @@ const panelMode = ref<'files' | 'trash' | 'compression' | 'subagents'>('files');
 const compression = ref<InstanceType<typeof ImageCompressionPanel>>();
 type MenuFile = { path: string; name: string; version: string; directory: boolean; unsupported?: boolean; realPath: string };
 const fileMenu = ref<{ file: MenuFile; x: number; y: number }>();
+function beginFileMenuBatch(operation: 'copy' | 'move') {
+  const file = fileMenu.value?.file;
+  fileMenu.value = undefined;
+  if (file && !file.unsupported) batchFile.value = { items: [file], operation };
+}
 let holdFileTimer: ReturnType<typeof setTimeout> | undefined, fileOrigin: { x: number; y: number } | undefined, fileLongPress = 0;
 function openFileMenu(event: MouseEvent, file: MenuFile) {
   if (file.unsupported) return;
@@ -549,9 +554,11 @@ function dismissHistory() {
   historyWarning.value = '';
 }
 const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
+const fullCode = ref<{ text: string; language: string }>();
 for (const rule of ['fence', 'code_block'] as const) {
   const render = md.renderer.rules[rule]!;
   md.renderer.rules[rule] = (...args) => '<div class="message-code"><div class="message-code-actions">' +
+    '<button type="button" data-code-action="expand" title="查看代码全文" aria-label="查看代码全文">🔎</button>' +
     '<button type="button" data-code-action="wrap" title="自动换行" aria-label="自动换行" aria-pressed="false">↵</button>' +
     '<button type="button" data-code-action="copy" title="复制代码" aria-label="复制代码">⧉</button></div>' + render(...args) + '</div>';
 }
@@ -564,6 +571,11 @@ function messageAction(event: MouseEvent) {
   const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-code-action]') : null;
   const block = button?.closest('.message-code');
   if (!button || !block) return;
+  if (button.dataset.codeAction === 'expand') {
+    const code = block.querySelector('code');
+    fullCode.value = { text: code?.textContent ?? '', language: code?.className ?? '' };
+    return;
+  }
   if (button.dataset.codeAction === 'wrap') button.setAttribute('aria-pressed', String(block.classList.toggle('wrap-code')));
   else void copyConfirmed(button, block.querySelector('code')?.textContent ?? '');
 }
@@ -711,6 +723,95 @@ const messages = computed(() => renderedTranscript.value.map(message => {
   const rendered = md.renderer.render(blocks, md.options, { previews });
   return { ...message, html: DOMPurify.sanitize(rendered, { ADD_ATTR: ['target'] }), previews: [...previews] };
 }));
+type PairResult = { pairs: { generated: string; upload: string }[]; sizes: Record<string, Record<string, number>> };
+const galleryMatches = ref(new Map<string, PairResult>());
+const galleryChecks = computed(() => messages.value.filter(message => message.role === 'assistant' &&
+    (message.phase === 'final_answer' || imagesByReply.value.has(message.id)) && message.previews.length)
+  .map(message => {
+    const candidates = { generated: [] as string[], uploads: [] as string[] };
+    for (const source of message.previews) {
+      const query = new URL(source, location.origin).searchParams, name = query.get('path');
+      if (name) candidates[query.get('source') === 'generated' ? 'generated' : 'uploads'].push(name);
+    }
+    return { id: message.id, key: JSON.stringify([message.id, candidates]), candidates };
+  }));
+watch(() => JSON.stringify(galleryChecks.value.map(check => check.key)), async (_keys, _, onCleanup) => {
+  const checks = galleryChecks.value;
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  for (const { key, candidates } of checks) {
+    if (controller.signal.aborted) return;
+    if (galleryMatches.value.has(key)) continue;
+    try {
+      const result = await api('/files/preview-pairs', 'POST', candidates, controller.signal);
+      if (!controller.signal.aborted) galleryMatches.value.set(key, result);
+    } catch {
+      if (!controller.signal.aborted) galleryMatches.value.set(key, { pairs: [], sizes: {} });
+    }
+  }
+}, { immediate: true });
+const galleryByMessage = computed(() => {
+  const checks = new Map(galleryChecks.value.map(check => [check.id, galleryMatches.value.get(check.key)]));
+  return new Map(messages.value.filter(message => checks.has(message.id)).map(message => {
+    const match = checks.get(message.id);
+    if (!match) return [message.id, undefined] as const;
+    const copies = new Map<string, string[]>();
+    const aliases = new Set<string>();
+    for (const pair of match.pairs) {
+      const original = imagePreviewLink(pair.generated, 'generated', props.environment);
+      const copy = imagePreviewLink(pair.upload, 'upload', props.environment);
+      copies.set(original, [...(copies.get(original) ?? []), copy]);
+      aliases.add(copy);
+    }
+    return [message.id, message.previews.filter(url => !aliases.has(url)).map(url => {
+      const query = new URL(url, location.origin).searchParams;
+      return { url, alternatives: copies.get(url) ?? [],
+        bytes: match.sizes[query.get('source') ?? '']?.[query.get('path') ?? ''] };
+    })] as const;
+  }));
+});
+const galleryContext = computed(() => JSON.stringify([props.accountId, props.environment, selected.value]));
+const previewAttempts = shallowRef<{ messageId: string; attempt: PreviewAttempt }[]>([]);
+const debugMessage = ref<Pick<ConversationMessage, 'id' | 'role' | 'time' | 'turnId' | 'itemId'>>();
+let debugClicks = { id: '', count: 0, last: 0 };
+watch(galleryContext, () => {
+  previewAttempts.value = [];
+  debugMessage.value = undefined;
+  debugClicks = { id: '', count: 0, last: 0 };
+}, { flush: 'sync' });
+function recordPreviewAttempt(messageId: string, attempt: PreviewAttempt) {
+  if (attempt.context === galleryContext.value)
+    previewAttempts.value = [...previewAttempts.value.slice(-159), { messageId, attempt }];
+}
+function openMessageDebug(message: ConversationMessage) {
+  const now = performance.now();
+  const count = debugClicks.id === message.id && now - debugClicks.last <= 650 ? debugClicks.count + 1 : 1;
+  debugClicks = { id: message.id, count, last: now };
+  if (count !== 5) return;
+  debugClicks.count = 0;
+  const { id, role, time, turnId, itemId } = message;
+  debugMessage.value = { id, role, time, turnId, itemId };
+}
+const messageDebugText = computed(() => {
+  const message = debugMessage.value;
+  if (!message) return '';
+  const stages = { request: '网络请求失败', http: 'HTTP 请求失败', response: '响应不是可读图片',
+    transfer: '图片数据传输失败', decode: '图片解码失败', ready: '加载成功' };
+  const attempts = previewAttempts.value.filter(record => record.messageId === message.id).map(({ attempt }) => {
+    const query = new URL(attempt.url, location.origin).searchParams;
+    return [
+      `第 ${attempt.index + 1} 张 ${attempt.fallback ? '备用源' : '主源'} (${query.get('source')})`,
+      JSON.stringify(query.get('path')), attempt.status === undefined ? '' : `HTTP ${attempt.status}`,
+      attempt.code, stages[attempt.phase],
+    ].filter(Boolean).join(' · ');
+  });
+  return [
+    `环境 ID  ${props.environment}`, `会话 ID  ${selected.value}`, `消息 ID  ${message.id}`,
+    `回合 ID  ${message.turnId ?? '未记录'}`, `原生条目 ID  ${message.itemId ?? '未记录'}`,
+    `发送方  ${message.role === 'user' ? '用户' : 'Codex'}`, message.time ? `时间  ${displayTime(message.time)}` : '',
+    '', '本页图片预览记录', ...(attempts.length ? attempts : ['当前页面尚无该消息的图片请求记录。']),
+  ].join('\n');
+});
 function raster(path: string) { return /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(path); }
 const failedImages = ref(new Set<string>());
 const imageDialog = ref('');
@@ -864,6 +965,7 @@ function setLive(result: LiveTurn) {
 const manualCompaction = ref('');
 const contextCompacting = computed(() => Boolean(live.value?.contextCompacting || selected.value && manualCompaction.value === selected.value));
 const contextLocked = computed(() => sending.value || live.value?.busy);
+watch(contextLocked, locked => { if (locked) baseDirectoryPicker.value = undefined; });
 const contextPercent = computed(() => live.value?.contextPercent === undefined ? undefined : Math.max(0, Math.min(100, live.value.contextPercent)));
 const waterHeight = computed(() => 14 * (contextPercent.value ?? 0) / 100);
 const contextClip = useId();
@@ -1393,13 +1495,17 @@ onUnmounted(() => {
             </button>
           </details>
           <div v-else-if="m.step" class="codex-progress codex-progress-label"><span aria-hidden="true" class="operation-dot" :class="{ working: !m.step.done }"></span>{{ m.step.label }}<small>{{ m.step.label === '正在处理' ? (m.step.done ? '✔' : activeProgressLabel) : m.step.status || (m.step.done ? '已完成' : '执行中') }}</small></div>
-          <article v-else class="message" :class="m.role" :data-sent-key="m.role === 'user' ? sentKey(m) : undefined">
+          <article v-else class="message debug-message" :class="m.role" :data-sent-key="m.role === 'user' ? sentKey(m) : undefined">
+            <button type="button" class="message-debug-trigger" aria-label="连续点按五次打开消息调试信息"
+              @pointerdown.prevent @click="openMessageDebug(m)">⋯</button>
             <ComposerGlow v-if="m.role === 'user' && sentGlow === sentKey(m)" :active="true" :cycle="1000" :fade-out="0" />
             <small>{{ m.role === 'user' ? '你' : 'Codex' }}{{ m.time ? ' · ' + displayTime(m.time) : '' }}</small>
             <div v-html="m.html" @click="messageAction"></div>
-            <MessageGallery v-if="m.role === 'assistant' && m.previews.length > 1 && (m.phase === 'final_answer' || imagesByReply.has(m.id))"
-              :sources="m.previews" :account="accountId" :failed="failedImages" @enlarge="imageDialog = $event"
-              @failed="markBroken" @retry="failedImages.delete($event)" />
+            <template v-if="galleryByMessage.has(m.id)">
+              <MessageGallery v-if="galleryByMessage.get(m.id)?.length" :items="galleryByMessage.get(m.id)!" :account="accountId"
+                :context="galleryContext" @enlarge="imageDialog = $event" @diagnostic="recordPreviewAttempt(m.id, $event)" />
+              <p v-else role="status">正在核对图片…</p>
+            </template>
             <div v-else-if="m.previews.length" class="message-images">
               <template v-for="source in m.previews" :key="source">
                 <button v-if="!failedImages.has(source)" class="image-preview" type="button" @click="imageDialog = source">
@@ -1481,6 +1587,13 @@ onUnmounted(() => {
           <p v-else>这段会话没有可补查的操作日志。</p>
         </template>
       </el-dialog>
+      <el-dialog :model-value="Boolean(debugMessage)" title="消息调试信息" width="min(760px, 94vw)" align-center append-to-body destroy-on-close
+        class="conversation-log-dialog" @close="debugMessage = undefined">
+        <pre>{{ messageDebugText }}</pre>
+        <template #footer>
+          <el-button @click="copyConfirmed($event.currentTarget as HTMLButtonElement, messageDebugText)">复制调试信息</el-button>
+        </template>
+      </el-dialog>
       <el-dialog v-model="sentOpen" title="查看已发" :width="sentWidth + 'px'" class="sent-history-dialog" append-to-body align-center>
         <p v-if="!sentMessages.length">暂无已发送消息。</p>
         <ol class="sent-history-list"><li v-for="item in sentMessages" :key="sentKey(item)">
@@ -1519,7 +1632,7 @@ onUnmounted(() => {
         </button>
         <ComposerGlow :active="!!submissionHere" />
         <div class="composer-options">
-          <ComposerOutputDirectory :directory="baseOutputDir" @choose="baseDirectoryPicker = selected" @clear="setBaseOutputDir()" />
+          <ComposerOutputDirectory :directory="baseOutputDir" :locked="!!contextLocked" @choose="baseDirectoryPicker = selected" @clear="setBaseOutputDir()" />
           <el-select v-model="policy" class="composer-policy" :class="{ 'composer-policy-full': policy === 'full' }" aria-label="审批策略" :disabled="loadingPreferences || savingPreferences" @change="savePreference()"><el-option label="请求批准" value="request" /><el-option label="帮我批准" value="auto" /><el-option label="只读" value="readonly" /><el-option class="composer-policy-full" label="完全访问" value="full" /></el-select>
           <el-select v-model="model" :style="{ '--composer-option-width': 'calc(' + Math.min(22, String(selectedModel?.label || model || '默认模型').length) + 'ch + 42px)' }" placeholder="默认模型" aria-label="Codex模型" :disabled="!modelList.length || loadingPreferences || savingPreferences" @change="savePreference(true)"><el-option v-for="m in modelList" :key="m.model" :label="m.label" :value="m.model" /></el-select>
           <el-select v-model="effort" :style="{ '--composer-option-width': 'calc(' + Math.max(5, effort.length) + 'ch + 30px)' }" placeholder="强度" aria-label="推理强度" :disabled="!selectedModel?.efforts?.length || loadingPreferences || savingPreferences" @change="savePreference()"><el-option v-for="e in selectedModel?.efforts || []" :key="e" :value="e" :label="e" /></el-select>
@@ -1703,6 +1816,10 @@ onUnmounted(() => {
     </button>
   </nav>
   <BatchFileDialog v-if="batchFile" v-bind="batchFile" :request="api" @close="batchFile = undefined" @done="batchFinished" />
+  <el-dialog :model-value="!!fullCode" title="代码全文" append-to-body align-center width="55vw"
+    :fullscreen="narrow" class="full-code-dialog" @close="fullCode = undefined">
+    <pre v-if="fullCode" class="full-code-content"><code :class="fullCode.language">{{ fullCode.text }}</code></pre>
+  </el-dialog>
   <BatchFileDialog v-if="baseDirectoryPicker !== undefined" operation="select" :items="[]" :request="api" :initial-folder="baseOutputDir"
     @close="baseDirectoryPicker = undefined" @select="value => setBaseOutputDir(value, baseDirectoryPicker)" />
   <Teleport to="body">
@@ -1710,10 +1827,11 @@ onUnmounted(() => {
       <div class="file-context-menu" role="group" aria-label="文件操作" :style="{ left: fileMenu.x + 'px', top: fileMenu.y + 'px' }" @keydown.esc.stop="fileMenu = undefined">
         <button type="button" @click="renameFile(fileMenu.file); fileMenu = undefined">重命名</button>
         <a :href="'/api' + scoped('/files/folder-download?path=' + encodeURIComponent(fileMenu.file.path))" target="_blank" rel="noopener" @click="fileMenu = undefined">ZIP 下载</a>
-        <button v-if="fileMenu.file.directory || /\.png$/i.test(fileMenu.file.name)" type="button" @click="compression?.open(fileMenu.file, true); fileMenu = undefined">PNG 批量转 JPG</button>
+        <button type="button" @click="beginFileMenuBatch('copy')">复制</button>
+        <button type="button" @click="beginFileMenuBatch('move')">移动</button>
         <button type="button" @click="copy(fileMenu.file.realPath); fileMenu = undefined">路径</button>
         <button type="button" @click="showPrompts(fileMenu.file); fileMenu = undefined">提示词</button>
-        <button v-if="imageCandidates(fileMenu.file)" type="button" @click="compression?.open(fileMenu.file); fileMenu = undefined">批量压缩图片</button>
+        <button v-if="imageCandidates(fileMenu.file)" type="button" @click="compression?.open(fileMenu.file); fileMenu = undefined">批量压缩到JPG</button>
       </div>
     </div>
   </Teleport>

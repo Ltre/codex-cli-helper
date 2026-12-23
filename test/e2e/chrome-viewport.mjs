@@ -46,7 +46,7 @@ try {
   if (storedTheme) await send('Page.addScriptToEvaluateOnNewDocument', {
     source: `localStorage.setItem('codex-web:client-theme', JSON.stringify(${JSON.stringify(storedTheme)}));`,
   });
-  if (process.argv.includes('--check-webview')) await send('Page.addScriptToEvaluateOnNewDocument', {
+  if (process.argv.includes('--check-webview') || process.argv.includes('--check-pwa-release')) await send('Page.addScriptToEvaluateOnNewDocument', {
     source: "addEventListener('DOMContentLoaded', () => { document.documentElement.dataset.uiMetrics = '{}'; });",
   });
   await send('Page.navigate', { url });
@@ -64,6 +64,10 @@ try {
   if (process.argv.includes('--check-webview')) {
     const { checkWebview } = await import('./webview-browser.mjs');
     featureChecks = await checkWebview(send);
+  }
+  if (process.argv.includes('--check-pwa-release')) {
+    const { checkPwaRelease } = await import('./pwa-release-browser.mjs');
+    featureChecks = await checkPwaRelease(send);
   }
   if (process.argv.includes('--check-q261220-2')) {
     const { checkWorkspaceShortcuts } = await import('./workspace-shortcuts-browser.mjs');
@@ -1036,6 +1040,68 @@ try {
     if (result.exceptionDetails || !featureChecks || Object.keys(featureChecks).length !== expected || !Object.values(featureChecks).every(Boolean)) {
       throw Error('Q-261208-2 browser regression: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
     }
+  }
+  if (process.argv.includes('--check-message-debug')) {
+    await send('Browser.grantPermissions', { origin: new URL(url).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+    await send('Page.bringToFront');
+    await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    const { result: geometry, exceptionDetails: geometryError } = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      for (let attempt = 0; attempt < 80 && !document.querySelector('.gallery-image img'); attempt++)
+        await new Promise(resolve => setTimeout(resolve, 50));
+      const history = document.querySelector('.conversation-history');
+      const target = history.querySelector('.message.assistant .message-debug-trigger');
+      if (!target) throw Error('缺少五连点热区');
+      target.scrollIntoView({ block: 'center' });
+      await new Promise(requestAnimationFrame);
+      const boxes = target.getBoundingClientRect();
+      const presses = [];
+      history.addEventListener('pointerdown', event => { if (event.target === target) presses.push(event.defaultPrevented); });
+      window.fixtureDebugPresses = presses;
+      return { x: boxes.x + boxes.width / 2, y: boxes.y + boxes.height / 2 };
+    })()` });
+    if (geometryError || !geometry.value) throw Error(geometryError?.exception?.description || '无法定位消息调试入口');
+    const { x, y } = geometry.value;
+    for (let clickCount = 1; clickCount <= 5; clickCount++) {
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount });
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount });
+      const { result: visual } = await send('Runtime.evaluate', { returnByValue: true, expression: `({
+        selection: window.getSelection().toString(), opened: !!document.querySelector('[role="dialog"][aria-label="消息调试信息"] .el-dialog')
+      })` });
+      if (visual.value.selection) throw Error('真实五连点选中了文字');
+      if (clickCount < 5 && visual.value.opened) throw Error('第五次之前已经打开调试信息');
+    }
+    const { result, exceptionDetails } = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, userGesture: true, expression: `(async () => {
+      const until = async (check, message) => {
+        for (let i = 0; i < 80; i++) {
+          const value = check(); if (value) return value;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        throw Error(message);
+      };
+      const root = '.conversation-history';
+      const trigger = role => document.querySelector(root + ' .message.' + role + ' .message-debug-trigger');
+      const dialog = () => [...document.querySelectorAll('.el-dialog')].find(el => el.getClientRects().length &&
+        el.querySelector('.el-dialog__title')?.textContent === '消息调试信息');
+      await until(() => document.querySelector(root + ' .gallery-image img'), '备用图没有加载');
+      const panel = await until(dialog, '五次点击没有打开调试信息');
+      if (window.fixtureDebugPresses.length !== 5 || !window.fixtureDebugPresses.every(Boolean)) throw Error('热区未取消鼠标的默认选择行为');
+      const value = panel.querySelector('pre').textContent;
+      if (!['debug-turn', 'debug-native-item', 'generated', 'HTTP 404', 'ENOENT', 'upload', 'HTTP 200'].every(piece => value.includes(piece))) {
+        throw Error('消息标识或原图与备用图诊断不完整');
+      }
+      panel.querySelector('.el-dialog__footer button').click();
+      await until(() => panel.querySelector('.copy-confirmed'), '复制未完成');
+      const clipboard = (await navigator.clipboard.readText()).replaceAll('\\r\\n', '\\n');
+      if (clipboard !== value) throw Error('复制内容与调试窗口不同');
+      panel.querySelector('.el-dialog__headerbtn').click();
+      await until(() => !dialog(), '调试窗口无法关闭');
+      for (let i = 0; i < 5; i++) trigger('user').click();
+      const userPanel = await until(dialog, '用户消息缺少调试入口');
+      if (!userPanel.textContent.includes('debug-user') || userPanel.textContent.includes('original.png')) throw Error('跨消息串用诊断');
+      return { fiveClicks: true, noTextSelection: true, perMessage: true, sourceAndFallback: true, copy: true };
+    })()` });
+    if (exceptionDetails || !result.value) throw Error(exceptionDetails?.exception?.description || '消息调试验收失败');
+    featureChecks = result.value;
   }
   if (process.argv.includes('--check-chat-regression')) {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async()=>{

@@ -153,6 +153,7 @@ func (ui *desktopUI) selectEnvironmentButton(account *accountView) *unison.Butto
 		for _, env := range account.environments() {
 			key := button(shorten(env.String(), 18), func() {
 				account.selected = env
+				ui.saveWorkspaceLocation()
 				ui.display()
 			})
 			key.HAlign = align.Start

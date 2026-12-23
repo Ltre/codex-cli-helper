@@ -9,7 +9,7 @@ import { applyProgress, completedProgress, type Progress } from '../apps/server/
 import { UserInputs } from '../apps/server/user-input.js';
 import { localReferenceLink } from '../apps/web/src/conversation-content.js';
 
-test('verified devices stay scoped, keep their original expiry and are revoked on password or TOTP changes', async () => {
+test('remembered MFA proofs are revoked on password or TOTP changes while login sessions remain active', async () => {
   const db = new Accounts(':memory:');
   try {
     const originalPassword = 'fixture original password';
@@ -52,7 +52,7 @@ test('verified devices stay scoped, keep their original expiry and are revoked o
     db.unbindTotp(first, totpCode(replacement, step + 1));
     assert.equal(expiry(), undefined);
     assert.deepEqual(db.totpInfo(first), { enabled: false, boundAt: null });
-    assert.equal(db.session(fresh.token), undefined);
+    assert.equal(db.session(fresh.token)?.id, first);
   } finally { db.close(); }
 });
 

@@ -128,6 +128,10 @@ onBeforeUnmount(clearHold);
       <button v-if="menu" type="button" class="tree-context" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @click.stop="newFolder">新建子目录</button>
     </div>
     <template #footer>
+      <p v-if="operation === 'select'" class="base-directory-note">
+        本次设定，可能无法对之前已经下达的需求生效。<br>
+        这是不可抗力，需求能否被遵循，取决于LLM的智力。
+      </p>
       <el-button :disabled="pending" @click="close">取消</el-button>
       <el-button :type="operation === 'trash' ? 'danger' : 'primary'" :loading="pending" @click="apply">{{ operation === 'select' || operation === 'trash' ? '确认' : operation === 'copy' ? '复制' : '移动' }}</el-button>
     </template>
@@ -135,6 +139,7 @@ onBeforeUnmount(clearHold);
 </template>
 
 <style scoped>
+.base-directory-note { color: var(--el-color-danger); text-align: start; line-height: 1.6; margin: 0 0 14px; }
 .batch-items, .batch-tree { max-height: 48dvh; overflow: auto; overflow-wrap: anywhere; }
 .batch-tree { min-height: min(24dvh, 210px); border: 1px solid #cdd7e3; border-radius: 9px; padding: 9px; }
 .batch-node { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; border-radius: 5px; padding-inline: 7px; line-height: 26px; }

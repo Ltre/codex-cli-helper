@@ -155,7 +155,7 @@ async function remove(file: string) {
 
 <template>
   <el-button class="composer-prompts" @click="openLibrary">{{ label || '规则' }}</el-button>
-  <el-dialog :model-value="open" title="规则管理" fullscreen append-to-body destroy-on-close :before-close="() => closeLibrary()">
+  <el-dialog :model-value="open" title="规则管理" width="80vw" class="rule-library-dialog" align-center append-to-body destroy-on-close :before-close="() => closeLibrary()">
     <div class="rules-page">
       <div class="rules-tools">
         <span>当前运行环境 · {{ environment || '已选环境' }}</span>
@@ -233,6 +233,11 @@ async function remove(file: string) {
 </template>
 
 <style scoped>
+:global(.rule-library-dialog) { display: flex; flex-direction: column; height: 75dvh; }
+:global(.rule-library-dialog .el-dialog__body) { min-height: 0; overflow: auto; }
+@media (max-width: 640px) {
+  :global(.rule-library-dialog) { width: 100%; height: 100dvh; margin: 0; }
+}
 .rules-page { max-width: 1120px; margin: 0 auto; display: grid; gap: 16px; }
 .rules-tools { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .rules-tools .el-input, .rules-tools .el-select { width: min(220px, 100%); }

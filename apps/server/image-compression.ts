@@ -11,6 +11,28 @@ import { isPaidOperation } from './paid-slots.js';
 
 const raster = /\.(?:png|jpe?g|webp|gif|avif|tiff?|bmp)$/i;
 const readableImages = new Set(['png', 'jpg', 'webp', 'gif', 'avif', 'tif', 'bmp']);
+const maxPixels = 40_000_000;
+
+function bmpInput(buffer: Buffer) {
+  requireValue(buffer.length >= 54 && buffer.readUInt32LE(14) >= 40, '不支持此 BMP 文件头', 415);
+  const offset = buffer.readUInt32LE(10), width = buffer.readInt32LE(18), height = buffer.readInt32LE(22);
+  const rows = Math.abs(height), bits = buffer.readUInt16LE(28), pixelBytes = bits / 8;
+  requireValue(width > 0 && rows > 0 && width * rows <= maxPixels && (bits === 24 || bits === 32) &&
+    buffer.readUInt16LE(26) === 1 && buffer.readUInt32LE(30) === 0 && offset >= 14 + buffer.readUInt32LE(14),
+    '仅支持非压缩的 24 位或 32 位 BMP', 415);
+  const stride = Math.ceil(width * pixelBytes / 4) * 4;
+  requireValue(offset + stride * rows <= buffer.length, 'BMP 像素数据不完整', 415);
+  const rgb = Buffer.alloc(width * rows * 3);
+  for (let y = 0; y < rows; y++) {
+    let source = offset + (height > 0 ? rows - 1 - y : y) * stride;
+    for (let x = 0, destination = y * width * 3; x < width; x++, source += pixelBytes, destination += 3) {
+      rgb[destination] = buffer[source + 2];
+      rgb[destination + 1] = buffer[source + 1];
+      rgb[destination + 2] = buffer[source];
+    }
+  }
+  return sharp(rgb, { raw: { width, height: rows, channels: 3 }, limitInputPixels: maxPixels });
+}
 export type CompressionSpec = { path: string; version: string; scale: number; quality: number; pngOnly: boolean };
 export type CompressionProgress = { done: number; skipped: number; total: number; destination: string | null;
   state: 'running' | 'done' | 'failed' | 'cancelled'; error: string | null };
@@ -148,7 +170,7 @@ export class ImageCompression {
       }
       const content = await fileTypeFromBuffer(buffer);
       requireValue(content && readableImages.has(content.ext) && (!spec.pngOnly || content.ext === 'png'), '图片类型无法确认', 415);
-      const input = sharp(buffer, { failOn: 'error', limitInputPixels: 40_000_000 });
+      const input = content.ext === 'bmp' ? bmpInput(buffer) : sharp(buffer, { failOn: 'error', limitInputPixels: maxPixels });
       const meta = await input.metadata();
       requireValue(meta.width && meta.height, '图片尺寸无法确认', 422);
       const width = (meta.orientation ?? 1) >= 5 ? meta.height : meta.width;

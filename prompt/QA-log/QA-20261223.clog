@@ -1,0 +1,328 @@
+Q-261222-1-OLD-IMAGE / 排查及消息诊断开发 / R01
+用户提问时间未提供。起始记录基准 2026-12-23 01:30:49 +08:00。项目 codex-cli-helper，分支 dev/2612-s3。关联 doc/dev-progress/status.md 与 doc/dev-log/dev-20261223.md。
+
+[用户问题原文与补充]
+1、在SG_TX服务器的liuQ-2环境于2026/12/21 23:44:14发送的标题为"这个是我需要做的产品的外观，需要把里面的中文删除，我的这个产品是无尘仓钢化膜，钢化膜是磨砂防窥的，所以你需要帮我把给你的无尘仓图片中间的钢"的消息，本来在其于2026/12/21 23:44:14最终回复消息中的几张图都能预览，但已经无法预览（如图`prompt/bug/bug-261223/sgtx-liuq2-session-images-null.jpg`所示）。
+不过不是所有旧的codex回复消息里的图都无法预览，目前只看到很多旧的消息的图无法预览。现在重新测试提问"测试发两张图，然后保存好"（系统发给codex的完整提示词详见`prompt/bug/bug-261223/test-msg-20261223-0056.txt`），最后可以成功预览，如图`prompt/bug/bug-261223/sgtx-liuq2-session-images-success.jpg`所示。
+我再次测试，把之前旧的消息里的"/home/codex-user-liuq2/mydir/codex/upload/jjj_compress_1/"删除，就看到最终回复中无法加载预览图（如图`prompt/bug/bug-261223/sgtx-liuq2-session-images-del-test.jpg`所示），接着从回收站恢复jjj_compress_1目录，并重新打开原会话，可以看到图片可以预览了（如图`prompt/bug/bug-261223/sgtx-liuq2-session-images-restore-test.jpg`所示）。
+
+不过不能仅凭这点就认为第一个情况（如图`prompt/bug/bug-261223/sgtx-liuq2-session-images-null.jpg`所示）也是因为删除了upload目录范围内图片，相反，第一个情况并没有主动删除任何图片的操作。
+
+你要检查之前处理[Q-261222-1]轮任务的第8条需求时是否遵循了以生成图片的原位置位置作为图片预览的主来源，不会先把用户指定保存的图片位置当作预览的主来源。
+
+你先连接SG_TX服务器检查这个问题的根源，不要急着改动
+
+有一个已经登录的PWA程序
+你直接打开就行了
+已经安装了
+/home/codex-user-liuq2/  客户目录是这个
+你自己去找数据库！然后结合你个狗操的写的前端源码定位！
+别老他妈让我搞chrome浏览器调试信息！操你妈的
+你个傻逼东西，你不会在会话的前端页面里埋个ID？消息历史区域的右上角log点击后打开的界面不就可以埋各种调试信息？
+每条历史消息的右上角不是也可以加个隐藏的5次单击以显示调试信息对话框？方便用户复制？
+我说的是连续5次单击以显示每条消息的调试信息对话框
+
+[AI思考输出／可见分析摘要]
+只读核对 SG_TX、旧版与新版图片加载路径。分开用户恢复目录的对照和 7 图全部出错的回复。尚无权读取客户数据，不能把推测记成现场根因。按最后补充实现单条消息右上角五连点诊断窗口及复制，范围仅该入口。
+
+[操作与测试记录]
+SG_TX 健康和公网 build 匹配。SSH 读取目标客户路径返回 Permission denied。代码审阅、内容配对定向用例、新旧缓存对照、隔离浏览器五连点和复制、类型检查及构建通过。未发布。
+
+[AI正式回答原文]
+## 单条消息调试
+
+已在本地实现。每条历史消息右上角有一个隐藏区域，**连续单击五次**打开该条消息的调试窗口。点「复制调试信息」即可复制会话、回合、消息 ID，以及本页记录的图片主源、备用源、HTTP 状态和失败阶段。五次点击、主备切换和复制已通过本地浏览器验收。**尚未发布到 SG_TX。**
+
+## SG_TX 旧图排查
+
+- **第 8 条的主备顺序**：同一回合有原生 `savedPath`，且与网盘副本配对成功时，图集先请求原图，原图失败后才试副本。只有网盘链接的单独预览项会直接读取网盘文件。这能解释你的删除恢复对照，7 张旧图属于哪种情况仍待确认。[图集选源](E:/Workspaces/github/Ltre/codex-cli-helper/apps/web/src/ClientWorkspace.vue:753)
+- **已证实的代码差异**：旧图集会读取浏览器里尚有效的生图缓存，新图集直接请求服务器。用同一个原图地址和模拟的 HTTP 404，已复现旧版能显示缓存、新版显示失败。SG_TX 上那 7 张图是否触发了这个情况，仍缺现场证据。[旧缓存逻辑](E:/Workspaces/github/Ltre/codex-cli-helper/apps/web/src/media-cache.ts:27) · [现有图集](E:/Workspaces/github/Ltre/codex-cli-helper/apps/web/src/MessageGallery.vue:19)
+
+已通过 SSH 找到该客户的会话库 `conversations.sqlite` 和预览指纹库 `client-activity.sqlite` 的配置路径。两库、原始回合记录与图片目录均返回 `Permission denied`，因此目前还不能确认具体哪条图片路径失效。[排查工单](E:/Workspaces/github/Ltre/codex-cli-helper/doc/tickets/202612/%5B处理中%5D0012-SG_TX旧会话图片预览失败.md)
+
+**Title**
+
+```text
+feat: 增加历史消息五连点调试，SG_TX 旧图现场根因待确认
+```
+
+**Description**
+
+```text
+- 单条历史消息右上角连续单击五次，打开调试对话框，可复制标识和本页图片主备请求记录。
+- 核对现有原图优先逻辑并复现新旧图集的缓存差异。SG_TX 发布身份无法读取目标客户的 SQLite、Rollout 和原图，线上故障仍待确认。
+- 类型检查、生产构建、内容配对定向测试及隔离浏览器五连点、主备源和剪贴板复制验收通过。未发布、未操作 Git 写入或 SSH 隧道。
+```
+
+
+========================================
+SG_TX 历史七张图片只读复查 / 排查 / 非开发轮次
+原始提问及补充时间未提供。首次记录 2026-12-23 03:02:22 +08:00，答复整理 2026-12-23 03:07:55 +08:00。
+分支 dev/2612-s3，HEAD 1908c5033ea6ad23ed7fb96edf129d57d0889daa。关联 doc/dev-progress/status.md、doc/dev-log/dev-20261223.md、TKT-202612-0012、Q-261222-1 第 8 条。
+
+[用户问题原文]
+7张图的消息调试信息如下：
+
+```swift
+环境 ID  7a33cf728f5a542d008b8ec0c8ba2b34
+会话 ID  3e733daec99fa76c756d36696328c87ef7668a53060e1b8553bf73c8ad512e9f
+消息 ID  e3420a8f7f7a0bd0b61facc34c1201ae8c3c751a313331caf282092d30c5f1c1:64771:925299:43932199
+回合 ID  01a29941-cff2-7290-b7f7-7e728c766f13
+原生条目 ID  msg_0dfb8e4ed804a20d016b29494b1bd087d0b8780c35e571165f
+发送方  Codex
+时间  2026/12/21 23:44:14
+
+本页图片预览记录
+第 1 张 主源 (generated) · "01a29941-cf7a-74d0-8797-fc8ad20f3cf2/exec-9d9fb15e-38e7-4ee3-a31b-3246960db8f6.png" · HTTP 404 · ENOENT · HTTP 请求失败
+第 2 张 主源 (generated) · "01a29941-cf7a-74d0-8797-fc8ad20f3cf2/exec-fd7681e5-b416-42eb-aea7-9f84dafa9780.png" · HTTP 404 · ENOENT · HTTP 请求失败
+第 3 张 主源 (generated) · "01a29941-cf7a-74d0-8797-fc8ad20f3cf2/exec-b3cd8d98-d446-4557-8130-9c1d68f55748.png" · HTTP 404 · ENOENT · HTTP 请求失败
+第 4 张 主源 (generated) · "01a29941-cf7a-74d0-8797-fc8ad20f3cf2/exec-e67779ad-391a-48d9-8db4-d0b37e189285.png" · HTTP 404 · ENOENT · HTTP 请求失败
+第 5 张 主源 (generated) · "01a29941-cf7a-74d0-8797-fc8ad20f3cf2/exec-c14b7178-1b2b-49d2-891b-e44e3d64ddd8.png" · HTTP 404 · ENOENT · HTTP 请求失败
+第 6 张 主源 (generated) · "01a29941-cf7a-74d0-8797-fc8ad20f3cf2/exec-b8b24aa1-be0c-41a0-9c1d-b7a6cc43df6e.png" · HTTP 404 · ENOENT · HTTP 请求失败
+第 7 张 主源 (generated) · "01a29941-cf7a-74d0-8797-fc8ad20f3cf2/exec-30d98de2-ae5f-4e70-a8e5-60614744a705.png" · HTTP 404 · ENOENT · HTTP 请求失败
+```
+
+之后测试的消息调试信息是：
+```swift
+环境 ID  7a33cf728f5a542d008b8ec0c8ba2b34
+会话 ID  30bb6a6587a9776cc5850392fa9bb7cb1725cfcbdc50c74f4a563144fe18e9ca
+消息 ID  167815775b8a2d793c5b8ccb9eb4eae0b61431683e29c523fba5a1fad2b25763:64771:925308:9076170
+回合 ID  01a29afe-6f2d-7f40-8889-e2608760a037
+原生条目 ID  msg_019077b276eb959a016b29ba03cf9087d0a5d03b6db636a842
+发送方  Codex
+时间  2026/12/22 07:45:10
+
+本页图片预览记录
+第 1 张 主源 (upload) · "jjj_compress_1/狐狸与太阳-反色.png" · HTTP 200 · 加载成功
+第 2 张 主源 (upload) · "jjj_compress_1/狐狸与太阳-反色.jpg" · HTTP 200 · 加载成功
+```
+
+[补充 1，原始时间未提供]
+检查7张原图是否都还在，如果还在，那就是读取的逻辑有误
+
+[补充 2，原始时间未提供]
+原图读取时不能写死一定是在generated中取。
+客户有可能使用其它方式例如利用CLI调用PIL处理图片，总之客户的提示词是千奇百怪的
+
+[补充 3，原始时间未提供]
+即便 PIL 写到网盘的图片已经能走 `upload`  ，但你不能确保因客户提示词的原因，导致源输出位置是一个意想不到的位置，因此要很灵活地处理，即在哪生成的就优先引用哪的，然后如果确实因客户提示词使产物从源生成处复制到别处的，那么“别处”就作为备用的预览图来源
+
+[AI思考输出／可见分析摘要]
+这份日志确认了失败阶段：7 张图都在读取原图时收到 `404 / ENOENT`，还没进入图片解码。我会用这些具体路径核对 Worker 的目录映射和清理逻辑，确认能查到哪一步。
+我会对日志里的 7 个完整路径逐一检查。若文件存在，再核对 Worker 读到的是否是同一位置。发布账号刚才在 HOME 处被拒绝，我会确认现有权限里是否有可用的只读检查方式。
+我会区分原图的实际保存路径和图集允许读取的路径。PIL 写到网盘的图片已经能走 `upload`，我再核对写到工作目录时会发生什么。
+对照检查确认了一个覆盖缺口：同样是 PIL 输出，写入网盘会走图片预览，写入工作目录则只生成文件引用。我会把你确认的规则写进工单：图集按有证据的实际生成位置选主源，确认是副本的路径才作为备用。
+
+[操作与测试记录]
+读取 Worker 的运行用户、HOME 绑定及生成目录配置。现有授权 SSH 身份对 7 个完整原图路径逐一只读 stat，均被权限拒绝，现有受限 sudo 无相应只读许可。用户 PWA 给出的真实 HTTP 404 和 SSH 权限拒绝属于不同身份及执行路径。工作目录与上传目录使用本地路由函数验证，结果及限制见 doc/dev-log/dev-20261223.md。未运行产品构建、真实任务或发布，未修改产品或 Git 状态。
+
+[AI正式回答原文]
+### SG_TX 的 7 张原图
+
+我通过 SSH 逐一检查了 7 个完整路径，发布账号都在进入客户 HOME 时收到 `Permission denied`。**7 张图是否还在，目前都未核实。** PWA 的实际请求则全部由 Worker 返回 `404 / ENOENT`，故障发生在打开原图时。缺失的可能是文件，也可能是它们共用的父目录。若用同一 Worker 身份确认这 7 个文件在同一挂载下都存在且可读，就应继续查预览接口实际打开了哪条路径。
+
+### 预览来源
+
+**图在哪里实际生成，就优先预览哪里。** 能从生图事件或可靠的产物记录确认原始路径时，按那条路径读取，不依赖 `generated`、`upload` 或具体工具名。只有确认交付文件与原图内容一致，才把它作为备用，原图读不到时再用。正文里的下载链接仍指向交付文件。
+
+我验证了当前的覆盖缺口：同一个 PNG 写入网盘会走图片预览，写到工作目录只会生成文件引用。本轮已记录你确认的来源规则，未改预览代码或发布。[工单](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/tickets/202612/[处理中]0012-SG_TX旧会话图片预览失败.md>) · [来源要求](<E:/Workspaces/github/Ltre/codex-cli-helper/prompt/routemap/change-requests/20261223-图片原始来源路径要求.md>)
+
+**Git Title**
+
+```text
+docs: 记录 SG_TX 原图读取故障和主备来源规则
+```
+
+**Git Description**
+
+```text
+- 记录七张原图的现场 404 / ENOENT 与 SSH 文件核查的权限阻塞。
+- 确认工作目录图像的预览缺口，记录按实际生成位置选主源、用确认副本兜底的要求。
+- 本次无产品改动、部署或 Git 写入。
+```
+
+========================================
+SG_TX 七张原图恢复 / R01 现场修复 Q-261222-1 第 8 条
+用户提问和各补充的原始发送时间未提供。首次记录 2026-12-23 03:19:28 +08:00。答复记录于 03:30 +08:00。
+项目 codex-cli-helper，分支 dev/2612-s3，关联 doc/dev-progress/status.md、doc/dev-log/dev-20261223.md 和 TKT-202612-0012。
+
+[用户问题原文]
+操你妈的！刚才已经给了你7张图的信息！你不是有服务器登录信息吗？你个傻逼自己登录上去确认！然后把这个加载不了的问题解决了！
+附图为 SG_TX 原回复的七张图片加载失败，以及同一回复的交付 ZIP 链接。
+
+[用户补充，按发送顺序]
+傻逼玩意，他妈的干活干一半！有权限连接服务器还他妈的跟个狗操的一样！
+操你妈怎么就不能进HOME，那后台的SHELL功能怎么进的HOME？
+你个傻逼真他妈的装不懂
+你妈了个逼不会先登录上发布用的SSH账号，然后再用su 客户linux用户名 吗？
+你直接在发布用的SSH账号su 这个客户的账号，[客户认证信息脱敏]！
+
+[AI思考输出／可见分析摘要]
+后台 Shell 由后台管理员会话授权并以客户 UID 执行，普通发布身份独立。用户授权后从发布账号依法切换目标 UID 1004。原图目录确实不存在，交付 ZIP 完整但只有五份处理过的 JPEG。原图二进制仍嵌在精确对应的七个原生生图完成事件，因而恢复原路径可以处理这七张图，无需改产品或采用缓存。
+[操作与测试记录]
+见 doc/dev-log/dev-20261223.md 与 doc/acceptance/20261223-R01-manual-SG_TX旧图预览与诊断.md。预检及原子恢复 7/7，同 UID 文件守卫和 MIME 校验 7/7，前后台健康与构建哈希通过。套接字及 PWA 未通过工具获得登录态端到端复验。状态及用户现场反馈均保留。
+
+[AI正式回答原文]
+**SG_TX 的 7 张原图已恢复到原目录。** 切换到客户 Linux 账号后，确认这 7 条路径共用的目录确实不存在。原会话记录里保留了每张图的完整数据，我按原文件名逐一恢复，并用预览接口的文件读取逻辑校验了全部 7 张，内容与原始记录一致。
+
+交付 ZIP 里的 5 张 JPG 保持原样。这次无需重新发布。已登录 PWA 的显示我还没能直接验收，你打开那条旧回复点一次「重试」即可重新取图。[验收记录](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261223-R01-manual-SG_TX旧图预览与诊断.md>)
+
+**Git Title**
+
+```text
+docs: 记录 SG_TX 七张历史原图的恢复与校验
+```
+
+**Git Description**
+
+```text
+- 确认原图目录缺失，从原会话记录恢复七张 PNG 到原路径。
+- 逐张核对图片类型和 SHA-256。保留交付 ZIP 与现网版本，登录态 PWA 复验待完成。
+```
+
+[本次已修改文件与增删行数]
+文件 | 新增 / 删除
+--- | ---
+doc/dev-progress/status.md | +4/-0
+doc/dev-progress/acceptance.md | +1/-0
+doc/dev-progress/R01.md | +4/-0
+doc/acceptance/20261223-R01-manual-SG_TX旧图预览与诊断.md | +14/-0
+doc/tickets/202612/[处理中]0012-SG_TX旧会话图片预览失败.md | +8/-0
+doc/dev-progress/status-snapshot/status-20261223-031928.md | +464/-0
+doc/dev-progress/acceptance-snapshot/acceptance-20261223-031928.md | +421/-0
+doc/dev-log/dev-20261223.md | +36/-0
+prompt/QA-log/QA-20261223.clog | +63/-0
+
+[可复制Git title]
+```text
+docs: 记录 SG_TX 七张历史原图的恢复与校验
+```
+
+[可复制Git description]
+```text
+- 确认原图目录缺失，从原会话记录恢复七张 PNG 到原路径。
+- 逐张核对图片类型和 SHA-256。保留交付 ZIP 与现网版本，登录态 PWA 复验待完成。
+```
+
+[本次已修改文件与增删行数]
+文件 | 新增 / 删除
+--- | ---
+doc/dev-progress/status.md | +4/-0
+doc/dev-progress/acceptance.md | +1/-0
+doc/dev-progress/R01.md | +4/-0
+doc/acceptance/20261223-R01-manual-SG_TX旧图预览与诊断.md | +13/-0
+doc/tickets/202612/[处理中]0012-SG_TX旧会话图片预览失败.md | +8/-0
+prompt/routemap/change-requests/20261223-图片原始来源路径要求.md | +10/-0
+doc/dev-progress/status-snapshot/status-20261223-030222.md | +460/-0
+doc/dev-progress/acceptance-snapshot/acceptance-20261223-030222.md | +420/-0
+doc/dev-log/dev-20261223.md | +39/-0
+prompt/QA-log/QA-20261223.clog | +113/-0
+
+[可复制Git title]
+```text
+docs: 记录 SG_TX 原图读取故障和主备来源规则
+```
+
+[可复制Git description]
+```text
+- 记录七张原图的现场 404 / ENOENT 与 SSH 文件核查的权限阻塞。
+- 确认工作目录图像的预览缺口，记录按实际生成位置选主源、用确认副本兜底的要求。
+- 本次无产品改动、部署或 Git 写入。
+```
+
+Q-261222-1-CLICK5 / 消息调试选择修复及发布 / R01
+原始提问时间未提供。记录基准 2026-12-23 02:41:43 +08:00。codex-cli-helper，dev/2612-s3。关联 doc/dev-progress/status.md 和 doc/dev-log/dev-20261223.md。
+
+[用户问题原文及后续补充]
+你先解决消息右上角连续点击5次会选中界面中文字的BUG
+
+然后再发布到 SG_TX，然后你自己打开已登录的 PWA，找到那条 7 张图都失败的旧回复，右上角连点 5 次看调试信息，查清楚到底卡在哪一步。先别改预览逻辑，也别再让我开 Chrome 开发者工具。
+
+你个傻逼连续打开好几次PWA，他妈的什么都没操作，还他妈提示浏览器控制工具重试后仍无法初始化，你他妈想确认什么？干活他妈的不靠谱！
+
+操你妈 ！
+
+[AI思考输出／可见分析摘要]
+只在隐藏热区取消指针事件默认选字。用真实鼠标事件验证后发布 SG_TX。打开 PWA 并确认窗口存在，控制入口仍不可用。已停止重复打开。
+
+[操作与测试记录]
+类型检查、构建、隔离浏览器回归和 SG_TX 公网与前后台检查通过。消息现场诊断因控制初始化 os error 3 未执行。
+
+[AI正式回答原文]
+**五连点选字已修复并发布到 SG_TX。** 隔离浏览器用真实鼠标事件验证，前四次不弹窗，第五次打开诊断，全程没有选中文字。线上前后台健康检查通过。[发布与验收](E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261223-R01-auto-SG_TX五连点发布复验.md)
+
+**那 7 张图的失败阶段仍未确认。** 我打开了 PWA，但控制工具在发送点击前就初始化失败。重复打开没有推进排查，我已经停止。
+
+**Title**
+
+```text
+fix: 阻止消息五连点选中文字，SG_TX 旧图失败阶段待确认
+```
+
+**Description**
+
+```text
+- 仅拦截历史消息右上角热区的默认选字行为。
+- 真实鼠标五连点、诊断弹窗和复制回归通过，类型检查与生产构建通过。已发布 SG_TX 并通过前后台及公网构建核验。
+- SG_TX PWA 窗口已打开，控制工具初始化失败，未取得指定旧回复的实际诊断。预览逻辑沿用。
+```
+
+[本次已修改文件与增删行数]
+文件 | 新增 / 删除
+--- | ---
+apps/web/src/ClientWorkspace.vue | +2/-1
+apps/web/src/theme/layout.css | +1/-1
+test/e2e/chrome-viewport.mjs | +27/-4
+doc/dev-progress/status.md | +5/-1
+doc/dev-progress/acceptance.md | +1/-0
+doc/dev-progress/R01.md | +4/-0
+doc/dev-progress/status-snapshot/status-20261223-024447.md | +456/-0
+doc/dev-progress/acceptance-snapshot/acceptance-20261223-024447.md | +419/-0
+doc/acceptance/20261223-R01-auto-SG_TX五连点发布复验.md | +12/-0
+doc/tickets/202612/[处理中]0012-SG_TX旧会话图片预览失败.md | +4/-0
+doc/dev-log/dev-20261223.md | +39/-0
+prompt/QA-log/QA-20261223.clog | +65/-0
+
+[可复制Git title]
+```text
+fix: 阻止消息五连点选中文字，SG_TX 旧图失败阶段待确认
+```
+
+[可复制Git description]
+```text
+- 仅拦截历史消息右上角热区的默认选字行为。
+- 真实鼠标五连点、诊断弹窗和复制回归通过，类型检查与生产构建通过。已发布 SG_TX 并通过前后台及公网构建核验。
+- SG_TX PWA 窗口已打开，控制工具初始化失败，未取得指定旧回复的实际诊断。预览逻辑沿用。
+```
+
+[本次已修改文件与增删行数]
+文件 | 新增 / 删除
+--- | ---
+apps/web/src/ClientWorkspace.vue | +53/-3
+apps/web/src/MessageGallery.vue | +28/-10
+apps/web/src/conversation-content.ts | +0/-0
+apps/web/src/theme/layout.css | +0/-0
+test/e2e/totp-page-fixture.mjs | +14/-1
+test/e2e/chrome-viewport.mjs | +39/-0
+doc/dev-progress/status.md | +4/-0
+doc/dev-progress/acceptance.md | +1/-0
+doc/dev-progress/R01.md | +4/-0
+doc/dev-progress/status-snapshot/status-20261223-013049.md | +452/-0
+doc/dev-progress/acceptance-snapshot/acceptance-20261223-013049.md | +418/-0
+prompt/routemap/change-requests/20261223-历史消息五次单击调试.md | +5/-0
+doc/tickets/202612/[处理中]0012-SG_TX旧会话图片预览失败.md | +9/-0
+doc/acceptance/20261223-R01-manual-SG_TX旧图预览与诊断.md | +14/-0
+doc/dev-log/dev-20261223.md | +44/-0
+prompt/QA-log/QA-20261223.clog | +87/-0
+
+[可复制Git title]
+```text
+feat: 增加历史消息五连点调试，SG_TX 旧图现场根因待确认
+```
+
+[可复制Git description]
+```text
+- 单条历史消息右上角连续单击五次，打开调试对话框，可复制标识和本页图片主备请求记录。
+- 核对现有原图优先逻辑并复现新旧图集的缓存差异。SG_TX 发布身份无法读取目标客户的 SQLite、Rollout 和原图，线上故障仍待确认。
+- 类型检查、生产构建、内容配对定向测试及隔离浏览器五连点、主备源和剪贴板复制验收通过。未发布、未操作 Git 写入或 SSH 隧道。
+```

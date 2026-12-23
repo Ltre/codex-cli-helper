@@ -3,6 +3,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { ElNotification } from 'element-plus';
 import AdminConsole from './AdminConsole.vue';
 import ClientWorkspace from './ClientWorkspace.vue';
+import LoggedInDevices from './LoggedInDevices.vue';
+import WebUpdate from './WebUpdate.vue';
 import ClientSettings from './ClientSettings.vue';
 import CustomerLogin from './CustomerLogin.vue';
 import DesktopDownload from './DesktopDownload.vue';
@@ -34,6 +36,7 @@ function headerClick(event: MouseEvent) {
   }
 }
 const account = ref<any>(), csrf = ref(''), error = ref(''), busy = ref(false), bootstrap = ref(false);
+const devicesOpen = ref(false);
 const username = ref(''), password = ref('');
 const loginChallenge = ref(''), loginCode = ref(''), loginCodeError = ref('');
 const desktopPage = typeof window !== 'undefined' && window.location.pathname === '/desktop-download';
@@ -413,7 +416,8 @@ onUnmounted(() => {
     <el-select v-if="account.enabled && !account.admin && (environments.length || !separatePage)" :model-value="activeEnvironment" class="environment-switch" aria-label="切换运行环境" placeholder="切换运行环境" size="small" @update:model-value="selectEnvironment" @visible-change="(open: boolean) => { if (open) run(refreshEnvironments); }">
       <el-option v-for="env in environments" :key="env.id" :value="env.id" :label="env.label" />
       <el-option v-if="!separatePage" :value="manageEnvironment" label="管理..." />
-    </el-select><template v-if="account.enabled"><span class="session-dot" aria-hidden="true"></span><span>{{ account.username }}</span>
+    </el-select><template v-if="account.enabled"><span class="session-dot" aria-hidden="true"></span><span v-if="account.admin">{{ account.username }}</span>
+      <button v-else type="button" class="account-device-button" @click="devicesOpen = true">{{ account.username }}</button>
       <el-tooltip v-if="!account.admin" effect="light" placement="bottom-end" :trigger="['hover', 'focus']" :enterable="false"
         :disabled="walletOpen" :show-after="120" popper-class="wallet-summary-popper" @before-show="loadWalletPreview">
         <template #content>
@@ -457,6 +461,9 @@ onUnmounted(() => {
   <main v-else-if="!account.enabled" class="login"><h1>账号无效</h1><p>{{ account.reason }}</p></main>
   <DesktopDownload v-else-if="desktopPage" />
   <FileReferencePage v-else-if="referencePage" :request="api" />
+  <WebUpdate v-if="surface === 'client' && !separatePage" />
+  <LoggedInDevices v-if="devicesOpen && account && !account.admin" :username="account.username" :totp-enabled="account.totpEnabled"
+    :request="api" @close="devicesOpen = false" @current-ended="devicesOpen = false; clearAccount()" />
   <ClientSettings v-if="!separatePage && account && !account.admin && account.enabled" v-show="settings" v-model:theme="clientTheme" ref="settingsPanel" :key="account.id" :active="settings" :request="api" :environment="activeEnvironment" :totp-enabled="account.totpEnabled"
     @close="settings = false" @identity="acceptIdentity" @codex-logout="codexLoggedOut" @environments="run(refreshEnvironments)" @wallet="applyWallet" />
   <main v-if="!separatePage && account && !account.admin && account.enabled && !settings && !activeEnvironment" class="login"><h1>环境尚未绑定</h1><p>请管理员准备运行环境并绑定。</p><el-button @click="run(refreshEnvironments)">检查绑定</el-button></main>

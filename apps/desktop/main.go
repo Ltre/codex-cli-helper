@@ -71,6 +71,7 @@ type queuedTask struct {
 }
 
 type desktopUI struct {
+	lastWorkspace                                                                               workspaceLocation
 	localHome, localScope                                                                       string
 	localFolders                                                                                map[string]string
 	directorySizeJob                                                                            *directorySizeJob
@@ -234,6 +235,7 @@ func startUI(address string) (*desktopUI, error) {
 		config: endpointSessionFile(dataDir, endpoint.String()), pausedAccounts: make(map[accountKey]bool),
 		thumbnailCache: make(map[string]*unison.Image), thumbnailPending: make(map[string]bool)}
 	ui.loadLocalFolders()
+	ui.loadWorkspaceLocation()
 	if icon := brandImage(); icon != nil {
 		window.SetTitleIcons([]*unison.Image{icon})
 	}
@@ -277,6 +279,7 @@ func startUI(address string) (*desktopUI, error) {
 		return false
 	}
 	window.WillCloseCallback = func() {
+		ui.saveWorkspaceLocation()
 		for _, task := range ui.tasks {
 			if task.cancel != nil {
 				task.cancel()
@@ -436,6 +439,7 @@ func (ui *desktopUI) checkSessions() {
 				if current != nil {
 					ui.current = current
 				}
+				ui.restoreWorkspaceLocation()
 				ui.display()
 			})
 		})
@@ -444,6 +448,7 @@ func (ui *desktopUI) checkSessions() {
 				return
 			}
 			ui.checking = false
+			ui.saveWorkspaceLocation()
 			ui.loginButton.SetEnabled(true)
 			ui.loginNote.SetTitle("")
 			if !checked {
@@ -633,12 +638,14 @@ func (ui *desktopUI) addAccount(client *webClient) {
 				}
 			}
 			view.client = client
+			view.latestEnvironments = nil
 			view.panes = make(map[string]*filePane)
 			view.selected = environment{}
 			if len(client.account.Environments) != 0 {
 				view.selected = client.account.Environments[0]
 			}
 			ui.current = view
+			ui.saveWorkspaceLocation()
 			return
 		}
 	}
@@ -648,6 +655,7 @@ func (ui *desktopUI) addAccount(client *webClient) {
 	}
 	ui.accounts = append(ui.accounts, view)
 	ui.current = view
+	ui.saveWorkspaceLocation()
 }
 
 func (ui *desktopUI) login() {

@@ -87,7 +87,7 @@ func (ui *desktopUI) openAccountPopup() {
 		if selected {
 			title += "  ✓"
 		}
-		key := button(title, func() { ui.current = account; ui.signingIn = false; ui.display() })
+		key := button(title, func() { ui.current = account; ui.signingIn = false; ui.saveWorkspaceLocation(); ui.display() })
 		key.HAlign = align.Start
 		key.EdgeInk = desktopCard
 		if selected {

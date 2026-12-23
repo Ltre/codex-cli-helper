@@ -114,6 +114,7 @@ printf '%s\n' '在暂存目录安装生产依赖；失败时尚未停止已运�
 phase_started=$(date +%s)
 "$project/runtime/bin/npm" ci --omit=dev --no-audit --no-fund
 printf '生产依赖安装完成（%s 秒）。\n' "$(( $(date +%s) - phase_started ))"
+  "$project/runtime/bin/node" "$stage/prepare-web-release.mjs" "$stage/dist/web" "$project/dist/web" "$1" "${CODEX_WEB_PROFILE:-local}"
 check_service_setup() {
     # 仅读取本次源码中的固定模板作比较；不以root执行或安装上传的源码。
     node --input-type=module - "$stage/tool/create-deploy-user/manage-services.sh" <<'CHECK_SERVICES'

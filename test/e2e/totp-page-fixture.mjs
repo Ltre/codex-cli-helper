@@ -11,6 +11,7 @@ const clientView = process.argv.includes('--client') || clientWorkspace;
 const managedTerminal = process.argv.includes('--managed-terminal');
 const q2 = process.argv.includes('--q2-feedback');
 const chatRegression = process.argv.includes('--chat-regression');
+const messageDebug = process.argv.includes('--message-debug');
 const expandedRound = process.argv.includes('--q208-2');
 const uploadBatchReview = process.argv.includes('--upload-batch-settlement');
 const fileViewReview = process.argv.includes('--q209-1');
@@ -96,6 +97,18 @@ const app = http.createServer(async (request, response) => {
   const alternate = url.searchParams.get('environment') === environments[1].id;
   const read = async () => { let text = ''; for await (const chunk of request) text += chunk; return JSON.parse(text || '{}'); };
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
+  if (messageDebug && url.pathname === '/api/sessions/demo-session/events') return json({ cursor: 3, generation: '1:2', events: [
+    { id: 'debug-user', turnId: 'debug-turn', role: 'user', text: '诊断测试问题' },
+    { id: 'debug-image', turnId: 'debug-turn', role: 'operation', text: '', step: { id: 'debug-image', label: '生成图片',
+      imageState: 'completed', imageSource: 'generated', image: 'thread/original.png' } },
+    { id: 'debug-answer', itemId: 'debug-native-item', turnId: 'debug-turn', role: 'assistant', phase: 'final_answer',
+      text: '[诊断测试图片](' + uploadRoot + '/copy.png)' },
+  ] });
+  if (messageDebug && url.pathname === '/api/files/preview-pairs') return json({ pairs: [{ generated: 'thread/original.png', upload: 'copy.png' }], sizes: {} });
+  if (messageDebug && url.pathname === '/api/files/preview' && url.searchParams.get('source') === 'generated') {
+    const body = JSON.stringify({ code: 'ENOENT' });
+    return response.writeHead(404, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }).end(body);
+  }
   if (q261221 && url.pathname === '/api/files/compression') {
     if (request.method === 'POST') {
       const submitted = await read();
@@ -536,7 +549,7 @@ const app = http.createServer(async (request, response) => {
   }
   if (chatRegression && url.pathname === '/api/sessions/demo-session/live' && turns.length) return json(turns.at(-1));
   if (chatRegression && url.pathname.endsWith('/log')) return json({ text: '回放 fixture log', truncated: false });
-  if (chatRegression && url.pathname === '/api/files/preview') {
+  if ((chatRegression || messageDebug) && url.pathname === '/api/files/preview') {
     response.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
     return response.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+kvygAAAAASUVORK5CYII=', 'base64'));
   }

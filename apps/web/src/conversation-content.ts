@@ -6,6 +6,8 @@ export type RuleMessage = { messageId: string; originalPrompt: string; composedP
   appliedRules: { filename: string; path: string; scope: 'user' | 'session' | 'both'; injectContent: boolean }[] };
 export type ConversationMessage = { id: string; role: 'user' | 'assistant' | 'operation'; text: string;
   time?: string; turnId?: string; itemId?: string; phase?: 'final_answer'; step?: ConversationStep; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage };
+export type PreviewAttempt = { context: string; url: string; index: number; fallback: boolean;
+  phase: 'request' | 'http' | 'response' | 'transfer' | 'decode' | 'ready'; status?: number; code?: string };
 export type InputPrompt = { id: string; blocking: boolean; questions: { id: string; header: string; question: string; isOther: boolean; isSecret: boolean;
   options: { label: string; description: string }[] }[] };
 

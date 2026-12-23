@@ -79,18 +79,36 @@ if (operation === 'backup') {
 export async function reclaimSqlite(home: string, uid: number, name: NativeDatabase, remaining: () => number,
   archive: (stream: Readable, size: number, digest: string) => Promise<void>, ensureIdle: () => Promise<void>) {
   const file = path.join(home, '.codex', name), before = await databaseStats(file, uid);
-  const temp = await realpath(tmpdir());
-  const relative = path.relative(await realpath(home), temp);
-  requireValue(relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative), 'SQLite 临时目录必须位于客户 HOME 外', 409);
-  const [tempDisk, sourceDisk] = await Promise.all([statfs(temp), statfs(path.dirname(file))]);
-  requireValue(before.size <= archiveLimit && tempDisk.bavail * tempDisk.bsize >= before.size * 2 &&
-    sourceDisk.bavail * sourceDisk.bsize >= before.size * 2, '剩余磁盘空间不足以备份和回收', 409);
-  const folder = await mkdtemp(path.join(temp, 'codex-web-sqlite-'));
+  requireValue(before.size <= archiveLimit, '数据库大小超过单次维护备份上限（8 GiB）', 413);
+  const required = before.size * 2;
+  const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(1) + ' MiB';
+  const actualHome = await realpath(home);
+  const sourceDisk = await statfs(path.dirname(file));
+  const sourceAvailable = sourceDisk.bavail * sourceDisk.bsize;
+  requireValue(sourceAvailable >= required,
+    `数据库目录可用 ${mib(sourceAvailable)}，回收至少需要 ${mib(required)}（含 WAL）。`, 409);
+  let folder: string | undefined;
+  const checked: string[] = [];
+  for (const candidate of new Set([tmpdir(), ...(process.platform === 'linux' ? ['/var/tmp'] : [])])) {
+    try {
+      const temp = await realpath(candidate), relative = path.relative(actualHome, temp);
+      if (!(relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))) continue;
+      const disk = await statfs(temp), available = disk.bavail * disk.bsize;
+      checked.push(`${candidate} 可用 ${mib(available)}`);
+      if (available < required) continue;
+      folder = await mkdtemp(path.join(temp, 'codex-web-sqlite-'));
+      break;
+    } catch (error) {
+      if (!['EACCES', 'EPERM', 'ENOENT', 'EROFS', 'ENOSPC'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      checked.push(candidate + ' 不可用');
+    }
+  }
+  requireValue(folder, `找不到可用的 SQLite 临时目录。需要 ${mib(required)}（含 WAL），${checked.join('，') || '没有可访问的 HOME 外目录'}。`, 409);
   const destination = path.join(folder, name);
   try {
     await ensureIdle();
     const { stdout: digest } = await run(process.execPath, ['--input-type=module', '-e', sqliteScript, 'backup', file, before.version, destination],
-      { timeout: remaining(), maxBuffer: 8192 });
+      { timeout: remaining(), maxBuffer: 8192, env: { ...process.env, SQLITE_TMPDIR: folder } });
     const copy = (await fileStats(destination, uid))!;
     const extra = await fileStats(destination + '-wal', uid, true);
     requireValue(copy.size > 0 && !extra?.size && /^[a-f0-9]{64}$/.test(digest), '一致性备份未通过核验', 409);
@@ -98,12 +116,13 @@ export async function reclaimSqlite(home: string, uid: number, name: NativeDatab
     const stream = createReadStream(destination);
     try { await archive(stream, copy.size, digest); }
     finally { stream.destroy(); }
+    await unlink(destination);
+    await ensureIdle();
+    const free = await statfs(path.dirname(file));
+    requireValue(free.bavail * free.bsize >= required, '备份保存后，数据库目录剩余磁盘空间不足以回收', 409);
+    await run(process.execPath, ['--input-type=module', '-e', sqliteScript, 'vacuum', file, before.version],
+      { timeout: remaining(), maxBuffer: 8192, env: { ...process.env, SQLITE_TMPDIR: folder } });
   } finally { await rm(folder, { recursive: true, force: true }); }
-  await ensureIdle();
-  const free = await statfs(path.dirname(file));
-  requireValue(free.bavail * free.bsize >= before.size * 2, '备份保存后，剩余磁盘空间不足以回收', 409);
-  await run(process.execPath, ['--input-type=module', '-e', sqliteScript, 'vacuum', file, before.version],
-    { timeout: remaining(), maxBuffer: 8192 });
   return { before: before.bytes, after: (await databaseStats(file, uid)).bytes };
 }
 

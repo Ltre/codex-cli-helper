@@ -84,15 +84,16 @@ watch(() => props.active, async (active, _old, cleanup) => {
     if (pending || document.hidden) return;
     pending = true;
     try {
-      const value = await props.request('/account/task-slots');
-      if (current) taskSlots.value = value;
-      const earned = await props.request('/account/activity-rewards');
-      if (current) rewards.value = earned;
-    } catch { /* Keep the last confirmed display during a connection failure. */ }
+      await Promise.allSettled([
+        props.request('/account/task-slots').then(value => { if (current) taskSlots.value = value; }),
+        props.request('/account/activity-rewards').then(value => { if (current) rewards.value = value; }),
+      ]);
+    }
     finally { pending = false; }
   }
   const timer = setInterval(refresh, 3000);
-  cleanup(() => { clearInterval(timer); current = false; });
+  document.addEventListener('visibilitychange', refresh);
+  cleanup(() => { clearInterval(timer); document.removeEventListener('visibilitychange', refresh); current = false; });
   await refresh();
 });
 const expanding = ref(false);

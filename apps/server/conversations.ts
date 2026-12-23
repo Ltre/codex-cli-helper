@@ -11,6 +11,7 @@ import { UserInputs } from './user-input.js';
 import { applyProgress, type Progress } from './turn-progress.js';
 import { composeRules, legacyOutputDirectoryMarker, Rules, type AppliedRule, type RuleMessage, type RuleSnapshot } from './rules.js';
 import type { WorkMeter } from './work-meter.js';
+import { generatedPreviewRoot } from './preview-pairs.js';
 import { checkModelPolicy, openModelPolicy, type ModelPolicy } from './model-policy.js';
 type Thread = { id: string; nativeId: string; title: string; modified: string; pinned: boolean; pendingFirstTurn?: number | null; rolloutId?: string; webOnly?: boolean };
 type Followup = { id: string; text: string; order: number; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage; awaitingNativeId?: true };
@@ -261,7 +262,7 @@ export class Conversations {
         (output_directory_used IS NULL AND instr(metadata, ?) > 0)) LIMIT 1`).get(id, owner, legacyOutputDirectoryMarker);
     if (!snapshot && baseDirectory === undefined && !cancelDirectory) return;
     return composeRules(snapshot ?? [], this.lastAppliedRules(id, owner),
-      typeof body.messageText === 'string' ? body.messageText : body.text, body.text, cancelDirectory ? null : baseDirectory);
+      typeof body.messageText === 'string' ? body.messageText : body.text, body.text, cancelDirectory ? null : baseDirectory, !!this.rules);
   }
   private saveRuleMessage(id: string, owner: string, metadata: RuleMessage | undefined, usedOutputDirectory: boolean, turnId?: string) {
     if (metadata) this.db.prepare('INSERT INTO web_rule_messages(id,thread_id,owner,turn_id,metadata,output_directory_used) VALUES(?,?,?,?,?,?)')
@@ -281,7 +282,7 @@ export class Conversations {
     const candidate = step.image;
     if (!candidate) return;
     delete step.image;
-    const roots = { generated: path.join(this.config.homeDir, '.codex', 'generated_images'), upload: this.config.uploadDir } as const;
+    const roots = { generated: path.join(this.config.homeDir, generatedPreviewRoot(this.config)), upload: this.config.uploadDir } as const;
     for (const [source, root] of Object.entries(roots)) {
       if (!path.isAbsolute(candidate)) return;
       const relative = path.relative(root, candidate);

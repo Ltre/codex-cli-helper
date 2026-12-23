@@ -52,9 +52,11 @@ export function cliError(error: unknown) {
 export function codexInstallation(home: string) {
   const launcher = path.resolve('node_modules/@openai/codex/bin/codex.js');
   const executableDirectory = path.resolve(path.dirname(launcher), '../../../.bin');
+  const lib = path.join(home, 'mydir', 'codex', 'lib');
   const env = { HOME: home, CODEX_HOME: path.join(home, '.codex'),
     PATH: [path.dirname(process.execPath), executableDirectory, '/usr/local/bin', '/usr/bin', '/bin'].join(path.delimiter),
-    LANG: 'C.UTF-8', TERM: 'dumb' };
+    LANG: 'C.UTF-8', TERM: 'dumb', CODEX_SUPPORT_DIR: lib, PYTHONPATH: path.join(lib, 'python'),
+    PIP_TARGET: path.join(lib, 'python'), PIP_CACHE_DIR: path.join(lib, 'pip-cache') };
   return { launcher, env };
 }
 export class CodexRpcError extends Error {
@@ -71,7 +73,10 @@ export class Codex extends EventEmitter {
   }
   private async start(home: string, launch: (args: string[], env: NodeJS.ProcessEnv) => ChildProcessWithoutNullStreams) {
     if (this.closed) throw new Error('CLI disconnected');
-    if (process.platform === 'linux') await privateDirectory(path.join(home, '.codex'));
+    if (process.platform === 'linux') {
+      await privateDirectory(path.join(home, '.codex'));
+      await privateDirectory(path.join(home, 'mydir', 'codex', 'lib', 'python'));
+    }
     // Execution is confined by the verified systemd namespace/ordinary UID. Never grant this to an unconfined Worker.
     const { launcher, env } = codexInstallation(home);
     if (process.platform === 'linux') {

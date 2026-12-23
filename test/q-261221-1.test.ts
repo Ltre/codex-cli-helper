@@ -32,7 +32,7 @@ test('Codex unbind requires a fresh TOTP while enrollment preserves the other de
     const registration = accounts.beginTotp(id, initial.token, true);
     const step = Math.floor(now / 30_000);
     accounts.confirmTotp(id, initial.token, totpCode(registration.secret, step - 1), true);
-    assert.equal(accounts.session(initial.token), undefined);
+    assert.equal(accounts.session(initial.token)?.id, id);
     assert.equal(accounts.session(other.token)?.id, id);
     assert.throws(() => accounts.verifyCodexUnbind(id, totpCode(registration.secret, step - 1)), /已使用/);
     accounts.verifyCodexUnbind(id, totpCode(registration.secret, step));

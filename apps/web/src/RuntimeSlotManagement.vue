@@ -182,7 +182,7 @@ async function purchase() {
             <p>新增租用月数</p><el-input-number v-model="months" :min="plan.periods.length ? 0 : 1" :max="1200" :precision="0" :disabled="pending || reviewOpen || cancelFrom !== undefined" />
           </article>
           <article><h3>费用结算明细</h3>
-            <el-table :data="quote?.details ?? []" :row-class-name="({ row }: { row: QuoteRow }) => row.cancelled ? 'rental-cancelled' : ''" max-height="420" empty-text="等待有效报价">
+            <el-table class="runtime-quote-table" :data="quote?.details ?? []" :row-class-name="({ row }: { row: QuoteRow }) => row.cancelled ? 'rental-cancelled' : ''" max-height="420" empty-text="等待有效报价">
               <el-table-column label="月份" min-width="115"><template #default="{ row }">{{ monthText.format(row.starts) }}</template></el-table-column>
               <el-table-column label="原槽位" prop="before" /><el-table-column label="调整后" prop="slots" />
               <el-table-column label="差额"><template #default="{ row }">{{ row.amount > 0 ? '+' : '' }}{{ row.amount }}g</template></el-table-column>
@@ -191,6 +191,16 @@ async function purchase() {
                 <el-button v-else-if="canCancel(row)" text type="danger" :disabled="pending || reviewOpen" @click="markCancellation(row)">撤销此月租用</el-button>
               </template></el-table-column>
             </el-table>
+            <div class="runtime-quote-narrow">
+              <p v-if="!quote?.details.length">等待有效报价</p>
+              <div v-for="row in quote?.details" :key="row.month" class="runtime-quote-row" :class="{ 'rental-cancelled': row.cancelled }">
+                <strong>{{ monthText.format(row.starts) }}</strong>
+                <span>槽位 {{ row.before }} → {{ row.slots }}</span>
+                <span>差额 {{ row.amount > 0 ? '+' : '' }}{{ row.amount }}g</span>
+                <span v-if="row.cancelled">待退订</span>
+                <el-button v-else-if="canCancel(row)" text type="danger" :disabled="pending || reviewOpen" @click="markCancellation(row)">撤销此月租用</el-button>
+              </div>
+            </div>
             <el-button v-if="cancelFrom !== undefined" :disabled="pending || reviewOpen" text @click="cancelFrom = undefined">取消待退订</el-button>
             <p v-if="quote"><strong>{{ quote.total < 0 ? '合计应退' : '合计应付' }} {{ Math.abs(quote.total) }}g</strong></p>
           </article>
@@ -241,6 +251,13 @@ async function purchase() {
   </el-dialog>
 </template>
 <style scoped>
+.runtime-quote-narrow { display: none; }
+@media (max-width: 640px) {
+  .runtime-quote-table { display: none; }
+  .runtime-quote-narrow { display: block; max-height: 420px; overflow: auto; }
+  .runtime-quote-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 4px 8px; padding: 8px 0; border-bottom: 1px solid var(--app-line); font-size: 13px; }
+  .runtime-quote-row .el-button { justify-self: start; padding-inline: 0; }
+}
 .runtime-slots { max-width: 1120px; margin-inline: auto; }
 .runtime-slot-kpis, .runtime-slot-columns { display: grid; gap: 16px; margin-block: 16px; }
 .runtime-slot-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }

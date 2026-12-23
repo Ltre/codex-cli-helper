@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AdminMilkRefund from './AdminMilkRefund.vue';
+import LoggedInDevices from './LoggedInDevices.vue';
 import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { ElMessageBox, ElNotification } from 'element-plus';
 import { displayTime } from './display-time';
@@ -17,6 +18,7 @@ import { taskRentalChanges } from '../../../packages/task-rental';
 const CustomerFinance = defineAsyncComponent(() => import('./CustomerFinance.vue'));
 const HomeStorage = defineAsyncComponent(() => import('./HomeStorage.vue'));
 const homeAccount = ref<any>();
+const deviceAccount = ref<{ id: number; username: string }>();
 const props = defineProps<{ request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any> }>();
 const accounts = ref<any[]>([]), workers = ref<any[]>([]), users = ref<any[]>([]), audit = ref<any[]>([]), tab = ref('accounts');
 const name = ref(''), password = ref(''), linuxName = ref(''), linuxPassword = ref(''), forAccount = ref<number>();
@@ -719,6 +721,7 @@ onUnmounted(() => {
         <el-button @click="editMilk(editingAccount)">调整奶粉</el-button>
         <el-button @click="showPayment(editingAccount)">登记收款</el-button>
         <el-button @click="openFinancialSummary()">财务汇总</el-button>
+        <el-button @click="deviceAccount = editingAccount">已登录设备</el-button>
         <el-button @click="reset(editingAccount)">修改 Web 密码</el-button>
         <el-button @click="openCustomerTotp(editingAccount)">管理 TOTP 密钥</el-button>
         <el-button v-if="editingAccount.environments?.length" @click="homeAccount = editingAccount">HOME 存储维护</el-button>
@@ -789,6 +792,7 @@ onUnmounted(() => {
       :environments="homeAccount.environments" :request="request" @close="homeAccount = undefined" />
     <CustomerFinance v-if="financeAccount" :id="financeAccount" :request="request" @close="financeAccount = undefined" />
     <AdminMilkRefund v-if="refundAccount" :account="refundAccount" :request="request" open @changed="refreshAccountDetails" @close="refundAccount = undefined" />
+    <LoggedInDevices v-if="deviceAccount" :username="deviceAccount.username" :admin-account="deviceAccount.id" :request="request" @close="deviceAccount = undefined" />
     <el-dialog :model-value="!!supportPath" append-to-body title="一次性支持链接" @close="supportPath = ''" width="min(560px, 94vw)">
       <p>将下方路径拼接到 Web 前台域名，在自己的浏览器中打开，即可进入该客户的工作台。链接 120 秒内有效，仅限使用一次。</p>
       <el-input :model-value="supportPath" readonly />

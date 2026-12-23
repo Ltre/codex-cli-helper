@@ -35,6 +35,11 @@ export class Accounts {
       for (const [column, definition] of Object.entries(columns)) if (!existing.has(column)) this.db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + definition);
     }
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS login_devices(
+        session TEXT PRIMARY KEY REFERENCES sessions(token) ON DELETE CASCADE,
+        id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, agent TEXT NOT NULL, ip TEXT NOT NULL,
+        first_seen INTEGER, last_seen INTEGER NOT NULL, remembered TEXT
+      );
       CREATE TABLE IF NOT EXISTS environment_labels(uid INTEGER PRIMARY KEY, label TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS client_login_challenges(token TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, password_hash TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS client_totp_devices(token TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
@@ -194,10 +199,11 @@ export class Accounts {
       const step = matchTotp(a.totp_pending, code); requireValue(step >= 0, 'TOTP验证码无效', customer ? 422 : 401);
       const result = this.db.prepare('UPDATE accounts SET totp_secret=totp_pending,totp_last_step=?,totp_bound_at=?,totp_pending=NULL,totp_pending_session=NULL,totp_pending_expires=NULL WHERE id=? AND totp_secret IS NULL AND totp_pending_session=?').run(step, Date.now(), id, digest(token));
       requireValue(result.changes === 1, '绑定状态已改变', 409);
-      if (customer) this.logout(token);
-      else this.revoke(id);
+      if (!customer) this.revoke(id);
       this.revokeClientDevices(id);
-      const session = this.issue(this.get(id)!, customer ? 'client' : 'admin', true);
+      const session = customer
+        ? { token, csrf: this.session(token)!.csrf, account: this.get(id)!, maxAge: CLIENT_SESSION_SECONDS }
+        : this.issue(this.get(id)!, 'admin', true);
       this.db.exec('COMMIT');
       return session;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
@@ -208,8 +214,11 @@ export class Accounts {
     return { enabled: !!a.totp_secret, boundAt: a.totp_bound_at };
   }
   verifyCodexUnbind(id: number, code: unknown) {
+    return this.verifyClientTotp(id, code, '请先绑定两步验证密钥，再解绑 Codex 账号');
+  }
+  verifyClientTotp(id: number, code: unknown, missing = '请先绑定 TOTP 两步验证') {
     const account = this.get(id);
-    requireValue(account && !account.admin && account.totp_secret, '请先绑定两步验证密钥，再解绑 Codex 账号', 409);
+    requireValue(account && !account.admin && account.totp_secret, missing, 409);
     const step = matchTotp(account.totp_secret, code);
     requireValue(step >= 0 && step > account.totp_last_step &&
       this.db.prepare('UPDATE accounts SET totp_last_step=? WHERE id=? AND totp_secret=? AND totp_last_step<?')
@@ -241,10 +250,7 @@ export class Accounts {
       }
       this.db.prepare('UPDATE accounts SET totp_secret=NULL,totp_last_step=-1,totp_bound_at=NULL,totp_pending=NULL,totp_pending_session=NULL,totp_pending_expires=NULL WHERE id=?').run(id);
       this.revokeClientDevices(id);
-      this.revoke(id);
-      const result = administrator ? undefined : this.issue(this.get(id)!, 'client', true);
       this.db.exec('COMMIT');
-      return result;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   private revokeClientDevices(id: number) {
@@ -254,6 +260,38 @@ export class Accounts {
   session(token?: string) {
     if (!token || token.length > 128) return;
     return this.db.prepare('SELECT a.*,s.csrf,s.audience,s.mfa FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token=? AND s.expires>? AND (a.admin=0 OR a.enabled=1)').get(digest(token), Date.now()) as unknown as (Account & { csrf: string; audience: string; mfa: number }) | undefined;
+  }
+  trackDevice(token: string, kind: string, agent: string, ip: string, login = false, remembered?: string) {
+    const now = Date.now();
+    this.db.prepare(`INSERT INTO login_devices(session,id,kind,agent,ip,first_seen,last_seen,remembered)
+      VALUES(?,lower(hex(randomblob(16))),?,?,?,?,?,?)
+      ON CONFLICT(session) DO UPDATE SET last_seen=excluded.last_seen,ip=excluded.ip,kind=excluded.kind,agent=excluded.agent
+      WHERE login_devices.last_seen<=excluded.last_seen-60000`)
+      .run(digest(token), kind, agent.slice(0, 300), ip, login ? now : null, now, remembered ? digest(remembered) : null);
+  }
+  loginDevices(account: number, current?: string) {
+    // Legacy sessions can be listed and revoked before they next send a request.
+    this.db.prepare(`INSERT OR IGNORE INTO login_devices(session,id,kind,agent,ip,first_seen,last_seen)
+      SELECT token,lower(hex(randomblob(16))),'unknown','','',NULL,0 FROM sessions
+      WHERE account_id=? AND audience='client' AND expires>?`).run(account, Date.now());
+    return this.db.prepare(`SELECT d.id, d.kind, d.agent, d.ip, d.first_seen AS firstSeen,
+      NULLIF(d.last_seen,0) AS lastSeen, d.session=? AS current
+      FROM login_devices d JOIN sessions s ON s.token=d.session
+      WHERE s.account_id=? AND s.audience='client' AND s.expires>? ORDER BY d.last_seen DESC`)
+      .all(current ? digest(current) : '', account, Date.now());
+  }
+  kickDevice(account: number, id: string) {
+    requireValue(/^[a-f0-9]{32}$/.test(id), '设备标识无效');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const device = this.db.prepare(`SELECT d.session,d.remembered FROM login_devices d JOIN sessions s ON s.token=d.session
+        WHERE d.id=? AND s.account_id=? AND s.audience='client'`).get(id, account);
+      requireValue(device, '已登录设备不存在', 404);
+      if (device.remembered) this.db.prepare('DELETE FROM client_totp_devices WHERE account_id=? AND token=?').run(account, String(device.remembered));
+      this.db.prepare('DELETE FROM sessions WHERE token=?').run(String(device.session));
+      this.db.exec('COMMIT');
+      return String(device.session);
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   logout(token: string) { this.db.prepare('DELETE FROM sessions WHERE token=?').run(digest(token)); }
   revoke(id: number) { this.db.prepare('DELETE FROM sessions WHERE account_id=?').run(id); }
@@ -265,7 +303,7 @@ export class Accounts {
       this.db.exec('BEGIN IMMEDIATE');
       try {
         this.db.prepare('UPDATE accounts SET hash=? WHERE id=?').run(hash, id);
-        this.revoke(id); this.revokeClientDevices(id);
+        this.revokeClientDevices(id);
         this.db.exec('COMMIT');
       } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     }
@@ -315,9 +353,8 @@ export class Accounts {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       requireValue(this.db.prepare('UPDATE accounts SET hash=? WHERE id=? AND hash=?').run(hash, id, a.hash).changes === 1, '密码已改变，请重新登录', 409);
-      this.revoke(id);
       this.revokeClientDevices(id);
-      const result = this.issue(this.get(id)!, 'client', true);
+      const result = { token, csrf: session.csrf, account: this.get(id)!, maxAge: CLIENT_SESSION_SECONDS };
       this.db.exec('COMMIT');
       return result;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }

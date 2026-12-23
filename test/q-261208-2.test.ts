@@ -34,7 +34,8 @@ test('password rotation, milk records, expiry and disabled-account API isolation
       payload: { oldPassword: 'Fixture old password', password: 'abcdefg12', repeat: 'abcdefg12' } });
     assert.equal(rotation.statusCode, 200);
     assert.equal(rotation.json().account.milk, 620);
-    assert.equal((await app.inject({ url: '/api/me', headers })).statusCode, 401);
+    assert.equal((await app.inject({ url: '/api/me', headers })).statusCode, 200);
+    assert.equal((await login('Fixture old password')).statusCode, 401);
     accounts.configure(id, { enabled: false, reason: '测试说明', note: '仅管理员备注' });
     const disabled = await login('abcdefg12');
     assert.equal(disabled.statusCode, 200);

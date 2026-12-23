@@ -142,6 +142,9 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   ticketNotify?.unref();
   await app.register(cookie);
   const cookieName = audience === 'admin' ? 'admin_session' : 'session';
+  const deviceGrants = new Map<string, { expires: number; boundAt: number | null }>();
+  const clientKind = (request: { headers: Record<string, unknown> }) =>
+    request.headers['x-codex-client'] === 'desktop' || String(request.headers['user-agent'] ?? '').startsWith('Go-http-client/') ? 'desktop' : 'web';
   const canEnroll = async (request: any) => audience === 'admin' && directLoopback(request) && await enrollmentAccess(request);
   const publicAccount = (a: Account) => {
     const reason = a.admin ? '' : unavailableReason(a);
@@ -324,6 +327,14 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   }
   const loginImports = new Map<string, number>();
   app.get('/api/bootstrap', async request => ({ required: audience === 'admin' && !accounts.adminConfigured(), surface: audience, enrollmentAllowed: await canEnroll(request) }));
+  app.get('/api/web/build-version', async (_request, reply) => {
+    requireValue(web, '前端尚未构建', 503);
+    const handle = await web.read('web-release.json');
+    try {
+      const { web_build_id, profile } = JSON.parse(await handle.readFile('utf8'));
+      return reply.header('Cache-Control', 'no-store').send({ web_build_id, profile });
+    } finally { await handle.close(); }
+  });
   app.post('/api/login', async (request, reply) => {
     const body = request.body as any; requireValue(body, '请求无效');
     const result = audience === 'admin' ? accounts.loginAdmin(body.totp)
@@ -331,17 +342,23 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         typeof body.username === 'string' ? request.cookies[clientDeviceCookie(body.username)] : undefined);
     if ('challenge' in result) return { totpRequired: true, challenge: result.challenge };
     if (audience === 'client') {
-      const desktop = request.headers['x-codex-client'] === 'desktop' || request.headers['user-agent']?.startsWith('Go-http-client/');
+      const desktop = clientKind(request) === 'desktop';
       const kind = unavailableReason(result.account) ? 'restricted_login' : desktop ? 'desktop_login' : 'web_login';
       if (kind === 'web_login' && milkBilling.rewardFirstWebLogin(result.account.id)) result.account = accounts.get(result.account.id)!;
       activity.record(String(result.account.id), kind, '');
+      const remembered = 'device' in result && typeof result.device === 'string'
+        ? result.device : request.cookies[clientDeviceCookie(result.account.username)];
+      accounts.trackDevice(result.token, clientKind(request), request.headers['user-agent'] ?? '', request.ip, true, remembered);
     }
     return setSession(request, reply, result);
   });
   app.get('/api/me', async (request, reply) => {
     const a = auth(request, false, true, true);
     reply.header('Cache-Control', 'private, no-store');
-    if (!a.admin) activity.touch(String(a.id));
+    if (!a.admin) {
+      activity.touch(String(a.id));
+      accounts.trackDevice(request.cookies[cookieName]!, clientKind(request), request.headers['user-agent'] ?? '', request.ip);
+    }
     return { account: publicAccount(a), csrf: a.csrf };
   });
   app.get('/api/account/milk', async request => {
@@ -706,16 +723,43 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const a = auth(request);
     return accounts.beginTotp(a.id, request.cookies[cookieName]!, true);
   });
-  app.post('/api/account/totp/confirm', async (request, reply) => {
+  app.post('/api/account/totp/confirm', async request => {
     const a = auth(request);
-    return setSession(request, reply, accounts.confirmTotp(a.id, request.cookies[cookieName]!, (request.body as any)?.totp, true));
+    accounts.confirmTotp(a.id, request.cookies[cookieName]!, (request.body as any)?.totp, true);
+    return { account: publicAccount(accounts.get(a.id)!), csrf: a.csrf };
   });
   app.post('/api/account/totp/unbind', async (request, reply) => {
     const a = auth(request);
-    const result = accounts.unbindTotp(a.id, (request.body as any)?.totp);
-    requireValue(result, 'TOTP 解绑未完成', 500);
+    accounts.unbindTotp(a.id, (request.body as any)?.totp);
+    deviceGrants.delete(a.csrf);
     reply.clearCookie(clientDeviceCookie(a.username), { path: '/api/login' });
-    return setSession(request, reply, result);
+    return { account: publicAccount(accounts.get(a.id)!), csrf: a.csrf };
+  });
+  app.post('/api/account/totp/device-access', async request => {
+    const a = auth(request);
+    accounts.verifyClientTotp(a.id, (request.body as any)?.totp);
+    const now = Date.now();
+    for (const [csrf, grant] of deviceGrants) if (grant.expires <= now) deviceGrants.delete(csrf);
+    deviceGrants.set(a.csrf, { expires: now + 5 * 60_000, boundAt: a.totp_bound_at });
+    return { devices: accounts.loginDevices(a.id, request.cookies[cookieName]) };
+  });
+  app.delete<{ Params: { device: string } }>('/api/account/devices/:device', async request => {
+    const a = auth(request);
+    const grant = deviceGrants.get(a.csrf);
+    requireValue(a.totp_secret && grant && grant.expires > Date.now() && grant.boundAt === a.totp_bound_at, '请重新完成 TOTP 验证', 403);
+    accounts.kickDevice(a.id, request.params.device);
+    return { ok: true };
+  });
+  app.get<{ Params: { id: string } }>('/api/admin/accounts/:id/devices', async request => {
+    auth(request, true);
+    return { devices: accounts.loginDevices(Number(request.params.id)) };
+  });
+  app.delete<{ Params: { id: string; device: string } }>('/api/admin/accounts/:id/devices/:device', async request => {
+    const actor = auth(request, true), accountId = Number(request.params.id);
+    return audit.start(actor.id, '客户设备', { accountId }).run('退出指定设备', async () => {
+      accounts.kickDevice(accountId, request.params.device);
+      return { ok: true };
+    });
   });
   app.get('/api/admin/accounts/:id/totp', async request => {
     auth(request, true);
@@ -1171,6 +1215,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['POST', '/api/uploads/chunks', '/uploads/chunks'], ['PUT', '/api/uploads/chunks/:transfer', '/uploads/chunks/:transfer'],
     ['POST', '/api/uploads/chunks/:transfer/finish', '/uploads/chunks/:transfer/finish'],
     ['GET', '/api/files/preview', '/files/preview'], ['GET', '/api/files/folder-download', '/files/folder-download'],
+    ['POST', '/api/files/preview-pairs', '/files/preview-pairs'],
     ['GET', '/api/files/reference', '/files/reference'],
     ['GET', '/api/files/text', '/files/text'], ['PUT', '/api/files/text', '/files/text'],
     ['GET', '/api/files/media', '/files/media'], ['GET', '/api/files/capacity', '/files/capacity'], ['POST', '/api/files/batch', '/files/batch'],
@@ -1459,14 +1504,16 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       requireValue(audience === 'client', '页面不存在', 404);
     }
     const name = customerPage || supportPage ? 'index.html' : route;
+    if (['service-worker.js', 'manifest.webmanifest', 'web-release.json'].includes(name))
+      requireValue(audience === 'client', '页面不存在', 404);
     const handle = await web.read(name);
-    if (name === 'index.html' || name === 'testtest.html') {
+    if (['index.html', 'testtest.html', 'service-worker.js', 'manifest.webmanifest', 'web-release.json'].includes(name)) {
       reply.header('Cache-Control', 'no-store');
     } else if (/^assets\/[A-Za-z0-9_][A-Za-z0-9_.-]*-[A-Za-z0-9_-]{8}\.(?:js|css|svg|png|woff2)$/.test(name)) {
       // Vite 发布产物按内容命名。下一次导航读取新 HTML 并使用新的资源 URL。
       reply.header('Cache-Control', 'public, max-age=31536000, immutable');
     }
-    const ext = path.extname(name), types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
+    const ext = path.extname(name), types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json', '.json': 'application/json' };
     reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
     reply.type(types[ext] || 'application/octet-stream'); return reply.send(handle.createReadStream());
   });
