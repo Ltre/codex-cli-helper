@@ -1,6 +1,6 @@
 # Codex CLI Web Monitor 开发进度总表
 
-> 2026-12-23 Q-261223-1，R01 PARTIAL，完成 0/3，主项 0/80。
+> 2026-12-23 Q-261223-2，R01 PARTIAL，完成 0/3，主项 0/80。
 
 ## 当前产品状态
 
@@ -8,10 +8,10 @@
 | --- | --- |
 | 有效定义 | [三轮计划](../../prompt/routemap/Codex-CLI-Web-Monitor-三轮开发计划-v1.0.md)、[覆盖80主项](../../prompt/routemap/Codex-CLI-Web-Monitor-验收与需求覆盖-v1.0.md)、[十项变更](../../prompt/routemap/change-requests/20261205-十项反馈修复与主体交互补齐.md) |
 | 轮次/预算 | 最多3轮、原每轮120分钟预算不重置；本次跨度包含等待/root操作/网络恢复，不宣称是净开发时或所有历史仍在预算内 |
-| 实现 | R01 PARTIAL。Q-261223-1 产品代码已发布三台，独立运维 Shell 已在三台启用。新机一体化入口已集成，待全新 VPS 从零试装。 |
-| 验收 | 主项 0/80。本轮 Node 回归 143 通过、4 跳过，另有 Chrome 自动化和 SG_TX Linux 实机测试。旧图的登录态 PWA、原始 HOME 扫描逐项归因仍待复验。[逐项验收](../acceptance/20261223-R01-auto-Q-261223-1-旧图与工作台.md) |
-| 分支/HEAD | dev/2612-s3 / 8e35d0cf813b2e28a919dd6852ae500f043883e1，附本轮未提交改动。暂存区为空。 |
-| 线上版本 | SG_TEST `20261223-b3642887c80943138836b8a7db64b995`，SG_TX `20261223-2b6c07e0cdb245eabbabb6c94c9ebaf7`，SG_PROD `20261223-ea008c54762941ccb68cc44be54b94ac`。三台前后台源站、公网主入口与版本均已核对。 |
+| 实现 | R01 PARTIAL。Q-261223-2 已发布三台，独立运维 Shell 已在三台启用。新机一体化入口已集成，第四台仍待从零试装。 |
+| 验收 | 主项 0/80。本轮 Node 回归 146 通过、4 跳过，Chrome 自动化和 SG_TX 用量实测通过。原手机登录态 PWA 待复验。[逐项验收](../acceptance/20261223-R01-auto-Q-261223-2-WebView与用量.md) |
+| 分支/HEAD | dev/2612-s3 / ed9c26e93c2b5c41da68dcd4c92fc0688d41bb4e，附本轮未提交改动。暂存区为空。 |
+| 线上版本 | SG_TEST `20261223-0e817e0519bd448faba2aa4a909315eb`，SG_TX `20261223-99ac4db9519a4c2493c71666e15b47bd`，SG_PROD `20261223-9911c91c442b4b31b76e4daa02177b5c`。三台前后台源站、公网前台主入口与版本均已核对。 |
 | 关键入口 | [Q-261215-5 逐项验收](../acceptance/20261216-R01-auto-Q-261215-5-Web桌面与计费.md)、[历史会话列表时间复验](../acceptance/20261215-R01-auto-Q-261215-4-会话列表时间展示.md) |
 
 ## 轮次状态
@@ -25,6 +25,18 @@
 计数：DONE=0、PARTIAL=1、NOT_STARTED=2，其余0；0/3。主项PASS=0、FAIL=0、BLOCKED=0、NOT_RUN=80，SUP-01～15保留待完整验证。
 
 ## 当前活动任务与交接检查点
+
+### 2026-12-23｜新机部署与独立运维 Shell 准备
+
+后续按用户明确的方式直接复制 `tool/create-deploy-user/` 完整目录并在新机以 root 运行 `sh create-deploy-user.sh`。此前三份本地生成的归档已清理。
+
+用户授权实现上一项查出的缺口，第四台为假设场景。完整 root 初始化现在校验 Shell 安装及受管客户 Socket，准备期清理会安全回收受管文件。刷新手工 Worker 时沿用历史补录的身份判定。已更新 SSH 回环与公网验收，Nginx 由管理员按既有方式手工配置。按用户更正，撤掉另建的 Nginx 目录及配套夹具。首台实际 Linux/systemd 初装留待有新机时核验。现有三台未连接、未部署。 [部署说明](../deploy/r01-build-and-deploy.md) · [本地验收](../acceptance/20261223-R01-auto-首次部署与独立运维Shell.md)
+
+### 2026-12-23｜Q-261223-2 WebView、用量和第四台发布检查
+
+按用户授权补发最新构建至 SG_TEST、SG_TX、SG_PROD。当前模型展示读取动态接口，历史展示用流水中记录的名称。三台发布及公网前台复核结束。SG_TX 已通过独立 Shell 确认采集实际用量，原手机登录态 WebView 待人工复验。没有在途发布或新增 SSH 隧道。[逐项验收](../acceptance/20261223-R01-auto-Q-261223-2-WebView与用量.md)。
+
+按用户补充只读核对 Windows SSH 发布和 root 初始化入口。第四台未配置 Profile，未连接或执行部署。先用完整的同版初始化目录准备 root 辅助程序与独立运维 Shell，再新增本地 Profile 并发布。新机验收应额外验证生产 HTTPS、管理员绑定、客户 Worker 与运维 Shell。发布预检、准备期账号清理及旧代理模板的差距见[开发日志](../dev-log/dev-20261223.md#第四台服务器首次发布与独立运维-shell-检查)。
 
 ### 2026-12-23｜基准目录说明、HOME 告警和独立 Shell 复验
 

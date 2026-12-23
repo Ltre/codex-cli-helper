@@ -6,19 +6,19 @@
 
 旧环境清理属于历史独立步骤，见[原记录](../../doc/acceptance/20261203-旧Deploy-auto-现场核验与临时清理脚本.md)。delete-old-deploy-user.sh仅针对当时旧状态，不用于新账号；当前清理/创建状态从[进度](../../doc/dev-progress/status.md)读取。
 
-由管理员/root在本目录执行：
+从当前仓库直接复制整个 `tool/create-deploy-user/` 到新服务器，保留 `customer-shell/` 子目录及原有层级。由 root 进入复制后的目录运行以下命令。
 
 ~~~sh
 sh create-deploy-user.sh
 ~~~
 
-从同一个已审核版本取得本目录的完整副本，包含 `customer-shell/` 子目录，在 root 控制的目录（如 `/root/create-deploy-user/`）执行。源码及其全部父目录须由 root 管理，组和其他用户均不可写。系统须运行 systemd，并提供 Python 3.9 或更高版本。脚本在修改账号前检查配套脚本、解释器及 systemd。
+可以将目录放在 `/root/create-deploy-user/`。源码及其全部父目录须由 root 管理，组和其他用户均不可写。系统须运行 systemd，并提供 Python 3.9 或更高版本。脚本在修改账号前检查配套脚本、解释器及 systemd。
 
 现有匹配账号保留UID、HOME和密码；新账号使用Bash、私有组、HOME0700并交互设置密码。创建/校正发布目录/opt/codex-web-monitor为Deploy所有0755，仅Deploy可写。
 
 一次安装包括固定 Gateway 启停权限、三个 root 辅助程序，以及通过 Unix Socket 访问经授权的普通客户账号的独立运维 Shell。首次运行时安装 systemd 模板，已有合规客户则补录监听。Gateway、Worker、Node 和 TLS 仍由业务发布流程准备。 [运维 Shell 用法](../customer-shell/README.md)
 
-Gateway 随后由 SSH 发布按需调用 `prepare` 时准备。客户辅助程序只创建普通 Linux 身份，Worker 准备及 Web 绑定由部署后的客户开通流程完成。[全新 VPS 首次部署清单](../../doc/r01-build-and-deploy.md#全新-vps-首次部署清单)
+Gateway 随后由 SSH 发布按需调用 `prepare` 时准备。客户辅助程序创建普通 Linux 身份，Worker 准备及 Web 绑定由部署后的客户开通流程完成。 [全新 VPS 首次部署清单](../../doc/deploy/r01-build-and-deploy.md#全新-vps-首次部署清单)
 
 ## 账号检查
 
@@ -26,7 +26,7 @@ Gateway 随后由 SSH 发布按需调用 `prepare` 时准备。客户辅助程�
 
 服务辅助程序对Gateway和客户的完整sudo政策以明确“无授权”结论为准，兼容root查询无授权账号仍返回0的情况；不能仅按退出码0判断账号有权限。独立check中的五项拒绝查询则在完整清单查询成功的前提下识别退出1且无输出的政策拒绝。两者都是现在可检查的权限边界，不是等待业务部署的项目。
 
-Deploy登录后运行check-deploy-user.sh。它只核对账号、目录和sudo清单，所有sudo都带-l；不要求Gateway已存在，不检查服务加载、Worker、构建或HTTPS。不能读取root-only辅助程序内容是预期权限。
+Deploy 登录后运行 `sh check-deploy-user.sh`。它检查账号、目录、受限 sudo、独立 Shell 的程序和模板，以及已登记受管客户的授权文件和已启用的监听。全新机无客户时显示 0 个 Socket。该命令只读查询，无需先启动 Gateway，也不会启动客户终端。
 
 ## 可选删除
 
@@ -37,7 +37,7 @@ sh delete-deploy-user.sh --apply  # root执行，先退出全部Deploy会话
 
 删除入口只有这一份实现，cleanup-deploy-user.sh只是兼容旧命令。没有--identity-only等内部绕过参数。删除前检查passwd的真实HOME、固定路径/属主/链接、完整已知sudo政策和活动Deploy进程；HOME和发布目录同文件系统原子归档到root私有备份，不递归删除、不强杀。Gateway/客户身份及客户数据保留。
 
-这是账号准备期工具，不承担已部署系统卸载。若发现业务单元文件或部署配置，停止交给部署阶段处理，不查询/启停服务。
+这是账号准备期工具。它使用同版、root 控制的完整源码目录清理独立 Shell 的受管程序、模板、tmpfiles 和空目录，清理模板后重载 systemd 配置。发现业务单元或配置、客户授权、Socket 实例或未知文件时停止。
 
 ## 创建失败后的处理
 
@@ -62,4 +62,4 @@ sh delete-deploy-user.sh --apply  # root执行，先退出全部Deploy会话
 
 新服务器只需运行一次本目录的 `sh create-deploy-user.sh`。业务部署后，后台开通客户或使用受限入口登记 Worker 时，同步维护客户的独立运维 Socket。历史登记中的手工 Linux 用户会被跳过，仅按已受管的普通客户身份补录。
 
-已安装旧生成器的服务器，升级时由管理员更新一次 `/opt/codex-web-provision/manage-services`。若这次变更只涉及已经登记的 Worker 的实例配置，用受限的 `worker <UID>` 命令刷新对应实例并按需重启。正常发布检测到全局服务模板变化时，会准备新定义并刷新已有 Worker。
+已有服务器升级受限程序时，从同版完整目录重跑一次 root 初始化。`worker <UID>` 刷新时，历史手工 Worker 仍按原身份更新业务配置。后台创建的合规受管客户同步运维授权，身份不一致的受管记录会报出具体问题。

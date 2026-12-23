@@ -121,6 +121,11 @@ test('Gateway authentication, CSRF, origin, roles and client UID isolation', asy
     assert.equal((await client.inject({ method: 'POST', url: '/api/login', payload: { totp: totpCode(key, step + 1) } })).statusCode, 401);
     const user = await client.inject({ method: 'POST', url: '/api/login', payload: { username: 'alice', password: 'Alice password 123' } }); const userCookie = String(user.headers['set-cookie']).split(';')[0];
     assert.equal((await app.inject({ url: '/api/admin/accounts', headers: { cookie: userCookie } })).statusCode, 401);
+    assert.equal((await app.inject({ url: '/api/admin/codex-usage/rates', headers: { cookie: userCookie } })).statusCode, 401);
+    assert.equal((await client.inject({ url: '/api/admin/codex-usage/rates', headers: { cookie: userCookie } })).statusCode, 404);
+    assert.equal((await client.inject({ url: '/api/codex/usage?environment=' + 'a'.repeat(32), headers: { cookie: userCookie } })).statusCode, 403);
+    assert.equal((await app.inject({ url: '/api/admin/codex-usage/rates', headers: { cookie } })).statusCode, 200);
+    assert.equal((await app.inject({ url: '/api/admin/codex-usage', headers: { cookie } })).statusCode, 200);
     assert.equal((await client.inject({ url: '/api/files?uid=0&socket=/run/docker.sock', headers: { cookie: userCookie } })).statusCode, 403);
     assert.equal((await client.inject({ method: 'POST', url: '/api/logout', headers: { cookie: userCookie, 'x-csrf-token': user.json().csrf } })).statusCode, 200);
     assert.equal((await client.inject({ url: '/api/me', headers: { cookie: userCookie } })).statusCode, 401);

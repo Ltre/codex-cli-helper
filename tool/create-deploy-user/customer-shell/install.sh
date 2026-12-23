@@ -112,3 +112,4 @@ UNIT
 /usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/codexch-customer-shelld.conf
 /usr/bin/systemctl daemon-reload
 if [[ -d /etc/codex-web-monitor/workers ]]; then "$runtime/provision" sync; fi
+"$runtime/provision" verify

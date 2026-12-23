@@ -33,6 +33,7 @@ import type { BackupItem } from './backup-sources.js';
 import { Webviews } from './webview.js';
 import { addWebviewRoutes } from './webview-routes.js';
 import { HomeStorageAlerts, homeStorageAlertInterval } from './home-storage-alerts.js';
+import { CodexUsageLedger } from './codex-usage-ledger.js';
 
 // A tunnel preserves a literal loopback Host. Reverse proxies must not qualify for enrollment.
 export function directLoopback(request: any) {
@@ -79,6 +80,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const sqliteBackups = new SqliteBackupArchive(config.stateDir);
   const recharge = new RechargeTickets(accounts.db, runtimeSlots, milkBilling, taskSlots);
   const generalTickets = new GeneralTickets(accounts.db);
+  const usageLedger = new CodexUsageLedger(accounts.db);
   const support = new SupportLinks(accounts);
   const webviews = new Webviews();
   const previewCleanup = audience === 'client' ? setInterval(() => webviews.expire(), 60_000) : undefined;
@@ -1476,6 +1478,74 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   let web: FileGuard | undefined;
   try { web = await new FileGuard(webRoot).init(); } catch { /* 未构建时API仍可测试，不能冒充已交付UI */ }
+  const usageAbort = new AbortController();
+  let usageCollection: Promise<void> | undefined;
+  async function collectCodexUsage() {
+    const release = await webRelease().catch(() => undefined);
+    const profile = typeof release?.profile === 'string' && /^[\w.-]{1,64}$/.test(release.profile) ? release.profile : '未标记';
+    const bindings = accounts.db.prepare(`SELECT b.id AS environment,b.uid,a.id AS customer,a.username,b.usage_bound_at AS since
+      FROM environment_bindings b JOIN accounts a ON a.id=b.account_id WHERE a.admin=0 ORDER BY b.uid`).all() as unknown as
+      { environment: string; uid: number; customer: number; username: string; since: number }[];
+    for (const binding of bindings) {
+      if (usageAbort.signal.aborted) return;
+      try {
+        const w = await registered(binding.uid);
+        for (let page = 0; page < 4 && !usageAbort.signal.aborted; page++) {
+          const result = await jsonUpstream(w.socket, 'GET', '/internal/codex-usage?after=' + usageLedger.after(binding.environment),
+            undefined, { 'x-codex-environment': binding.environment }, 5000, usageAbort.signal);
+          if (!Array.isArray(result.records) || !result.records.length) break;
+          if (accounts.environments(binding.customer).some(row => row.id === binding.environment && row.uid === binding.uid))
+            usageLedger.importBatch({ ...binding, since: binding.since || Number.MAX_SAFE_INTEGER }, profile, result.records);
+          else break;
+          if (result.records.length < 300) break;
+        }
+      } catch { /* Leave the durable cursor unchanged on a disconnected Worker. */ }
+    }
+  }
+  const pollUsage = () => { usageCollection ??= collectCodexUsage().catch(() => {}).finally(() => { usageCollection = undefined; }); };
+  const usageStart = audience === 'client' ? setTimeout(pollUsage, 5000).unref() : undefined;
+  const usagePoll = audience === 'client' ? setInterval(pollUsage, 30_000).unref() : undefined;
+  app.get('/api/codex/usage', async request => {
+    const account = auth(request), query = (request.query ?? {}) as Record<string, unknown>;
+    const environment = clientEnvironment(account.id, query.environment);
+    return usageLedger.query(query, { environment: environment.id, account: account.id });
+  });
+  app.get('/api/admin/codex-usage', async request => {
+    auth(request, true); return usageLedger.query((request.query ?? {}) as Record<string, unknown>);
+  });
+  let usageCatalog: { at: number; filters: string; models: Promise<{ model: string; label: string }[]> } | undefined;
+  app.get('/api/admin/codex-usage/models', async request => {
+    auth(request, true);
+    const { customer, environment } = (request.query ?? {}) as { customer?: string; environment?: string };
+    requireValue((!customer || /^[1-9]\d{0,14}$/.test(customer)) && (!environment || /^[a-f0-9]{32}$/.test(environment)), '模型查询范围无效');
+    const filters = (customer ?? '') + ':' + (environment ?? '');
+    if (usageCatalog?.filters === filters && usageCatalog.at > Date.now() - 60_000) return { models: await usageCatalog.models };
+    const bindings = accounts.db.prepare(`SELECT id,uid FROM environment_bindings WHERE (?='' OR account_id=?)
+      AND (?='' OR id=?) ORDER BY uid LIMIT 6`).all(customer ?? '', Number(customer) || 0, environment ?? '', environment ?? '');
+    const models = Promise.allSettled(bindings.map(async binding => {
+      const worker = await registered(Number(binding.uid));
+      const result = await jsonUpstream(worker.socket, 'GET', '/models', undefined, { 'x-codex-environment': String(binding.id) }, 6000);
+      return (Array.isArray(result.models) ? result.models : []) as { model: string; label: string }[];
+    })).then(rows => {
+      const names = new Map<string, { model: string; label: string }>();
+      for (const row of rows) if (row.status === 'fulfilled')
+        for (const item of row.value) if (typeof item.model === 'string' && typeof item.label === 'string') names.set(item.model,item);
+      return [...names.values()];
+    });
+    usageCatalog = { at: Date.now(), filters, models };
+    return { models: await models };
+  });
+  app.get('/api/admin/codex-usage/official', async request => {
+    auth(request, true); return usageLedger.official((request.query ?? {}) as Record<string, unknown>);
+  });
+  app.get('/api/admin/codex-usage/rates', async request => {
+    auth(request, true); return { rates: usageLedger.rates() };
+  });
+  app.post('/api/admin/codex-usage/rates', async request => {
+    const administrator = auth(request, true);
+    const group = audit.start(administrator.id, '新增 Codex 官方费率版本', {});
+    return group.run('保存估算费率', async () => usageLedger.addRate(request.body));
+  });
   const homeAlerts = audience === 'client' ? new HomeStorageAlerts(accounts.db, async () => {
     const release = await webRelease().catch(() => undefined);
     return typeof release?.profile === 'string' && /^[\w.-]{1,64}$/.test(release.profile) ? release.profile : '未标记';
@@ -1537,8 +1607,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer);
     clearInterval(compressionTimer); clearInterval(runtimeBilling); clearInterval(ticketNotify); clearInterval(previewCleanup);
     clearTimeout(firstHomeAlert); clearInterval(homeAlertTimer);
+    clearTimeout(usageStart); clearInterval(usagePoll);
+    usageAbort.abort();
     io.removeAllListeners();
-    await homeAlerts?.close(); await compression.close(); await generalTickets.close();
+    await usageCollection; await homeAlerts?.close(); await compression.close(); await generalTickets.close();
     await backupManager?.then(manager => manager.close(), () => {});
     accounts.close(); await web?.close();
   });

@@ -13,6 +13,7 @@ import { composeRules, legacyOutputDirectoryMarker, Rules, type AppliedRule, typ
 import type { WorkMeter } from './work-meter.js';
 import { generatedPreviewRoot } from './preview-pairs.js';
 import { checkModelPolicy, openModelPolicy, type ModelPolicy } from './model-policy.js';
+import { usageIdentity, type ReadContext, type WorkerCodexUsage } from './codex-usage-source.js';
 type Thread = { id: string; nativeId: string; title: string; modified: string; pinned: boolean; pendingFirstTurn?: number | null; rolloutId?: string; webOnly?: boolean };
 type Followup = { id: string; text: string; order: number; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage; awaitingNativeId?: true };
 type SteerReceipt = { text: string; images: string[]; row: Followup };
@@ -50,6 +51,11 @@ export class Conversations {
   private compactions = new Map<string, { owner: string; percent?: number; cli?: Codex }>();
   private maintaining = false;
   beforeNativeDelete?: (threads: Set<string>) => Promise<void>;
+  usage?: WorkerCodexUsage;
+  historicalTurnOwner(turn: string) {
+    const read = this.db.prepare('SELECT DISTINCT owner FROM web_turns WHERE turn_id=? LIMIT 2').all(turn);
+    return read.length === 1 ? String(read[0].owner) : undefined;
+  }
   deletedNativeThreads(owner: string) {
     const rows = this.db.prepare("SELECT native_id,descendants FROM web_thread_cleanup WHERE owner=? AND phase='done'").all(owner);
     return new Set<string>(rows.flatMap(row => [String(row.native_id), ...JSON.parse(String(row.descendants))]).map(id => id.toLowerCase()));
@@ -80,6 +86,7 @@ export class Conversations {
       this.db.exec('ALTER TABLE web_model_preferences ADD COLUMN policy TEXT');
     this.db.exec('CREATE TABLE IF NOT EXISTS hidden_threads(id TEXT PRIMARY KEY, native_id TEXT)');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_turns(thread_id TEXT NOT NULL, owner TEXT NOT NULL, turn_id TEXT NOT NULL, started TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(thread_id, owner, turn_id))');
+    this.db.exec('CREATE INDEX IF NOT EXISTS web_turns_native_turn ON web_turns(turn_id,owner)');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_thread_titles(id TEXT PRIMARY KEY, title TEXT NOT NULL)');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_title_migrated(id TEXT PRIMARY KEY)');
     this.db.exec(`CREATE TABLE IF NOT EXISTS web_thread_cleanup(
@@ -491,7 +498,21 @@ export class Conversations {
       } while (cursor); return { models: result };
     } catch (error) { throw cliError(error); } finally { cli.close(); }
   }
-  async quota() { const cli = this.open(await this.cwd()); try { await cli.ready; return quotaView(await cli.request('account/rateLimits/read')); } catch (error) { throw cliError(error); } finally { cli.close(); } }
+  async quota(owner = '') {
+    const cli = this.open(await this.cwd());
+    try {
+      await cli.ready;
+      const result = await cli.request('account/rateLimits/read');
+      if (this.usage && owner) {
+        try {
+          const identity = await cli.request('account/read', { refreshToken: false });
+          this.usage.snapshot(owner, usageIdentity(identity?.account), result);
+        } catch { /* Observation must not affect quota display. */ }
+      }
+      return quotaView(result);
+    } catch (error) { throw cliError(error); }
+    finally { cli.close(); }
+  }
   async consumeResetCard(body: any) {
     requireValue(typeof body?.creditId === 'string' && body.creditId.length > 0 && body.creditId.length <= 256 &&
       typeof body?.idempotencyKey === 'string' && /^[a-f0-9-]{36}$/.test(body.idempotencyKey), '重置卡请求无效');
@@ -717,8 +738,14 @@ export class Conversations {
       }
     };
     const previous = this.jobs.get(id);
+    let usageContext: ReadContext | undefined;
+    const rememberUsage = () => {
+      if (!usageContext || !live.turnId) return;
+      try { this.usage?.remember(live.turnId, usageContext); } catch { /* Statistics cannot stop a turn. */ }
+    };
     const meterStart = () => {
       if (!live.turnId) return;
+      rememberUsage();
       this.meter?.record(owner, id, live.turnId, operation, 'start', live.turnId + ':start', requested, paid === 'rented' ? 2 : paid ? 1 : 0);
       if (operation) this.meter?.record(owner, id, live.turnId, operation, 'sent', operation + ':sent', requested);
     };
@@ -745,12 +772,22 @@ export class Conversations {
       steers: new Map<string, SteerReceipt>() };
     this.jobs.set(id, job);
     cli.on('notification', ({ method, params: p }) => {
+      if (method === 'account/rateLimits/updated' && usageContext) {
+        try { this.usage?.snapshot(owner, usageContext, p); } catch { /* Keep notifications independent. */ }
+      }
+      if (method === 'model/rerouted' && usageContext && p?.threadId === nativeId) {
+        usageContext.rerouted = true;
+        rememberUsage();
+      }
       if (method === 'thread/name/updated' && p?.threadId === nativeId && typeof p.threadName === 'string' && p.threadName.trim())
         this.recordNativeName(nativeId, p.threadName);
       const turnId = p?.turnId ?? p?.turn?.id;
       if (!live.busy || p?.threadId !== nativeId || (live.turnId && turnId && turnId !== live.turnId)) return;
       if (method === 'thread/tokenUsage/updated') {
         const usage = p.tokenUsage, budget = usage?.modelContextWindow, used = usage?.last?.totalTokens;
+        if (usageContext && turnId) {
+          try { this.usage?.observe(nativeId, turnId, usageContext, usage); } catch { /* Keep the live task independent. */ }
+        }
         if (Number.isSafeInteger(budget) && budget > 0 && Number.isSafeInteger(used) && used >= 0)
           live.contextPercent = Math.min(100, Math.round(100 * used / budget));
       } else if (method === 'serverRequest/resolved') { job.approvals.resolved(p.requestId); job.questions.resolved(p.requestId); }
@@ -830,6 +867,9 @@ export class Conversations {
       startStage = 'account/read';
       const identity = await cli.request('account/read', { refreshToken: false });
       requireValue(identity.account || identity.requiresOpenaiAuth === false, '该运行环境没有可用的 Codex 登录状态，请在工作台登录', 409);
+      usageContext = { ...usageIdentity(identity.account), owner, requested: modelId ?? '',
+        modelLabel: typeof model?.label === 'string' ? model.label.slice(0, 150) : undefined,
+        effort: effectiveEffort ?? '', speed: fast === false ? 'standard' : '', rerouted: false };
       try {
         startStage = 'thread/resume';
         await cli.request('thread/resume', { threadId: nativeId, cwd, excludeTurns: true, approvalPolicy: 'on-request', sandbox: 'danger-full-access' });

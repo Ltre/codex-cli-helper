@@ -91,6 +91,13 @@ function openFile(file: any) {
 }
 function openWebview(path: string) {
   void run(async () => {
+    if (matchMedia('(display-mode: standalone)').matches ||
+        (navigator as Navigator & { standalone?: boolean }).standalone === true) {
+      // Installed mobile apps can hand a new window to a browser with a separate cookie store.
+      const { url } = await api('/files/webview', 'POST', { path });
+      if (alive && isActive.value) window.location.assign(url);
+      return;
+    }
     const tab = window.open('about:blank', '_blank');
     if (!tab) throw new Error('浏览器阻止了新标签页，请允许弹出后重试');
     tab.opener = null;

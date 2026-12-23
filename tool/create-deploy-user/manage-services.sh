@@ -374,7 +374,8 @@ UNIT
         trusted_dir /usr/local/lib/codexch-customer-shell
         [[ -f $shell_provision && ! -L $shell_provision && $(stat -c '%u:%g:%a' "$shell_provision") == 0:0:755 ]] ||
             fail '独立运维授权程序不可信。'
-        "$shell_provision" grant "$worker_uid"
+        # 和历史补录使用同一身份判定。手工 Worker 保持业务可用，不获运维授权。
+        "$shell_provision" refresh "$worker_uid"
     fi
     /usr/bin/systemctl enable --now "codex-web-worker@$worker_uid.socket"
     printf 'Worker UID %s 配置与Socket已准备；就绪仍需应用健康检查。\n' "$worker_uid"
@@ -495,6 +496,10 @@ NGINX
     temporary=$(mktemp /etc/nginx/conf.d/.codex-web.XXXXXX)
     cat > "$temporary" <<NGINX
 # Managed by codex-cli-helper: project-services-v1
+map \$http_upgrade \$codexch_legacy_connection_upgrade {
+    default upgrade;
+    '' '';
+}
 server {
     listen 80;
     $ipv6_http
@@ -511,16 +516,29 @@ server {
     server_name $domain;
     ssl_certificate /etc/letsencrypt/live/$domain/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/$domain/privkey.pem;
-    client_max_body_size 101m;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    client_max_body_size 250m;
+    proxy_http_version 1.1;
+    proxy_set_header Host \$host:13577;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For \$remote_addr;
+    proxy_set_header X-Real-IP \$remote_addr;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection \$codexch_legacy_connection_upgrade;
+    proxy_connect_timeout 10s;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    gzip off;
+    location ^~ /assets/ {
+        gzip on;
+        gzip_vary on;
+        gzip_proxied any;
+        gzip_types text/css text/javascript application/javascript;
+        proxy_pass http://127.0.0.1:3210;
+    }
     location / {
         proxy_pass http://127.0.0.1:3210;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host:13577;
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_set_header X-Forwarded-For \$remote_addr;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_read_timeout 300s;
     }
 }
 server {
@@ -529,15 +547,29 @@ server {
     server_name $domain;
     ssl_certificate /etc/letsencrypt/live/$domain/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/$domain/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    client_max_body_size 250m;
+    proxy_http_version 1.1;
+    proxy_set_header Host \$host:24688;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For \$remote_addr;
+    proxy_set_header X-Real-IP \$remote_addr;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection \$codexch_legacy_connection_upgrade;
+    proxy_connect_timeout 10s;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    gzip off;
+    location ^~ /assets/ {
+        gzip on;
+        gzip_vary on;
+        gzip_proxied any;
+        gzip_types text/css text/javascript application/javascript;
+        proxy_pass http://127.0.0.1:3211;
+    }
     location / {
         proxy_pass http://127.0.0.1:3211;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host:24688;
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_set_header X-Forwarded-For \$remote_addr;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_read_timeout 300s;
     }
 }
 NGINX

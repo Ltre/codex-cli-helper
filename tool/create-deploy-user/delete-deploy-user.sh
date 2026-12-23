@@ -25,6 +25,7 @@ created_backup=no
 created_project_backup=no
 trap 'if [ "$created_backup" = yes ]; then rmdir -- "$backup_dir" 2>/dev/null || :; fi; if [ "$created_project_backup" = yes ]; then rmdir -- "$project_backup_dir" 2>/dev/null || :; fi' 0
 printf '%s\n' '范围：撤销本工具sudo，删除Deploy账号/空组，移除受管辅助程序。'
+printf '%s\n' '准备期独立运维 Shell 的程序、模板及空运行目录一并清理，有客户授权或实例时停止。'
 printf '%s\n' 'HOME保留到 /home/.codex-web-deploy-backups/ 的root私有备份；不递归删除。'
 printf '%s\n' '发布目录也原子归档到 /opt/.codex-web-deploy-backups/，避免删号后旧UID被复用而接管代码。'
 printf '%s\n' '仅限应用服务尚未安装的准备阶段；保留Gateway账号、全局数据库和全部客户目录/CLI。'
@@ -77,6 +78,21 @@ for unit_root in /etc/systemd/system /run/systemd/system /usr/lib/systemd/system
     done
 done
 if [ -e /etc/codex-web-monitor ] || [ -L /etc/codex-web-monitor ]; then fail '已有部署配置；请按部署阶段卸载流程处理，未删除。'; fi
+source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+shell_source=$source_dir/customer-shell/provision.py
+[ -x /usr/bin/python3 ] && [ -f "$shell_source" ] && [ ! -L "$shell_source" ] || fail '请使用同版完整初装目录及系统 Python 清理。'
+[ "$(stat -c '%u:%g' "$shell_source")" = 0:0 ] || fail '清理辅助源码必须由 root 管理。'
+mode=$(stat -c %a "$shell_source")
+[ "$((0$mode & 0022))" -eq 0 ] || fail '清理辅助源码允许非 root 写入。'
+check_source=$source_dir/customer-shell
+while :; do
+    [ -d "$check_source" ] && [ ! -L "$check_source" ] && [ "$(stat -c '%u:%g' "$check_source")" = 0:0 ] || fail '清理源码父目录不可信。'
+    mode=$(stat -c %a "$check_source")
+    [ "$((0$mode & 0022))" -eq 0 ] || fail '清理源码父目录允许非 root 写入。'
+    [ "$check_source" = / ] && break
+    check_source=$(dirname -- "$check_source")
+done
+/usr/bin/python3 -I "$shell_source" cleanup-check
 for f in "$helper_dir/create-user" "$helper_dir/manage-services" "$helper_dir/manage-customers"; do
     [ ! -L "$f" ] || fail '辅助程序是链接，未清理。'
     if [ -e "$f" ]; then
@@ -139,6 +155,7 @@ if [ -n "$old_uid" ]; then
         [ "$process_query_status" -eq 1 ] || fail '无法可靠查询Deploy进程，未归档或删除。'
     fi
 fi
+/usr/bin/python3 -I "$shell_source" cleanup
 # 先封存在root私有父目录，再删除身份，防止孤立UID代码留在公开发布路径。
 if [ -d "$project_dir" ]; then
     mv -T -- "$project_dir" "$project_backup_path"

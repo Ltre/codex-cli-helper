@@ -73,6 +73,10 @@ try {
     const { checkQ261223 } = await import('./workspace-261223-browser.mjs');
     featureChecks = await checkQ261223(send, url);
   }
+  if (process.argv.includes('--check-usage-client') || process.argv.includes('--check-usage-admin')) {
+    const { checkQ261223Usage } = await import('./codex-usage-browser.mjs');
+    featureChecks = await checkQ261223Usage(send, process.argv.includes('--check-usage-admin'));
+  }
   if (process.argv.includes('--check-q261220-2')) {
     const { checkWorkspaceShortcuts } = await import('./workspace-shortcuts-browser.mjs');
     featureChecks = await checkWorkspaceShortcuts(send);

@@ -4,6 +4,7 @@ import { ElMessageBox } from 'element-plus';
 import { cancelled } from './browser-state';
 import { displayTime } from './display-time';
 import QuotaWindows from './QuotaWindows.vue';
+import CodexUsagePanel from './CodexUsagePanel.vue';
 import RuleLibrary from './RuleLibrary.vue';
 import PromptLibrary from './PromptLibrary.vue';
 import ClientTotp from './ClientTotp.vue';
@@ -336,9 +337,10 @@ async function submitPassword() {
       <p v-else-if="identity?.type === 'apiKey'">API Key</p>
       <el-alert v-if="logoutError" :title="logoutError" type="error" :closable="false" />
     </section>
-    <section v-if="signedIn" class="settings-card">
+    <section v-if="signedIn || environment" class="settings-card">
       <h2>Codex 额度</h2>
-      <QuotaWindows :windows="quota?.windows" />
+      <QuotaWindows v-if="signedIn" :windows="quota?.windows" />
+      <CodexUsagePanel v-if="environment" :environment="environment" :active="active" :request="request" />
     </section>
     <section v-if="signedIn" class="settings-card">
       <div class="panel-heading"><h2>额度重置卡<span v-if="cards"> · {{ cards.count }} 张</span></h2><el-button v-if="environment" text :loading="loading" :disabled="using" @click="loadCards()">刷新</el-button></div>

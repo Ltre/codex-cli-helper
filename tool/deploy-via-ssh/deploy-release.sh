@@ -25,6 +25,7 @@ done
 
 helper_dir=/opt/codex-web-provision
 helper=$helper_dir/manage-services
+shell_provision=/usr/local/lib/codexch-customer-shell/provision
 check_root_helpers() {
     [ -d "$helper_dir" ] && [ ! -L "$helper_dir" ] &&
         [ "$(stat -c '%u:%g' -- "$helper_dir")" = 0:0 ] ||
@@ -40,10 +41,13 @@ check_root_helpers() {
         sudo -n -l "$helper_dir/$entry" >/dev/null ||
             fail "Deploy 缺少受限 sudo 授权：$entry。请由管理员核对初始化结果。"
     done
+    [ -f "$shell_provision" ] && [ ! -L "$shell_provision" ] &&
+        [ "$(stat -c '%u:%g:%a' -- "$shell_provision")" = 0:0:755 ] && "$shell_provision" verify ||
+        fail '独立运维 Shell 未就绪。请由管理员从同版完整目录运行 root 初始化，再继续发布。'
 }
 release_tools='manage-server.sh upgrade-codex.sh README.md'
 check_release_files() {
-    for entry in package.json package-lock.json scripts/check-node-version.mjs tool/create-deploy-user/manage-services.sh; do
+    for entry in package.json package-lock.json scripts/check-node-version.mjs tool/create-deploy-user/manage-services.sh verify-web-release.mjs; do
         [ -f "$stage/$entry" ] && [ ! -L "$stage/$entry" ] && [ -s "$stage/$entry" ] || fail "发布包缺少有效文件：$entry"
     done
     for entry in tool tool/manage-service; do
@@ -114,7 +118,8 @@ printf '%s\n' '在暂存目录安装生产依赖；失败时尚未停止已运�
 phase_started=$(date +%s)
 "$project/runtime/bin/npm" ci --omit=dev --no-audit --no-fund
 printf '生产依赖安装完成（%s 秒）。\n' "$(( $(date +%s) - phase_started ))"
-  "$project/runtime/bin/node" "$stage/prepare-web-release.mjs" "$stage/dist/web" "$project/dist/web" "$1" "${CODEX_WEB_PROFILE:-local}"
+profile=${CODEX_WEB_PROFILE:-local}
+"$project/runtime/bin/node" "$stage/prepare-web-release.mjs" "$stage/dist/web" "$project/dist/web" "$1" "$profile"
 check_service_setup() {
     # 仅读取本次源码中的固定模板作比较；不以root执行或安装上传的源码。
     node --input-type=module - "$stage/tool/create-deploy-user/manage-services.sh" <<'CHECK_SERVICES'
@@ -185,7 +190,8 @@ if [ "$prepare_needed" = yes ]; then
 fi
 printf 'restart\n' | sudo -n "$helper"
 printf 'status\n' | sudo -n "$helper"
-node --input-type=module -e 'for (const [port,surface] of [[3210,"client"],[3211,"admin"]]) { let ready=false; for(let i=0;i<20;i++){ try { const r=await fetch(`http://127.0.0.1:${port}/api/bootstrap`,{signal:AbortSignal.timeout(2000)}); if(r.ok&&(await r.json()).surface===surface){ready=true;break;} }catch{} await new Promise(r=>setTimeout(r,500)); } if(!ready)throw Error("HTTP health check failed"); } console.log("PASS: client/admin HTTP health");'
+node "$stage/verify-web-release.mjs" "$1" "$profile"
+"$shell_provision" verify
 rm -f -- "$stage/release.tar.gz"
 touch "$stage/.verified-release"
 printf '发布成功；上个版本保留在 %s/previous。\n' "$stage"

@@ -49,7 +49,7 @@ export class Accounts {
       CREATE TABLE IF NOT EXISTS account_model_policy(account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, policy TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS environment_bindings(
         id TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-        uid INTEGER NOT NULL UNIQUE
+        uid INTEGER NOT NULL UNIQUE, usage_bound_at INTEGER
       );
       CREATE INDEX IF NOT EXISTS environment_bindings_account ON environment_bindings(account_id);
       INSERT OR IGNORE INTO environment_bindings(id,account_id,uid)
@@ -63,6 +63,20 @@ export class Accounts {
         id INTEGER PRIMARY KEY, username TEXT NOT NULL, delta INTEGER NOT NULL, note TEXT NOT NULL, occurred INTEGER NOT NULL
       );
     `);
+    if (!this.db.prepare('PRAGMA table_info(environment_bindings)').all().some(column => column.name === 'usage_bound_at'))
+      this.db.exec('ALTER TABLE environment_bindings ADD COLUMN usage_bound_at INTEGER');
+    this.db.exec(`CREATE TABLE IF NOT EXISTS codex_usage_owners(
+      environment TEXT PRIMARY KEY,uid INTEGER NOT NULL,customer INTEGER NOT NULL,username TEXT NOT NULL,
+      bound_at INTEGER,unbound_at INTEGER);
+      INSERT OR IGNORE INTO codex_usage_owners
+        SELECT b.id,b.uid,b.account_id,a.username,b.usage_bound_at,NULL FROM environment_bindings b JOIN accounts a ON a.id=b.account_id;
+      CREATE TRIGGER IF NOT EXISTS codex_usage_owner_insert AFTER INSERT ON environment_bindings BEGIN
+        INSERT OR IGNORE INTO codex_usage_owners
+          SELECT NEW.id,NEW.uid,NEW.account_id,username,NEW.usage_bound_at,NULL FROM accounts WHERE id=NEW.account_id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS codex_usage_owner_delete BEFORE DELETE ON environment_bindings BEGIN
+        UPDATE codex_usage_owners SET unbound_at=CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE environment=OLD.id;
+      END;`);
     this.milkBilling = new MilkBilling(this.db);
     this.runtimeSlots = new RuntimeSlots(this.db, this.milkBilling);
     this.db.exec(`
@@ -408,7 +422,7 @@ export class Accounts {
     requireValue(!prior || prior.account_id === id, '该 Linux 环境已经绑定其他 Web 账号，请先解除原绑定', 409);
     if (!prior) {
       const environment = secret().slice(0, 32);
-      this.db.prepare('INSERT INTO environment_bindings(id,account_id,uid) VALUES(?,?,?)').run(environment, id, uid);
+      this.db.prepare('INSERT INTO environment_bindings(id,account_id,uid,usage_bound_at) VALUES(?,?,?,?)').run(environment, id, uid, Date.now());
       this.runtimeSlots.assignFree(id, environment, requireSlot);
     }
   }

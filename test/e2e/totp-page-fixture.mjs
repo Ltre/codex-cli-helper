@@ -98,6 +98,29 @@ const app = http.createServer(async (request, response) => {
   const alternate = url.searchParams.get('environment') === environments[1].id;
   const read = async () => { let text = ''; for await (const chunk of request) text += chunk; return JSON.parse(text || '{}'); };
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
+  if (process.argv.includes('--usage-fixture') && ['/api/codex/usage','/api/admin/codex-usage'].includes(url.pathname)) {
+    const stats = { tokens: 2000, input: 1400, cached: 400, uncached: 1000, output: 600, reasoning: 220, plain_output: 380,
+      updated: Date.now(), events: 1, tasks: 1, missing_tasks: 0, partial: 0 };
+    return json({ total: stats, trend: [{ label: '2026-12-23', ...stats }],
+      rows: [{ key: 'gpt-6.2-sol', label: adminView ? '客户样本' : '历史模型显示名', ...stats }], more: false });
+  }
+  if (process.argv.includes('--usage-fixture') && url.pathname === '/api/models')
+    return json({ models: [{ model: 'gpt-6.2-sol', label:'动态模型显示名', efforts:['high'], defaultEffort:'high', isDefault:true }] });
+  if (process.argv.includes('--usage-fixture') && url.pathname === '/api/admin/codex-usage/rates')
+    return json({ rates: [{ id: 1, currency: 'credits', speed: 'standard', model: 'gpt-6.2-sol', input: 50000000, cached: 2500000,
+      output: 250000000, effective: Date.now(), context: 'all', plans: '*', source: 'https://help.openai.com/' }] });
+  if (process.argv.includes('--usage-fixture') && clientWorkspace && url.pathname === '/api/files')
+    return json({ uploadRoot, files: [{ name:'sample.html', path:'sample.html', directory:false, size:100 }] });
+  if (process.argv.includes('--usage-fixture') && url.pathname === '/api/files/webview' && request.method === 'POST') {
+    if ((await read()).path !== 'sample.html' || url.searchParams.get('environment') !== environments[0].id) {
+      response.writeHead(403); return response.end();
+    }
+    return json({ url:'/alice/webview/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sample.html' });
+  }
+  if (process.argv.includes('--usage-fixture') && url.pathname === '/alice/webview/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/sample.html') {
+    response.writeHead(200, { 'content-type':'text/html; charset=utf-8' });
+    return response.end('<!doctype html><main>同窗口已预览</main>');
+  }
   if (messageDebug && url.pathname === '/api/sessions/demo-session/events') return json({ cursor: 3, generation: '1:2', events: [
     ...(q261223 ? [
       { id: 'debug-earlier', turnId: 'earlier-turn', role: 'user', text: '最早的消息', time: '2026-12-22T02:00:00Z' },

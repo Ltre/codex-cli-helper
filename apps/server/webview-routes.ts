@@ -3,7 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { FileGuard } from './guard.js';
-import { requireValue } from './common.js';
+import { AppError, requireValue } from './common.js';
 import { decodeWebviewPath, encodeWebviewPath, openWebviewFile, webviewDocument, webviewParts, webviewPrefix, type Webviews, type PreviewRoot } from './webview.js';
 
 export function addWorkerWebviewRoute(app: FastifyInstance, upload: FileGuard) {
@@ -68,7 +68,15 @@ export function addWebviewRoutes(app: FastifyInstance, { webviews, auth, clientE
   });
   app.get('/:username/webview/:id/*', async (request, reply) => {
     reply.header('Cache-Control', 'private, no-store').header('Vary', 'Cookie, X-Codex-WebView');
-    const a = auth(request);
+    const read = request.headers['x-codex-webview'] === 'read';
+    let a: ReturnType<Auth>;
+    try { a = auth(request); }
+    catch (error) {
+      if (read || !request.headers.accept?.includes('text/html') || !(error instanceof AppError) || error.statusCode !== 401) throw error;
+      return reply.code(401).type('text/html; charset=utf-8')
+        .header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        .send('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>请先登录</title><h1>请先登录</h1><p>请回到创建预览的应用或浏览器，再从「我的文件」打开预览。</p><a href="/">返回工作台</a>');
+    }
     const { username, id } = request.params as { username: string; id: string };
     const preview = webviews.get(id, username, a.id, a.csrf);
     const prefix = webviewPrefix(preview);
@@ -77,7 +85,6 @@ export function addWebviewRoutes(app: FastifyInstance, { webviews, auth, clientE
     const name = decodeWebviewPath(raw.slice(prefix.length) || encodeURIComponent(preview.name));
     const environment = clientEnvironment(a.id, preview.environment);
     requireValue(environment?.uid === preview.uid, '预览运行环境已变化', 403);
-    const read = request.headers['x-codex-webview'] === 'read';
     requireValue(read || webviewDocument(name), '请选择可预览的页面', 404);
     requireValue(preview.pending < 12, '预览资源请求过多', 429);
     preview.pending++;

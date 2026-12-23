@@ -30,5 +30,5 @@ cp -R -- "$source_root/doc/biz" "$source_root/doc/usage" "$stage/source/doc/"
 cp -R -- "$source_root/tool/manage-service" "$stage/tool/"
 cp -- "$source_root/tool/create-deploy-user/manage-services.sh" "$stage/tool/create-deploy-user/"
 cp -- "$source_root/tool/deploy-via-ssh/deploy-release.sh" "$source_root/tool/deploy-via-ssh/prune-releases.py" "$stage/"
-cp -- "$source_root/tool/deploy-via-ssh/prepare-web-release.mjs" "$source_root/tool/deploy-via-ssh/service-worker.js" "$stage/"
+cp -- "$source_root/tool/deploy-via-ssh/prepare-web-release.mjs" "$source_root/tool/deploy-via-ssh/verify-web-release.mjs" "$source_root/tool/deploy-via-ssh/service-worker.js" "$stage/"
 sh "$stage/deploy-release.sh" "$id" --from-source

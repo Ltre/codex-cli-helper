@@ -13,6 +13,7 @@ import { milkRecordLabel } from './milk-records';
 import RuntimeSlotManagement from './RuntimeSlotManagement.vue';
 import AdminRecharge from './AdminRecharge.vue';
 import AdminGeneralTickets from './AdminGeneralTickets.vue';
+import CodexUsagePanel from './CodexUsagePanel.vue';
 import AdminBackups from './AdminBackups.vue';
 import { taskRentalChanges } from '../../../packages/task-rental';
 const CustomerFinance = defineAsyncComponent(() => import('./CustomerFinance.vue'));
@@ -667,6 +668,7 @@ onUnmounted(() => {
       <el-tab-pane label="运营信息配置" name="operations"><AdminRecharge v-if="tab === 'operations'" mode="operations" :request="tabRequest" /></el-tab-pane>
       <el-tab-pane label="充值工单" name="recharge"><AdminRecharge v-if="tab === 'recharge'" mode="tickets" :request="tabRequest" /></el-tab-pane>
       <el-tab-pane label="通用工单" name="general-tickets"><AdminGeneralTickets v-if="tab === 'general-tickets'" :request="tabRequest" /></el-tab-pane>
+      <el-tab-pane label="Codex 用量" name="codex-usage"><CodexUsagePanel v-if="tab === 'codex-usage'" admin :request="tabRequest" /></el-tab-pane>
       <el-tab-pane label="备份与还原" name="backups"><AdminBackups v-if="tab === 'backups'" :request="tabRequest" /></el-tab-pane>
       <el-tab-pane label="配额管理" name="reserve">
         <section class="admin-panel">

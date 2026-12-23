@@ -32,6 +32,7 @@ import { WorkerBackupSources } from './backup-sources.js';
 import { addWorkerWebviewRoute } from './webview-routes.js';
 import { compressionSpec, ImageCompression } from './image-compression.js';
 import { generatedPreviewRoot, PreviewPairs } from './preview-pairs.js';
+import { WorkerCodexUsage } from './codex-usage-source.js';
 async function hasUidCodex(uid: number) {
   if (process.platform !== 'linux') return false;
   for (const pid of await readdir('/proc')) {
@@ -70,6 +71,8 @@ export async function worker(config: WorkerConfig) {
       throw new AppError(409, '指定的基准目录不存在或无法访问，请重新选择');
     }
   });
+  const codexUsage = new WorkerCodexUsage(config, loginDb, turn => conversations.historicalTurnOwner(turn));
+  conversations.usage = codexUsage;
   const paidTurns = new PaidTurns(loginDb);
   const activity = new ClientActivity(loginDb);
   const codexAccount = new CodexAccount(() => new Codex(config.homeDir, config.homeDir), owner => {
@@ -510,6 +513,10 @@ export async function worker(config: WorkerConfig) {
     requireValue(Number.isSafeInteger(after) && after >= 0, '事件位置无效');
     return { records: meter.list(owner(request), after) };
   });
+  app.get('/internal/codex-usage', async request => {
+    owner(request);
+    return { records: codexUsage.pull(Number((request.query as { after?: string }).after ?? 0)) };
+  });
   app.put('/internal/paid-turns/:id', async request => {
     const id = (request.params as any).id, body = request.body as any;
     requireValue(isPaidOperation(id) && typeof body?.session === 'string' && /^[a-f0-9]{64}$/.test(body.session) &&
@@ -528,12 +535,12 @@ export async function worker(config: WorkerConfig) {
       (session, turn) => conversations.paidTurnRunning(session, environment, turn));
   });
   app.get('/models', async () => conversations.models());
-  app.get('/quota', async () => conversations.quota());
+  app.get('/quota', async request => conversations.quota(owner(request)));
   app.post('/quota/reset-card', async (request, reply) => {
     const result = await conversations.consumeResetCard(request.body);
     if (result.outcome === 'reset') reply.header('X-Codex-Reset-Applied', '1');
     return result;
   });
-  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); conversations.close(); await compression.close(); loginDb.close(); await backupSources.close(); await rules.close(); await chunks.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });
+  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); await codexUsage.close(); conversations.close(); await compression.close(); loginDb.close(); await backupSources.close(); await rules.close(); await chunks.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });
   return app;
 }

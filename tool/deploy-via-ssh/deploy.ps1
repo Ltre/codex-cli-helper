@@ -90,7 +90,7 @@ try {
     $releaseItems = @('dist/server', 'dist/web', 'package.json', 'package-lock.json', 'scripts/check-node-version.mjs', 'tool/manage-service', 'tool/create-deploy-user/manage-services.sh')
     $tarArguments = @('-czf', $archive, '-C', $workspaceRoot) + $releaseItems
     $tarArguments += @('-C', $temp, 'dist/desktop/CodexDesktop.exe')
-    $tarArguments += @('-C', $PSScriptRoot, 'deploy-release.sh', 'prune-releases.py', 'prepare-web-release.mjs', 'service-worker.js')
+    $tarArguments += @('-C', $PSScriptRoot, 'deploy-release.sh', 'prune-releases.py', 'prepare-web-release.mjs', 'verify-web-release.mjs', 'service-worker.js')
     Write-Host '正在打包并计算 SHA-256。'
     & $tar @tarArguments
     if ($LASTEXITCODE -ne 0) { throw '发布打包失败。' }
@@ -125,7 +125,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw '发布包上传失败，尚未切换已运行版本。' }
         Invoke-Remote $release
     }
-    Write-Host "发布完成，前后台健康检查已通过。总耗时 $([int]$totalTime.Elapsed.TotalSeconds) 秒。"
+    Write-Host "发布完成，回环前后台版本、PWA 资源和独立运维 Shell 已核验。总耗时 $([int]$totalTime.Elapsed.TotalSeconds) 秒。"
 } catch {
     if ($remoteStarted) { Write-Warning "若服务器已创建本次暂存目录，可在 $serverStage 核查进度和 previous 目录。" }
     throw

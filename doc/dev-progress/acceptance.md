@@ -4,6 +4,8 @@
 
 ## 当前统计
 
+- [首次部署与独立运维 Shell 本地验收](../acceptance/20261223-R01-auto-首次部署与独立运维Shell.md)覆盖准备期检查及清理、历史 Worker 保留、本地 Nginx HTTPS/gzip 和发布验收。第四台实际 root 初装、重启恢复与客户全链路待有新机时执行，主项计数沿用。
+- [Q-261223-2 WebView 与 Codex 用量](../acceptance/20261223-R01-auto-Q-261223-2-WebView与用量.md)记录三台发布及公网前台验证、SG_TX 实际用量、当前模型和历史模型的浏览器验收。原手机 PWA 验收待执行，主项计数沿用。
 - [基准目录说明、HOME 容量告警与 Shell 复验](../acceptance/20261223-R01-auto-基准目录说明与HOME容量告警.md)记录 Chrome、144 项通过及三台 Shell 验证。新增代码未发布，PWA 现场复验按指示暂停。
 - [第 3 条 root 回执与实机补验](../acceptance/20261223-R01-manual-Q-261223-1-独立运维Shell初始化.md)记录三台 Shell 已启用、12 个客户 EXEC 与三台真实 PTY 通过。整机从零初装、真实新建/撤销及重启恢复待验收。
 - [Q-261223-1 十项与旧图回退](../acceptance/20261223-R01-auto-Q-261223-1-旧图与工作台.md)记录三台发布、143 项回归通过及实际 SG_TX 历史图像读取。登录态 PWA 与独立 Shell root 初始化尚待验证，主项计数沿用。

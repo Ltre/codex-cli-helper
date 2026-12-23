@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { supportsNodeVersion } from '../../scripts/check-node-version.mjs';
+import { verifyWebRelease } from '../../tool/deploy-via-ssh/verify-web-release.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const release = fs.readFileSync(path.join(root, 'tool/deploy-via-ssh/deploy-release.sh'), 'utf8').replace(/\r\n/g, '\n');
@@ -98,7 +99,7 @@ const preflightCall = release.indexOf('\ncheck_root_helpers\ncheck_release_files
 assert.ok(releasePreflight.includes('check_release_files() {'));
 assert.ok(preflightCall > 0 && preflightCall < release.indexOf('\nif [ ! -e "$project/runtime" ]'));
 
-function preflightFixture({ omitHelper, sudoDenial, omitTool, desktop, badMode, source = false }) {
+function preflightFixture({ omitHelper, sudoDenial, omitTool, desktop, badMode, shellStatus = 0, source = false }) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-package-preflight-'));
     const write = (target, content = 'fixture\n') => {
         const file = path.join(directory, target);
@@ -108,8 +109,9 @@ function preflightFixture({ omitHelper, sudoDenial, omitTool, desktop, badMode, 
     try {
         for (const entry of ['create-user', 'manage-services', 'manage-customers'])
             if (entry !== omitHelper) write('helpers/' + entry);
-        for (const entry of ['dist/server/entry.js', 'dist/web/index.html', 'package.json', 'package-lock.json', 'scripts/check-node-version.mjs', 'tool/create-deploy-user/manage-services.sh'])
+        for (const entry of ['dist/server/entry.js', 'dist/web/index.html', 'package.json', 'package-lock.json', 'scripts/check-node-version.mjs', 'tool/create-deploy-user/manage-services.sh', 'verify-web-release.mjs'])
             write('stage/' + entry);
+        if (omitHelper !== 'provision') fs.writeFileSync(path.join(directory, 'helpers/provision'), `#!/bin/sh\n[ "$1" = verify ] || exit 1\nexit ${shellStatus}\n`, { mode: 0o755 });
         for (const entry of ['manage-server.sh', 'upgrade-codex.sh', 'README.md'])
             if (entry !== omitTool) write('stage/tool/manage-service/' + entry);
         if (desktop === 'bundled') write('stage/dist/desktop/CodexDesktop.exe', 'new-binary');
@@ -119,6 +121,7 @@ function preflightFixture({ omitHelper, sudoDenial, omitTool, desktop, badMode, 
 stage=$1/stage
 project=$1/project
 helper_dir=$1/helpers
+shell_provision=$helper_dir/provision
 source_mode=${source ? '--from-source' : "''"}
 fail() { printf '%s\\n' "$1" >&2; exit 1; }
 stat() {
@@ -127,6 +130,7 @@ stat() {
         %a) printf '755\\n' ;;
         %u:%g:%a)
             case "$4" in
+                */provision) printf '0:0:755\\n' ;;
                 */"$BAD_MODE") printf '0:0:755\\n' ;;
                 *) printf '0:0:700\\n' ;;
             esac ;;
@@ -172,11 +176,43 @@ test('发布预检提前报告辅助程序缺项、元数据错误及缺少受�
         [{ omitHelper: 'manage-customers' }, /缺失或权限异常：manage-customers/],
         [{ badMode: 'create-user' }, /缺失或权限异常：create-user/],
         [{ sudoDenial: 'manage-services' }, /缺少受限 sudo 授权：manage-services/],
+        [{ omitHelper: 'provision' }, /独立运维 Shell 未就绪/],
+        [{ shellStatus: 1 }, /独立运维 Shell 未就绪/],
     ]) {
         const result = preflightFixture({ desktop: 'bundled', ...change });
         assert.equal(result.status, 1, result.error || result.stderr);
         assert.match(result.stderr, message);
     }
+});
+
+const releaseId = 'a'.repeat(32);
+const buildId = '20261223-' + releaseId;
+const profile = 'SG_NEW04';
+const publicUrls = ['https://frontend.example.invalid/', 'https://admin.example.invalid/'];
+function httpFixture({ adminVersion = buildId, workerVersion = buildId, gzip = true } = {}) {
+    return async (url, options) => {
+        const admin = ['admin.example.invalid', '127.0.0.1:3211'].includes(url.host);
+        const version = admin ? adminVersion : buildId;
+        if (url.pathname === '/api/bootstrap') return Response.json({ surface: admin ? 'admin' : 'client' });
+        if (url.pathname === '/api/web/build-version') return Response.json({ web_build_id: version, profile });
+        if (url.pathname === '/') return new Response(`<meta name="codex-web-build" content="${version}"><script src="/assets/main-abcdef12.js"></script><link href="/assets/main-abcdef12.css">`);
+        if (url.pathname === '/service-worker.js') return new Response(`const release = {"id":"${workerVersion}","hashes":{}};`);
+        if (url.pathname === '/manifest.webmanifest') return Response.json({ name: `Codex 托儿所 (${profile})`, display: 'standalone' });
+        const headers = { 'Content-Type': url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css' };
+        if (gzip && options.headers['Accept-Encoding'] === 'gzip') Object.assign(headers, { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
+        return new Response('fixture', { headers });
+    };
+}
+
+test('发布验收在回环确认两个端口、Profile、HTML、PWA 及静态入口', async () => {
+    assert.equal(await verifyWebRelease([releaseId, profile], httpFixture({ gzip: false })), buildId);
+    await assert.rejects(verifyWebRelease([releaseId, profile], httpFixture({ adminVersion: '20261223-' + 'b'.repeat(32) })), /admin 构建版本/);
+    await assert.rejects(verifyWebRelease([releaseId, profile], httpFixture({ workerVersion: 'old' })), /Service Worker/);
+});
+
+test('公网验收对实际 HTTPS 入口检查 gzip、identity 和 Vary', async () => {
+    assert.equal(await verifyWebRelease([buildId, profile, ...publicUrls], httpFixture()), buildId);
+    await assert.rejects(verifyWebRelease([buildId, profile, ...publicUrls], httpFixture({ gzip: false })), /gzip 传输协商/);
 });
 
 test('缺少全新发布的 EXE 或任一服务工具时提前停止', { skip: !bash }, () => {

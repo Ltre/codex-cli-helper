@@ -19,6 +19,11 @@ test('WebView resources stay bound to the creating session, preview and root', a
   const shell = await get('entry.HTML', { cookie: ownerHeaders.cookie });
   assert.match(shell.body, /data-view="shell"/);
   assert.match(String(shell.headers['content-security-policy']), /frame-ancestors 'none'/);
+  const signedOutNavigation = await get('entry.HTML', { accept: 'text/html' });
+  assert.equal(signedOutNavigation.statusCode, 401);
+  assert.match(String(signedOutNavigation.headers['content-type']), /text\/html/);
+  assert.match(signedOutNavigation.body, /返回工作台/);
+  assert.doesNotMatch(signedOutNavigation.body, /data-view="shell"/);
   for (const [file, type] of [['entry.HTML', 'text/html'], ['pages/detail.htm', 'text/html'],
     ['assets/image.SvG', 'image/svg+xml'], ['assets/css/main.css', 'text/css'], ['assets/main.mjs', 'text/javascript'],
     ['assets/data.json', 'application/json']]) {

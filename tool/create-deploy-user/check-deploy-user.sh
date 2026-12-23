@@ -15,6 +15,8 @@ project=/opt/codex-web-monitor
 helper_dir=/opt/codex-web-provision
 helper=/opt/codex-web-provision/create-user
 services=/opt/codex-web-provision/manage-services
+customer_cleanup=/opt/codex-web-provision/manage-customers
+shell_provision=/usr/local/lib/codexch-customer-shell/provision
 [ "$(id -un)" = "$user" ] && [ "$(id -u)" -gt 0 ] || {
     echo '请以 codex-web-deploy 登录后运行，不要加 sudo。' >&2; exit 1;
 }
@@ -54,6 +56,12 @@ check 'Deploy 不能直接执行辅助程序' test ! -x "$helper"
 check 'Deploy 不能改写辅助目录' test ! -w "$helper_dir"
 check '服务辅助程序为 root:root/0700，且非链接' metadata "$services" 'regular file:0:0:700'
 check 'Deploy 不能改写服务辅助程序' test ! -w "$services"
+check '客户清理辅助程序为 root:root/0700 普通文件，且非链接' metadata "$customer_cleanup" 'regular file:0:0:700'
+if metadata "$shell_provision" 'regular file:0:0:755' && trusted_parent /usr/local/lib/codexch-customer-shell; then
+    check '独立运维 Shell 安装、授权及 Socket 就绪' "$shell_provision" verify
+else
+    fail '独立运维 Shell 校验程序缺失或权限异常，请运行同版完整 root 初始化'
+fi
 if password_line=$(passwd -S "$user" 2>/dev/null); then
     check 'Deploy 已设置且未锁定登录密码' test "$(printf '%s\n' "$password_line" | cut -d' ' -f2)" = P
 else
@@ -103,7 +111,7 @@ else
     skip '无法免交互列出 sudo 权限；不尝试提权，需 root 核对'
 fi
 printf '\n结果：PASS=%s FAIL=%s SKIP=%s\n' "$passed" "$failed" "$skipped"
-echo '这不是实际发布、创建客户、服务启动、SSH认证或完整隔离测试。'
+echo '已检查独立运维 Shell 安装及现有客户监听。实际 PTY/EXEC、客户开通和业务发布需要单独验收。'
 [ "$failed" -eq 0 ] || exit 1
 [ "$skipped" -eq 0 ] || exit 2
 )
