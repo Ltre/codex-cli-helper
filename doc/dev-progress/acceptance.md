@@ -4,6 +4,10 @@
 
 ## 当前统计
 
+- [Q-261224-1 SG_TEST 辅助程序专项更新](../acceptance/20261224-R01-auto-Q-261224-1-SG_TEST辅助程序专项更新.md)记录 root 两文件安装、回退路径、Deploy `verify` 退出 0、同版检查 33 PASS、本地回归及 SG_TEST 构建 `20261224-4badeb362a3a4702ba07d5ae94b9c7c7` 发布成功。回环、公网前台、PWA 资源、匿名鉴权和测试 Worker 启停复验通过。登录态验收及公网后台 HTTPS 待确认，主项计数沿用。 发布后用户提供 Gateway 实查结果，两项计数均为 0。
+
+- [Q-261223-3 用量与多账号](../acceptance/20261224-R01-auto-Q-261223-3-用量与多账号.md)记录本地 150 通过、4 跳过、Chrome 与 SG_TEST 真实原生 A→B→A（普通及压缩上下文）。SG_TEST 发布在 root 辅助程序预检处阻塞，主项计数沿用。
+
 - [首次部署与独立运维 Shell 本地验收](../acceptance/20261223-R01-auto-首次部署与独立运维Shell.md)覆盖准备期检查及清理、历史 Worker 保留、本地 Nginx HTTPS/gzip 和发布验收。第四台实际 root 初装、重启恢复与客户全链路待有新机时执行，主项计数沿用。
 - [Q-261223-2 WebView 与 Codex 用量](../acceptance/20261223-R01-auto-Q-261223-2-WebView与用量.md)记录三台发布及公网前台验证、SG_TX 实际用量、当前模型和历史模型的浏览器验收。原手机 PWA 验收待执行，主项计数沿用。
 - [基准目录说明、HOME 容量告警与 Shell 复验](../acceptance/20261223-R01-auto-基准目录说明与HOME容量告警.md)记录 Chrome、144 项通过及三台 Shell 验证。新增代码未发布，PWA 现场复验按指示暂停。

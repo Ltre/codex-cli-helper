@@ -38,6 +38,7 @@ export class CodexAccount {
   private bindingGeneration = randomUUID();
   private checkingBinding?: Promise<boolean>;
   constructor(private open: () => Codex, private onLogin: (owner: string) => void = () => {}) {}
+  get loginPending() { return this.attempt !== undefined; }
 
   async inspect(externalRunning: () => Promise<boolean>, activeTurn?: Codex) {
     const current = activeTurn ?? (this.client && !this.client.closed ? this.client : undefined);
@@ -227,5 +228,17 @@ export class CodexAccount {
     const attempt = this.attempt;
     if (attempt) this.finish(attempt, false);
     this.client?.close();
+  }
+  refreshBinding() {
+    this.close();
+    this.client = undefined;
+    this.bound = undefined;
+    this.bindingGeneration = randomUUID();
+    this.failure = undefined;
+  }
+  async shutdown() {
+    const cli = this.client;
+    this.close();
+    await cli?.waitForClose();
   }
 }

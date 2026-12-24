@@ -1,6 +1,6 @@
 # Codex CLI Web Monitor 开发进度总表
 
-> 2026-12-23 Q-261223-2，R01 PARTIAL，完成 0/3，主项 0/80。
+> 2026-12-24 Q-261224-1，R01 PARTIAL，完成 0/3，主项 0/80。
 
 ## 当前产品状态
 
@@ -10,8 +10,8 @@
 | 轮次/预算 | 最多3轮、原每轮120分钟预算不重置；本次跨度包含等待/root操作/网络恢复，不宣称是净开发时或所有历史仍在预算内 |
 | 实现 | R01 PARTIAL。Q-261223-2 已发布三台，独立运维 Shell 已在三台启用。新机一体化入口已集成，第四台仍待从零试装。 |
 | 验收 | 主项 0/80。本轮 Node 回归 146 通过、4 跳过，Chrome 自动化和 SG_TX 用量实测通过。原手机登录态 PWA 待复验。[逐项验收](../acceptance/20261223-R01-auto-Q-261223-2-WebView与用量.md) |
-| 分支/HEAD | dev/2612-s3 / ed9c26e93c2b5c41da68dcd4c92fc0688d41bb4e，附本轮未提交改动。暂存区为空。 |
-| 线上版本 | SG_TEST `20261223-0e817e0519bd448faba2aa4a909315eb`，SG_TX `20261223-99ac4db9519a4c2493c71666e15b47bd`，SG_PROD `20261223-9911c91c442b4b31b76e4daa02177b5c`。三台前后台源站、公网前台主入口与版本均已核对。 |
+| 分支/HEAD | dev/2612-s3 / 2f5d4faa9ee20d1c9d8e83768e33980470dcbe36，保留未提交改动。暂存区为空。 |
+| 线上版本 | SG_TEST 已核验 `20261224-4badeb362a3a4702ba07d5ae94b9c7c7`。SG_TX `20261223-99ac4db9519a4c2493c71666e15b47bd` 和 SG_PROD `20261223-9911c91c442b4b31b76e4daa02177b5c` 沿用上轮记录。 |
 | 关键入口 | [Q-261215-5 逐项验收](../acceptance/20261216-R01-auto-Q-261215-5-Web桌面与计费.md)、[历史会话列表时间复验](../acceptance/20261215-R01-auto-Q-261215-4-会话列表时间展示.md) |
 
 ## 轮次状态
@@ -25,6 +25,33 @@
 计数：DONE=0、PARTIAL=1、NOT_STARTED=2，其余0；0/3。主项PASS=0、FAIL=0、BLOCKED=0、NOT_RUN=80，SUP-01～15保留待完整验证。
 
 ## 当前活动任务与交接检查点
+
+### 2026-12-24｜Q-261224-1 续接 SG_TEST 专项更新
+
+分支 `dev/2612-s3`，HEAD `2f5d4faa9ee20d1c9d8e83768e33980470dcbe36`，起始暂存区为空，保留 Q-261223-3 差异与用户新增的请求文本。本轮用户重申仅发布 SG_TEST，其他服务器及 Nginx 由原管理安排维护。没有 Git 写入。
+
+SG_TEST 已由用户完成 root 两文件专项更新，原件备份 `/root/codexch-q261224-1-qx04ww94`，安装哈希与源码成品一致。以 Deploy 独立运行 `provision verify` 退出 0，7 个受管 Socket 和两个客户 EXEC 均通过，同版 `check-deploy-user.sh` 为 33 PASS、0 FAIL、0 SKIP。最后一次本地 `npm run typecheck` 和 `npm run build` 通过，产物哈希见[本轮验收](../acceptance/20261224-R01-auto-Q-261224-1-SG_TEST辅助程序专项更新.md)。
+
+用户确认 SG_TEST 空闲，Deploy 复核 Worker 状态后发布。首次切换后发现后台构建 API 被 Gateway 入口清单拦截，回归复现并修正该只读路由。重试发布退出 0，实际线上构建 `20261224-4badeb362a3a4702ba07d5ae94b9c7c7`。前后台回环、两个公网前台 HTTPS、PWA 资源指纹、匿名鉴权、7 个受管 Socket 和 `codext`（UID 1010）的 Worker 起停重启均通过。当前无在途发布。
+
+后续有登录态时按[验收记录](../acceptance/20261224-R01-auto-Q-261224-1-SG_TEST辅助程序专项更新.md)复验后台按钮、前台双账号及原生长会话等场景。公网后台 HTTPS 入口未确认，已核对回环后台。SG_PROD、SG_TX 沿用原版本。[日志](../dev-log/dev-20261224.md) · [问答](../../prompt/QA-log/QA-20261224.clog)
+
+发布后问答已核对 SG_TEST Gateway 只读计数命令仍符合当前源码。该命令仅查看执行时的状态，已完成的发布无需补跑此项。见当日问答记录。 用户随后实际查询，`active_tasks=0`、`pending_slots=0`，已补入发布后人工复验。
+
+### 2026-12-24｜Q-261223-3 用量、工作台和多账号
+
+R01 保持 PARTIAL。基线 dev/2612-s3 / `2f5d4faa9ee20d1c9d8e83768e33980470dcbe36`，初始工作区和暂存区干净。已有本轮未暂存源码、测试与记录，无 Git 写入。用户明确本轮仅准发布 SG_TEST，禁止发布 SG_PROD、SG_TX。
+
+本地构建、150 项单元与集成回归、固定工具栏、按会话筛选、双标签隔离、用量计价及立即显示新会话已验证。SG_TEST 已实际验证普通与原生上下文压缩两组 A→B→A，同组共用原 Thread ID；每组后两条仅请求回忆既有随机标记，未重新注入。SG_TEST 登录态 PWA 的 `codext` 工作台恢复。原线上版本 `20261223-0e817e0519bd448faba2aa4a909315eb` 保留。
+
+SG_TEST 上传包已校验，在停服前被旧版独立运维辅助程序的 `verify` 拒绝，明确返回「需要 root 执行」。暂存路径 `/opt/codex-web-monitor/.deploy-9e283379a0164a1882641a1c3733c60c` 仅用于定位此次失败，没有在途发布。已请用户仅在 SG_TEST 以 root 从当前完整 `tool/create-deploy-user/` 更新辅助程序。首个恢复动作以 Deploy 执行 `/usr/local/lib/codexch-customer-shell/provision verify`；通过后重新核对任务状态，仅发布 SG_TEST 并复查前后台、PWA、绑定/切换/解绑和 Worker 按钮。较长历史和子代理续接在测试环境继续验证。原免费账号的 5–10 分钟单次轨迹未获取。未修改 Nginx。
+
+**旧机升级方式补充（2026-12-24 05:08:47 +08:00）**。用户未执行 root 更新。现有版本支持匹配的旧机重复执行整套初始化，但会校正发布目录、替换辅助程序与受限 sudo、更新独立 Shell 文件并同步 Socket，分步执行且不会自动回滚。上轮 SG_TEST 确为专项补装。续接优先只读核对现场，准备可审查和回退的专项更新，核对 `provision verify` 与 Worker 启停两处。未经用户确认不重跑整套初始化。管理员完成 SG_TEST root 更新并回执后，以 Deploy 验证通过，再核对任务状态和产物，仅发布 SG_TEST。
+
+**后续** [Q-261224-1](#2026-12-24q-261224-1-续接-sg_test-专项更新) 已完成两文件专项更新、SG_TEST 发布和服务侧复验。未验的登录态场景见该检查点。
+
+[逐项验收](../acceptance/20261224-R01-auto-Q-261223-3-用量与多账号.md) · [开发日志](../dev-log/dev-20261224.md) · [问答](../../prompt/QA-log/QA-20261224.clog)
+
 
 ### 2026-12-23｜新机部署与独立运维 Shell 准备
 

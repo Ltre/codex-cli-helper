@@ -4,9 +4,9 @@ import { onBeforeUnmount, ref, watch } from 'vue';
 type Mode = 'device' | 'browser' | 'apiKey';
 type Identity = { type: string; name?: string; email?: string };
 type State = { status: 'ready' | 'required' | 'pending' | 'failed'; mode?: Mode; url?: string; code?: string; message?: string; account?: Identity };
-const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; active: boolean }>();
+const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; active: boolean; manage?: boolean }>();
 const emit = defineEmits<{ ready: [value: boolean]; identity: [value?: Identity] }>();
-const state = ref<State>(), busy = ref(false), error = ref(''), choice = ref<Mode>('device');
+const state = ref<State | undefined>(props.manage ? { status: 'required' } : undefined), busy = ref(false), error = ref(''), choice = ref<Mode>('device');
 const apiKey = ref(''), callback = ref('');
 let timer: ReturnType<typeof setTimeout> | undefined, epoch = 0;
 
@@ -59,7 +59,7 @@ defineExpose({ retry });
     <span aria-hidden="true" class="runtime-spinner"></span>
   </div>
   <section v-else-if="state?.status !== 'ready'" class="codex-signin" aria-label="登录 Codex">
-    <h2>登录 Codex</h2>
+    <h2>{{ manage ? '绑定 OpenAI 账号' : '登录 Codex' }}</h2>
     <el-alert v-if="error || state?.message" :title="error || state?.message" type="error" :closable="false" show-icon />
     <el-button v-if="!state && error" text @click="retry">重试</el-button>
     <template v-else-if="state?.status === 'pending'">

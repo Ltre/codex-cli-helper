@@ -14,12 +14,33 @@ export async function checkQ261223Usage(send, admin) {
       (await wait(() => clickText(document,'Codex 用量'), '后台用量入口缺失')).click();
       const panel = await wait(() => document.querySelector('.usage-admin .usage-table'), '后台用量表未显示');
       if (!panel.textContent.includes('客户样本')) throw Error('后台角色统计缺少汇总数据');
+      const select = (label, value) => {
+        const field = [...document.querySelectorAll('.usage-admin .usage-toolbar label')].find(e => e.textContent.startsWith(label)).querySelector('select');
+        field.value = value; field.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      select('查看', 'environment');
+      await wait(() => panel.textContent.includes('测试环境别名'), '运行环境别名未显示');
+      select('查看', 'account');
+      await wait(() => panel.textContent.includes('sample@example.test'), '账号名称未显示');
+      select('口径', 'credits');
+      await wait(() => document.querySelector('.usage-cards dd')?.textContent === '0.625', 'Credits 汇总未显示');
+      select('口径', 'usd');
+      await wait(() => document.querySelector('.usage-cards dd')?.textContent === '$0.025', '美元汇总未显示');
+      (await wait(() => clickText(document, '应用'), '应用按钮未恢复')).click();
+      await wait(() => [...document.querySelectorAll('.usage-admin button.is-loading')].some(button => button.textContent.includes('加载中')), '应用缺少加载动画');
       (await wait(() => clickText(document,'官方费率维护'), '后台费率入口缺失')).click();
       await wait(() => document.querySelector('.usage-admin table')?.textContent.includes('gpt-6.2-sol'), '后台费率未显示');
-      return { adminUsage: true, rates: true };
+      return { adminUsage: true, rates: true, aliases: true, monetaryViews: true, applying: true };
     }
     (await wait(() => document.querySelector('button[aria-label="设置"]'), '前台设置入口缺失')).click();
     const toggle = await wait(() => document.querySelector('.usage-summary'), '前台消耗明细入口缺失');
+    const overlay = document.querySelector('.settings-overlay'), heading = overlay.querySelector('.panel-heading');
+    const initialTop = heading.getBoundingClientRect().top;
+    overlay.scrollTop = 200;
+    await new Promise(requestAnimationFrame);
+    if (overlay.scrollTop <= 0 || getComputedStyle(heading).position !== 'fixed' || heading.getBoundingClientRect().top !== initialTop)
+      throw Error('设置标题没有在内容滚动时固定');
+    overlay.scrollTop = 0;
     await wait(() => toggle.textContent.includes('2,000 TOKEN'), '折叠的 TOKEN 总量未显示');
     toggle.click();
     const panel = await wait(() => document.querySelector('.codex-usage .usage-table'), '展开后缺少模型明细表');
@@ -30,6 +51,11 @@ export async function checkQ261223Usage(send, admin) {
     for (const field of dateFields) field.dispatchEvent(new Event('input',{bubbles:true}));
     clickText(panel.closest('.codex-usage'),'查询').click();
     await wait(() => panel.textContent.includes('历史模型显示名'), '历史模型显示名被当前模型名称覆盖');
+    const session = document.querySelector('.usage-session .el-select__wrapper');
+    if (!session?.textContent.includes('全部会话')) throw Error('会话筛选默认值不正确');
+    session.click();
+    (await wait(() => [...document.querySelectorAll('.el-select-dropdown__item')].find(e => e.textContent.trim() === '会话筛选样本'), '会话筛选缺少已有会话')).click();
+    await wait(() => toggle.textContent.includes('1,000 TOKEN'), '前台未按会话筛选');
     const close = clickText(document.querySelector('.settings-overlay'), '返回工作台');
     if (!close) throw Error('没有找到设置关闭入口');
     close.click();
@@ -38,7 +64,7 @@ export async function checkQ261223Usage(send, admin) {
     Object.defineProperty(navigator, 'standalone', { configurable:true, value:true });
     window.open = () => { throw Error('独立应用不应打开外部窗口'); };
     view.click();
-    return { clientUsage: true };
+    return { clientUsage: true, sessionFilter: true, fixedSettingsHeading: true };
   };
   const r = await send('Runtime.evaluate', { expression: '(' + test.toString() + ')(' + JSON.stringify({admin}) + ')',
     awaitPromise: true, returnByValue: true });

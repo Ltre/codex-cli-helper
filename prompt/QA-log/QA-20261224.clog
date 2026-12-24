@@ -1,0 +1,1032 @@
+# QA-20261224
+
+条目ID Q-261223-3 / 开发续作与现场交接 / R01
+原始提问时间未提供。记录及答复时间 2026-12-24 05:05:48 +08:00。
+项目 codex-cli-helper，dev/2612-s3。见 doc/dev-progress/status.md 与 doc/dev-log/dev-20261224.md。
+
+[用户问题原文（主需求自仓库已归档文本摘录）]
+【旧】[Q-261223-3]问：
+
+	1、后台`codex用量`界面，当以`运行环境`查看时，应该要增加显示运行环境的`别名`列。
+
+	2、后台`codex用量`界面，点击`应用`时，应该要有醒目的loading特效。
+	
+	3、后台`codex用量`界面，当以`OpenAI账号`查看时，应该要增加显示OpenAI账号的`邮箱/账号名`列。
+
+	4、后台`codex用量`切换到`Credits等价值`和`API美元等价值`时并没有对应的等价值数据，只显示TOKEN数。
+	
+	5、前台web设置界面的`设置`与`返回工作台`所在的标题栏要固定fixed显示，不随下方内容滚动。
+	
+	6、前台web会话的输入框中的`审批选项选择`、`模型选择`、`推理强度选择`三个组件的拉出菜单的方式统一调整为向上拉出。目前现状是，默认是向下拉出，但因实际拉出菜单长度跟下方剩余可视空间的因素影响，只有`审批选项选择`是下拉，其它两个组件因为拉出后太长就变成上拉，因此不如统一显式指定以上拉为准。
+	
+	7、后台的`系统`界面，要增加关于`/opt/codex-web-provision/manage-customers`、`/opt/codex-web-provision/create-user`等的内容，也包括codexch-customer-shelld服务相关的内容（并以圆形i按钮附上此服务端使用说明）。
+	在`资产`->`服务与进程`区域，要在各个客户的service（类似于`codex-web-worker@1003.service`）右边加上服务管理按钮：启动/停止/重启。
+	
+	8、前台web点击`新建会话`，等了大概1秒才在会话列表中看到`新会话`加入列表中。这样用户体验很差。应该先在列表中快速显示新增的`新会话`，以及快速在会话内容区域显示`新会话`，再紧接着为`新会话`对接好所需的后端层面的东西。
+	注意，这个需求不是要你大改前后端逻辑，而只是界面交互上的优化！
+	
+	9、绑定了一个没有任何订阅套餐的openai账号，只能使用luna模型的那种。看到设置界面中的`当前环境消耗明细`数据是空的，但是已经跟codex提问了问题且有任务处理记录。
+	如图所示，`prompt/bug/bug-261224/free-codex-account-no-token-data.jpg`，大概过了5分钟还是10分钟，终于看到有统计数据了，如图所示，`prompt/bug/bug-261224/free-codex-account-delaynomore-token-data.jpg`。
+	
+	10、前台web设置界面的`当前环境消耗明细`区域，要再支持以会话筛选查看消耗明细，默认不选中具体的会话。这个筛选组件，放到`开始`、`结束`、`粒度`、`查询`所在的行的上一行中，显示为`选择会话 [SELECT组件]`，默认选中`全部会话`。筛选组件的样式要美观，且契合每一个主题。
+	
+	11、服务器SG_TX的后台`客户财务汇总`界面，在`消费构成`区域，百分比圆盘组件没有显示。如图`prompt/bug/bug-261224/finance-circle-missing.jpg`。操你妈！之前是有这个组件的！
+	
+	12、再次核对`prompt/idea/估算统计OpenAI消耗额度-261223/估算统计 OpenAI 消耗额度 — 需求与技术要点（精简版 v2）.md`，看看目前还有哪些点没有完成，要继续完成。
+	
+	13、请阅读并依据以下两份文档，开发「运行环境多 OpenAI 账号绑定切换与原生会话继承」功能：
+
+		a. `prompt/idea\codex多账号同环境内切换-261224/运行环境多OpenAI账号绑定切换与原生会话继承-需求及技术要点.md`
+		b. `prompt/idea\codex多账号同环境内切换-261224/source/Q.md`
+
+	**文档关系：** 第一份是最终需求及技术实施依据；第二份记录讨论过程、方案演变及否决意见。结合阅读，发生冲突时以第一份文档的最终决策为准。
+
+	请结合当前项目实际源码制定实施方案并完成开发，重点保证多账号认证隔离、账号切换与解绑安全、Codex 原生会话跨账号恢复及上下文继承、Token 统计连续性，以及多浏览器选项卡状态一致性。
+
+	不得破坏现有 Codex 原生回显、任务执行、登录及统计机制。对官方接口兼容性和跨账号会话恢复能力进行实际验证，不得以仅保留历史消息冒充成功恢复上下文。
+	
+	
+
+# 【新，【已优化旧提示词】[Q-261223-3] 问：
+
+
+	## 一、后台 Codex 用量统计
+
+	### 1. 以运行环境查看时增加环境别名列
+
+	后台「Codex 用量」界面，当统计维度切换为「运行环境」时，需要增加一列：
+
+	`别名`
+
+	显示各运行环境当前设置的别名，以便管理员区分不同运行环境。
+
+	### 2. 点击「应用」时增加醒目的 Loading 效果
+
+	后台「Codex 用量」界面，用户调整查询条件并点击「应用」后，需要显示醒目的 Loading 动画。
+
+	让用户能够明确识别当前正在应用筛选条件及加载统计数据，而不是在等待期间无法判断操作是否已经生效。
+
+	数据加载完成后，正常结束 Loading 状态。
+
+	### 3. 以 OpenAI 账号查看时增加账号标识列
+
+	后台「Codex 用量」界面，当统计维度切换为「OpenAI 账号」时，需要增加一列：
+
+	`邮箱/账号名`
+
+	显示对应 OpenAI 账号的邮箱或账号名称，以便管理员识别具体统计数据属于哪个 OpenAI 账号。
+
+	### 4. 修复 Credits 等价值及 API 美元等价值没有显示对应数据的问题
+
+	后台「Codex 用量」界面，目前切换到以下两种统计视角时：
+
+	- `Credits等价值`
+	- `API美元等价值`
+
+	没有显示对应的等价值数据，仍然只显示 TOKEN 数量。
+
+	需要排查并修复这两种统计视角的数据计算及展示问题，确保：
+
+	- 选择 `Credits等价值` 时，显示对应的 Credits 等价值数据。
+	- 选择 `API美元等价值` 时，显示对应的 API 美元等价值数据。
+	- 不再出现切换了统计视角，却仍然只显示 TOKEN 数量的情况。
+
+	需要结合现有官方 Credits 计价及 API 美元价格两套统计口径进行核查，不得将两者混为一谈。
+
+	## 二、前台 Web 界面交互调整
+
+	### 5. 固定设置界面的标题栏
+
+	前台 Web 设置界面中，包含「设置」与「返回工作台」两个组件的标题栏，需要固定使用 `position: fixed` 显示。
+
+	用户向下滚动设置界面内容时，该标题栏始终固定在视口顶部，不随下方内容一起滚动。
+
+	不得影响设置界面原有的滚动区域、内容布局及移动端适配。
+
+	### 6. 统一会话输入框三个选择组件的菜单弹出方向
+
+	前台 Web 会话输入框中，以下三个组件的下拉菜单弹出方向需要统一调整为向上弹出：
+
+	- 审批选项选择
+	- 模型选择
+	- 推理强度选择
+
+	目前的情况是：
+
+	默认情况下，三个组件均倾向于向下弹出，但由于菜单实际长度及下方剩余可视空间不同：
+
+	- 「审批选项选择」目前表现为向下弹出。
+	- 「模型选择」和「推理强度选择」由于菜单较长，实际变成向上弹出。
+
+	这种弹出方向不统一。
+
+	本次要求对上述三个组件显式指定向上弹出，不再依赖组件根据剩余可视空间自动判断弹出方向。
+
+	保持三个组件原有选项、选择逻辑及其他交互功能不变。
+
+	## 三、后台系统管理与客户服务管理
+
+	### 7. 完善后台「系统」界面的辅助程序及客户服务管理
+
+	后台「系统」界面需要增加关于以下辅助程序及服务的管理信息：
+
+	- `/opt/codex-web-provision/manage-customers`
+	- `/opt/codex-web-provision/create-user`
+	- `codexch-customer-shelld` 服务及其相关运行信息。
+
+	同时，在相关 `codexch-customer-shelld` 服务信息旁增加圆形 `i` 按钮，点击后显示该服务端的使用说明，介绍其用途及相关运维操作方式。
+
+	此外，在后台「资产」→「服务与进程」区域中，需要增加客户服务管理操作。
+
+	对于各个客户对应的 systemd service，例如：
+
+	`codex-web-worker@1003.service`
+
+	在服务名称右侧增加服务管理按钮，支持：
+
+	- 启动
+	- 停止
+	- 重启
+
+	需要能够针对具体客户的服务执行相应操作，而不是只能查看服务状态。
+
+	## 四、前台 Web 会话及 Token 统计
+
+	### 8. 优化新建会话的前台显示速度
+
+	前台 Web 点击「新建会话」后，目前大约需要等待1秒，新的「新会话」才会出现在会话列表中。
+
+	这种等待会让用户感觉新建操作没有及时响应。
+
+	需要调整新建会话的前台交互顺序：
+
+	1. 用户点击「新建会话」后，立即在会话列表中显示新的「新会话」。
+	2. 同时，立即在会话内容区域显示对应的新会话界面。
+	3. 随后再完成该新会话所需的后端初始化及相关连接。
+
+	**特别注意：本需求只是界面交互及显示时序上的优化，不是要求大幅改动前后端业务逻辑。**
+
+	应尽可能复用现有会话创建机制，不得因为提前显示新会话而破坏原有会话创建、消息发送、Codex 原生会话绑定及其他功能。
+
+	### 9. 排查免费 Codex 账号的 Token 消耗统计数据出现延迟的问题
+
+	绑定一个没有任何订阅套餐、只能使用 Luna 模型的 OpenAI 账号后，发现前台 Web 设置界面中的：
+
+	`当前环境消耗明细`
+
+	没有显示任何统计数据。
+
+	但实际上，该账号已经向 Codex 提交了问题，并且存在对应的任务处理记录。
+
+	当时的情况：
+
+	- 初始查看时，消耗明细为空。
+	- 大约等待5分钟或10分钟后，终于出现了统计数据。
+
+	相关截图：
+
+	- 初始没有统计数据：
+
+	  `prompt/bug/bug-261224/free-codex-account-no-token-data.jpg`
+
+	- 等待一段时间后出现统计数据：
+
+	  `prompt/bug/bug-261224/free-codex-account-delaynomore-token-data.jpg`
+
+	需要结合实际源码排查免费 Codex 账号的 Token 使用量采集、记录入库、统计查询及前台刷新机制。
+
+	重点确认为什么任务已经产生处理记录，但前台消耗明细需要等待约5～10分钟才出现统计数据。
+
+	需要查明具体延迟发生在哪个环节，并确保不同订阅类型的 OpenAI 账号均能够正常统计其实际 Token 消耗。
+
+	### 10. 前台「当前环境消耗明细」增加按会话筛选功能
+
+	前台 Web 设置界面的「当前环境消耗明细」区域，需要增加按照会话筛选查看 Token 消耗明细的功能。
+
+	**（1）筛选组件的位置**
+
+	在现有查询条件：
+
+	`开始`、`结束`、`粒度`、`查询`
+
+	所在行的上方，单独增加一行。
+
+	显示形式：
+
+	`选择会话 [SELECT组件]`
+
+	**（2）默认选项**
+
+	SELECT 组件默认选中：
+
+	`全部会话`
+
+	即默认不限定某一个具体会话，显示当前环境下所有会话的消耗明细。
+
+	**（3）筛选功能**
+
+	用户选择具体会话后，只显示该会话对应的 Token 消耗数据。
+
+	选择「全部会话」时，恢复显示当前环境下全部会话的消耗数据。
+
+	筛选结果应与原有开始时间、结束时间及统计粒度等查询条件共同生效。
+
+	**（4）视觉要求**
+
+	SELECT 组件需要具有美观的视觉样式，并且与前台 Web 当前使用的每一种主题保持协调。
+
+	不得破坏原有 Token 消耗统计、时间筛选、粒度切换及展开查看等功能。
+
+	## 五、后台客户财务汇总
+
+	### 11. 修复 SG_TX 客户财务汇总中消费构成百分比圆盘不显示的问题
+
+	SG_TX 服务器后台「客户财务汇总」界面中，「消费构成」区域的百分比圆盘组件没有正常显示。
+
+	相关截图：
+
+	`prompt/bug/bug-261224/finance-circle-missing.jpg`
+
+	操你妈！之前是有这个组件的！
+
+	需要结合当前源码排查该组件不显示的原因，并恢复原有百分比圆盘展示。
+
+	要求：
+
+	- 恢复「消费构成」区域原有的百分比圆盘组件。
+	- 正确显示各类消费所占的比例。
+	- 不得因为修复而破坏其他财务统计数据、图表及汇总功能。
+
+	## 六、OpenAI 额度统计需求核对
+
+	### 12. 重新核对 OpenAI 消耗额度统计需求文档，补齐尚未完成的功能
+
+	重新阅读以下最终需求及技术要点文档：
+
+	`prompt/idea/估算统计OpenAI消耗额度-261223/估算统计 OpenAI 消耗额度 — 需求与技术要点（精简版 v2）.md`
+
+	结合 `dev/2612-s3` 分支当前实际源码及已经实现的功能，逐项核对文档中的需求。
+
+	明确区分：
+
+	- 已完成的功能。
+	- 已实现但尚未完整满足要求的功能。
+	- 尚未实现的功能。
+
+	对于尚未完成的部分，继续完成开发。
+
+	不得仅依据界面上已经出现统计数据，就认定对应统计功能已经完整实现。需要核对实际统计逻辑、数据来源、统计维度、计算口径、后台展示及前台展示是否符合文档要求。
+
+	最终以该文档为依据，确保尚未完成的需求得到补齐。
+
+	## 七、运行环境多 OpenAI 账号绑定切换与原生会话继承
+
+	### 13. 开发运行环境多 OpenAI 账号绑定切换与原生会话继承功能
+
+	请阅读并依据以下两份文档，结合当前项目实际源码，完成「运行环境多 OpenAI 账号绑定切换与原生会话继承」功能的开发。
+
+	**a. 最终需求及技术实施依据：**
+
+	`prompt/idea/codex多账号同环境内切换-261224/运行环境多OpenAI账号绑定切换与原生会话继承-需求及技术要点.md`
+
+	**b. 原始讨论及决策记录：**
+
+	`prompt/idea/codex多账号同环境内切换-261224/source/Q.md`
+
+	**文档关系：**
+
+	第一份文档是最终需求及技术实施依据；第二份文档记录需求讨论过程、方案演变及已经否决的意见。
+
+	两份文档如有冲突，以第一份文档中的最终决策为准，不得将第二份文档中已经否决或被替代的方案重新引入。
+
+	结合当前项目实际源码制定实施方案并完成开发。
+
+	重点保证以下方面：
+
+	1. **多账号认证隔离**
+
+	   同一个运行环境支持绑定多个 OpenAI 账号，确保各账号的认证信息及登录状态相互隔离，不发生账号凭据串用。
+
+	2. **账号切换与解绑安全**
+
+	   确保账号切换、账号解绑等操作符合最终需求文档中的安全约束，不得误删其他账号的认证信息或影响其他账号的正常使用。
+
+	3. **Codex 原生会话跨账号恢复及上下文继承**
+
+	   切换 OpenAI 账号后，能够按照最终方案恢复对应的 Codex 原生会话，并正确继承原有上下文。
+
+	   不能仅仅保留或重新展示历史消息，就将其认定为成功恢复了原生会话及上下文。
+
+	4. **Token 统计连续性**
+
+	   多账号切换过程中，必须保证 Token 消耗记录能够正确归属对应的 OpenAI 账号及运行环境，避免统计数据丢失、重复或错误归属。
+
+	5. **多浏览器选项卡状态一致性**
+
+	   同一个运行环境在多个浏览器选项卡中使用时，账号绑定、当前账号及切换状态必须符合最终需求文档中的一致性要求，不得出现账号状态串换或显示不一致。
+
+	6. **现有业务兼容性**
+
+	   不得破坏现有 Codex 原生回显、任务执行、登录机制及 Token 统计机制。
+
+	   需要结合当前项目实际实现，确保新功能与现有业务机制正确衔接。
+
+	7. **实际兼容性验证**
+
+	   对 Codex 官方接口兼容性及跨账号原生会话恢复能力进行实际验证。
+
+	   必须能够证明原生会话及上下文确实得到恢复，不能仅凭历史消息仍然可见，就认定恢复成功。
+
+	完成必要的自动化测试、实际功能验证及原有业务回归测试，确保多账号切换功能不会影响现有运行环境中的 Codex 任务及其他业务功能。
+
+[用户后续补充原文]
+测试环境怎么变这样了？环境名称变成很乱的字符串，
+你可别发布到SG_PROD和SG_TX环境
+现在测试环境这狗操的状态，我也没办法登录官方OPENAI账号！
+都不知道你在搞什么鸡巴
+已经准备好了，codext和codext2
+下次他妈的别把测试环境搞坏了！
+我看测试环境也没法绑定两个账号啊
+这他妈怎么绑定第二个？
+所以他妈的怎么配合你测试两个openai账号切换？
+简单告诉你，codext环境里的openai账号，和codex-2环境里的openai账号，刚好是两个不同的openai账号，你自己慢慢拿auth.json去测吧
+之前不是已经写好了运维shell服务了吗？那你就应该在DEPLOY账号能够登录到各个客户的用户名下拿到auth.json
+老子没执行！额度快没了！
+赶紧总结交接！你个傻逼办事不力
+
+[AI 可见分析摘要与操作记录]
+本地源码、Chrome 夹具与实际 SG_TEST 原生协议验证分别记录。用户已授权同服务器运维 Shell 取用两份指定测试凭据，未输出秘密。普通和压缩上下文两组原生续聊成功。唯一发布尝试仅针对 SG_TEST，受旧版辅助程序预检阻塞。用户未运行 root 更新并要求暂停交接。
+测试及失败见 doc/acceptance/20261224-R01-auto-Q-261223-3-用量与多账号.md。
+
+[AI正式回答原文]
+已暂停。**SG_TEST 仍在旧版，SG_PROD 和 SG_TX 未发布。**
+
+- **已验证** · SG_TEST 用两个真实 OpenAI 账号完成了 A→B→A。普通会话和原生压缩后的会话均沿用原 Thread ID，并正确复述了旧上下文里的随机标记。原凭据和会话未改动。
+- **发布卡点** · SG_TEST 已上传并校验发布包，旧版运维助手的 `provision verify` 要求 root，预检在停服前退出。前后台复查均为 200，PWA 已恢复到 `codext`。线上旧版还没有「绑定新账号」按钮。
+- **接手第一步** · 先读交接检查点。只在 SG_TEST 以 root 用当前完整 `tool/create-deploy-user` 目录执行 `sh ./create-deploy-user.sh`。随后以 Deploy 执行 `/usr/local/lib/codexch-customer-shell/provision verify`，通过后只发布 SG_TEST，并验收绑定、切换、解绑、双标签同步和 Worker 按钮。 [交接检查点](E:/Workspaces/github/Ltre/codex-cli-helper/doc/dev-progress/status.md) · [逐项验收](E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261224-R01-auto-Q-261223-3-用量与多账号.md)
+
+[本次已修改文件与增删行数]
+与起始干净 HEAD 2f5d4faa9ee20d1c9d8e83768e33980470dcbe36 比较。下附同一统计。
+13	0	apps/server/codex-account.ts
+14	3	apps/server/codex-usage-ledger.ts
+39	16	apps/server/codex-usage-source.ts
+11	2	apps/server/codex.ts
+22	7	apps/server/conversations.ts
+94	19	apps/server/gateway.ts
+11	0	apps/server/manager.ts
+13	2	apps/server/system-metrics.ts
+153	7	apps/server/worker.ts
+41	2	apps/web/src/AdminSystem.vue
+3	1	apps/web/src/App.vue
+81	7	apps/web/src/ClientSettings.vue
+99	16	apps/web/src/ClientWorkspace.vue
+3	3	apps/web/src/CodexSignIn.vue
+39	10	apps/web/src/CodexUsagePanel.vue
+11	7	apps/web/src/CustomerFinance.vue
+2	0	doc/deploy/r01-build-and-deploy.md
+4	0	doc/dev-progress/R01.md
+2	0	doc/dev-progress/acceptance.md
+11	0	doc/dev-progress/status.md
+17	0	test/admin-operations.test.ts
+18	1	test/codex-usage.test.ts
+6	1	test/e2e/chrome-viewport.mjs
+28	2	test/e2e/codex-usage-browser.mjs
+17	4	test/e2e/totp-page-fixture.mjs
+9	1	test/e2e/workspace-261223-browser.mjs
+29	2	tool/create-deploy-user/manage-services.sh
+185	0	apps/server/codex-credentials.ts
+27	0	doc/acceptance/20261224-R01-auto-Q-261223-3-用量与多账号.md
+427	0	doc/dev-progress/acceptance-snapshot/acceptance-20261224-050240.md
+495	0	doc/dev-progress/status-snapshot/status-20261224-050240.md
+10	0	prompt/routemap/change-requests/20261224-Q-261223-3-用量与多账号.md
+77	0	test/codex-credentials.test.ts
+67	0	doc/dev-log/dev-20261224.md
+394	0	prompt/QA-log/QA-20261224.clog
+
+[可复制Git title]
+完善 Codex 用量统计、工作台与多账号切换
+
+[可复制Git description]
+补齐用量显示、工作台和认证隔离，实际验证普通及压缩上下文原生续接。SG_TEST 发布待 root 更新，未发布 SG_PROD 或 SG_TX。没有 Git 写操作。
+
+
+---
+Q-261223-3｜文档维护／非开发轮次
+原始提问时间未提供。记录与回复时间 2026-12-24 05:08:47 +08:00。
+实际分支 dev/2612-s3，HEAD 2f5d4faa9ee20d1c9d8e83768e33980470dcbe36。
+
+[用户问题原文]
+给我一段能直接复制到新会话的接手提示词。写清楚先读哪份交接文档、SG_TEST 的 root 更新还没执行、更新后怎么验证和发布
+
+你提到“现有运维 Shell 的 EXEC 正常，但服务器安装的是旧版 provision，连只读 verify 也要求 root。第 7 项新增的 Worker 启停按钮同样需要更新 root 辅助程序。请只在 SG_TEST，把当前仓库的完整 tool/create-deploy-user 目录复制到 root 管理的目录，在该目录以 root 执行 chmod -R go-w .，然后执行 sh ./create-deploy-user.sh  ”
+
+你确定之前执行过旧版的create-deploy-user.sh  的服务器，还能重复执行第二次这个新脚本吗
+
+之前不都是以补丁脚本的方式来对之前部署过旧服务的机器进行处理的吗
+
+[可见分析与操作]
+只读核对初始化源码、旧机回执和预检。不执行远程、发布、构建或 Git 写操作。
+
+[AI正式回答原文]
+**新版 `create-deploy-user.sh` 支持在符合预期的旧部署上重跑。SG_TEST 这次是否满足全部前置条件，还没有用 root 核验。** 之前确实用过专项补丁，SG_TEST 的独立运维 Shell 就是补装的。上一轮我把「可以重跑」直接当成了「这台应该整套重跑」，建议得太宽。 [初始化说明](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/README.md:61) · [旧机补装记录](E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261223-R01-manual-Q-261223-1-独立运维Shell初始化.md:9)
+
+兼容时，整套脚本会保留现有 Deploy 的 UID、HOME 和密码，但会校正发布目录权限、重装三个辅助程序及受限 sudo 配置，并重载 systemd 定义、同步运维 Socket。安装分步生效，失败不会自动回滚。**SG_TEST 建议先核对现场，优先准备只更新运维 Shell 校验程序和 `manage-services` 的专项补丁。** 本次只做了源码核对和交接记录。 [初始化实现](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/create-deploy-user.sh:240) · [运维 Shell 安装实现](E:/Workspaces/github/Ltre/codex-cli-helper/tool/create-deploy-user/customer-shell/install.sh:112)
+
+### 可直接复制到新会话
+
+```text
+接续 Q-261223-3。工作目录 E:/Workspaces/github/Ltre/codex-cli-helper。
+
+1. 先读 README.md、AGENTS.md，再读 doc/dev-progress/status.md 中「2026-12-24｜Q-261223-3 用量、工作台和多账号」交接检查点。对照 doc/acceptance/20261224-R01-auto-Q-261223-3-用量与多账号.md 与 doc/deploy/r01-build-and-deploy.md 中「已部署服务器的受限辅助程序升级」。只读核对分支、HEAD、暂存区和工作区，保留已有改动。原基线为 dev/2612-s3 / 2f5d4faa9ee20d1c9d8e83768e33980470dcbe36。
+
+2. SG_TEST 的 root 更新还没执行。上轮发布包上传并校验通过，但旧版 /usr/local/lib/codexch-customer-shell/provision 的 verify 要求 root，发布在停服前退出。线上仍是 20261223-0e817e0519bd448faba2aa4a909315eb，复查前后台均为 200。独立运维 Shell 的 EXEC 已正常。只允许处理和发布 SG_TEST，禁止向 SG_PROD、SG_TX 发布。Nginx 由我管理，禁止改动或重载。禁止切分支、暂存、提交或推送。
+
+3. 把 SG_TEST 当作已部署旧机。先核对当前源码和现场安装状态。优先准备可审查、可回退的 root 专项更新，覆盖独立运维 Shell 的只读 verify 和支持 Worker 启停的 /opt/codex-web-provision/manage-services。核对现有文件的来源标记、属主、权限及兼容性，写清备份和回退。不要擅自重跑整套初始化、扩大 sudo、跳过发布预检或生成额外归档。如果现场核对后确实更适合重跑完整的 tool/create-deploy-user/create-deploy-user.sh，先说明原因和会改动的范围，等我确认后再由 root 执行。遇到旧机状态不匹配时保留现有安装。
+
+4. 我完成 root 更新后，用 Deploy 身份直接运行 /usr/local/lib/codexch-customer-shell/provision verify，确认退出码 0，核对受管 Socket，并用同版 check-deploy-user.sh 复查。请同时让 root 核对已安装的 manage-services 与本轮源码一致，避免只修通发布预检而漏了第 7 项。发布前核对 SG_TEST 的任务、排队和构建产物，确认可安全重启。产物已核对与本轮源码匹配时执行 ./tool/deploy-via-ssh/deploy.ps1 -Profile SG_TEST -SkipBuild。产物不匹配时先走正常构建再发布。若 root 更新尚未落实、校验失败、任务仍在执行或状态不明，保持旧版并记录原因。
+
+5. 发布后核对前后台健康、公网 HTTPS、实际线上构建 ID、PWA 首页引用的资源、匿名接口 401 和独立运维 Shell。登录 SG_TEST PWA，确认当前环境显示正常，设置里出现「绑定新账号」。完成绑定、A→B→A、解绑、双标签同步及 Worker 启停复验。Worker 启停仅在空闲测试 Worker 上执行。普通和原生压缩上下文的 A→B→A 已在同一 Thread ID 上实测通过，不能把这项结果当作新版 Web 全链路已经验收。更新原交接记录，写清发布结果和未验项。
+```
+
+**Git Title**
+
+```text
+docs: 明确 SG_TEST 旧机辅助程序升级与发布交接
+```
+
+**Git Description**
+
+```text
+记录旧机整套初始化的兼容条件和副作用，明确优先核对专项更新范围。SG_TEST 的 root 更新仍待执行。本次仅做源码核对和交接记录，未执行远程更新、业务发布或 Git 写入。
+```
+
+[本次逐文件增删｜以本次开始的工作区内容为基准]
+doc/dev-progress/status.md +2/-0
+doc/dev-progress/status-snapshot/status-20261224-050847.md +506/-0
+doc/dev-log/dev-20261224.md +12/-0
+prompt/QA-log/QA-20261224.clog +57/-0
+
+
+---
+Q-261224-1｜开发续作与旧机专项更新｜R01
+用户发送时刻未提供。首次记录时间 
+2026-12-24 06:21:25 +08:00
+。
+dev/2612-s3 / 2f5d4faa9ee20d1c9d8e83768e33980470dcbe36。见 doc/dev-progress/status.md 和 doc/dev-log/dev-20261224.md。
+
+[用户问题原文（当前工作区归档版本）]
+【旧】[Q-261224-1]问（接续Q-261223-3）：
+
+
+	上一轮任务[Q-261223-3]因额度不足主动中断，有交接记录。部分问答记录在`prompt/prompt-261201.md` 的 26656-27223 行。
+	工作区未提交/未跟踪的文件相对HEAD的差异就是[Q-261223-3]的执行产物。
+
+	接续 Q-261223-3。工作目录 E:/Workspaces/github/Ltre/codex-cli-helper。
+
+	1. 先读 README.md、AGENTS.md，再读 doc/dev-progress/status.md 中「2026-12-24｜Q-261223-3 用量、工作台和多账号」交接检查点。对照 doc/acceptance/20261224-R01-auto-Q-261223-3-用量与多账号.md 与 doc/deploy/r01-build-and-deploy.md 中「已部署服务器的受限辅助程序升级」。只读核对分支、HEAD、暂存区和工作区，保留已有改动。原基线为 dev/2612-s3 / 2f5d4faa9ee20d1c9d8e83768e33980470dcbe36。
+
+	2. SG_TEST 的 root 更新还没执行。上轮发布包上传并校验通过，但旧版 /usr/local/lib/codexch-customer-shell/provision 的 verify 要求 root，发布在停服前退出。线上仍是 20261223-0e817e0519bd448faba2aa4a909315eb，复查前后台均为 200。独立运维 Shell 的 EXEC 已正常。只允许处理和发布 SG_TEST，禁止向 SG_PROD、SG_TX 发布。Nginx 由我管理，禁止改动或重载。禁止切分支、暂存、提交或推送。
+
+	3. 把 SG_TEST 当作已部署旧机。先核对当前源码和现场安装状态。优先准备可审查、可回退的 root 专项更新，覆盖独立运维 Shell 的只读 verify 和支持 Worker 启停的 /opt/codex-web-provision/manage-services 。核对现有文件的来源标记、属主、权限及兼容性，写清备份和回退。不要擅自重跑整套初始化、扩大 sudo、跳过发布预检或生成额外归档。如果现场核对后确实更适合重跑完整的 tool/create-deploy-user/create-deploy-user.sh，先说明原因和会改动的范围，等我确认后再由 root 执行。遇到旧机状态不匹配时保留现有安装。如果不合适执行create-deploy-user.sh，那就直接给 SG_TEST 准备旧机用的 root 专项补丁，只更新运维 Shell 的 provision verify 和支持 Worker 启停的 manage-services。先做本地验证，写清备份、回退和我需要执行的命令。别重跑整套初始化，别破坏已有的服务器数据。
+
+	4. 等我完成 root 更新后，用 Deploy 身份直接运行 /usr/local/lib/codexch-customer-shell/provision verify，确认退出码 0，核对受管 Socket，并用同版 check-deploy-user.sh 复查。请同时让 root 核对已安装的 manage-services 与本轮源码一致，避免只修通发布预检而漏了第 7 项。发布前核对 SG_TEST 的任务、排队和构建产物，确认可安全重启。产物已核对与本轮源码匹配时执行 ./tool/deploy-via-ssh/deploy.ps1 -Profile SG_TEST -SkipBuild。产物不匹配时先走正常构建再发布。若 root 更新尚未落实、校验失败、任务仍在执行或状态不明，保持旧版并记录原因。
+
+	5. 发布后核对前后台健康、公网 HTTPS、实际线上构建 ID、PWA 首页引用的资源、匿名接口 401 和独立运维 Shell等。
+	更新原交接记录，写清发布结果和未验项。
+
+
+# 【新，已优化旧提示词】 [Q-261224-1] 问（接续 Q-261223-3）
+
+	## 一、任务背景与工作区状态
+
+	上一轮任务 `[Q-261223-3]` 因 Codex 额度不足而主动中断，已有交接记录。
+
+	部分问答记录位于：
+
+	`prompt/prompt-261201.md`
+
+	具体范围：第 26656～27223 行。
+
+	上一轮工作区中，所有相对于 HEAD 的未提交及未跟踪文件差异，均属于 `[Q-261223-3]` 的执行产物。
+
+	**本轮任务必须接续上一轮实际工作状态，不得将其视为全新任务。**
+
+	工作目录：
+
+	`E:/Workspaces/github/Ltre/codex-cli-helper`
+
+	目标分支：
+
+	`dev/2612-s3`
+
+	原始基线：
+
+	2f5d4faa9ee20d1c9d8e83768e33980470dcbe36
+
+	## 二、开始工作前的核对要求
+
+	### 1. 阅读项目文档及交接记录
+
+	依次阅读：
+
+	1. `README.md`
+	2. `AGENTS.md`
+	3. `doc/dev-progress/status.md`
+
+	重点阅读 `doc/dev-progress/status.md` 中以下交接检查点：
+
+	`2026-12-24｜Q-261223-3 用量、工作台和多账号`
+
+	同时对照以下两份文档：
+
+	- `doc/acceptance/20261224-R01-auto-Q-261223-3-用量与多账号.md`
+	- `doc/deploy/r01-build-and-deploy.md` 中的「已部署服务器的受限辅助程序升级」章节。
+
+	### 2. 只读核对 Git 状态
+
+	核对当前：
+
+	- 分支名称。
+	- HEAD 提交。
+	- 暂存区状态。
+	- 工作区已修改文件。
+	- 未跟踪文件。
+
+	确认当前工作区与上一轮交接记录之间的对应关系，识别已经完成及尚未完成的工作。
+
+	**必须保留现有所有改动。**
+
+	禁止：
+
+	- 切换分支。
+	- 暂存文件。
+	- 提交。
+	- 推送。
+	- 擅自清理、覆盖或还原已有工作区内容。
+
+	如果实际分支、HEAD 或工作区状态与交接记录存在差异，应先识别差异，再决定后续操作，不得擅自覆盖已有成果。
+
+	## 三、SG_TEST 旧服务器辅助程序专项更新
+
+	### 1. 当前现场状态
+
+	上一轮任务已经完成 SG_TEST 发布包上传及校验，但正式发布尚未执行。
+
+	具体情况：
+
+	- SG_TEST 的 root 更新尚未执行。
+
+	- 旧版 `/usr/local/lib/codexch-customer-shell/provision` 的 `verify` 操作要求 root 权限。
+
+	- 上一轮发布在停服之前，因为该校验未通过而退出。
+
+	- 线上仍然运行旧版：
+
+	  `20261223-0e817e0519bd448faba2aa4a909315eb`
+
+	- 复查时，前台及后台 HTTP 状态均为 200。
+
+	- 独立运维 Shell 的 EXEC 功能已经正常。
+
+	本轮只允许处理及发布：
+
+	`SG_TEST`
+
+	明确禁止向以下服务器发布：
+
+	- `SG_PROD`
+	- `SG_TX`
+
+	**Nginx 完全由我管理，禁止修改 Nginx 配置、重载或重启 Nginx。**
+
+	### 2. 按已部署旧机处理，先核对现场
+
+	将 SG_TEST 视为已经部署并运行的旧服务器，而不是一台等待初始化的新服务器。
+
+	先结合当前源码及现场实际安装状态，核对：
+
+	- 独立运维 Shell 的安装文件。
+	- `/usr/local/lib/codexch-customer-shell/provision` 的实际版本及权限要求。
+	- `/opt/codex-web-provision/manage-services` 的实际版本及功能。
+	- 现有文件的来源标记。
+	- 文件属主及权限。
+	- 当前 Python 版本及兼容性。
+	- systemd Socket Activation、Unix Socket 及相关服务状态。
+
+	重点确认现场安装状态与本轮源码之间的差异。
+
+	### 3. 优先准备旧机专用 root 更新补丁
+
+	优先采用可审查、可备份、可回退的 root 专项更新方式。
+
+	本轮需要覆盖两个方面：
+
+	**（1）独立运维 Shell**
+
+	修正：
+
+	`/usr/local/lib/codexch-customer-shell/provision`
+
+	使其只读 `verify` 操作能够按照预期完成，不再出现旧版本要求 root 才能执行的问题。
+
+	**（2）客户服务管理辅助程序**
+
+	更新：
+
+	`/opt/codex-web-provision/manage-services`
+
+	确保其具备本轮源码要求的客户 Worker 服务管理能力，特别是：
+
+	- 启动 Worker。
+	- 停止 Worker。
+	- 重启 Worker。
+
+	不得只修复独立运维 Shell 的发布预检，而遗漏客户 Worker 服务管理功能。
+
+	### 4. 更新方式及安全边界
+
+	优先准备适用于 SG_TEST 现有安装状态的 root 专项补丁。
+
+	必须明确：
+
+	- 更新哪些文件。
+	- 各文件的来源及版本。
+	- 更新前如何备份。
+	- 更新后属主及权限。
+	- 对现有服务和运行状态的影响。
+	- 更新失败时如何回退。
+	- 需要由我执行的 root 命令。
+
+	不得：
+
+	- 擅自重跑整套初始化。
+	- 扩大 DEPLOY 的 sudo 权限。
+	- 跳过发布预检。
+	- 生成额外归档。
+	- 覆盖或破坏现有服务器数据。
+	- 在旧机状态不匹配时强行安装。
+
+	**如果现场核对后确实认为需要重新执行完整的 `tool/create-deploy-user/create-deploy-user.sh`，必须先说明原因、具体执行范围及对现有安装的影响，等待我明确确认后才能执行。**
+
+	如果不适合重跑 `create-deploy-user.sh`，则直接为 SG_TEST 准备旧机专用 root 专项补丁，仅更新：
+
+	1. 独立运维 Shell 的 `provision verify`。
+	2. 支持 Worker 启停的 `manage-services`。
+
+	不得借此扩大更新范围。
+
+	## 四、root 更新完成后的验证与正式发布
+
+	### 1. 等待人工完成 root 更新
+
+	root 专项更新需要由我在 SG_TEST 上执行。
+
+	在我完成更新之前，不得擅自进入正式发布阶段。
+
+	### 2. Deploy 身份验证
+
+	root 更新完成后，使用 Deploy 身份直接执行：
+
+	```bash
+	/usr/local/lib/codexch-customer-shell/provision verify
+	```
+
+	要求：
+
+	- 命令正常执行。
+	- 退出码为 `0`。
+	- 核对受管 Socket 状态。
+	- 使用同版 `check-deploy-user.sh` 再次检查。
+
+	同时，需要让 root 核对服务器上已经安装的：
+
+	`/opt/codex-web-provision/manage-services`
+
+	确认其内容与本轮源码一致，且具备预期的 Worker 启停功能。
+
+	不能只验证 `provision verify` 通过，就认定整项辅助程序更新已经完成。
+
+	### 3. 正式发布前的安全检查
+
+	发布前，重新核对 SG_TEST：
+
+	- 当前运行任务。
+	- 排队中的任务。
+	- 当前构建产物。
+	- 构建产物与本轮源码的对应关系。
+	- 发布及重启是否安全。
+
+	**只有确认服务器不存在仍在执行的任务、没有不确定的任务状态，并且发布条件满足后，才能继续。**
+
+	如果 root 更新尚未落实、验证失败、任务仍在执行，或者任务状态不明确：
+
+	- 保留线上旧版本。
+	- 不执行正式发布。
+	- 记录具体阻塞原因及尚未满足的条件。
+
+	### 4. 正式发布命令
+
+	如果已经确认现有构建产物与本轮源码匹配，直接使用：
+
+	```powershell
+	./tool/deploy-via-ssh/deploy.ps1 -Profile SG_TEST -SkipBuild
+	```
+
+	如果构建产物与本轮源码不匹配，则先执行正常构建，再进行发布。
+
+	不得为了省略构建而使用与当前源码不匹配的旧产物。
+
+	## 五、发布后的验收
+
+	正式发布成功后，对 SG_TEST 进行实际验证。
+
+	至少核对以下项目：
+
+	### 1. 前后台健康状态
+
+	- 前台 HTTP 健康状态。
+	- 后台 HTTP 健康状态。
+	- 公网 HTTPS 访问情况。
+
+	### 2. 实际线上版本
+
+	- 实际线上构建 ID。
+	- 确认线上版本与本轮预期发布版本一致。
+	- 确认没有出现旧资源或旧构建残留导致的版本混用。
+
+	### 3. PWA 首页及资源
+
+	- PWA 首页实际引用的资源。
+	- 首页引用资源与当前线上构建是否匹配。
+	- 页面加载及资源获取是否正常。
+
+	### 4. 匿名接口权限
+
+	核对需要登录才能访问的匿名接口，确认未认证请求返回：
+
+	`401`
+
+	不得因本轮辅助程序更新及正式发布而破坏现有鉴权机制。
+
+	### 5. 独立运维 Shell
+
+	重新核对：
+
+	- `provision verify`。
+	- 受管 Socket。
+	- EXEC 功能。
+	- 相关辅助服务状态。
+	- `manage-services` 的实际安装版本。
+	- Worker 启停功能。
+
+	确保本轮更新的两个辅助程序均已正确安装并正常工作。
+
+	## 六、更新交接记录
+
+	完成本轮工作后，更新：
+
+	`doc/dev-progress/status.md`
+
+	重点更新：
+
+	`2026-12-24｜Q-261223-3 用量、工作台和多账号`
+
+	交接检查点。
+
+	记录内容包括：
+
+	1. 本轮实际完成的工作。
+	2. SG_TEST root 专项更新结果。
+	3. Deploy 身份 `verify` 验证结果及退出码。
+	4. 受管 Socket 核对结果。
+	5. `check-deploy-user.sh` 检查结果。
+	6. `manage-services` 安装及 Worker 启停验证结果。
+	7. 正式发布结果及线上构建 ID。
+	8. 前后台、公网 HTTPS、PWA 资源及匿名接口验收结果。
+	9. 尚未验证的项目。
+	10. 因条件不满足而未执行的操作及具体原因。
+
+	如果本轮未能完成正式发布，必须如实记录线上仍保留的旧版本，不得将准备完成或局部验证通过描述为发布成功。
+
+	---
+
+	## 七、全程执行约束
+
+	- 本轮是 `[Q-261223-3]` 的续接任务，必须继承上一轮工作区及交接状态。
+	- 目标分支为 `dev/2612-s3`，不得切换分支。
+	- 不得丢失、覆盖或清理已有未提交及未跟踪文件。
+	- 不得暂存、提交或推送。
+	- 只允许发布 SG_TEST，禁止发布 SG_PROD、SG_TX。
+	- 禁止修改、重载或重启 Nginx。
+	- 不得扩大 DEPLOY 权限。
+	- 不得擅自重跑整套初始化。
+	- 不得绕过发布预检。
+	- 不得在任务执行状态不明时重启服务。
+	- root 专项更新必须可审查、可备份、可回退。
+	- 未满足发布条件时保留线上旧版。
+	- 所有验证结果必须以实际执行结果为准，不得用推测代替验证。
+
+
+[用户补充原文｜SG_TEST root 执行回执，原始发送时间未提供]
+root@localhost:~# (
+  set -eu
+  umask 077
+  src=/home/codex-web-deploy/.q261224-1-helpers.u6zwel
+  stage=$(mktemp -d /root/codexch-q261224-input.XXXXXX)
+  cd "$stage"
+  mkdir customer-shell
+  for file in upgrade-sg-test-261224.py customer-shell/provision.py manage-services.sh; do
+    runuser -u codex-web-deploy -- /bin/cat "$src/$file" > "$file"
+  done
+  printf '%s  %s\n' \
+    829482ced2e2d19c66d617e022c5b0ea34b79aebe3015ae45e9965279d85df21 upgrade-sg-test-261224.py \
+    532336ee9a99d66cc8b148880215359dce4bea242389a248bc38974b46657689 customer-shell/provision.py \
+    103939697add771cbd8c667a3969c380397e0635c32f5917a460c378776d04c4 manage-services.sh | sha256sum -c -
+  printf 'root 源码目录 %s\n' "$stage"
+  /usr/bin/python3 -I -B ./upgrade-sg-test-261224.py check
+  /usr/bin/python3 -I -B ./upgrade-sg-test-261224.py apply
+)
+upgrade-sg-test-261224.py: OK
+customer-shell/provision.py: OK
+manage-services.sh: OK
+root 源码目录 /root/codexch-q261224-input.AxkXDV
+已安装 /usr/local/lib/codexch-customer-shell/provision SHA-256 fe3758e7be98d352304a25d8ca322f2368a6154ec983cbeb59bdb61f3c0b4b4d
+已安装 /opt/codex-web-provision/manage-services SHA-256 63cb1fdbc6b3e4cc421c4d5bcb50b672430e053444d48d7a793013277d38bb50
+待安装 /usr/local/lib/codexch-customer-shell/provision SHA-256 1cc5aee47333056bdf5a362ae25c6d1deb30afc92cc87a294f52ea159f8f2882
+待安装 /opt/codex-web-provision/manage-services SHA-256 103939697add771cbd8c667a3969c380397e0635c32f5917a460c378776d04c4
+PASS: 独立运维 Shell 安装及客户 Socket，共 7 个受管客户
+SG_TEST 预检通过。
+已安装 /usr/local/lib/codexch-customer-shell/provision SHA-256 fe3758e7be98d352304a25d8ca322f2368a6154ec983cbeb59bdb61f3c0b4b4d
+已安装 /opt/codex-web-provision/manage-services SHA-256 63cb1fdbc6b3e4cc421c4d5bcb50b672430e053444d48d7a793013277d38bb50
+待安装 /usr/local/lib/codexch-customer-shell/provision SHA-256 1cc5aee47333056bdf5a362ae25c6d1deb30afc92cc87a294f52ea159f8f2882
+待安装 /opt/codex-web-provision/manage-services SHA-256 103939697add771cbd8c667a3969c380397e0635c32f5917a460c378776d04c4
+PASS: 独立运维 Shell 安装及客户 Socket，共 7 个受管客户
+备份目录 /root/codexch-q261224-1-qx04ww94
+已安装 /usr/local/lib/codexch-customer-shell/provision SHA-256 1cc5aee47333056bdf5a362ae25c6d1deb30afc92cc87a294f52ea159f8f2882
+已安装 /opt/codex-web-provision/manage-services SHA-256 103939697add771cbd8c667a3969c380397e0635c32f5917a460c378776d04c4
+PASS: 独立运维 Shell 安装及客户 Socket，共 7 个受管客户
+两个辅助程序已经验证，Deploy verify 退出码 0。
+
+[AI思考输出／可见分析摘要]
+现场确认旧程序的 verify 要求 root，无法在正常发布流程执行。只安装两份可追溯且经本地回归的成品，保留原件备份及独立 Shell 运行状态。用户安装后，Deploy 再验证成品、受管 Socket、两个客户 UID 及同版检查。Worker 自身无运行及排队证据，全局任务与付费槽位仍需单独取证。
+
+[操作与测试记录]
+七项专项测试、三项 provision 回归、六项后台操作回归以及类型检查、构建通过。根程序已按回执在 SG_TEST 完成，Deploy verify 0，同版检查为 33 PASS、0 FAIL、0 SKIP。详见 doc/acceptance/20261224-R01-auto-Q-261224-1-SG_TEST辅助程序专项更新.md。
+
+[用户补充原文｜原始发送时间未提供]
+先只发布SG_TEST测试，别的服务器不发
+
+SG_TEST空闲，可以发
+
+[可见过程及验证补充]
+用户确认 SG_TEST 空闲并批准发布。同步复核已知空闲进程、7 个受管 Socket 与本地产物。首次标准发布校验并切换产物后，后台回环的 `/api/web/build-version` 返回 HTTP 404。现场前台实际已运行 `20261224-9d962dfd1fcf4429b4726e019d8733c1`，Gateway 正常，两个首页均返回 200，旧产物留有备份。
+网关的后台入口路径清单缺少已注册的公开版本接口。在真实前后台 Gateway 夹具中重现 404，确切加入这一条共享只读路径，再通过核心安全与后台操作回归（16 通过、2 跳过），发布流程回归（7 通过、5 跳过）和类型检查及构建。重试前 7 个受管 Worker 都是 active=0、queued=0，已无 Worker Codex 进程。SG_TEST 单 profile 重新走标准发布。
+
+正式回复记录于 2026-12-24 06:54:22 +08:00
+
+[最终验收补充]
+重试上线构建 20261224-4badeb362a3a4702ba07d5ae94b9c7c7，发布脚本退出 0，回环双入口和 PWA 验收通过。两个公网前台已复核，备用入口以 IPv4 核对两条资源最终均与本地字节一致。同版检查 33 PASS，重发后 verify 退出 0。SG_TEST 的 codext Worker 实测停止、启动、重启，重启后 MainPID 从 3513996 变为 3514074。公网后台 HTTPS 及登录态多账号流程待复验。未触碰 SG_PROD、SG_TX 或 Nginx。
+
+[AI正式回答原文]
+**SG_TEST 已发布并通过服务端验收。** 线上构建为 `20261224-4badeb362a3a4702ba07d5ae94b9c7c7`。本次发布范围仅为 SG_TEST。
+
+### 发布验收
+
+前后台回环均返回 HTTP 200。两个公网前台入口的 PWA 首页、Service Worker 和 JS/CSS 均匹配新构建，受保护接口匿名访问返回 401。首次发布验收发现后台版本接口返回 404，修复后重发通过。
+
+### 独立运维 Shell 与 Worker
+
+Deploy 的 `verify` 退出 0，7 个受管 Socket 正常，同版检查 33 项通过。已实测 `codext` Worker 停止、启动和重启。root 原件备份在 `/root/codexch-q261224-1-qx04ww94`。
+
+公网后台 HTTPS 入口与登录态多账号流程仍待复验。[验收与交接记录](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261224-R01-auto-Q-261224-1-SG_TEST辅助程序专项更新.md>)
+
+**Git title**
+
+```text
+完善 SG_TEST 旧机辅助程序升级与发布验收
+```
+
+**Git description**
+
+```text
+增加 SG_TEST 两项辅助程序的专项升级与回退流程。
+修复后台构建版本接口 404，验证双入口、PWA 资源和测试 Worker 启停。
+仅发布 SG_TEST，未切分支、暂存、提交或推送。
+```
+
+[本次已修改文件与增删行数｜按本次开始时已有内容比较]
+apps/server/gateway.ts | +1/-1
+test/core.test.ts | +8/-0
+tool/create-deploy-user/upgrade-sg-test-261224.py | +268/-0
+test/deploy/sg-test-helper-upgrade.py | +126/-0
+doc/deploy/r01-build-and-deploy.md | +3/-1
+doc/acceptance/20261224-R01-auto-Q-261223-3-用量与多账号.md | +2/-0
+doc/acceptance/20261224-R01-auto-Q-261224-1-SG_TEST辅助程序专项更新.md | +87/-0
+doc/dev-progress/status.md | +15/-3
+doc/dev-progress/acceptance.md | +2/-0
+doc/dev-progress/R01.md | +4/-0
+doc/dev-progress/status-snapshot/status-20261224-062125.md | +508/-0
+doc/dev-progress/status-snapshot/status-20261224-063722.md | +514/-0
+doc/dev-progress/acceptance-snapshot/acceptance-20261224-063722.md | +429/-0
+doc/dev-progress/status-snapshot/status-20261224-065143.md | +518/-0
+doc/dev-progress/acceptance-snapshot/acceptance-20261224-065143.md | +431/-0
+doc/dev-log/dev-20261224.md | +58/-0
+prompt/QA-log/QA-20261224.clog | +480/-0
+prompt/routemap/change-requests/20261224-Q-261224-1-SG_TEST旧机专项更新.md | +7/-0
+
+[可复制 Git title]
+```text
+完善 SG_TEST 旧机辅助程序升级与发布验收
+```
+
+[可复制 Git description]
+```text
+增加 SG_TEST 两项辅助程序的专项升级与回退流程。
+修复后台构建版本接口 404，验证双入口、PWA 资源和测试 Worker 启停。
+仅发布 SG_TEST，未切分支、暂存、提交或推送。
+```
+
+────────────────────────────────────────
+Q-261224-1 后续问答｜非开发轮次
+用户提问时间：原始发送时间未提供。
+记录与回复时间：2026-12-24 07:04:50 +08:00
+分支 dev/2612-s3，HEAD 2f5d4faa9ee20d1c9d8e83768e33980470dcbe36，暂存区为空。关联 doc/dev-progress/status.md、doc/dev-log/dev-20261224.md。
+
+[用户问题原文]
+刚才你让我用root执行以下脚本
+```python
+runuser -u codex-web-gateway -- /usr/bin/python3 -I -B - <<'PY'
+import sqlite3
+with sqlite3.connect('file:/var/lib/codex-web-monitor/accounts.sqlite?mode=ro', uri=True) as db:
+    db.execute('PRAGMA query_only=ON')
+    print('active_tasks=', db.execute('SELECT count(*) FROM customer_tasks WHERE last_finish IS NULL').fetchone()[0])
+    print('pending_slots=', db.execute("SELECT count(*) FROM paid_slots WHERE state IN ('waiting','starting','active')").fetchone()[0])
+PY
+```
+
+我没看到，
+
+
+
+现在在SG_TEST机器执行这个脚本还来得及吗？按这个脚本执行还正确吗？
+
+[AI思考输出／可见分析摘要]
+核对当前源码中的 Gateway 数据库路径和状态字段，解释发布后快照与发布前检查的关系。
+
+[操作与测试记录]
+以 git rev-parse、git branch、git status 和只读 git diff 核对工作区。以 rg 定位工具模板、Gateway、work-meter、paid-slots 中采用的表、字段与路径，核对上次 SG_TEST 发布的实际验收记录。本轮未在远端执行命令，未采集计数，也未运行构建或测试。
+
+[AI正式回答原文]
+可以。现在仍可在 **SG_TEST 的 root Shell** 原样执行。`runuser` 会用 `codex-web-gateway` 身份只读查询数据库。
+
+- `active_tasks` 是 Gateway 已登记、尚未记录结束的任务数。
+- `pending_slots` 是等待、启动中或使用中的付费任务槽位数。
+
+**如果只是为了刚才那次发布，无需补跑。** 发布已经完成。现在执行只能看到执行时的计数，无法倒推发布前是否空闲。
+
+doc/dev-progress/status.md +2/-0
+doc/dev-progress/status-snapshot/status-20261224-070450.md +520/-0
+doc/dev-log/dev-20261224.md +14/-0
+prompt/QA-log/QA-20261224.clog +49/-0
+
+[可复制 Git title]
+记录 SG_TEST 发布后只读任务计数命令的适用范围
+
+[可复制 Git description]
+核对 Gateway 的数据库路径和任务状态字段，说明发布后只读计数仅反映执行时状态。仅更新协作记录，原验收状态沿用。 无分支、暂存、提交或推送操作。
+
+────────────────────────────────────────
+Q-261224-1 发布后人工回执｜非开发轮次
+原始发送时间未提供。记录和回复时间 2026-12-24 07:08:44 +08:00。分支 dev/2612-s3，HEAD 2f5d4faa9ee20d1c9d8e83768e33980470dcbe36，暂存区为空。关联 doc/acceptance/20261224-R01-auto-Q-261224-1-SG_TEST辅助程序专项更新.md 与 doc/dev-log/dev-20261224.md。
+
+[用户原始回执]
+~# runuser -u codex-web-gateway -- /usr/bin/python3 -I -B - <<'PY'
+import sqlite3
+with sqlite3.connect('file:/var/lib/codex-web-monitor/accounts.sqlite?mode=ro', uri=True) as db:
+    db.execute('PRAGMA query_only=ON')
+    print('active_tasks=', db.execute('SELECT count(*) FROM customer_tasks WHERE last_finish IS NULL').fetchone()[0])
+    print('pending_slots=', db.execute("SELECT count(*) FROM paid_slots WHERE state IN ('waiting','starting','active')").fetchone()[0])
+PY
+active_tasks= 0
+pending_slots= 0
+
+[AI 可见分析摘要及操作]
+SG_TEST 用户现场输出两项计数为零，补充为发布后人工复验。依据终端输出及已有源码核对结论归档，未在服务器重跑查询。
+
+[AI 正式回答原文]
+已记录。SG_TEST 在这次查询时，Gateway 登记的未结束任务为 `0`，等待、启动中或使用中的付费槽位也为 `0`。[发布后验收记录](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261224-R01-auto-Q-261224-1-SG_TEST辅助程序专项更新.md:89>)
+
+doc/acceptance/20261224-R01-auto-Q-261224-1-SG_TEST辅助程序专项更新.md | +18/-0
+doc/dev-progress/status.md | +1/-1
+doc/dev-progress/acceptance.md | +1/-1
+doc/dev-progress/R01.md | +1/-1
+doc/dev-log/dev-20261224.md | +18/-0
+prompt/QA-log/QA-20261224.clog | +36/-0
+doc/dev-progress/status-snapshot/status-20261224-070844.md | +522/-0
+doc/dev-progress/acceptance-snapshot/acceptance-20261224-070844.md | +431/-0
+
+[可复制 Git title]
+记录 SG_TEST 发布后 Gateway 任务与槽位零计数
+
+[可复制 Git description]
+补录用户在 SG_TEST 实际运行的只读查询和两项零计数，保留当时的发布前依据。只更新验收、进度和问答记录。 无分支、暂存、提交或推送操作。

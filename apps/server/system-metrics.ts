@@ -1,4 +1,4 @@
-import { readFile, readdir, statfs } from 'node:fs/promises';
+import { lstat, readFile, readdir, statfs } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { GatewayConfig } from './common.js';
@@ -54,6 +54,15 @@ export async function systemMetrics(config: GatewayConfig, users: { uid: number;
     { name: 'codex-web-gateway.service', group: ownGroup ? '/sys/fs/cgroup' + ownGroup : path.join(base, 'codex-web-gateway.service') },
     { name: 'codex-web-manager.service', group: path.join(base, 'codex-web-manager.service') },
   ].map(async service => ({ name: service.name, ...await cgroupMetrics(service.group) })));
+  const entries = await readdir(config.workerRegistry).catch(() => [] as string[]);
+  const maintenance = await Promise.all([
+    '/opt/codex-web-provision/create-user', '/opt/codex-web-provision/manage-customers',
+    '/usr/local/bin/codexch-customer-shell', '/etc/systemd/system/codexch-customer-shelld@.service',
+    '/etc/systemd/system/codexch-customer-shelld@.socket',
+  ].map(async file => ({ file, installed: (await lstat(file).catch(() => undefined))?.isFile() === true })));
+  const shellSockets = await readdir('/run/codexch-customer-shelld', { withFileTypes: true }).catch(() => []);
+  const listeners = shellSockets.filter(entry => entry.isSocket() && /^codex-user-[a-z][a-z\d-]{0,20}\.sock$/.test(entry.name))
+    .map(entry => entry.name);
   const totals = (key: 'cpuMicros' | 'memory' | 'ioRead' | 'ioWrite') => {
     const numbers = [...serviceRows, ...userRows].flatMap(row => row[key] == null ? [] : [row[key]!]);
     return numbers.length ? numbers.reduce((sum, value) => sum + value, 0) : null;
@@ -71,6 +80,8 @@ export async function systemMetrics(config: GatewayConfig, users: { uid: number;
     directories: [config.stateDir, config.workerRegistry, '/opt/codex-web-monitor', '/opt/codex-web-provision'],
     files: [path.join(config.stateDir, 'accounts.sqlite'), '/opt/codex-web-monitor/dist/server/entry.js', '/opt/codex-web-provision/manage-customers'],
     sockets: [config.managerSocket, ...users.map(user => '/run/codex-web-monitor/worker-' + user.uid + '.sock')],
-    services: [...serviceRows, ...userRows.map(row => ({ name: 'codex-web-worker@' + row.uid + '.service', processes: row.processes }))],
+    maintenance, listeners,
+    services: [...serviceRows, ...userRows.filter(row => entries.includes(row.uid + '.json'))
+      .map(row => ({ uid: row.uid, name: 'codex-web-worker@' + row.uid + '.service', processes: row.processes }))],
   } };
 }

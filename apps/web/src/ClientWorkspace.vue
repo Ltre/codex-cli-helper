@@ -160,9 +160,58 @@ const rulePreview = ref<{ mode: 'rules' | 'prompt'; message: RuleMessage }>();
 const selectedModel = computed(() => modelList.value.find(m => m.model === model.value));
 const deletingSessions = reactive(new Set<string>());
 const removedSessions = new Set<string>();
-async function loadModels() { try { modelList.value = (await api('/models')).models; if (!model.value) { model.value = modelList.value[0]?.model || ''; effort.value = selectedModel.value?.defaultEffort || ''; } modelError.value = ''; } catch (e: any) { modelError.value = e.message; } }
-async function loadQuota() { try { quota.value = await api('/quota'); quotaError.value = ''; } catch (e: any) { quotaError.value = e.message; } }
-async function newSession() { await run(async () => { const r = await api('/sessions', 'POST', selected.value ? {} : { preferences: preferenceBody() }); await refreshSessions(); await choose(r.id); sessionNotice.value = '新会话已创建。'; }); }
+let accountDataRevision = 0;
+async function loadModels() {
+  const revision = accountDataRevision;
+  try {
+    const result = await api('/models');
+    if (revision !== accountDataRevision) return;
+    modelList.value = result.models;
+    if (!model.value) {
+      model.value = modelList.value[0]?.model || '';
+      effort.value = selectedModel.value?.defaultEffort || '';
+    }
+    modelError.value = '';
+  } catch (error: any) { if (revision === accountDataRevision) modelError.value = error.message; }
+}
+async function loadQuota() {
+  const revision = accountDataRevision;
+  try {
+    const result = await api('/quota');
+    if (revision !== accountDataRevision) return;
+    quota.value = result; quotaError.value = '';
+  } catch (error: any) { if (revision === accountDataRevision) quotaError.value = error.message; }
+}
+const creatingSession = ref(false);
+const draftSessionId = ':creating:';
+let createdSession: { id: string; title: string; modified: string } | undefined;
+async function newSession() {
+  if (creatingSession.value || sending.value) return;
+  const previous = selected.value;
+  const body = previous ? {} : { preferences: preferenceBody() };
+  creatingSession.value = true;
+  sessionNotice.value = '';
+  const placeholder = { id: draftSessionId, title: '新会话', modified: new Date().toISOString() };
+  const index = sessions.value.findIndex(row => !row.pinned);
+  sessions.value.splice(index === -1 ? sessions.value.length : index, 0, placeholder);
+  void choose(draftSessionId);
+  try {
+    const result = await api('/sessions', 'POST', body);
+    createdSession = { ...placeholder, id: result.id };
+    sessions.value = sessions.value.filter(row => row.id !== draftSessionId);
+    applySessions(sessions.value);
+    if (selected.value === draftSessionId) await choose(result.id);
+    sessionNotice.value = '新会话已创建。';
+    void refreshSessions().catch(() => {});
+  } catch (cause: any) {
+    if (selected.value === draftSessionId) void choose(previous);
+    if (!cancelled(cause)) error.value = cause.message || '新建会话失败，请重试';
+  } finally {
+    creatingSession.value = false;
+    sessions.value = sessions.value.filter(row => row.id !== draftSessionId);
+    drafts.delete(draftSessionId);
+  }
+}
 async function pinSession(s: any) { await run(async () => { await api('/sessions/' + s.id + '/pin', 'PUT', { pinned: !s.pinned }); await refreshSessions(); sessionNotice.value = s.pinned ? '已取消置顶。' : '会话已置顶。'; }); }
 async function deleteSession(s: any) {
   if (deletingSessions.has(s.id)) return;
@@ -197,7 +246,7 @@ async function deleteSession(s: any) {
 }
 async function sendMessage(steer = false) {
   if (!steer && ['waiting', 'starting'].includes(paidSlot.value?.state || '')) return;
-  if (!available.value || loadingPreferences.value || savingPreferences.value || sending.value || pendingAttachments.value || (!draft.value.trim() && !attachments.value.length)) return;
+  if (!available.value || selected.value === draftSessionId || loadingPreferences.value || savingPreferences.value || sending.value || pendingAttachments.value || (!draft.value.trim() && !attachments.value.length)) return;
   const expectedTurnId = live.value?.turnId;
   if (steer && (!live.value?.busy || !expectedTurnId)) return;
   resetRecall();
@@ -212,6 +261,7 @@ async function sendMessage(steer = false) {
   const strategy = policy.value;
   const message = { text, images: currentAttachments.filter(i => i.image).map(i => i.path), files: currentAttachments.filter(i => !i.image).map(i => i.path), policy: strategy, fast: useFast,
     operationId: crypto.randomUUID(), baseOutputDir: baseDirectory,
+    ...(credentialGeneration && { authGeneration: credentialGeneration }),
     mode: steer ? 'steer' : 'queue', ...(steer ? { expectedTurnId } : {}),
     ...(modelId ? { model: modelId } : {}), ...(intensity ? { effort: intensity } : {}) };
   try {
@@ -958,6 +1008,13 @@ function applyFileListing(requested: string, result: { files: any[]; uploadRoot?
 }
 function applySessions(rows: typeof sessions.value) {
   const list = rows.filter(row => !removedSessions.has(row.id));
+  const pending = sessions.value.find(row => row.id === draftSessionId);
+  if (createdSession && (removedSessions.has(createdSession.id) || list.some(row => row.id === createdSession!.id))) createdSession = undefined;
+  const immediate = createdSession ?? (creatingSession.value ? pending : undefined);
+  if (immediate && !list.some(row => row.id === immediate.id)) {
+    const index = list.findIndex(row => !row.pinned);
+    list.splice(index === -1 ? list.length : index, 0, immediate);
+  }
   for (const [index, row] of sessions.value.entries()) {
     if (deletingSessions.has(row.id) && !removedSessions.has(row.id) && !list.some(item => item.id === row.id)) list.splice(index, 0, row);
   }
@@ -966,7 +1023,7 @@ function applySessions(rows: typeof sessions.value) {
 async function refreshSessions() { applySessions((await api('/sessions?names=1')).sessions); }
 async function readHistory(immediate = false) {
   const interval = live.value?.busy ? 1800 : socket?.connected ? 8000 : 3500;
-  if (!available.value || !selected.value || historyController || !alive || (!immediate && Date.now() - lastHistoryRead < interval)) return;
+  if (!available.value || !selected.value || selected.value === draftSessionId || historyController || !alive || (!immediate && Date.now() - lastHistoryRead < interval)) return;
   const id = selected.value, controller = new AbortController();
   historyController = controller;
   lastHistoryRead = Date.now();
@@ -1093,7 +1150,7 @@ function watchLive() {
   if (isActive.value && available.value && selected.value === liveSession && liveController && !liveController.signal.aborted) return;
   liveController?.abort();
   clearTimeout(liveTimer);
-  if (!isActive.value || !available.value || !selected.value) return;
+  if (!isActive.value || !available.value || !selected.value || selected.value === draftSessionId) return;
   const id = selected.value, controller = new AbortController();
   liveSession = id;
   liveController = controller;
@@ -1136,6 +1193,7 @@ async function choose(id: string) {
   historyLimit.value = 10; olderCursor.value = null; composerError.value = '';
   lastHistoryRead = 0; transientHistoryFailures = 0; selected.value = id; cursor.value = 0; generation.value = '';
   events.value = []; finishedTurns.value = []; live.value = undefined; historyWarning.value = ''; historyLoaded.value = false;
+  if (id === draftSessionId) { loadingPreferences.value = true; return; }
   void readHistory(true);
   imageDialog.value = '';
   remember(storageKey, id);
@@ -1202,20 +1260,45 @@ async function answerApproval(id: string, decision: 'accept' | 'decline' | 'acce
 }
 const signIn = ref<InstanceType<typeof CodexSignIn>>();
 const codexIdentity = ref<{ type: string; name?: string; email?: string }>();
+let credentialGeneration = '', bindingGeneration = '', bindingRead = false;
+async function readBinding() {
+  if (!isActive.value || bindingRead) return;
+  bindingRead = true;
+  try {
+    const result = await api('/codex/binding');
+    if (!alive || !isActive.value) return;
+    const changed = bindingGeneration && (result.generation !== bindingGeneration ||
+      result.credentialGeneration !== credentialGeneration);
+    credentialGeneration = result.credentialGeneration ?? '';
+    bindingGeneration = result.generation ?? '';
+    if (changed) {
+      codexIdentity.value = undefined;
+      codexReady(false);
+      void signIn.value?.retry();
+    }
+  } catch { /* Account changes will be retried on the next visible poll. */ }
+  finally { bindingRead = false; }
+}
+const bindingRefresh = setInterval(() => { if (!document.hidden) void readBinding(); }, 3500);
+onUnmounted(() => clearInterval(bindingRefresh));
 watch(() => props.authRevision, () => {
   codexIdentity.value = undefined;
   codexReady(false);
   void signIn.value?.retry();
+  void readBinding();
 });
 function codexReady(ready: boolean) {
   if (!isActive.value) return;
   const changed = available.value !== ready;
   available.value = ready;
   if (!ready) {
+    accountDataRevision++;
+    quota.value = undefined; quotaError.value = ''; modelList.value = []; modelError.value = '';
     socket?.disconnect();
     panelMode.value = 'files';
     showingPrompts.value = false;
   } else if (changed) {
+    void readBinding();
     void run(start);
     void loadModels();
     void loadQuota();
@@ -1460,7 +1543,7 @@ onActivated(() => {
   isActive.value = true;
   connectWorkspace();
   timer = setInterval(() => {
-    if (available.value && selected.value) { void readHistory(); void refreshAgentUpdates(); }
+    if (available.value && selected.value && selected.value !== draftSessionId) { void readHistory(); void refreshAgentUpdates(); }
   }, 1000);
 });
 watch([isActive, available, fileUpdatesVisible, panelMode, showingUploads, directory], ([active, ready, visible, mode, uploadsOpen, path], _, cleanup) => {
@@ -1525,16 +1608,16 @@ onUnmounted(() => {
     <main ref="track" class="workspace" :class="'tab-' + mobileTab" :style="{ '--mobile-page-offset': pageOffset }" @click.capture="markDownload">
     <section class="panel session-list" :inert="narrow && mobileTab !== 'sessions' || undefined">
       <div class="panel-heading"><h2>Codex 会话</h2><el-button text @click="run(refreshSessions)">刷新</el-button></div>
-      <el-button class="new-session" type="primary" plain @click="newSession">＋ 新建会话</el-button>
+      <el-button class="new-session" type="primary" plain :disabled="creatingSession || sending" @click="newSession">＋ 新建会话</el-button>
       <p v-if="sessionNotice" class="row-result success" role="status">{{ sessionNotice }}</p>
       <div class="side-scroll" :class="{ 'scroll-thumb-active': scrolling.sessions }" @scroll.passive="showScrollThumb('sessions')">
         <p v-if="!sessions.length" class="empty-sessions">还没有会话。新建后即可开始，也可在原终端运行 Codex。</p>
         <template v-for="(s, index) in sessions" :key="s.id">
         <hr v-if="index > 0 && sessions[index - 1].pinned && !s.pinned" class="session-pin-divider" />
-        <el-dropdown trigger="contextmenu" placement="bottom-start" popper-class="session-context-menu" class="session-wrap" :disabled="deletingSessions.has(s.id)"
+        <el-dropdown trigger="contextmenu" placement="bottom-start" popper-class="session-context-menu" class="session-wrap" :disabled="s.id === draftSessionId || deletingSessions.has(s.id)"
           @command="(command: string) => command === 'rename' ? renameSession(s) : command === 'pin' ? pinSession(s) : deleteSession(s)">
           <button class="session" :class="{ active: selected === s.id, 'session-deleting': deletingSessions.has(s.id) }" :aria-pressed="selected === s.id" @pointerdown="flashSession"
-            :aria-busy="deletingSessions.has(s.id)" :disabled="deletingSessions.has(s.id)"
+            :aria-busy="s.id === draftSessionId || deletingSessions.has(s.id)" :disabled="s.id === draftSessionId || deletingSessions.has(s.id)"
             :title="[s.title, displayTime(s.modified)].filter(Boolean).join('\n')" @click="inspectSessionTitle(s.id, 'list'); choose(s.id)">
             <strong><span v-if="s.busy || selected === s.id && live?.busy" class="session-running" aria-label="执行中"></span>{{ s.pinned ? '⌃ ' : '' }}{{ sessionTitlePreview(s.title) }}</strong>
             <ComposerGlow v-if="deletingSessions.has(s.id)" active :cycle="1150" :halo=".36" />
@@ -1560,7 +1643,7 @@ onUnmounted(() => {
           <span class="title-marquee"><span ref="titleText">{{ currentTitle }}</span><span v-if="titleOverflow" aria-hidden="true">{{ currentTitle }}</span></span>
         </h2>
         <small v-if="live?.busy" role="status">{{ live.status }}</small>
-        <div v-if="selected" class="conversation-log-button conversation-history-tools">
+        <div v-if="selected && selected !== draftSessionId" class="conversation-log-button conversation-history-tools">
           <el-button text size="small" @click="openSent">查看已发</el-button><span aria-hidden="true">|</span>
           <el-button text size="small" @click="openLog">log</el-button>
         </div>
@@ -1734,9 +1817,9 @@ onUnmounted(() => {
         <ComposerGlow :active="!!submissionHere" />
         <div class="composer-options">
           <ComposerOutputDirectory :directory="baseOutputDir" :locked="!!contextLocked" @choose="baseDirectoryPicker = selected" @clear="setBaseOutputDir()" />
-          <el-select v-model="policy" class="composer-policy" :class="{ 'composer-policy-full': policy === 'full' }" aria-label="审批策略" :disabled="loadingPreferences || savingPreferences" @change="savePreference()"><el-option label="请求批准" value="request" /><el-option label="帮我批准" value="auto" /><el-option label="只读" value="readonly" /><el-option class="composer-policy-full" label="完全访问" value="full" /></el-select>
-          <el-select v-model="model" :style="{ '--composer-option-width': 'calc(' + Math.min(22, String(selectedModel?.label || model || '默认模型').length) + 'ch + 42px)' }" placeholder="默认模型" aria-label="Codex模型" :disabled="!modelList.length || loadingPreferences || savingPreferences" @change="savePreference(true)"><el-option v-for="m in modelList" :key="m.model" :label="m.label" :value="m.model" /></el-select>
-          <el-select v-model="effort" :style="{ '--composer-option-width': 'calc(' + Math.max(5, effort.length) + 'ch + 30px)' }" placeholder="强度" aria-label="推理强度" :disabled="!selectedModel?.efforts?.length || loadingPreferences || savingPreferences" @change="savePreference()"><el-option v-for="e in selectedModel?.efforts || []" :key="e" :value="e" :label="e" /></el-select>
+          <el-select v-model="policy" placement="top-start" :fallback-placements="['top-start']" class="composer-policy" :class="{ 'composer-policy-full': policy === 'full' }" aria-label="审批策略" :disabled="loadingPreferences || savingPreferences" @change="savePreference()"><el-option label="请求批准" value="request" /><el-option label="帮我批准" value="auto" /><el-option label="只读" value="readonly" /><el-option class="composer-policy-full" label="完全访问" value="full" /></el-select>
+          <el-select v-model="model" placement="top-start" :fallback-placements="['top-start']" :style="{ '--composer-option-width': 'calc(' + Math.min(22, String(selectedModel?.label || model || '默认模型').length) + 'ch + 42px)' }" placeholder="默认模型" aria-label="Codex模型" :disabled="!modelList.length || loadingPreferences || savingPreferences" @change="savePreference(true)"><el-option v-for="m in modelList" :key="m.model" :label="m.label" :value="m.model" /></el-select>
+          <el-select v-model="effort" placement="top-start" :fallback-placements="['top-start']" :style="{ '--composer-option-width': 'calc(' + Math.max(5, effort.length) + 'ch + 30px)' }" placeholder="强度" aria-label="推理强度" :disabled="!selectedModel?.efforts?.length || loadingPreferences || savingPreferences" @change="savePreference()"><el-option v-for="e in selectedModel?.efforts || []" :key="e" :value="e" :label="e" /></el-select>
         </div>
         <el-alert v-if="composerError" :title="composerError" type="error" show-icon @close="composerError = ''" />
         <div v-if="attachments.length" class="composer-attachments">
@@ -1747,7 +1830,7 @@ onUnmounted(() => {
           </span>
         </div>
         <el-alert v-if="withdrawWarning" title="请先备份并清空下方输入框的内容，才可撤回" type="warning" show-icon @close="withdrawWarning = false" />
-        <el-input v-model="draft" :disabled="withdrawing" class="composer-editor" type="textarea" :autosize="{ minRows: 4, maxRows: 8 }" placeholder="向 Codex 发送消息，可粘贴图片；Enter 换行，Ctrl+Enter 发送" aria-label="发送给Codex的消息" @input="resetRecall" @keydown="recallMessage" @keydown.ctrl.enter.prevent="sendMessage()" />
+        <el-input v-model="draft" :disabled="withdrawing || selected === draftSessionId" class="composer-editor" type="textarea" :autosize="{ minRows: 4, maxRows: 8 }" placeholder="向 Codex 发送消息，可粘贴图片；Enter 换行，Ctrl+Enter 发送" aria-label="发送给Codex的消息" @input="resetRecall" @keydown="recallMessage" @keydown.ctrl.enter.prevent="sendMessage()" />
         <div class="composer-tools">
           <div class="composer-attachments-tools">
             <PromptLibrary ref="promptLibrary" :request="request" :active="isActive" />
@@ -1762,7 +1845,7 @@ onUnmounted(() => {
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
-            <el-button class="composer-add-file" @click="fileInput?.click()">+ 文件</el-button>
+            <el-button class="composer-add-file" :disabled="selected === draftSessionId" @click="fileInput?.click()">+ 文件</el-button>
             <input ref="fileInput" hidden type="file" multiple @change="chooseFiles($event, true)" />
             <small v-if="pendingAttachments" role="status">正在上传 {{ pendingAttachments }} 项</small>
           </div>

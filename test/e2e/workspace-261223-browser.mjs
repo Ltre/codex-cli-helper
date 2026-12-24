@@ -30,6 +30,7 @@ export async function checkQ261223(send, url) {
     await wait(inFiles('README.md'), true);
     await evaluate('location.hash = ' + JSON.stringify(hash('a'.repeat(32))) + '; true', sessionId);
     await wait("document.querySelector('main.login h1')?.textContent", '指定的运行环境不可用', sessionId);
+    await wait("(document.querySelector('.environment-switch')?.textContent ?? '').includes('" + 'a'.repeat(32) + "')", false, sessionId);
     await wait(inFiles('README.md'), false, sessionId);
     await evaluate('location.hash = ' + JSON.stringify(hash(ids[1])) + '; true', sessionId);
     await wait(inFiles('复核材料.md'), true, sessionId);
@@ -46,8 +47,15 @@ export async function checkQ261223(send, url) {
     await evaluate("document.querySelector('.full-code-dialog .el-dialog__headerbtn').click(); true");
     await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent.trim() === '查看已发').click(); true");
     await wait("document.querySelector('.sent-history-list li:first-child')?.textContent.trim()", '最早的消息...');
+    await evaluate("[...document.querySelectorAll('.el-dialog__headerbtn')].find(button => button.getClientRects().length)?.click(); true");
+    const immediate = await evaluate(`new Promise(resolve => {
+      const trigger = document.querySelector('.new-session');
+      trigger.click(); requestAnimationFrame(() => resolve(trigger.disabled && [...document.querySelectorAll('.session-wrap button')].some(button => button.textContent.trim() === '新会话')));
+    })`);
+    if (!immediate) throw Error('The pending session did not render before the create request completed');
+    await wait("document.querySelector('.new-session')?.disabled", false);
     return { independentEnvironmentTabs: true, reloadRetained: true, invalidNoFallback: true,
-      sourceHighlightAndWrap: true, chronologicalSentMessages: true };
+      sourceHighlightAndWrap: true, chronologicalSentMessages: true, optimisticSession: true };
   } finally {
     await send('Target.closeTarget', { targetId: second.targetId });
   }

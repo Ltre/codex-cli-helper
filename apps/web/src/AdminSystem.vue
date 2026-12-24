@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { ElMessageBox } from 'element-plus';
 import { displayTime } from './display-time';
-const props = defineProps<{ request: (url: string) => Promise<any> }>();
+const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any> }>();
 const snapshot = ref<any>(), previous = ref<any>(), error = ref(''), pending = ref(false);
 const column = ref<'cpuMicros' | 'memory' | 'ioRead' | 'ioWrite' | 'diskUsed' | 'networkRead'>('memory');
 const columns = { cpuMicros: 'CPU', memory: '内存', ioRead: '读取 I/O', ioWrite: '写入 I/O', diskUsed: '网盘占用', networkRead: '接收流量' };
@@ -13,6 +14,22 @@ const cpu = computed(() => {
   return total > 0 ? Math.max(0, Math.min(100, 100 * (1 - (a.idle - b.idle) / total))).toFixed(1) + '%' : '等候下次采样';
 });
 let timer: ReturnType<typeof setInterval> | undefined;
+const controlling = ref<number>();
+const shellHelp = ref(false);
+const serviceActions = { start: '启动', stop: '停止', restart: '重启' } as const;
+async function control(service: { uid: number; name: string }, action: keyof typeof serviceActions) {
+  if (controlling.value !== undefined) return;
+  if (action !== 'start') {
+    try {
+      await ElMessageBox.confirm(serviceActions[action] + ' ' + service.name + ' 可能中断该环境的任务及传输。', '确认客户服务操作',
+        { type: 'warning', confirmButtonText: serviceActions[action], cancelButtonText: '取消' });
+    } catch { return; }
+  }
+  controlling.value = service.uid;
+  try { await props.request('/admin/workers/' + service.uid + '/service', 'POST', { action }); await refresh(); }
+  catch (cause: any) { error.value = cause.message || '客户服务操作失败。'; }
+  finally { controlling.value = undefined; }
+}
 async function refresh() {
   if (pending.value || document.hidden) return;
   pending.value = true;
@@ -58,7 +75,28 @@ onUnmounted(() => clearInterval(timer));
         <el-table-column :label="columns[column]"><template #default="{ row }">{{ column === 'cpuMicros' ? (row.cpuMicros / 1e6).toFixed(1) + ' CPU 秒' : size(row[column]) }}</template></el-table-column>
       </el-table>
       <h3>资产</h3>
-      <details open><summary>服务与进程</summary><p v-for="service in snapshot.assets.services" :key="service.name">{{ service.name }} · PID {{ service.processes.join(', ') || '—' }}</p></details>
+      <details open><summary>服务与进程</summary>
+        <div v-for="service in snapshot.assets.services" :key="service.name" class="service-row">
+          <span>{{ service.name }} · PID {{ service.processes.join(', ') || '—' }}</span>
+          <el-button-group v-if="service.uid">
+            <el-button v-for="(label, action) in serviceActions" :key="action" size="small" :disabled="controlling !== undefined"
+              @click="control(service, action)">{{ label }}</el-button>
+          </el-button-group>
+        </div>
+      </details>
+      <details open>
+        <summary>运维辅助程序</summary>
+        <p v-for="entry in snapshot.assets.maintenance" :key="entry.file"><code>{{ entry.file }}</code> · {{ entry.installed ? '已安装' : '未检测到' }}</p>
+        <p>独立运维 Shell · {{ snapshot.assets.listeners?.length ?? 0 }} 个客户 Socket
+          <el-button circle size="small" aria-label="独立运维 Shell 使用说明" @click="shellHelp=true">i</el-button>
+        </p>
+        <el-dialog v-model="shellHelp" append-to-body title="独立运维 Shell">
+          <p>以 codex-web-deploy 登录服务器后，按已授权的客户 Linux 用户名使用此入口。</p>
+          <p><code>codexch-customer-shell &lt;客户Linux用户名&gt;</code></p>
+          <p><code>codexch-customer-shell &lt;客户Linux用户名&gt; -- id</code></p>
+          <p>第一条打开交互终端。第二条执行命令并返回目标 UID。每个客户的监听和守护程序由 systemd 独立管理。</p>
+        </el-dialog>
+      </details>
       <details v-for="(label, key) in { directories: '目录', files: '重要文件', sockets: 'Socket' }" :key="key">
         <summary>{{ label }}</summary><p v-for="item in snapshot.assets[key]" :key="item"><code>{{ item }}</code></p>
       </details>
@@ -72,4 +110,5 @@ onUnmounted(() => clearInterval(timer));
 .system-metrics > div { display: grid; gap: 5px; padding: 9px 12px; background: var(--app-subtle); border-radius: 7px; }
 summary { cursor: pointer; padding: 6px 0; }
 code { overflow-wrap: anywhere; }
+.service-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin:6px 0; }
 </style>

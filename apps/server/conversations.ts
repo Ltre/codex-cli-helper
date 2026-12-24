@@ -28,7 +28,9 @@ type Live = {
   contextCompacting?: boolean;
 };
 type MessageAttachment = { path: string; image: boolean };
-type QueuedMessage = { id: string; owner: string; body: { text: string; model?: string; effort?: string; policy?: string; messageText?: string; references?: string[]; fast?: boolean; operation?: string; baseOutputDir?: string }; images: string[]; rules?: RuleSnapshot };
+type QueuedMessage = { id: string; owner: string; body: { text: string; model?: string; effort?: string; policy?: string;
+  messageText?: string; references?: string[]; fast?: boolean; operation?: string; baseOutputDir?: string; authGeneration?: string };
+  images: string[]; rules?: RuleSnapshot };
 export class Conversations {
   private db: DatabaseSync;
   private jobs = new Map<string, { owner: string; policy: string; live: Live; cli: Codex; paid: boolean;
@@ -51,6 +53,7 @@ export class Conversations {
   private compactions = new Map<string, { owner: string; percent?: number; cli?: Codex }>();
   private maintaining = false;
   beforeNativeDelete?: (threads: Set<string>) => Promise<void>;
+  verifyAuthGeneration?: (generation: unknown) => void;
   usage?: WorkerCodexUsage;
   historicalTurnOwner(turn: string) {
     const read = this.db.prepare('SELECT DISTINCT owner FROM web_turns WHERE turn_id=? LIMIT 2').all(turn);
@@ -116,13 +119,14 @@ export class Conversations {
     finally { this.auxiliaryJobs--; }
   }
   async logout<T>(action: () => Promise<T>) {
-    requireValue(!this.accountChanging && !this.auxiliaryJobs && !this.draining.size &&
+    requireValue(!this.maintaining && !this.accountChanging && !this.auxiliaryJobs && !this.draining.size && !this.compactions.size &&
       ![...this.jobs.values()].some(job => job.live.busy) && ![...this.queued.values()].some(queue => queue.length),
       '请先等待当前运行环境的任务结束，并清除等待中的消息，再退出 Codex', 409);
     this.accountChanging = true;
     try { return await action(); }
     finally { this.accountChanging = false; }
   }
+  get changingAccount() { return this.accountChanging; }
   async list(refreshTitles = false) {
     const native = await this.rollouts.list(), saved = this.db.prepare('SELECT * FROM web_threads').all() as any[];
     this.childThreads = native.filter(row => row.child);
@@ -165,7 +169,7 @@ export class Conversations {
       for (let offset = 0; offset < Math.min(ids.length, 500); offset += 100) {
         const batch = ids.slice(offset, offset + 100);
         const versions = new Map(batch.map(id => [id, this.nativeNameRevisions.get(id)]));
-        const result = await cli.request('thread/list', { includedThreadIds: batch, limit: 100 });
+        const result = await cli.request('thread/list', { includedThreadIds: batch, limit: 100, currentAccountOnly: false, modelProviders: [] });
         if (!Array.isArray(result.data)) return;
         for (const row of result.data) {
           if (typeof row?.id !== 'string' || !versions.has(row.id) || this.nativeNameRevisions.get(row.id) !== versions.get(row.id)) continue;
@@ -506,7 +510,7 @@ export class Conversations {
       if (this.usage && owner) {
         try {
           const identity = await cli.request('account/read', { refreshToken: false });
-          this.usage.snapshot(owner, usageIdentity(identity?.account), result);
+          this.usage.snapshot(owner, usageIdentity(identity), result);
         } catch { /* Observation must not affect quota display. */ }
       }
       return quotaView(result);
@@ -636,6 +640,8 @@ export class Conversations {
     requireValue(isApprovalPolicy(policy), '审批策略无效');
     const prepared = snapshot ?? await this.rules?.snapshot(id);
     requireValue(!this.maintaining, '该运行环境正在维护，请稍后重试', 409);
+    requireValue(!this.accountChanging, '当前运行环境正在切换 Codex 账号，请稍后重试', 409);
+    if (body.authGeneration !== undefined) this.verifyAuthGeneration?.(body.authGeneration);
     const inputs = (metadata?: RuleMessage) => [
       ...(metadata || body.text ? [{ type: 'text', text: metadata?.composedPrompt ?? body.text }] : []),
       ...images.map(image => ({ type: 'localImage', path: image })),
@@ -679,7 +685,9 @@ export class Conversations {
       requireValue(running.owner === owner, '该会话正在由其它连接处理', 409);
       const pending = this.queued.get(id) ?? [];
       requireValue(pending.length < 8, '最多可以排队 8 条消息', 409);
-      pending.push({ id: randomUUID(), owner, body: { text: body.text, messageText: body.messageText, references: body.references, model: body.model, effort: body.effort, policy, fast: body.fast, operation, baseOutputDir: body.baseOutputDir }, images, rules: prepared });
+      pending.push({ id: randomUUID(), owner, body: { text: body.text, messageText: body.messageText, references: body.references,
+        model: body.model, effort: body.effort, policy, fast: body.fast, operation, baseOutputDir: body.baseOutputDir,
+        authGeneration: body.authGeneration }, images, rules: prepared });
       if (operation) this.meter?.record(owner, id, '', operation, 'queued', operation + ':queued', requested);
       this.queued.set(id, pending);
       this.update(running);
@@ -705,6 +713,7 @@ export class Conversations {
     requireValue(!this.jobs.get(id)?.live.busy && !this.compactions.has(id), '该会话正在处理，请稍后再发送', 409);
     requireValue(!this.maintaining, '该运行环境正在维护，请稍后重试', 409);
     this.checkCapacity(Boolean(paid));
+    if (body.authGeneration !== undefined) this.verifyAuthGeneration?.(body.authGeneration);
     const cli = this.open(cwd);
     let nativeId = t.nativeId;
     let metadata: RuleMessage | undefined;
@@ -753,6 +762,7 @@ export class Conversations {
       if (!live.busy) return;
       live.busy = false; live.status = error ? '未完成' : '已完成'; live.error = error;
       if (live.turnId) {
+        try { this.usage?.finish(live.turnId); } catch { /* Statistics cannot stop a turn. */ }
         this.meter?.record(owner, id, live.turnId, operation, 'finish', live.turnId + ':finish');
         for (const key of job.metered) this.meter?.record(owner, id, live.turnId, key, 'release', key + ':release');
       }
@@ -867,12 +877,17 @@ export class Conversations {
       startStage = 'account/read';
       const identity = await cli.request('account/read', { refreshToken: false });
       requireValue(identity.account || identity.requiresOpenaiAuth === false, '该运行环境没有可用的 Codex 登录状态，请在工作台登录', 409);
-      usageContext = { ...usageIdentity(identity.account), owner, requested: modelId ?? '',
+      usageContext = { ...usageIdentity(identity), owner, requested: modelId ?? '',
         modelLabel: typeof model?.label === 'string' ? model.label.slice(0, 150) : undefined,
         effort: effectiveEffort ?? '', speed: fast === false ? 'standard' : '', rerouted: false };
       try {
         startStage = 'thread/resume';
-        await cli.request('thread/resume', { threadId: nativeId, cwd, excludeTurns: true, approvalPolicy: 'on-request', sandbox: 'danger-full-access' });
+        if (!t.webOnly) {
+          const saved = await cli.request('thread/read', { threadId: nativeId, includeTurns: false });
+          requireValue(!saved?.thread || saved.thread.id === nativeId, '原生会话标识不一致，已保留原会话', 409);
+        }
+        const resumed = await cli.request('thread/resume', { threadId: nativeId, cwd, excludeTurns: true, approvalPolicy: 'on-request', sandbox: 'danger-full-access' });
+        requireValue(!resumed?.thread || resumed.thread.id === nativeId, '原生会话标识不一致，已保留原会话', 409);
       } catch (error) {
         // The native rollout may not exist until the first turn. Only recover a Web draft with that exact response.
         const isDraft = t.webOnly && (t.pendingFirstTurn === 1 || (t.pendingFirstTurn == null && t.title === '新会话'));

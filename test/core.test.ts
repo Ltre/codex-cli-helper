@@ -78,12 +78,20 @@ test('Gateway authentication, CSRF, origin, roles and client UID isolation', asy
   await writeFile(path.join(webRoot, 'assets', 'index-D4T4jK2B.js'), 'export {}');
   await writeFile(path.join(webRoot, 'assets', 'logo.svg'), '<svg/>');
   await writeFile(path.join(webRoot, 'testtest.html'), '<p>probe</p>');
+  const release = { web_build_id: '20261224-' + 'a'.repeat(32), profile: 'SG_TEST' };
+  await writeFile(path.join(webRoot, 'web-release.json'), JSON.stringify({ ...release, history: [] }));
   // inject没有真实TCP对端；此用例只替换UID查询，Host/Origin/转发头仍走真实校验。
   const app = await gateway(config, webRoot, 'admin', async () => true), client = await gateway(config, webRoot);
   const local = { host: '127.0.0.1:24688' };
   try {
     assert.equal((await app.inject('/')).headers['cache-control'], 'no-store');
     assert.equal((await client.inject('/testtest.html')).headers['cache-control'], 'no-store');
+    for (const entry of [client, app]) {
+      const version = await entry.inject('/api/web/build-version');
+      assert.equal(version.statusCode, 200);
+      assert.equal(version.headers['cache-control'], 'no-store');
+      assert.deepEqual(version.json(), release);
+    }
     const asset = await client.inject('/assets/index-D4T4jK2B.js');
     assert.equal(asset.statusCode, 200);
     assert.equal(asset.headers['cache-control'], 'public, max-age=31536000, immutable');

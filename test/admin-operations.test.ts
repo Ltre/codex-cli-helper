@@ -91,6 +91,23 @@ test('Customer cleanup rejects injected UIDs/tokens before calling privileged en
   } finally { await app.close(); }
 });
 
+test('Worker controls send only an explicit operation and ordinary UID to the privileged helper', async () => {
+  const calls: any[] = [];
+  const app = manager(async (entry, input) => { calls.push({ entry, input }); return { code: 0, output: '' }; });
+  try {
+    for (const payload of [{ uid: 0, action: 'stop' }, { uid: 65534, action: 'start' },
+      { uid: '1003\n1004', action: 'stop' }, { uid: 1003, action: 'restart; other' }]) {
+      assert.equal((await app.inject({ method: 'POST', url: '/workers/service', payload })).statusCode, 400);
+    }
+    assert.deepEqual(calls, []);
+    for (const action of ['start', 'stop', 'restart']) {
+      const result = await app.inject({ method: 'POST', url: '/workers/service', payload: { uid: 1003, action } });
+      assert.equal(result.statusCode, 200);
+    }
+    assert.deepEqual(calls, ['start', 'stop', 'restart'].map(action => ({ entry: 'manage-services', input: `worker-${action} 1003\n` })));
+  } finally { await app.close(); }
+});
+
 test('Directory trash retains contents; cross-mount failure reports specific safe diagnostic', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'directory-trash-'));
   const f = await Files.create({ uid: process.getuid?.() ?? 1000, socket: '', homeDir: dir, sessionsDir: dir, uploadDir: path.join(dir, 'upload'), trashDir: path.join(dir, 'trash'), stateDir: path.join(dir, 'state') });

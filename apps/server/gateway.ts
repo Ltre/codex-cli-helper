@@ -167,7 +167,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.addHook('preHandler', async (request, reply) => {
     const route = request.routeOptions.url || '';
     if (route.startsWith('/api/')) {
-      const shared = ['/api/login', '/api/me', '/api/logout', '/api/bootstrap'].includes(route);
+      const shared = ['/api/login', '/api/me', '/api/logout', '/api/bootstrap', '/api/web/build-version'].includes(route);
       requireValue(shared || (audience === 'admin' ? route.startsWith('/api/admin/') : !route.startsWith('/api/admin/')), '此入口不提供该接口', 404);
     }
     if (request.url.startsWith('/api/')) reply.header('Cache-Control', 'private, no-store');
@@ -680,14 +680,17 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const { reserve, immediate } = milkBilling.prices().prices;
     return { slot: paidSlots.list(account.id, environment.id, session), prices: { reserve, immediate } };
   });
+  const changingCodex = new Set<string>();
   app.post('/api/sessions/:id/paid-slot', async request => {
     const { account, environment, session } = paidContext(request), body = request.body as any;
+    requireValue(!changingCodex.has(environment.id), 'Codex 账号正在切换', 409);
     requireValue(isPaidOperation(body?.id) && ['reserve', 'immediate'].includes(body.kind) && body.message &&
       typeof body.message.text === 'string' && (body.message.text.trim() || body.message.images?.length), '预约参数无效');
     const worker = await registered(environment.uid);
     await jsonUpstream(worker.socket, 'PUT', '/internal/paid-turns/' + body.id, { session, message: body.message },
       { 'x-codex-environment': environment.id });
     auth(request);
+    requireValue(!changingCodex.has(environment.id), 'Codex 账号正在切换', 409);
     requireValue(clientEnvironment(account.id, environment.id)?.uid === environment.uid, '运行环境已变更', 409);
     requireValue(body.expectedPrice === undefined || body.expectedPrice === milkBilling.prices().prices[body.kind as 'reserve' | 'immediate'],
       '任务槽位价格已变化，请重新核对后提交', 409);
@@ -833,6 +836,21 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       }).catch(error => { systemSample = undefined; throw error; });
     }
     return systemSample;
+  });
+  app.post('/api/admin/workers/:uid/service', async request => {
+    const actor = auth(request, true), uid = Number((request.params as { uid: string }).uid);
+    const action = (request.body as { action?: string } | undefined)?.action;
+    requireValue(Number.isInteger(uid) && uid >= 1000 && uid < 65534 &&
+      (action === 'start' || action === 'stop' || action === 'restart'), '客户服务操作无效');
+    const user = (await identities()).find(candidate => candidate.uid === uid && managedCustomer(candidate));
+    requireValue(user && !deletingCustomers.has(uid), '该受管客户不可用', 404);
+    await registered(uid);
+    return audit.start(actor.id, '管理客户 Worker', { uid, linuxUser: user.username }).run(
+      { start: '启动', stop: '停止', restart: '重启' }[action], async () => {
+        const result = await jsonUpstream(config.managerSocket, 'POST', '/workers/service', { uid, action }, undefined, 120_000);
+        systemSample = undefined;
+        return result;
+      });
   });
   app.get('/api/admin/audit', async request => {
     auth(request, true);
@@ -1236,7 +1254,9 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['GET', '/api/desktop/directory-size', '/desktop/directory-size'],
     ['GET', '/api/desktop/file', '/desktop/file'], ['PUT', '/api/desktop/file', '/desktop/file'],
     ['GET', '/api/codex/account', '/codex/account'], ['GET', '/api/codex/binding', '/codex/binding'], ['POST', '/api/codex/login', '/codex/login'],
-    ['POST', '/api/codex/logout', '/codex/logout'],
+    ['GET', '/api/codex/bindings', '/codex/bindings'],
+    ['POST', '/api/codex/bindings/login', '/codex/bindings/login'], ['GET', '/api/codex/bindings/login', '/codex/bindings/login'],
+    ['DELETE', '/api/codex/bindings/login', '/codex/bindings/login'], ['POST', '/api/codex/bindings/callback', '/codex/bindings/callback'],
     ['POST', '/api/codex/skills', '/codex/skills'], ['GET', '/api/codex/skills', '/codex/skills'],
     ['DELETE', '/api/codex/skills/:name', '/codex/skills/:name'],
     ['DELETE', '/api/codex/login', '/codex/login'], ['POST', '/api/codex/callback', '/codex/callback'],
@@ -1244,16 +1264,46 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['POST', '/api/sessions/:id/approvals', '/sessions/:id/approvals'], ['POST', '/api/sessions/:id/compact', '/sessions/:id/compact'],
     ['POST', '/api/sessions/:id/questions', '/sessions/:id/questions'],
   ];
+  function requireNoPaidReservation(environment: string) {
+    requireValue(!accounts.db.prepare(
+      "SELECT 1 FROM paid_slots WHERE environment=? AND state IN ('waiting','starting','active')").get(environment), '请先结束或取消本环境的预约任务', 409);
+  }
+  app.post('/api/codex/logout', async request => {
+    const a = auth(request), environment = clientEnvironment(a.id, (request.query as any).environment);
+    requireValue(!changingCodex.has(environment.id), '该环境正在变更 Codex 账号', 409);
+    changingCodex.add(environment.id);
+    try {
+      const w = await registered(environment.uid);
+      requireValue(accounts.environments(a.id).some(row => row.id === environment.id && row.uid === environment.uid), '运行环境已变更', 409);
+      requireNoPaidReservation(environment.id);
+      accounts.verifyCodexUnbind(a.id, (request.body as { totp?: unknown } | undefined)?.totp);
+      return await jsonUpstream(w.socket, 'POST', '/codex/logout', {}, { 'x-codex-environment': environment.id }, 75_000);
+    } finally { changingCodex.delete(environment.id); }
+  });
+  for (const action of ['switch', 'unbind'] as const) app.post('/api/codex/bindings/' + action, async request => {
+    const a = auth(request), environment = clientEnvironment(a.id, (request.query as any).environment);
+    const { id, generation, totp } = (request.body ?? {}) as Record<string, unknown>;
+    requireValue(typeof id === 'string' && /^[a-f0-9]{64}$/.test(id) && typeof generation === 'string' && generation.length === 36,
+      '账号或认证代次无效');
+    requireValue(!changingCodex.has(environment.id), '该环境正在变更 Codex 账号', 409);
+    changingCodex.add(environment.id);
+    try {
+      const w = await registered(environment.uid);
+      requireValue(accounts.environments(a.id).some(row => row.id === environment.id && row.uid === environment.uid), '运行环境已变更', 409);
+      const active = await jsonUpstream(w.socket, 'GET', '/codex/bindings', undefined, { 'x-codex-environment': environment.id });
+      const changesActive = action === 'switch' || active.current === id;
+      if (changesActive) requireNoPaidReservation(environment.id);
+      if (action === 'unbind') accounts.verifyCodexUnbind(a.id, totp);
+      return await jsonUpstream(w.socket, 'POST', '/codex/bindings/' + action, { id, generation },
+        { 'x-codex-environment': environment.id }, 75_000);
+    } finally { changingCodex.delete(environment.id); }
+  });
   for (const [method, url, target] of mappings) app.route({ method: method as any, url,
     ...(method === 'PUT' && target === '/files/text' && { bodyLimit: 20 * 1024 * 1024 }), handler: async (request, reply) => {
     const a = auth(request), environment = clientEnvironment(a.id, (request.query as any).environment);
     requireValue(environment, '账号尚未绑定可用运行环境', 409);
     const w = await registered(environment.uid);
     auth(request);
-    if (target === '/codex/logout') {
-      accounts.verifyCodexUnbind(a.id, (request.body as { totp?: unknown } | undefined)?.totp);
-      request.body = {};
-    }
     let route = target;
     if (target.includes(':id')) { const id = (request.params as any).id; requireValue(/^[a-f0-9]{64}$/.test(id), '会话ID无效'); route = target.replace(':id', id); }
     if (target.includes(':transfer')) { const id = (request.params as any).transfer; requireValue(/^[a-f0-9-]{36}$/.test(id), '上传标识无效'); route = target.replace(':transfer', id); }
@@ -1480,26 +1530,36 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   try { web = await new FileGuard(webRoot).init(); } catch { /* 未构建时API仍可测试，不能冒充已交付UI */ }
   const usageAbort = new AbortController();
   let usageCollection: Promise<void> | undefined;
-  async function collectCodexUsage() {
-    const release = await webRelease().catch(() => undefined);
-    const profile = typeof release?.profile === 'string' && /^[\w.-]{1,64}$/.test(release.profile) ? release.profile : '未标记';
-    const bindings = accounts.db.prepare(`SELECT b.id AS environment,b.uid,a.id AS customer,a.username,b.usage_bound_at AS since
-      FROM environment_bindings b JOIN accounts a ON a.id=b.account_id WHERE a.admin=0 ORDER BY b.uid`).all() as unknown as
-      { environment: string; uid: number; customer: number; username: string; since: number }[];
-    for (const binding of bindings) {
-      if (usageAbort.signal.aborted) return;
+  type UsageBinding = { environment: string; uid: number; customer: number; username: string; since: number };
+  const usageInFlight = new Map<string, Promise<void>>();
+  function collectEnvironmentUsage(binding: UsageBinding, profile: string, pages = 1) {
+    const existing = usageInFlight.get(binding.environment);
+    if (existing) return existing;
+    const work = (async () => {
       try {
         const w = await registered(binding.uid);
-        for (let page = 0; page < 4 && !usageAbort.signal.aborted; page++) {
+        for (let page = 0; page < pages && !usageAbort.signal.aborted; page++) {
           const result = await jsonUpstream(w.socket, 'GET', '/internal/codex-usage?after=' + usageLedger.after(binding.environment),
             undefined, { 'x-codex-environment': binding.environment }, 5000, usageAbort.signal);
           if (!Array.isArray(result.records) || !result.records.length) break;
-          if (accounts.environments(binding.customer).some(row => row.id === binding.environment && row.uid === binding.uid))
-            usageLedger.importBatch({ ...binding, since: binding.since || Number.MAX_SAFE_INTEGER }, profile, result.records);
-          else break;
+          if (!accounts.environments(binding.customer).some(row => row.id === binding.environment && row.uid === binding.uid)) break;
+          usageLedger.importBatch({ ...binding, since: binding.since || Number.MAX_SAFE_INTEGER }, profile, result.records);
           if (result.records.length < 300) break;
         }
       } catch { /* Leave the durable cursor unchanged on a disconnected Worker. */ }
+    })().finally(() => { usageInFlight.delete(binding.environment); });
+    usageInFlight.set(binding.environment, work);
+    return work;
+  }
+  const usageBindingQuery = `SELECT b.id AS environment,b.uid,a.id AS customer,a.username,b.usage_bound_at AS since
+    FROM environment_bindings b JOIN accounts a ON a.id=b.account_id WHERE a.admin=0`;
+  async function collectCodexUsage() {
+    const release = await webRelease().catch(() => undefined);
+    const profile = typeof release?.profile === 'string' && /^[\w.-]{1,64}$/.test(release.profile) ? release.profile : '未标记';
+    const bindings = accounts.db.prepare(usageBindingQuery + ' ORDER BY b.uid').all() as unknown as UsageBinding[];
+    for (let index = 0; index < bindings.length; index += 4) {
+      if (usageAbort.signal.aborted) return;
+      await Promise.all(bindings.slice(index, index + 4).map(binding => collectEnvironmentUsage(binding, profile, 4)));
     }
   }
   const pollUsage = () => { usageCollection ??= collectCodexUsage().catch(() => {}).finally(() => { usageCollection = undefined; }); };
@@ -1508,10 +1568,24 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.get('/api/codex/usage', async request => {
     const account = auth(request), query = (request.query ?? {}) as Record<string, unknown>;
     const environment = clientEnvironment(account.id, query.environment);
+    // Kick the selected Worker without delaying a query against its committed ledger.
+    if (audience === 'client' && !usageAbort.signal.aborted && Number(query.to ?? Date.now()) >= Date.now() - 60_000) {
+      const binding = accounts.db.prepare(usageBindingQuery + ' AND b.id=?').get(environment.id) as unknown as UsageBinding | undefined;
+      if (binding) void webRelease().catch(() => undefined).then(release =>
+        collectEnvironmentUsage(binding, release?.profile || '未标记'));
+    }
     return usageLedger.query(query, { environment: environment.id, account: account.id });
   });
   app.get('/api/admin/codex-usage', async request => {
-    auth(request, true); return usageLedger.query((request.query ?? {}) as Record<string, unknown>);
+    auth(request, true);
+    const query = (request.query ?? {}) as Record<string, unknown>;
+    const report = usageLedger.query(query);
+    const alias = accounts.db.prepare('SELECT l.label FROM environment_bindings b JOIN environment_labels l ON b.uid=l.uid WHERE b.id=?');
+    for (const row of report.rows) {
+      if (query.group === 'environment') Object.assign(row, { environmentAlias: alias.get(String(row.key))?.label });
+      if (query.group === 'account') Object.assign(row, { accountLabel: usageLedger.accountLabel(String(row.key)) });
+    }
+    return report;
   });
   let usageCatalog: { at: number; filters: string; models: Promise<{ model: string; label: string }[]> } | undefined;
   app.get('/api/admin/codex-usage/models', async request => {
@@ -1610,7 +1684,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     clearTimeout(usageStart); clearInterval(usagePoll);
     usageAbort.abort();
     io.removeAllListeners();
-    await usageCollection; await homeAlerts?.close(); await compression.close(); await generalTickets.close();
+    await usageCollection; await Promise.all(usageInFlight.values());
+    await homeAlerts?.close(); await compression.close(); await generalTickets.close();
     await backupManager?.then(manager => manager.close(), () => {});
     accounts.close(); await web?.close();
   });

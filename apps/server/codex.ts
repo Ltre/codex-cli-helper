@@ -66,7 +66,9 @@ export class Codex extends EventEmitter {
   private child?: ChildProcessWithoutNullStreams;
   private pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
   private id = 0; closed = false; ready: Promise<void>;
-  constructor(home: string, cwd: string, launch = (args: string[], env: NodeJS.ProcessEnv) => spawn(process.execPath, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }), isolationCheck = verifyOuterIsolation) {
+  private processClosed?: Promise<void>;
+  constructor(home: string, cwd: string, launch = (args: string[], env: NodeJS.ProcessEnv) => spawn(process.execPath, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }), isolationCheck = verifyOuterIsolation,
+    private credentialHome?: string) {
     super();
     this.ready = isolationCheck(home).then(() => this.start(home, launch));
     this.ready.catch(() => {});
@@ -83,7 +85,10 @@ export class Codex extends EventEmitter {
       await access(launcher, constants.R_OK).catch(() => { throw new AppError(503, '找不到服务器共享 Codex 程序，请联系管理员'); });
     }
     if (this.closed) throw new Error('CLI disconnected');
-    this.child = launch([launcher, '-c', 'sandbox_mode="danger-full-access"', 'app-server', '--listen', 'stdio://'], env);
+    if (this.credentialHome) env.CODEX_HOME = this.credentialHome;
+    this.child = launch([launcher, '-c', 'sandbox_mode="danger-full-access"',
+      ...(this.credentialHome ? ['-c', 'cli_auth_credentials_store="file"'] : []), 'app-server', '--listen', 'stdio://'], env);
+    this.processClosed = new Promise(resolve => this.child!.once('close', () => resolve()));
     this.child.stderr.on('data', () => { /* never return raw CLI diagnostics or authentication output */ });
     this.child.on('error', error => this.close(error));
     this.child.on('close', (code, signal) => this.close(new Error('CLI process exited' + (code !== null ? ' (' + code + ')' : signal ? ' (' + signal + ')' : ''))));
@@ -135,6 +140,10 @@ export class Codex extends EventEmitter {
     for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(error); } this.pending.clear();
     this.emit('disconnect', error); this.child?.stdin.end(); this.child?.kill('SIGTERM');
     setTimeout(() => { if (this.child?.exitCode === null && this.child?.signalCode === null) this.child.kill('SIGKILL'); }, 1000).unref();
+  }
+  async waitForClose() {
+    this.close();
+    await this.processClosed;
   }
 }
 export function quotaView(result: any) {

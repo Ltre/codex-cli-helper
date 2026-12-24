@@ -27,7 +27,7 @@ qrcode是前端构建依赖，浏览器本地生成二维码，不调用外部�
 node .\tool\deploy-via-ssh\verify-web-release.mjs <发布ID> <Profile> https://frontend.example.com/ https://admin.example.com/
 ```
 
-公网验收额外核对两个 HTTPS 入口、前台 JS/CSS 的 gzip、identity 与 `Vary`。最后以已登录客户手动核对 WebSocket 实时回显、分片上传和桌面客户端下载。安装了独立 Shell 的旧机更新时，从同版完整目录重跑 root 初始化再发布。历史手工 Worker 会继续刷新业务实例，只有合规受管客户获独立运维授权。
+公网验收额外核对两个 HTTPS 入口、前台 JS/CSS 的 gzip、identity 与 `Vary`。最后以已登录客户手动核对 WebSocket 实时回显、分片上传和桌面客户端下载。已有安装需要升级辅助程序时，按[旧机更新说明](#已部署服务器的受限辅助程序升级)核对现场和需要更新的文件。历史手工 Worker 会继续刷新业务实例，只有合规受管客户获独立运维授权。
 
 ## root 辅助程序及历史变更
 
@@ -104,3 +104,7 @@ SSH 测试隧道建立在运行浏览器的个人电脑上。默认在个人电�
 ## 已部署服务器的受限辅助程序升级
 
 日常应用更新仍走 SSH 发布。确需更新受限辅助程序时，管理员按[账号准备说明](../../tool/create-deploy-user/README.md)用同版完整目录重跑 root 初始化入口。仅涉及 `manage-customers` 的改动在下一次使用受限入口时生效。涉及 Worker 定义或实例路径的变更，按需 `prepare` 或按实际 UID 刷新实例。历史现场补丁和 SHA-256 保存在[验收记录](../acceptance/20261211-R01-manual-Q-261210-root安装与残留复扫.md)。
+
+早期独立运维 Shell 可以执行 `EXEC` 和打开 PTY，但其 `provision verify` 仍需要 root。若 SSH 发布预检在这里收到「需要 root 执行」，先从当前源码的完整 `tool/create-deploy-user` 目录更新该服务器的辅助程序。更新后，Deploy 应能运行只读 `verify`，授权管理仍由 root 执行。后台的客户 Worker 启动、停止和重启也依赖新版 `manage-services`。
+
+已部署的 SG_TEST 在 Q-261224-1 使用[两文件专项更新](../acceptance/20261224-R01-auto-Q-261224-1-SG_TEST辅助程序专项更新.md#sg_test-root-执行步骤)。管理员先从检查输出确认现有文件来源，再备份并安装，只更新 `provision` 与 `manage-services`。旧机存在其他改动时，先按实际差异另行确定更新范围。

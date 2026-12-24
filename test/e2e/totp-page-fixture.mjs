@@ -85,6 +85,7 @@ const customers = process.argv.includes('--with-accounts') ? [{ id: 2, username:
 { id: 3, username: 'bob', enabled: false, admin: false, worker_uid: null }] : [];
 let accountPosts = 0;
 let prompts = [], pendingLogin = false, workbenchRequests = 0, delayed = 0, usedCards = 0;
+let newSessionFixture;
 const fixtureUploads = new Map();
 const fixtureBatch = { id: '', frozen: 0, completed: [], rejected: [], endRequests: 0 };
 const fixtureRules = new Map();
@@ -98,12 +99,23 @@ const app = http.createServer(async (request, response) => {
   const alternate = url.searchParams.get('environment') === environments[1].id;
   const read = async () => { let text = ''; for await (const chunk of request) text += chunk; return JSON.parse(text || '{}'); };
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
-  if (process.argv.includes('--usage-fixture') && ['/api/codex/usage','/api/admin/codex-usage'].includes(url.pathname)) {
-    const stats = { tokens: 2000, input: 1400, cached: 400, uncached: 1000, output: 600, reasoning: 220, plain_output: 380,
-      updated: Date.now(), events: 1, tasks: 1, missing_tasks: 0, partial: 0 };
-    return json({ total: stats, trend: [{ label: '2026-12-23', ...stats }],
-      rows: [{ key: 'gpt-6.2-sol', label: adminView ? '客户样本' : '历史模型显示名', ...stats }], more: false });
+  if (q261223 && request.method === 'POST' && url.pathname === '/api/sessions') {
+    await read();
+    await new Promise(resolve => setTimeout(resolve, 850));
+    newSessionFixture = { id: 'new-fixture-session', title: '新会话', modified: new Date().toISOString() };
+    return json({ id: newSessionFixture.id });
   }
+  if (process.argv.includes('--usage-fixture') && ['/api/codex/usage','/api/admin/codex-usage'].includes(url.pathname)) {
+    if (adminView) await new Promise(resolve => setTimeout(resolve, 250));
+    const stats = { tokens: url.searchParams.has('session') ? 1000 : 2000, input: 1400, cached: 400, uncached: 1000, output: 600, reasoning: 220, plain_output: 380,
+      updated: Date.now(), events: 1, tasks: 1, missing_tasks: 0, partial: 0 };
+    if (adminView) Object.assign(stats, { credits: '0.625000', usd: '0.025000', credits_events: 1, usd_events: 1 });
+    return json({ total: stats, trend: [{ label: '2026-12-23', ...stats }],
+      rows: [{ key: 'gpt-6.2-sol', label: adminView ? '客户样本' : '历史模型显示名', ...stats,
+        ...(adminView && { environmentAlias: '测试环境别名', accountLabel: 'sample@example.test' }) }], more: false });
+  }
+  if (process.argv.includes('--usage-fixture') && url.pathname === '/api/sessions')
+    return json({ sessions: [{ id: 'demo-session', nativeId: 'fixture-native-session', title: '会话筛选样本', modified: new Date().toISOString() }] });
   if (process.argv.includes('--usage-fixture') && url.pathname === '/api/models')
     return json({ models: [{ model: 'gpt-6.2-sol', label:'动态模型显示名', efforts:['high'], defaultEffort:'high', isDefault:true }] });
   if (process.argv.includes('--usage-fixture') && url.pathname === '/api/admin/codex-usage/rates')
@@ -290,7 +302,8 @@ const app = http.createServer(async (request, response) => {
     }
     if (url.pathname.endsWith('/live')) return json({ ...idleTurn, contextPercent: 64, revision: 2 });
     if (url.pathname === '/api/admin/accounts/2/finance') return json({ customer: { username: 'alice', milk: 450 },
-      core: { net: 14000 }, composition: [{ purpose: '运行环境槽位租用', net: 11200 }, { purpose: '客户额外运行环境月费', net: 2800 }],
+      core: { net: 13900 }, composition: [{ purpose: '运行环境槽位租用', net: 11200 },
+        { purpose: '客户额外运行环境月费', net: 2800 }, { purpose: '退款样本', net: -100 }],
       rental: { active: 2800, prepaid: 8400, periods: [{ starts: 1796054400000, end: 1798732800000, slots: 3, paid: 2800, status: '当月生效' },
         { starts: 1798732800000, end: 1801411200000, slots: 3, paid: 2800, status: '未来预付' }] },
       forecast: { rented: [], capacity: 1073741824 }, balance: [], trend: [], ledger: [], purposes: [], total: 0, size: 80 });
@@ -632,7 +645,7 @@ const app = http.createServer(async (request, response) => {
       { id: 'demo-session', title: '这是用于核对会话列表和悬停提示的完整长标题', modified: '2026-12-14T23:21:30Z', pinned: true },
       { id: 'demo-older', title: '检查文件上传与目录权限', modified: '2026-12-14T09:37:24Z' }
     ] });
-    return json({ sessions: alternate ? [{ id: 'alternate-thread', title: '复核环境专用会话', modified: '今天 11:00' }] : [{ id: 'demo-session', title: '完善项目登录与页面布局', modified: '今天 10:30', hasSubagents: q210Review }, ...(!hiddenOlder ? [{ id: 'demo-older', title: '检查文件上传与目录权限', modified: '昨天 18:20' }] : [])] });
+    return json({ sessions: alternate ? [{ id: 'alternate-thread', title: '复核环境专用会话', modified: '今天 11:00' }] : [...(newSessionFixture ? [newSessionFixture] : []), { id: 'demo-session', title: '完善项目登录与页面布局', modified: '今天 10:30', hasSubagents: q210Review }, ...(!hiddenOlder ? [{ id: 'demo-older', title: '检查文件上传与目录权限', modified: '昨天 18:20' }] : [])] });
   }
   if (q2 && url.pathname.endsWith('/events')) {
     response.writeHead(413, { 'content-type': 'application/json' });

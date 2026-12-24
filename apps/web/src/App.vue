@@ -294,6 +294,7 @@ async function confirmTotp() { if (!totpQr.value) return; await run(async () => 
 const activeEnvironment = ref('');
 const environments = computed<{id: string; label: string}[]>(() => account.value?.environments || []);
 const availableEnvironment = computed(() => environments.value.some(env => env.id === activeEnvironment.value));
+const environmentSelection = computed(() => availableEnvironment.value ? activeEnvironment.value : '');
 function hashEnvironment() {
   let hash: string;
   try { hash = decodeURIComponent(location.hash); } catch { return location.hash.startsWith('#[env=') ? ':invalid:' : undefined; }
@@ -450,7 +451,7 @@ onUnmounted(() => {
     <el-button v-if="!account.admin && account.enabled" circle text aria-label="设置" title="设置" @click="settings = !settings">
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 3h4l.6 2.5 2 .9 2.3-1.2 2 3.5-1.8 1.8.2 2.3 2 1.6-2 3.5-2.5-.8-2 1-.8 2.6h-4l-.6-2.5-2-.9-2.3 1.2-2-3.5L5 13.5l-.2-2.3-2-1.6 2-3.5 2.5.8 2-1z"/><circle cx="12" cy="12" r="3"/></svg>
     </el-button>
-    <el-select v-if="account.enabled && !account.admin && (environments.length || !separatePage)" :model-value="activeEnvironment" class="environment-switch" aria-label="切换运行环境" placeholder="切换运行环境" size="small" @update:model-value="selectEnvironment" @visible-change="(open: boolean) => { if (open) run(refreshEnvironments); }">
+    <el-select v-if="account.enabled && !account.admin && (environments.length || !separatePage)" :model-value="environmentSelection" class="environment-switch" aria-label="切换运行环境" placeholder="切换运行环境" size="small" @update:model-value="selectEnvironment" @visible-change="(open: boolean) => { if (open) run(refreshEnvironments); }">
       <el-option v-for="env in environments" :key="env.id" :value="env.id" :label="env.label" />
       <el-option v-if="!separatePage" :value="manageEnvironment" label="管理..." />
     </el-select><template v-if="account.enabled"><span class="session-dot" aria-hidden="true"></span><span v-if="account.admin">{{ account.username }}</span>
@@ -507,6 +508,7 @@ onUnmounted(() => {
     <h1>{{ activeEnvironment ? '指定的运行环境不可用' : '环境尚未绑定' }}</h1>
     <p>{{ activeEnvironment ? '请检查绑定或手动选择其他运行环境。' : '请管理员准备运行环境并绑定。' }}</p>
     <el-button @click="run(refreshEnvironments)">检查绑定</el-button>
+    <el-button v-if="activeEnvironment && environments.length === 1" type="primary" @click="selectEnvironment(environments[0].id)">切换到 {{ environments[0].label }}</el-button>
   </main>
   <div v-if="!separatePage && account && !account.admin && account.enabled" :inert="settings || undefined">
     <KeepAlive :key="account.id" :max="8">

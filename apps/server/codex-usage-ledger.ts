@@ -24,6 +24,7 @@ const standardAPI: Record<string, [Triplet, Triplet]> = {
   'gpt-6.1-sol': [[2,0.1,10],[4,0.2,15]],
   'gpt-6.1-terra': [[1,0.05,5],[2,0.1,7.5]],
   'gpt-6-astra': [[10,1,50],[20,2,75]],
+  'gpt-6-sol': [[2,0.2,10],[4,0.4,15]],
   'gpt-6-luna': [[0.1,0.01,0.5],[0.2,0.02,0.75]],
 };
 const aliases: Record<string, string> = { 'gpt-6.2-sol-work': 'gpt-6.2-sol' };
@@ -75,6 +76,7 @@ export class CodexUsageLedger {
       CREATE INDEX IF NOT EXISTS codex_usage_account_at ON codex_usage_events(account,workspace,at);
       CREATE INDEX IF NOT EXISTS codex_usage_task ON codex_usage_events(environment,task);
       CREATE INDEX IF NOT EXISTS codex_usage_task_at ON codex_usage_tasks(at);
+      CREATE TABLE IF NOT EXISTS codex_usage_account_labels(account TEXT PRIMARY KEY,label TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS codex_usage_quota(
         subject TEXT NOT NULL,pool TEXT NOT NULL,window INTEGER NOT NULL,at INTEGER NOT NULL,used REAL NOT NULL,resets INTEGER NOT NULL,
         balance TEXT,plan TEXT NOT NULL,environment TEXT NOT NULL,
@@ -144,6 +146,11 @@ export class CodexUsageLedger {
     const session = event.parent || event.thread;
     const source = event.owner ? event.source : '环境/CLI · ' + event.source;
     const scope = event.account && event.workspace ? event.account + '/' + event.workspace : event.account || event.workspace;
+    if (event.account && typeof event.accountLabel === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(event.accountLabel)) {
+      this.db.prepare(`INSERT INTO codex_usage_account_labels VALUES(?,?,?) ON CONFLICT(account)
+        DO UPDATE SET label=excluded.label,at=excluded.at WHERE excluded.at>=at`)
+        .run(event.account,event.accountLabel.slice(0,150),event.at);
+    }
     if (event.quota && scope) {
       const write = this.db.prepare('INSERT OR IGNORE INTO codex_usage_quota VALUES(?,?,?,?,?,?,?,?,?)');
       for (const point of event.quota)
@@ -174,7 +181,7 @@ export class CodexUsageLedger {
   }
   private cost(currency: Currency, event: UsageEvent) {
     const tokens = event.tokens!;
-    if (event.partial || !event.model || !event.speed || tokens.cacheWrite) return;
+    if (event.partial || !event.model || !event.speed || (currency === 'usd' && tokens.cacheWrite)) return;
     const context = tokens.input > 272_000 ? 'long' : 'short';
     const model = aliases[event.model] ?? event.model;
     const modelRates = this.db.prepare(`SELECT * FROM codex_usage_rates WHERE currency=? AND model=? AND speed=? AND effective<=?
@@ -218,7 +225,8 @@ export class CodexUsageLedger {
     const args = client ? [from,to,client.environment,client.account] : [from,to];
     const predicates: string[] = [];
     const filters: string[] = [];
-    if (!client) for (const [name, column] of Object.entries(dimensions)) {
+    for (const [name, column] of Object.entries(dimensions)) {
+      if (client && name !== 'session') continue;
       const value = raw[name];
       if (value === undefined) continue;
       requireValue(typeof value === 'string' && value.length <= 300, '筛选值无效');
@@ -260,8 +268,11 @@ export class CodexUsageLedger {
     return { from, to, bucket, total, trend, rows: rows.slice(0,30), more: rows.length > 30, detail: detailed.slice(0,30),
       moreDetail: detailed.length > 30,
       modelShare: all(`SELECT model AS key,${historicalModels ? "coalesce(nullif(model_label,''),model)" : 'model'} AS label,${sums}
-        FROM selected GROUP BY model,label ORDER BY tokens DESC LIMIT 20`),
+        FROM selected GROUP BY model,label ORDER BY ${metric} DESC,key,label LIMIT 20`),
       coverageStart: this.db.prepare('SELECT min(at) AS start FROM codex_usage_events').get()?.start };
+  }
+  accountLabel(account: string) {
+    return this.db.prepare('SELECT label FROM codex_usage_account_labels WHERE account=?').get(account)?.label;
   }
   official(raw: Record<string, unknown>) {
     const subject = typeof raw.subject === 'string' ? raw.subject : '';

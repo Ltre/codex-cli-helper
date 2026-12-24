@@ -41,8 +41,8 @@ case "$operation" in
     prepare|start|stop|restart|status|logs)
         [[ $request == "$operation" ]] || fail '请求格式错误。'
         ;;
-    worker)
-        [[ $request =~ ^worker\ [1-9][0-9]{3,4}$ ]] || fail 'Worker仅接受普通UID。'
+    worker|worker-start|worker-stop|worker-restart)
+        [[ $request =~ ^worker(-(start|stop|restart))?\ [1-9][0-9]{3,4}$ ]] || fail 'Worker仅接受普通UID。'
         ;;
     customer-scan|customer-delete)
         [[ $request =~ ^customer-scan\ [1-9][0-9]{3,4}$ || $request =~ ^customer-delete\ [1-9][0-9]{3,4}\ [a-f0-9]{64}$ ]] || fail '客户管理请求无效。'
@@ -300,6 +300,33 @@ JSON
     /usr/bin/systemctl enable codex-web-gateway.service codex-web-manager.socket
     /usr/bin/systemctl start codex-web-manager.socket
     echo '项目服务定义/受保护配置和管理Socket已准备；业务Gateway由Deploy明确启动。'
+    ;;
+worker-start|worker-stop|worker-restart)
+    worker_uid=$value
+    (( worker_uid >= 1000 && worker_uid < 65534 )) || fail 'Worker UID超出普通账号范围。'
+    record=$(getent passwd "$worker_uid") || fail '客户Linux账号不存在。'
+    IFS=: read -r name ignored actual_uid actual_gid gecos customer_home shell <<< "$record"
+    [[ $name =~ ^codex-user-[a-z][a-z0-9-]{0,20}$ && $gecos == 'Codex Web customer' &&
+       $actual_uid == "$worker_uid" && $actual_gid != 0 && $customer_home == "/home/$name" ]] || fail '目标不是受管客户。'
+    trusted_dir "$config"
+    trusted_dir "$config/workers"
+    record="$config/workers/$worker_uid.json"
+    managed_target "$record"
+    [[ -f $record ]] && grep -Fxq "  \"uid\": $worker_uid," "$record" &&
+        grep -Fxq "  \"homeDir\": \"$customer_home\"," "$record" || fail 'Worker 登记与客户身份不符。'
+    service="codex-web-worker@$worker_uid.service"
+    socket="codex-web-worker@$worker_uid.socket"
+    [[ $(/usr/bin/systemctl show -p User --value "$service") == "$worker_uid" &&
+       $(/usr/bin/systemctl show -p FragmentPath --value "$service") == "$units/codex-web-worker@.service" &&
+       $(/usr/bin/systemctl show -p FragmentPath --value "$socket") == "$units/codex-web-worker@.socket" ]] ||
+       fail 'Worker 生效身份或服务单元不符。'
+    if [[ $operation != worker-stop ]]; then check_artifacts; fi
+    if [[ $operation == worker-stop || $operation == worker-restart ]]; then
+        /usr/bin/systemctl stop "$socket" "$service"
+    fi
+    if [[ $operation != worker-stop ]]; then
+        /usr/bin/systemctl start "$socket" "$service"
+    fi
     ;;
 worker)
     check_artifacts

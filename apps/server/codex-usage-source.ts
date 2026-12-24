@@ -10,20 +10,22 @@ const label = (value: unknown, size = 150) => typeof value === 'string' ? value.
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 const fields = ['input', 'cached', 'output', 'reasoning'] as const;
 export type UsageTokens = Record<typeof fields[number], number> & { cacheWrite?: number };
-export type UsageIdentity = { account: string; workspace: string; plan: string };
+export type UsageIdentity = { account: string; workspace: string; plan: string; accountLabel?: string };
 export type ReadContext = UsageIdentity & { owner: string; requested: string; modelLabel?: string; effort: string; speed: string; rerouted: boolean };
 type Cursor = { thread?: string; parent?: string; rootTurn?: string; turn?: string; model?: string; effort?: string; speed?: string;
   account?: string; workspace?: string; scoped?: boolean; cli?: string; total?: UsageTokens; skipping?: boolean };
 export type UsageEvent = { key: string; at: number; thread: string; parent: string; turn: string; rootTurn: string; owner: string;
   account: string; workspace: string; plan: string; model: string; requested: string; effort: string; speed: string;
-  source: string; kind: 'usage' | 'status' | 'quota'; status?: string; modelLabel?: string; tokens?: UsageTokens; quota?: { pool: string; window: number; used: number; resets: number; balance?: string }[]; partial?: boolean };
+  source: string; kind: 'usage' | 'status' | 'quota'; status?: string; modelLabel?: string; accountLabel?: string; tokens?: UsageTokens; quota?: { pool: string; window: number; used: number; resets: number; balance?: string }[]; partial?: boolean };
 
 export function usageIdentity(value: any): UsageIdentity {
-  const user = label(value?.userId ?? value?.chatgptUserId);
-  const workspace = label(value?.workspaceId ?? value?.accountId ?? value?.chatgptAccountId);
-  const email = label(value?.email).toLowerCase();
-  return { account: user ? 'user:' + hash(user) : email && !value?.workspaceName && (!workspace || value?.workspaceType === 'personal') ? 'email:' + hash(email) : '',
-    workspace: workspace ? 'workspace:' + hash(workspace) : '', plan: label(value?.planType, 40) };
+  const account = value?.account ?? value;
+  const user = label(value?.userId ?? account?.userId ?? account?.chatgptUserId);
+  const workspace = label(value?.workspaceRouting?.chatgptAccountId ?? account?.workspaceId ?? account?.accountId ?? account?.chatgptAccountId);
+  const email = label(account?.email).toLowerCase();
+  return { account: user ? 'user:' + hash(user) : email && !account?.workspaceName && (!workspace || account?.workspaceType === 'personal') ? 'email:' + hash(email) : '',
+    workspace: workspace ? 'workspace:' + hash(workspace) : '', plan: label(account?.planType, 40),
+    ...(email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? { accountLabel: email } : {}) };
 }
 export function usageSpeed(value: unknown): string {
   const valueText = label(value, 30).toLowerCase();
@@ -100,6 +102,7 @@ export function readUsageRow(row: any, cursor: Cursor, meta: (turn: string) => R
   const base = {
     key: '', at, thread: cursor.thread, parent: cursor.parent ?? '', turn: cursor.turn, rootTurn: cursor.rootTurn || cursor.turn,
     owner: context?.owner ?? '', account: context?.account || cursor.account || '', workspace: context?.workspace || cursor.workspace || '',
+    accountLabel: context?.accountLabel,
     plan: context?.plan || label(rollupQuota?.plan_type), model: context?.rerouted ? '' : cursor.model ?? '',
     modelLabel: !context?.rerouted && context?.requested === cursor.model ? context?.modelLabel : undefined,
     requested: context?.requested ?? '', effort: cursor.effort || context?.effort || '', speed: cursor.speed || context?.speed || '',
@@ -135,9 +138,17 @@ export class WorkerCodexUsage {
       CREATE TABLE IF NOT EXISTS codex_usage_turns(turn TEXT PRIMARY KEY, context TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS codex_usage_live(turn TEXT PRIMARY KEY, updated INTEGER NOT NULL, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS codex_usage_rollout_turns(turn TEXT PRIMARY KEY);`);
+    if (!this.db.prepare('PRAGMA table_info(codex_usage_live)').all().some(column => column.name === 'finished')) {
+      this.db.exec('ALTER TABLE codex_usage_live ADD COLUMN finished INTEGER NOT NULL DEFAULT 0');
+    }
+    // Earlier Worker instances no longer receive notifications for these turns.
+    this.db.exec('UPDATE codex_usage_live SET finished=1 WHERE finished=0');
   }
   remember(turn: string, context: ReadContext) {
-    if (turn) this.db.prepare('INSERT OR REPLACE INTO codex_usage_turns VALUES(?,?)').run(turn, JSON.stringify(context));
+    if (turn) {
+      this.db.prepare('INSERT OR REPLACE INTO codex_usage_turns VALUES(?,?)').run(turn, JSON.stringify(context));
+      this.lastList = 0;
+    }
   }
   observe(thread: string, turn: string, context: ReadContext, usage: any) {
     const last = tokenSet(usage?.last), running = tokenSet(usage?.total);
@@ -154,8 +165,10 @@ export class WorkerCodexUsage {
     const at = Date.now(), event: UsageEvent = { ...context, key: hash(thread, turn, 'app-server-fallback'),
       at, thread, turn, rootTurn: turn, parent: '', model: '', speed: '', source: 'app-server:turn-fallback',
       kind: 'usage', partial: true, tokens };
-    this.db.prepare('INSERT OR REPLACE INTO codex_usage_live VALUES(?,?,?)').run(turn, at, JSON.stringify({ running, event }));
+    this.db.prepare(`INSERT INTO codex_usage_live(turn,updated,body) VALUES(?,?,?)
+      ON CONFLICT(turn) DO UPDATE SET updated=excluded.updated,body=excluded.body`).run(turn, at, JSON.stringify({ running, event }));
   }
+  finish(turn: string) { this.db.prepare('UPDATE codex_usage_live SET finished=1 WHERE turn=?').run(turn); }
   snapshot(owner: string, identity: UsageIdentity, result: unknown) {
     if (!identity.account && !identity.workspace) return;
     const quota = quotaWindows(result);
@@ -165,10 +178,16 @@ export class WorkerCodexUsage {
       thread: '', parent: '', turn: '', rootTurn: '', model: '', requested: '', effort: '', speed: '' };
     this.db.prepare('INSERT OR IGNORE INTO codex_usage_source VALUES(?,?)').run(key, JSON.stringify(value));
   }
-  pull(after: number) {
+  async pull(after: number) {
     requireValue(Number.isSafeInteger(after) && after >= 0, '用量游标无效');
     if (!this.stopped && !this.collecting) {
       this.collecting = this.collect().catch(() => {}).finally(() => { this.collecting = undefined; });
+    }
+    // Return already committed rows after a bounded wait for the in-flight scan.
+    if (this.collecting) {
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try { await Promise.race([this.collecting, new Promise<void>(resolve => { timeout = setTimeout(resolve, 1200); })]); }
+      finally { clearTimeout(timeout); }
     }
     return this.db.prepare('SELECT rowid AS cursor,body FROM codex_usage_source WHERE rowid>? ORDER BY rowid LIMIT 300').all(after)
       .map(row => ({ cursor: Number(row.cursor), event: JSON.parse(String(row.body)) as UsageEvent }));
@@ -180,7 +199,7 @@ export class WorkerCodexUsage {
       const guard = await new FileGuard(root).init().catch(() => undefined);
       if (!guard) continue;
       try {
-        if (Date.now() - this.lastList > 120_000) {
+        if (Date.now() - this.lastList > 30_000) {
           this.paths = this.paths.filter(row => row[0] !== index);
           const walk = async (dir: string, depth: number) => {
             if (depth > 8 || this.stopped) return;
@@ -204,15 +223,19 @@ export class WorkerCodexUsage {
         }
       } finally { await guard.close(); }
     }
-    if (Date.now() - this.lastList > 120_000) this.lastList = Date.now();
+    if (Date.now() - this.lastList > 30_000) this.lastList = Date.now();
     if (this.stopped) return;
-    const candidates = this.db.prepare(`SELECT body FROM codex_usage_live l WHERE updated<?
+    const candidates = this.db.prepare(`SELECT body FROM codex_usage_live l WHERE finished=1 AND updated<?
       AND NOT EXISTS(SELECT 1 FROM codex_usage_rollout_turns r WHERE r.turn=l.turn)
-      ORDER BY updated LIMIT 100`).all(Date.now() - 120_000);
+      ORDER BY updated LIMIT 100`).all(Date.now() - 15_000);
     for (const row of candidates) {
       const event = JSON.parse(String(row.body)).event as UsageEvent;
-      this.db.prepare('INSERT OR IGNORE INTO codex_usage_source VALUES(?,?)').run(event.key, JSON.stringify(event));
-      this.db.prepare('DELETE FROM codex_usage_live WHERE turn=?').run(event.turn);
+      this.db.exec('BEGIN');
+      try {
+        this.db.prepare('INSERT OR IGNORE INTO codex_usage_source VALUES(?,?)').run(event.key, JSON.stringify(event));
+        this.db.prepare('DELETE FROM codex_usage_live WHERE turn=?').run(event.turn);
+        this.db.exec('COMMIT');
+      } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     }
   }
   private async file(guard: FileGuard, key: string, file: string) {

@@ -1,6 +1,6 @@
 import multipart from '@fastify/multipart';
 import path from 'node:path';
-import { readFile, readlink, readdir, realpath, stat, statfs } from 'node:fs/promises';
+import { readFile, readlink, readdir, realpath, rm, stat, statfs } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { server } from './http.js';
 import { checkVersion, Files, previewLimit, textContent, webUploadLimit } from './files.js';
@@ -11,6 +11,7 @@ import { AppError, requireValue, type WorkerConfig } from './common.js';
 import { Conversations } from './conversations.js';
 import { Codex } from './codex.js';
 import { CodexAccount } from './codex-account.js';
+import { CodexCredentials } from './codex-credentials.js';
 import { CustomerTerminal } from './customer-terminal.js';
 import { ClientActivity } from './client-activity.js';
 import { DesktopFiles } from './desktop-files.js';
@@ -58,7 +59,19 @@ export async function worker(config: WorkerConfig) {
   const meter = new WorkMeter(loginDb);
   const compression = new ImageCompression(files, loginDb);
   meter.recover();
-  const conversations = new Conversations(config, rollouts, undefined, rules, meter, async value => {
+  const credentials = new CodexCredentials(config.homeDir, path.join(config.stateDir, 'codex-accounts'));
+  await credentials.initialize();
+  const nativeClients = new Set<Codex>();
+  function nativeClient(cwd: string, credentialHome?: string, identityRead = false) {
+    requireValue(identityRead || !conversations.changingAccount, '正在切换 Codex 账号，请稍后重试', 409);
+    const cli = new Codex(config.homeDir, cwd, undefined, undefined, credentialHome);
+    if (!credentialHome) {
+      nativeClients.add(cli);
+      cli.once('disconnect', () => void cli.waitForClose().finally(() => nativeClients.delete(cli)));
+    }
+    return cli;
+  }
+  const conversations = new Conversations(config, rollouts, nativeClient, rules, meter, async value => {
     const segments = parts(value, true);
     try {
       const expected = path.join(files.upload.root, ...segments);
@@ -75,10 +88,41 @@ export async function worker(config: WorkerConfig) {
   conversations.usage = codexUsage;
   const paidTurns = new PaidTurns(loginDb);
   const activity = new ClientActivity(loginDb);
-  const codexAccount = new CodexAccount(() => new Codex(config.homeDir, config.homeDir), owner => {
+  const codexAccount = new CodexAccount(() => nativeClient(config.homeDir), owner => {
     if (/^[a-f0-9]{32}$/.test(owner)) activity.record(owner, 'codex_login', owner);
   });
   const terminal = new CustomerTerminal(config);
+  let staged: { owner: string; path: string; login: CodexAccount; expected?: string; expires?: ReturnType<typeof setTimeout>; checking?: Promise<any> } | undefined;
+  async function readIdentity(credentialHome?: string, refreshToken = false) {
+    const cli = nativeClient(config.homeDir, credentialHome, true);
+    try { await cli.ready; return await cli.request('account/read', { refreshToken }); }
+    finally { await cli.waitForClose(); }
+  }
+  async function clearStaged() {
+    const attempt = staged;
+    staged = undefined;
+    if (!attempt) return;
+    clearTimeout(attempt.expires);
+    await attempt.login.cancel(attempt.owner).catch(() => {});
+    await attempt.login.shutdown();
+    await rm(attempt.path, { recursive: true, force: true });
+  }
+  async function changeActive<T>(work: () => Promise<T>) {
+    return conversations.logout(async () => {
+      requireValue(!codexAccount.loginPending, '请先完成或取消当前 Codex 登录', 409);
+      codexAccount.refreshBinding();
+      await Promise.all([...nativeClients].map(cli => cli.waitForClose()));
+      requireValue(!terminal.isRunning() && !await hasUidCodex(config.uid), '此运行环境还有打开的终端或原生 Codex 进程，请正常退出后重试', 409);
+      return work();
+    });
+  }
+  const validateGeneration = (value: unknown) => {
+    requireValue(value === credentials.view().generation, 'Codex 账号状态已变化，请刷新后重试', 409);
+  };
+  function validateActiveGeneration(value: unknown) {
+    requireValue(value === credentials.activeGeneration(), '当前 Codex 账号已变化，请刷新后重试', 409);
+  }
+  conversations.verifyAuthGeneration = validateActiveGeneration;
   const desktop = new DesktopFiles(config);
   const homeFiles = await new FileGuard(config.homeDir).init();
   const previewRoot = generatedPreviewRoot(config);
@@ -118,6 +162,12 @@ export async function worker(config: WorkerConfig) {
   const storageLimit = (request: { headers: Record<string, string | string[] | undefined> }) => Number(request.headers['x-codex-storage-quota'] ?? defaultStorageQuota);
   const contentBytes = (value: unknown) => typeof value === 'string' && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0;
   app.addHook('preHandler', async request => {
+    const environment = owner(request);
+    if (environment && /^\/(?:codex|quota|models|sessions|internal\/paid-turns)(?:[/?]|$)/.test(request.url)) credentials.validateOwner(environment);
+    if (conversations.changingAccount) {
+      requireValue(!/^\/(?:codex|quota|models|terminal|sessions|internal\/paid-turns)(?:[/?]|$)/.test(request.url),
+        '正在切换 Codex 账号，请稍后重试', 409);
+    }
     if (conversations.inMaintenance) {
       const native = /^\/(?:codex|quota|models|terminal|internal\/paid-turns)(?:[/?]|$)/.test(request.url) || request.url.startsWith('/sessions?names=1');
       const writes = !['GET', 'HEAD'].includes(request.method) && /^\/(?:sessions|files|uploads|trash|desktop|rules)(?:[/?]|$)/.test(request.url);
@@ -179,7 +229,99 @@ export async function worker(config: WorkerConfig) {
     return homeStorage.finishDatabase(owner(request), id, key, archived);
   });
   app.get('/codex/account', async request => codexAccount.status(owner(request)));
-  app.post('/codex/logout', async () => conversations.logout(() => codexAccount.logout()));
+  app.get('/codex/bindings', async request => {
+    if (!credentials.view().current && !staged) {
+      try { return await credentials.exclusive(owner(request), () => credentials.adopt(() => readIdentity())); }
+      catch { return { ...credentials.view(), unmanaged: true }; }
+    }
+    return credentials.view();
+  });
+  app.post('/codex/logout', async request => changeActive(() => credentials.exclusive(owner(request), async () => {
+    const { current } = await credentials.adopt(() => readIdentity());
+    requireValue(current, '当前没有可解绑的文件账号', 409);
+    await clearStaged();
+    await credentials.remove(current, () => readIdentity());
+    return { status: 'required' };
+  })));
+  app.post('/codex/bindings/switch', async request => {
+    const { id, generation } = (request.body ?? {}) as Record<string, unknown>;
+    validateGeneration(generation);
+    requireValue(typeof id === 'string' && /^[a-f0-9]{64}$/.test(id) && id !== credentials.view().current && !staged,
+      '请选择另一个已绑定账号，并先结束待处理登录', 409);
+    return changeActive(() => credentials.exclusive(owner(request), async () => {
+      validateGeneration(generation);
+      return credentials.activate(id, refresh => readIdentity(undefined, refresh));
+    }));
+  });
+  app.post('/codex/bindings/unbind', async request => {
+    const { id, generation } = (request.body ?? {}) as Record<string, unknown>;
+    validateGeneration(generation);
+    requireValue(typeof id === 'string' && /^[a-f0-9]{64}$/.test(id), '账号标识无效');
+    requireValue(!staged?.checking, '等待当前登录校验结束后重试', 409);
+    if (id !== credentials.view().current) {
+      if (staged?.expected === id) await clearStaged();
+      return credentials.exclusive(owner(request), () => {
+        validateGeneration(generation);
+        return credentials.remove(id, () => readIdentity());
+      });
+    }
+    return changeActive(() => credentials.exclusive(owner(request), async () => {
+      validateGeneration(generation);
+      await clearStaged();
+      return credentials.remove(id, () => readIdentity());
+    }));
+  });
+  async function checkStaged(requestOwner: string) {
+    const attempt = staged;
+    requireValue(attempt?.owner === requestOwner, '没有属于当前运行环境的登录请求', 409);
+    return attempt.checking ??= (async () => {
+      const state = await attempt.login.status(requestOwner);
+      if (state.status !== 'ready') return state;
+      const identity = await readIdentity(attempt.path);
+      const fresh = await credentials.exclusive(requestOwner, () => credentials.store(attempt.path, identity, attempt.expected));
+      if (fresh.account.id === credentials.view().current) {
+        // Close the staging process before touching the active authentication file.
+        await clearStaged();
+        await changeActive(() => credentials.exclusive(requestOwner, () => credentials.activate(fresh.account.id, refresh => readIdentity(undefined, refresh), fresh)));
+      } else await clearStaged();
+      return { status: 'ready' as const };
+    })().catch(async error => {
+      if (staged === attempt) await clearStaged();
+      throw error;
+    }).finally(() => { attempt.checking = undefined; });
+  }
+  app.post('/codex/bindings/login', async request => {
+    const { mode, apiKey, expected, generation } = (request.body ?? {}) as Record<string, unknown>;
+    validateGeneration(generation);
+    requireValue(!staged && !codexAccount.loginPending, '当前运行环境已有一个绑定请求', 409);
+    requireValue(expected === undefined || credentials.view().accounts.some(row => row.id === expected), '目标账号未绑定', 404);
+    const stage = await credentials.stage();
+    if (staged || generation !== credentials.view().generation || conversations.changingAccount) {
+      await rm(stage, { recursive: true, force: true });
+      throw new AppError(409, 'Codex 账号状态已变化，请重试');
+    }
+    const environment = owner(request);
+    const login = new CodexAccount(() => nativeClient(config.homeDir, stage));
+    staged = { owner: environment, path: stage, login, expected: expected as string | undefined };
+    staged.expires = setTimeout(() => { if (!staged?.checking) void clearStaged().catch(() => {}); }, 16 * 60_000).unref();
+    try {
+      const state = await login.start(mode, apiKey, environment);
+      return state.status === 'ready' ? checkStaged(environment) : state;
+    } catch (error) { await clearStaged(); throw error; }
+    finally { if (request.body && typeof request.body === 'object') delete (request.body as any).apiKey; }
+  });
+  app.get('/codex/bindings/login', request => checkStaged(owner(request)));
+  app.post('/codex/bindings/callback', async request => {
+    const environment = owner(request);
+    requireValue(staged?.owner === environment, '绑定请求已结束', 409);
+    await staged.login.submitCallback((request.body as any)?.url, environment);
+    return checkStaged(environment);
+  });
+  app.delete('/codex/bindings/login', async request => {
+    requireValue(staged?.owner === owner(request) && !staged.checking, '绑定正在校验或已结束', 409);
+    await clearStaged();
+    return { status: 'required' };
+  });
   app.post('/codex/skills', async request => conversations.runAuxiliary(async () => {
     requireValue((await codexAccount.status(owner(request))).status === 'ready', '请先在当前运行环境登录 Codex', 409);
     return installSkill(config.homeDir, (request.body as any)?.text, (home, text) => reviewSkill(home, text, () => conversations.models()));
@@ -187,7 +329,7 @@ export async function worker(config: WorkerConfig) {
   app.get('/codex/skills', async () => installedSkills(config.homeDir));
   app.delete('/codex/skills/:name', async request => uninstallSkill(config.homeDir, (request.params as { name: string }).name));
   app.get('/codex/inspect', async () => ({ status: await codexAccount.inspect(() => hasUidCodex(config.uid), conversations.activeClient()) }));
-  app.get('/codex/binding', async request => codexAccount.bindingStatus(owner(request)));
+  app.get('/codex/binding', async request => ({ ...await codexAccount.bindingStatus(owner(request)), credentialGeneration: credentials.activeGeneration() }));
   app.get('/activity/logins', async request => {
     const environment = owner(request), query = request.query as { occurred?: string; id?: string };
     requireValue(/^[a-f0-9]{32}$/.test(environment), '运行环境无效');
@@ -198,6 +340,7 @@ export async function worker(config: WorkerConfig) {
   });
   app.post('/codex/login', async request => {
     const body = request.body as any;
+    requireValue(!credentials.view().current && !staged, '请到设置完成已绑定账号或正在进行的登录', 409);
     try { return await codexAccount.start(body?.mode, body?.apiKey, owner(request)); }
     finally { if (body && typeof body === 'object') delete body.apiKey; }
   });
@@ -504,6 +647,8 @@ export async function worker(config: WorkerConfig) {
   }
   app.post('/sessions/:id/messages', async request => {
     const operation = request.headers['x-codex-billing-operation'];
+    const { authGeneration } = (request.body ?? {}) as Record<string, unknown>;
+    if (authGeneration !== undefined) validateActiveGeneration(authGeneration);
     requireValue(operation === undefined || isPaidOperation(operation), '消息计费标识无效');
     return sendMessage((request.params as any).id, { ...(request.body as any), operation }, owner(request),
       request.headers['x-codex-rented-task-slot'] === '1' ? 'rented' : false);
@@ -515,12 +660,13 @@ export async function worker(config: WorkerConfig) {
   });
   app.get('/internal/codex-usage', async request => {
     owner(request);
-    return { records: codexUsage.pull(Number((request.query as { after?: string }).after ?? 0)) };
+    return { records: await codexUsage.pull(Number((request.query as { after?: string }).after ?? 0)) };
   });
   app.put('/internal/paid-turns/:id', async request => {
     const id = (request.params as any).id, body = request.body as any;
     requireValue(isPaidOperation(id) && typeof body?.session === 'string' && /^[a-f0-9]{64}$/.test(body.session) &&
       body.message && typeof body.message.text === 'string' && body.message.text.length <= 32_000, '预约消息无效');
+    if (body.message.authGeneration !== undefined) validateActiveGeneration(body.message.authGeneration);
     return paidTurns.prepare(owner(request), id, body.session, body.message);
   });
   app.get('/internal/paid-turns/:id', async request => {
@@ -541,6 +687,6 @@ export async function worker(config: WorkerConfig) {
     if (result.outcome === 'reset') reply.header('X-Codex-Reset-Applied', '1');
     return result;
   });
-  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); await codexUsage.close(); conversations.close(); await compression.close(); loginDb.close(); await backupSources.close(); await rules.close(); await chunks.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });
+  app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); await clearStaged(); await codexUsage.close(); conversations.close(); await compression.close(); loginDb.close(); await backupSources.close(); await rules.close(); await chunks.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });
   return app;
 }

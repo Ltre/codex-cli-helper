@@ -12,6 +12,8 @@ const from = ref(dateInput(Date.now() - 7 * day)), to = ref(dateInput(Date.now()
 const bucket = ref('day'), group = ref('customer'), metric = ref('tokens'), page = ref(1);
 const section = ref('usage'), expanded = ref(false), busy = ref(false), error = ref('');
 const report = ref<Row>(), official = ref<Row>(), rates = ref<Row[]>([]), subject = ref('');
+const allSessions = ':all:';
+const session = ref(allSessions), sessionChoices = ref<{ nativeId: string; title: string }[]>([]);
 const catalog = ref<{ model: string; label: string }[]>([]);
 const dimensions = { customer: 'Web 客户', environment: '运行环境', account: 'OpenAI 账号', session: '会话',
   task: '任务', model: '模型', effort: '推理强度', speed: '速度', status: '任务状态', workspace: '工作区', plan: '套餐', profile: '服务器', source: '来源' };
@@ -49,8 +51,7 @@ function selectWindow(days: number, today = false) {
   to.value = dateInput(now + 60_000); page.value = 1; void fetchReport();
 }
 function filter() {
-  if (!filterText.value.trim()) return;
-  filters[filterKind.value] = filterText.value.trim();
+  if (filterText.value.trim()) filters[filterKind.value] = filterText.value.trim();
   filterText.value = ''; page.value = 1; void fetchReport();
 }
 function drill(row: Row) {
@@ -80,7 +81,10 @@ async function fetchReport() {
     if (detail.value) query.set('detail', '1');
     for (const key of Object.keys(filters)) query.set(key, filters[key]);
     if (subject.value) query.set('subject', subject.value);
-  } else query.set('environment', props.environment!);
+  } else {
+    query.set('environment', props.environment!);
+    if (session.value !== allSessions) query.set('session', session.value);
+  }
   try {
     if (props.admin && section.value === 'rates') {
       const response = await props.request(accessPoint.value + '/rates', 'GET', undefined, signal);
@@ -120,11 +124,26 @@ async function saveRate() {
 }
 watch(() => [props.environment, props.active], () => {
   if (props.admin) return;
-  gen++; abort?.abort(); report.value = undefined; page.value = 1; error.value = '';
+  gen++; abort?.abort(); report.value = undefined; page.value = 1; error.value = ''; busy.value = false;
   void fetchReport();
 }, { immediate: true });
+let sessionsRequest: AbortController | undefined;
+watch(() => [props.environment, props.active, expanded.value], () => {
+  sessionsRequest?.abort();
+  if (!props.environment || !props.active || !expanded.value || props.admin) return;
+  const controller = sessionsRequest = new AbortController();
+  void props.request('/sessions?environment=' + encodeURIComponent(props.environment), 'GET', undefined, controller.signal).then(result => {
+    if (!controller.signal.aborted) sessionChoices.value = (result.sessions ?? []).filter((row: Row) => row.nativeId);
+  }).catch(() => {});
+});
+watch(() => props.environment, () => { session.value = allSessions; sessionChoices.value = []; }, { flush: 'sync' });
+const refresh = props.admin ? undefined : setInterval(() => {
+  if (!props.active || busy.value || document.hidden || !currentRange.value) return;
+  to.value = dateInput(Date.now() + 60_000);
+  void fetchReport();
+}, 15_000);
 if (props.admin) void fetchReport();
-onBeforeUnmount(() => { gen++; abort?.abort(); });
+onBeforeUnmount(() => { gen++; abort?.abort(); sessionsRequest?.abort(); clearInterval(refresh); });
 </script>
 
 <template>
@@ -141,6 +160,13 @@ onBeforeUnmount(() => { gen++; abort?.abort(); });
     </button>
     <div v-if="admin || expanded" class="usage-body">
       <p v-if="error" role="alert">{{ error }}</p>
+      <div v-if="!admin" class="usage-toolbar usage-session">
+        <label for="codex-usage-session">选择会话</label>
+        <el-select id="codex-usage-session" v-model="session" aria-label="选择会话" filterable @change="page=1; fetchReport()">
+          <el-option label="全部会话" :value="allSessions" />
+          <el-option v-for="item in sessionChoices" :key="item.nativeId" :label="item.title" :value="item.nativeId" />
+        </el-select>
+      </div>
       <div v-if="section !== 'rates'" class="usage-toolbar">
         <label>开始 <input v-model="from" type="datetime-local"></label>
         <label>结束 <input v-model="to" type="datetime-local"></label>
@@ -162,7 +188,7 @@ onBeforeUnmount(() => { gen++; abort?.abort(); });
             <option v-for="item in currentRange ? catalog : report?.modelShare ?? []"
               :key="(item.model || item.key) + ':' + item.label" :value="item.model || item.key">{{ item.label }}</option>
           </datalist>
-          <el-button @click="filter">应用</el-button>
+          <el-button type="primary" :loading="busy" @click="filter">{{ busy ? '加载中…' : '应用' }}</el-button>
           <el-button @click="detail=!detail; page=1; fetchReport()">{{ detail ? '返回汇总' : '查看用量事件' }}</el-button>
         </div>
         <div v-if="admin && Object.keys(filters).length" class="usage-toolbar">
@@ -171,13 +197,14 @@ onBeforeUnmount(() => { gen++; abort?.abort(); });
         <template v-if="report">
           <dl class="usage-cards">
             <template v-if="admin && metric !== 'tokens'">
-              <div><dt>{{ metricLabel }}</dt><dd>{{ fmt(report.total[metric]) }}</dd></div>
+              <div><dt>{{ metricLabel }}</dt><dd>{{ report.total[metric] == null ? '待计价' : (metric === 'usd' ? '$' : '') + fmt(report.total[metric]) }}</dd></div>
               <div><dt>已计价事件</dt><dd>{{ report.total[metric + '_events'] }} / {{ report.total.events }}</dd></div>
             </template>
-            <div v-for="item in tokens" :key="item.key"><dt>{{ item.label }}</dt><dd>{{ fmt(report.total[item.key]) }}</dd></div>
+            <template v-if="!admin || metric === 'tokens'"><div v-for="item in tokens" :key="item.key"><dt>{{ item.label }}</dt><dd>{{ fmt(report.total[item.key]) }}</dd></div></template>
             <div v-if="admin"><dt>任务 / 缺少用量</dt><dd>{{ report.total.tasks }} / {{ report.total.missing_tasks }}</dd></div>
           </dl>
           <p v-if="!report.total.events">所选期间暂无已采集的用量记录。</p>
+          <p v-else-if="admin && metric !== 'tokens' && report.total[metric + '_events'] < report.total.events">部分记录缺少模型、速度、适用费率或必要字段，汇总仅包含已计价记录。</p>
           <p v-else>最新记录 {{ displayTime(report.total.updated) }}<span v-if="report.total.partial"> · {{ report.total.partial }} 条只确认了部分计量字段</span></p>
           <p v-if="admin && report.coverageStart">历史采集最早记录 {{ displayTime(report.coverageStart) }}。Credits 与美元为估算值。</p>
           <div v-if="track.length" class="usage-trend" aria-label="用量趋势">
@@ -187,9 +214,10 @@ onBeforeUnmount(() => { gen++; abort?.abort(); });
           </div>
           <div v-if="!detail" class="usage-table">
             <table>
-              <thead><tr><th>{{ admin ? dimensions[group as keyof typeof dimensions] : '模型' }}</th><th v-if="admin && metric !== 'tokens'">{{ metricLabel }}</th><th v-for="item in tokens" :key="item.key">{{ item.label }}</th></tr></thead>
+              <thead><tr><th>{{ admin ? dimensions[group as keyof typeof dimensions] : '模型' }}</th><th v-if="admin && group === 'environment'">别名</th><th v-if="admin && group === 'account'">邮箱/账号名</th><th v-if="admin && metric !== 'tokens'">{{ metricLabel }}</th><template v-else><th v-for="item in tokens" :key="item.key">{{ item.label }}</th></template></tr></thead>
               <tbody><tr v-for="row in report.rows" :key="row.key + ':' + row.label"><td><el-button v-if="admin" link @click="drill(row)">{{ group === 'model' ? modelName(row.key,row.label) : row.label || displayKey(group,row.key) }}</el-button><template v-else>{{ modelName(row.key,row.label) }}</template></td>
-                <td v-if="admin && metric !== 'tokens'">{{ fmt(row[metric]) }}</td><td v-for="item in tokens" :key="item.key">{{ fmt(row[item.key]) }}</td></tr></tbody>
+                <td v-if="admin && group === 'environment'">{{ row.environmentAlias || '—' }}</td><td v-if="admin && group === 'account'">{{ row.accountLabel || '—' }}</td>
+                <td v-if="admin && metric !== 'tokens'">{{ row[metric] == null ? '待计价' : (metric === 'usd' ? '$' : '') + fmt(row[metric]) }}</td><template v-else><td v-for="item in tokens" :key="item.key">{{ fmt(row[item.key]) }}</td></template></tr></tbody>
             </table>
           </div>
           <div v-else-if="admin" class="usage-table">
@@ -263,6 +291,7 @@ onBeforeUnmount(() => { gen++; abort?.abort(); });
 .usage-body { padding-block:10px; }
 .usage-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:.55rem .7rem; margin-block:.6rem; }
 .usage-toolbar .el-button { margin-inline-start:0; }
+.usage-session .el-select { width:min(100%, 360px); }
 label { display:inline-flex; gap:.35rem; align-items:center; max-width:100%; }
 input,select { max-width:100%; min-width:0; padding:.32rem; color:inherit; background:var(--el-bg-color); border:1px solid var(--el-border-color); border-radius:5px; font:inherit; }
 .usage-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,115px),1fr)); gap:.6rem; margin:.85rem 0; }

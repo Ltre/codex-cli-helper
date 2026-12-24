@@ -1305,7 +1305,8 @@ try {
     featureChecks = result.result.value;
     if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Image cleanup browser fixture: ' + JSON.stringify(result));
   }
-  const q216Surface = process.argv.find(arg => arg.startsWith('--check-q261216='))?.split('=')[1];
+  const financeOnly = process.argv.includes('--check-finance-refund');
+  const q216Surface = financeOnly ? 'admin' : process.argv.find(arg => arg.startsWith('--check-q261216='))?.split('=')[1];
   if (q216Surface) {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
       const mode = ${JSON.stringify(q216Surface)};
@@ -1339,6 +1340,10 @@ try {
         await click('财务汇总',panel);
         const finance=await until(()=>dialog('客户财务汇总'),'finance');
         const rental=await until(()=>element('.finance-rental-periods',finance),'rental periods');
+        const chart=await until(()=>element('.finance-ring',finance),'expense chart with a refund');
+        checks.financeWithRefund=getComputedStyle(chart).backgroundImage.startsWith('conic-gradient(') &&
+          chart.textContent.includes('14,000') && finance.innerText.includes('退款样本') && finance.innerText.includes('80.0%');
+        if (${financeOnly}) return { financeWithRefund: checks.financeWithRefund };
         checks.rentalStates=rental.innerText.includes('当月生效 2,800g') && rental.innerText.includes('未来预付 8,400g') && finance.innerText.includes('旧版登记基础月费时一并扣收');
         finance.querySelector('.el-dialog__headerbtn').click();
         await click('生成一次性支持链接',panel);

@@ -25,6 +25,17 @@ const runHelper: Run = (entry, input, progress) => new Promise((resolve, reject)
 });
 export function manager(run: Run = runHelper) {
   const app = server(); let busy = false;
+  app.post('/workers/service', async (request, reply) => {
+    const { uid, action } = (request.body ?? {}) as { uid: number; action: string };
+    requireValue(Number.isInteger(uid) && uid >= 1000 && uid < 65534 && ['start', 'stop', 'restart'].includes(action), '客户服务操作无效');
+    requireValue(!busy, '另一个客户管理操作正在执行，请稍后重试', 409);
+    busy = true;
+    try {
+      const result = await run('manage-services', 'worker-' + action + ' ' + uid + '\n');
+      if (result.code !== 0) return reply.code(409).send({ error: '客户服务操作失败，请核对 systemd 状态及已安装的同版辅助程序。' });
+      return { ok: true };
+    } finally { busy = false; }
+  });
   const progressById = new Map<string, string[]>();
   app.get('/customers/progress/:id', async request => {
     const id = (request.params as any).id;

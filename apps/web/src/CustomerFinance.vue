@@ -43,14 +43,17 @@ async function openDetail(row: { id: string; purpose: string }) {
 }
 const formatStorageMB = (value: number) => new Intl.NumberFormat('zh-CN').format(value / mebibyte) + ' MB';
 const colors = ['#1b6eae', '#25a084', '#696abb', '#e19440', '#b15f91', '#4e8caf'];
+const compositionTotal = computed(() => (data.value?.composition ?? [])
+  .reduce((total: number, row: { net: number }) => total + Math.max(0, row.net), 0));
+const compositionHasRefund = computed(() => (data.value?.composition ?? []).some((row: { net: number }) => row.net < 0));
 const ring = computed(() => {
-  const rows = data.value?.composition ?? [], total = data.value?.core.net ?? 0;
-  if (!(total > 0) || rows.some((row: any) => row.net < 0)) return '';
+  if (!compositionTotal.value) return '';
   let cursor = 0;
-  const steps = rows.map((row: any, index: number) => {
+  const steps = (data.value?.composition ?? []).flatMap((row: {net: number}, index: number) => {
+    if (!(row.net > 0)) return [];
     const from = cursor;
-    cursor += 100 * row.net / total;
-    return colors[index % colors.length] + ' ' + from + '% ' + cursor + '%';
+    cursor += 100 * row.net / compositionTotal.value;
+    return [colors[index % colors.length] + ' ' + from + '% ' + cursor + '%'];
   });
   return 'conic-gradient(' + steps.join(',') + ')';
 });
@@ -87,11 +90,12 @@ const balancePlot = computed(() => {
         </div>
         <div class="finance-columns">
           <section><h3>消费构成</h3>
-            <div v-if="ring" class="finance-ring" :style="{ background: ring }"><strong>{{ fmt(data.core.net) }}</strong></div>
+            <div v-if="ring" class="finance-ring" :style="{ background: ring }"><strong>{{ fmt(compositionTotal) }}</strong></div>
             <p v-else>当前范围没有可绘制的净消费占比。</p>
+            <p v-if="ring && compositionHasRefund">圆盘按正净消费计算占比。退款超过扣费的类别单独列出。</p>
             <ul><li v-for="(row, index) in data.composition" :key="row.purpose">
               <i class="finance-key" :style="{ background: colors[Number(index) % colors.length] }"></i>{{ milkRecordLabel(row.purpose) }} · {{ fmt(row.net) }}
-              <span v-if="ring"> · {{ (row.net / data.core.net * 100).toFixed(1) }}%</span>
+              <span v-if="ring && row.net > 0"> · {{ (row.net / compositionTotal * 100).toFixed(1) }}%</span>
               <small v-if="row.purpose === '客户额外运行环境月费'" class="finance-note">旧版登记基础月费时一并扣收</small>
               <small v-if="row.purpose === '运行环境槽位租用'" class="finance-note">新版独立租用，按实际结算时间入账</small>
             </li></ul>

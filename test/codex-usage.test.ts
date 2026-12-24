@@ -45,7 +45,7 @@ test('ledger preserves old attribution and fee version through account changes, 
     INSERT INTO environment_bindings(id,account_id,uid,usage_bound_at) VALUES('${envA}',1,1001,${start-1000}),('${envB}',2,1002,${start-1000});`);
   try {
     const ledger = new CodexUsageLedger(db);
-    ledger.importBatch(customer, 'SG_TX', [{ cursor: 1, event: record() },
+    ledger.importBatch(customer, 'SG_TX', [{ cursor: 1, event: record({ accountLabel: 'alpha@example.test' }) },
       { cursor: 2, event: record({ key: 'missing', kind: 'status', status: 'interrupted', at: start+1, rootTurn: 'missing', turn: 'missing', tokens: undefined }) },
       { cursor: 3, event: record({ key: 'child', parent: 'thread-a', thread: 'child-id', turn: 'child-turn', at: start+2,
         tokens: { input: 120, cached: 30, output: 30, reasoning: 5 }, speed: '' }) }]);
@@ -56,6 +56,10 @@ test('ledger preserves old attribution and fee version through account changes, 
     assert.equal(scoped.total.missing_tasks, 1);
     assert.equal(scoped.total.tasks, 2);
     assert.ok(!JSON.stringify(scoped).includes('credits') && !JSON.stringify(scoped).includes('usd'));
+    assert.ok(!JSON.stringify(scoped).includes('alpha@example.test'));
+    assert.equal(ledger.accountLabel('upstream-a'), 'alpha@example.test');
+    assert.equal(ledger.query({ ...look, session: 'thread-a' }, { environment: envA, account: 1 }).total.tokens, 11_150);
+    assert.equal(ledger.query({ ...look, session: 'child-id' }, { environment: envA, account: 1 }).total.tokens, null);
     const original = ledger.query({ ...look, environment: envA, detail: '1' });
     assert.equal(original.total.credits, '0.655000');
     assert.equal(original.total.usd, '0.026200');
@@ -75,5 +79,18 @@ test('ledger preserves old attribution and fee version through account changes, 
       [{ cursor: 1, event: record() }, { cursor: 2, event: record({ owner:'', key:'old-cli', at:start+5 }) }]);
     assert.equal(ledger.query(look,{ environment: envReassigned,account:2 }).total.tokens, null);
     assert.equal(ledger.query({ ...look, environment: envA, account:'upstream-a' }).total.tokens, 33_150);
+  } finally { accounts.close(); }
+});
+
+test('late Rollout data replaces a notification fallback without counting it twice', () => {
+  const accounts = new Accounts(':memory:');
+  try {
+    const ledger = new CodexUsageLedger(accounts.db);
+    ledger.importBatch(customer, 'SG_TX', [{ cursor: 1, event: record({ key: 'fallback', source: 'app-server:turn-fallback', partial: true }) }]);
+    assert.equal(ledger.query(look).total.tokens, 11_000);
+    assert.equal(ledger.query(look).total.credits, null);
+    ledger.importBatch(customer, 'SG_TX', [{ cursor: 2, event: record() }]);
+    assert.equal(ledger.query(look).total.tokens, 11_000);
+    assert.equal(ledger.query(look).total.credits, '0.655000');
   } finally { accounts.close(); }
 });

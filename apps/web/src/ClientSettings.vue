@@ -5,6 +5,7 @@ import { cancelled } from './browser-state';
 import { displayTime } from './display-time';
 import QuotaWindows from './QuotaWindows.vue';
 import CodexUsagePanel from './CodexUsagePanel.vue';
+import CodexSignIn from './CodexSignIn.vue';
 import RuleLibrary from './RuleLibrary.vue';
 import PromptLibrary from './PromptLibrary.vue';
 import ClientTotp from './ClientTotp.vue';
@@ -117,7 +118,8 @@ async function focusBillingCard(section: BillingCard) {
   const panel = settingsOverlay.value, card = section === 'storage' ? storageCard.value : milkCard.value;
   if (!panel || !card || revision !== scrollRevision || !props.active) return;
   const target = () => Math.max(0, Math.min(panel.scrollHeight - panel.clientHeight,
-    panel.scrollTop + card.getBoundingClientRect().top - panel.getBoundingClientRect().top - 12));
+    panel.scrollTop + card.getBoundingClientRect().top - panel.getBoundingClientRect().top -
+      (panel.querySelector('.panel-heading')?.getBoundingClientRect().height ?? 0) - 12));
   const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
   panel.scrollTo({ top: target(), behavior: smooth ? 'smooth' : 'instant' });
   const deadline = performance.now() + 850;
@@ -158,6 +160,52 @@ async function expandStorage(option: { bytes: number; amount: number }) {
 }
 let epoch = 0;
 const bindingCache = new Map<string, { generation: string; bound: boolean; identity: typeof identity.value; quota: any }>();
+type CodexBinding = { id: string; type: string; email?: string; name?: string; plan?: string };
+const boundCodex = ref<{ current: string | null; generation: string; accounts: CodexBinding[]; unmanaged?: boolean }>();
+const bindingDialog = ref<{ environment: string; generation: string; expected?: string }>();
+const bindingBusy = ref(false);
+async function listBindings() {
+  const environment = props.environment;
+  if (!environment || !props.active) return;
+  try {
+    const response = await props.request(scoped('/codex/bindings', environment));
+    if (props.environment === environment && props.active) boundCodex.value = response;
+  } catch (error: any) { if (props.environment === environment && !cancelled(error)) logoutError.value = error.message; }
+}
+function startBinding(expected?: string) {
+  if (boundCodex.value && !boundCodex.value.unmanaged)
+    bindingDialog.value = { environment: props.environment, generation: boundCodex.value.generation, expected };
+}
+async function stagedRequest(url: string, method?: string, body?: any) {
+  const dialog = bindingDialog.value;
+  if (!dialog) throw Error('账号绑定已关闭');
+  const target = url === '/codex/callback' ? '/codex/bindings/callback' : '/codex/bindings/login';
+  return props.request(scoped(target, dialog.environment), method, method === 'POST' && target.endsWith('/login')
+    ? { ...body, generation: dialog.generation, expected: dialog.expected } : body);
+}
+async function bindingChanged() {
+  const environment = props.environment;
+  bindingDialog.value = undefined;
+  bindingCache.delete(environment);
+  quota.value = undefined; cards.value = undefined;
+  emit('codexLogout', environment);
+  await Promise.all([loadCards(), listBindings()]);
+}
+async function closeBinding() {
+  const dialog = bindingDialog.value;
+  bindingDialog.value = undefined;
+  if (dialog) await props.request(scoped('/codex/bindings/login', dialog.environment), 'DELETE').catch(() => {});
+}
+async function switchBinding(account: CodexBinding) {
+  const environment = props.environment, generation = boundCodex.value?.generation;
+  if (!generation || bindingBusy.value) return;
+  bindingBusy.value = true; logoutError.value = '';
+  try {
+    await props.request(scoped('/codex/bindings/switch', environment), 'POST', { id: account.id, generation });
+    if (environment === props.environment) await bindingChanged();
+  } catch (error: any) { if (environment === props.environment && !cancelled(error)) logoutError.value = error.message; }
+  finally { bindingBusy.value = false; }
+}
 let bindingInFlight = false;
 const attempts = new Map<string, string>();
 
@@ -202,6 +250,7 @@ async function loadCards(refreshQuota = true) {
 }
 watch(() => props.environment, () => {
   epoch++;
+  void closeBinding(); boundCodex.value = undefined;
   skillListOpen.value = false; skillList.value = undefined; skillListError.value = '';
   const cached = bindingCache.get(props.environment);
   signedIn.value = cached?.bound ?? false; identity.value = cached?.identity; quota.value = cached?.quota;
@@ -212,11 +261,14 @@ watch([() => props.active, () => props.environment], ([active, environment]) => 
   if (!active) return;
   void nextTick(() => closeButton.value?.ref?.focus());
   void loadCards(); void loadWallet();
+  void listBindings();
   if (environment) void props.request(scoped('/files/capacity', environment)).then(data => {
     if (props.environment === environment) capacity.value = data;
   }).catch(() => {});
 }, { immediate: true });
-const bindingTimer = setInterval(() => { if (!document.hidden) void loadCards(false); }, 8000);
+const bindingTimer = setInterval(() => {
+  if (!document.hidden) { void loadCards(false); if (!bindingDialog.value) void listBindings(); }
+}, 8000);
 async function rulesOpening() {
   const environment = props.environment;
   try {
@@ -249,7 +301,7 @@ async function submitSkill() {
   } catch (error: any) { if (environment === props.environment && !cancelled(error)) skillError.value = error.message; }
   finally { skillBusy.value = false; }
 }
-async function signOutCodex() {
+async function signOutCodex(account?: CodexBinding) {
   if (logoutBusy.value || !props.environment) return;
   const environment = props.environment;
   logoutBusy.value = true; logoutError.value = logoutResult.value = '';
@@ -267,6 +319,15 @@ async function signOutCodex() {
       })).value;
     } catch { return; }
     if (environment !== props.environment) return;
+    if (account) {
+      await props.request(scoped('/codex/bindings/unbind', environment), 'POST', { totp, id: account.id, generation: boundCodex.value?.generation });
+      if (environment === props.environment) {
+        logoutResult.value = '已解绑此 OpenAI 账号。';
+        if (boundCodex.value?.current === account.id) await bindingChanged();
+        else await listBindings();
+      }
+      return;
+    }
     await props.request(scoped('/codex/logout', environment), 'POST', { totp });
     bindingCache.delete(environment);
     emit('codexLogout', environment);
@@ -329,8 +390,20 @@ async function submitPassword() {
         <el-radio-button v-for="choice in clientThemes" :key="choice.value" :value="choice.value">{{ choice.label }}</el-radio-button>
       </el-radio-group>
     </section>
-    <section v-if="signedIn" class="settings-card">
-      <div class="panel-heading"><h2>Codex 账号</h2><el-button color="#bd4e28" plain :loading="logoutBusy" @click="signOutCodex">解绑Codex账号</el-button></div>
+    <section v-if="environment" class="settings-card">
+      <div class="panel-heading"><h2>Codex 账号</h2><el-button :disabled="!boundCodex || boundCodex.unmanaged" @click="startBinding()">绑定新账号</el-button></div>
+      <p v-if="boundCodex?.unmanaged">当前认证无法识别为独立文件账号。</p>
+      <div v-for="account in boundCodex?.accounts" :key="account.id" class="settings-row codex-binding-row">
+        <span>{{ account.email || account.name || 'OpenAI 账号' }}<small>{{ [account.email ? account.name : '', account.plan, boundCodex?.current === account.id ? signedIn ? '当前使用' : '当前账号 · 登录不可用' : '已绑定'].filter(Boolean).join(' · ') }}</small></span>
+        <span>
+          <el-button v-if="boundCodex?.current !== account.id" :disabled="bindingBusy" @click="switchBinding(account)">切换使用</el-button>
+          <el-button :disabled="bindingBusy" @click="startBinding(account.id)">重新登录</el-button>
+          <el-button type="danger" plain :disabled="logoutBusy" @click="signOutCodex(account)">解绑</el-button>
+        </span>
+      </div>
+      <el-dialog :model-value="!!bindingDialog" append-to-body title="绑定 OpenAI 账号" @close="closeBinding">
+        <CodexSignIn v-if="bindingDialog" :request="stagedRequest" active manage @ready="$event && bindingChanged()" />
+      </el-dialog>
       <p v-if="identity?.workspaceName">工作区 · {{ identity.workspaceName }}</p>
       <p v-else-if="identity?.name">{{ identity.name }}</p>
       <p v-if="identity?.email">{{ identity.email }}</p>
@@ -466,8 +539,9 @@ async function submitPassword() {
 .installed-skill-heading,.installed-skill-row { display:flex; justify-content:space-between; align-items:center; gap:12px; }
 .installed-skill-list { min-height:150px; max-width:920px; margin:auto; }
 .installed-skill-row { padding:12px 0; border-bottom:1px solid var(--el-border-color-lighter); overflow-wrap:anywhere; }
-.client-settings { max-width: 760px; margin: 24px auto; padding: 0 16px 32px; }
-.settings-overlay { position: fixed; inset: var(--app-header-height) 0 0; z-index: 50; overflow: auto; overscroll-behavior: contain; background: var(--app-bg, #f4f6fb); }
+.client-settings { max-width: 760px; margin: 0 auto; padding: calc(var(--settings-heading-height) + 12px) 16px 32px; }
+.settings-overlay { --settings-heading-height: 62px; position: fixed; inset: var(--app-header-height) 0 0; z-index: 50; overflow: auto; overscroll-behavior: contain; scroll-padding-top: var(--settings-heading-height); background: var(--app-bg, #f4f6fb); }
+.client-settings > .panel-heading { position: fixed; top: var(--app-header-height); left: 50%; transform: translateX(-50%); z-index: 2; width: min(100%, 760px); box-sizing: border-box; height: var(--settings-heading-height); margin: 0; padding: 0 16px; background: var(--app-bg, #f4f6fb); border-bottom: 1px solid var(--app-line); }
 .client-settings h1 { font-size: 24px; margin: 0; }
 .settings-card { margin: 12px 0; padding: 16px; border: 1px solid var(--app-line); border-radius: 8px; background: var(--app-surface); }
 .billing-card { position: relative; }
