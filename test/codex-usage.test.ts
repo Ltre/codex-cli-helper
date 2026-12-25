@@ -3,7 +3,7 @@ import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { Accounts } from '../apps/server/accounts.js';
 import { CodexUsageLedger } from '../apps/server/codex-usage-ledger.js';
-import { readUsageRow, type UsageEvent } from '../apps/server/codex-usage-source.js';
+import { readUsageRow, WorkerCodexUsage, type UsageEvent } from '../apps/server/codex-usage-source.js';
 
 const start = Date.parse('2026-12-23T13:05:00+08:00');
 const envA = 'a'.repeat(32), envB = 'b'.repeat(32), envReassigned = 'c'.repeat(32);
@@ -63,6 +63,9 @@ test('ledger preserves old attribution and fee version through account changes, 
     const original = ledger.query({ ...look, environment: envA, detail: '1' });
     assert.equal(original.total.credits, '0.655000');
     assert.equal(original.total.usd, '0.026200');
+    assert.equal(original.total.credits_reference, '0.012075');
+    assert.equal(original.total.usd_reference, '0.000483');
+    assert.equal(original.total.usd_reference_events, 1);
     assert.equal(ledger.query({ ...look, group: 'model' }).modelShare?.find(row => row.key === 'gpt-6.2-sol')?.label, '历史模型名');
     assert.equal(ledger.query({ ...look, group: 'model', names: 'current' }).modelShare?.find(row => row.key === 'gpt-6.2-sol')?.label, 'gpt-6.2-sol');
     ledger.addRate({ currency: 'credits', model: 'gpt-6.2-sol', speed: 'standard', context: 'all', plans: '*',
@@ -80,6 +83,22 @@ test('ledger preserves old attribution and fee version through account changes, 
     assert.equal(ledger.query(look,{ environment: envReassigned,account:2 }).total.tokens, null);
     assert.equal(ledger.query({ ...look, environment: envA, account:'upstream-a' }).total.tokens, 33_150);
   } finally { accounts.close(); }
+});
+
+test('finished Free and Plus turns publish confirmed TOKEN counts before any Rollout scan', async () => {
+  const db = new DatabaseSync(':memory:');
+  const worker = new WorkerCodexUsage({ homeDir: '.', sessionsDir: 'unavailable-rollout-fixture', uid: 1000,
+    socket: '', uploadDir: '.', trashDir: '.', stateDir: '.' }, db, () => undefined);
+  try {
+    for (const plan of ['free', 'plus']) {
+      const tokens = { inputTokens: 10, cachedInputTokens: 2, outputTokens: 5, reasoningOutputTokens: 1, totalTokens: 15 };
+      worker.observe('thread', plan, { owner: envA, account: '', workspace: '', plan, requested: '', speed: '', effort: '', rerouted: false }, { last: tokens, total: tokens });
+      worker.finish(plan);
+    }
+    const rows = await worker.pull(0);
+    assert.deepEqual(rows.map(row => [row.event.plan, row.event.tokens?.input, row.event.tokens?.output, row.event.partial]),
+      [['free', 10, 5, true], ['plus', 10, 5, true]]);
+  } finally { await worker.close(); db.close(); }
 });
 
 test('late Rollout data replaces a notification fallback without counting it twice', () => {

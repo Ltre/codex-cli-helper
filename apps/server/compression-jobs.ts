@@ -20,6 +20,8 @@ export class CompressionJobs {
       destination TEXT, error TEXT);
       CREATE INDEX IF NOT EXISTS image_compression_owner ON image_compression_jobs(account,environment,created DESC);
       CREATE INDEX IF NOT EXISTS image_compression_queue ON image_compression_jobs(state,created);`);
+    if (!db.prepare('PRAGMA table_info(image_compression_jobs)').all().some(column => column.name === 'cleared'))
+      db.exec('ALTER TABLE image_compression_jobs ADD COLUMN cleared INTEGER NOT NULL DEFAULT 0');
   }
   private get(id: string) { return this.db.prepare('SELECT * FROM image_compression_jobs WHERE id=?').get(id) as Job | undefined; }
   private view(job: Job) {
@@ -28,7 +30,7 @@ export class CompressionJobs {
       destination: job.destination, directory: Boolean(job.directory), error: job.error, fee: Math.ceil(job.done / 5) * job.rate };
   }
   list(owner: CompressionOwner) {
-    return (this.db.prepare('SELECT * FROM image_compression_jobs WHERE account=? AND environment=? AND uid=? ORDER BY created DESC LIMIT 100')
+    return (this.db.prepare('SELECT * FROM image_compression_jobs WHERE account=? AND environment=? AND uid=? AND cleared=0 ORDER BY created DESC LIMIT 100')
       .all(owner.account, owner.environment, owner.uid) as Job[]).map(job => this.view(job));
   }
   async submit(owner: CompressionOwner, id: unknown, spec: CompressionSpec, quota: number, recheck: () => void, expectedRate?: unknown) {
@@ -66,6 +68,14 @@ export class CompressionJobs {
     else if (job.state === 'running') this.db.prepare('UPDATE image_compression_jobs SET cancel=1 WHERE id=?').run(job.id);
     void this.tick().catch(() => {});
     return this.view(this.get(id)!);
+  }
+  clear(owner: CompressionOwner, id: string) {
+    requireValue(isPaidOperation(id), '压缩任务标识无效');
+    const job = this.get(id);
+    requireValue(job?.account === owner.account && job.environment === owner.environment && job.uid === owner.uid, '压缩任务不存在', 404);
+    requireValue(job.state !== 'queued' && job.state !== 'running', '任务结束后可清除记录', 409);
+    this.db.prepare('UPDATE image_compression_jobs SET cleared=1 WHERE id=?').run(id);
+    return { ok: true };
   }
   tick() {
     if (!this.pending) this.pending = this.advance().finally(() => { this.pending = undefined; });

@@ -14,6 +14,7 @@ from typing import NamedTuple
 
 
 DEPLOY = 'codex-web-deploy'
+PROFILE = 'SG_TEST'
 PYTHON = '/usr/bin/python3.12'
 MACHINE_ID = Path('/etc/machine-id')
 MACHINE_SHA = '93a85bc74c7ae49580c6d99511a242c430bdb7b5ab378d77a9e880b903bd6f05'
@@ -71,9 +72,9 @@ def read_trusted(path, mode=None):
 
 def check_host():
     if sha(read_trusted(MACHINE_ID)) != MACHINE_SHA:
-        raise PermissionError('机器指纹与 SG_TEST 不符，未改动文件')
+        raise PermissionError(f'机器指纹与 {PROFILE} 不符，未改动文件')
     if Path('/usr/bin/python3').resolve(strict=True) != Path(PYTHON):
-        raise RuntimeError('系统 Python 与已核验的 SG_TEST 安装不符')
+        raise RuntimeError(f'系统 Python 与已核验的 {PROFILE} 安装不符')
 
 
 def check_version(file, data, allowed, path):
@@ -229,7 +230,7 @@ def main(args):
     if args not in (['check'], ['apply']) and not (len(args) == 2 and args[0] == 'rollback'):
         raise ValueError('用法：upgrade-sg-test-261224.py check | apply | rollback /root/备份目录')
     if not hasattr(os, 'geteuid') or os.geteuid() != 0:
-        raise PermissionError('请在 SG_TEST 以 root 执行')
+        raise PermissionError(f'请在 {PROFILE} 以 root 执行')
     os.umask(0o077)
     source = Path(os.path.abspath(__file__))
     trusted_tree(source.parent)
@@ -238,7 +239,7 @@ def main(args):
     if args[0] == 'check':
         installed()
         verify(candidate(source.parent)[FILES[0]])
-        print('SG_TEST 预检通过。')
+        print(f'{PROFILE} 预检通过。')
         return
     with locked():
         current = installed()

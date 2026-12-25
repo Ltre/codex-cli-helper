@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { Codex, checkWorkerMounts, quotaView } from '../apps/server/codex.js';
@@ -85,6 +85,11 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     });
   try {
     const { id } = await c.create(); await c.pin(id, true); assert.equal((await c.list())[0].pinned, true);
+    const workspace = path.join(home, 'mydir/codex/workspace-list/项目');
+    await mkdir(workspace, { recursive: true });
+    await assert.rejects(c.setWorkspace(id, '../'), /路径越界/);
+    assert.equal((await c.getWorkspace(id)).path, null);
+    assert.deepEqual(await c.setWorkspace(id, '项目'), { path: '项目' });
     const beforeRename = calls.length;
     assert.deepEqual(await c.rename(id, '发送前标题'), { title: '发送前标题' });
     assert.equal((await c.list())[0].title, '发送前标题');
@@ -94,6 +99,7 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     assert.equal((await c.getPreferences(id) as any).model, 'test-model');
     const sending = c.send(id, { text: 'hi', model: 'changed-in-terminal' }, [], 'environment-a');
     await startReceived;
+    await assert.rejects(c.setWorkspace(id, ''), /任务结束后/);
     assert.equal(c.live(id, 'environment-a').userText, '');
     confirm();
     const receipt = await sending;
@@ -103,6 +109,9 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     assert.deepEqual(calls.filter(c => c.connection === cli).map(c => c.method), ['account/read', 'thread/resume', 'thread/start', 'turn/start', 'thread/name/set']);
     assert.equal(calls.find(c => c.method === 'thread/name/set').params.name, '发送前标题');
     assert.equal(calls.find(c => c.method === 'turn/start').params.threadId, 'test-native-thread');
+    const canonicalWorkspace = await realpath(workspace);
+    assert.equal(calls.find(c => c.method === 'turn/start').params.cwd, canonicalWorkspace);
+    assert.equal(calls.find(c => c.method === 'thread/resume').params.cwd, canonicalWorkspace);
     cli.emit('notification', { method: 'item/agentMessage/delta', params: { threadId: 'test-native-thread', delta: 'increment' } }); assert.equal(c.live(id, 'environment-a').text, 'increment');
     const revision = c.live(id, 'environment-a').revision;
     const updates = c.waitLive(id, 'environment-a', revision, new AbortController().signal);

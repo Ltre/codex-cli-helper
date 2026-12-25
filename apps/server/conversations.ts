@@ -14,6 +14,7 @@ import type { WorkMeter } from './work-meter.js';
 import { generatedPreviewRoot } from './preview-pairs.js';
 import { checkModelPolicy, openModelPolicy, type ModelPolicy } from './model-policy.js';
 import { usageIdentity, type ReadContext, type WorkerCodexUsage } from './codex-usage-source.js';
+import { resolveSessionWorkspace } from './session-workspaces.js';
 type Thread = { id: string; nativeId: string; title: string; modified: string; pinned: boolean; pendingFirstTurn?: number | null; rolloutId?: string; webOnly?: boolean };
 type Followup = { id: string; text: string; order: number; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage; awaitingNativeId?: true };
 type SteerReceipt = { text: string; images: string[]; row: Followup };
@@ -83,6 +84,7 @@ export class Conversations {
     const columns = this.db.prepare('PRAGMA table_info(web_threads)').all();
     if (!columns.some(column => column.name === 'pending_first_turn')) this.db.exec('ALTER TABLE web_threads ADD COLUMN pending_first_turn INTEGER');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_model_preferences(id TEXT PRIMARY KEY, model TEXT NOT NULL, effort TEXT)');
+    this.db.exec('CREATE TABLE IF NOT EXISTS web_session_workspaces(id TEXT PRIMARY KEY, directory TEXT NOT NULL)');
     if (!this.db.prepare('PRAGMA table_info(web_model_preferences)').all().some(column => column.name === 'fast'))
       this.db.exec('ALTER TABLE web_model_preferences ADD COLUMN fast INTEGER NOT NULL DEFAULT 0');
     if (!this.db.prepare('PRAGMA table_info(web_model_preferences)').all().some(column => column.name === 'policy'))
@@ -209,6 +211,20 @@ export class Conversations {
     const t = this.index.get(id); requireValue(t, '会话不存在', 404);
     return t;
   }
+  async getWorkspace(id: string) {
+    await this.thread(id);
+    const selected = this.db.prepare('SELECT directory FROM web_session_workspaces WHERE id=?').get(id);
+    return { path: selected?.directory ?? null };
+  }
+  async setWorkspace(id: string, directory: unknown) {
+    await this.thread(id);
+    await resolveSessionWorkspace(this.config.homeDir, directory);
+    requireValue(!this.maintaining && !this.deleting.has(id) && !this.jobs.get(id)?.live.busy && !this.compactions.has(id) &&
+      !this.queued.get(id)?.length && !this.draining.has(id), '会话任务结束后可修改工作区目录', 409);
+    requireValue(this.index.has(id) && !this.db.prepare('SELECT id FROM hidden_threads WHERE id=?').get(id), '会话已移除或正在删除', 409);
+    this.db.prepare('INSERT OR REPLACE INTO web_session_workspaces VALUES(?,?)').run(id, directory as string);
+    return { path: directory };
+  }
   async subagents(id: string, childId?: string, before?: number, generation?: string) {
     const parent = await this.thread(id);
     const children = this.childThreads.filter(row => row.parentNativeId === parent.nativeId && !!parent.nativeId);
@@ -284,7 +300,9 @@ export class Conversations {
     if (accepted) this.db.prepare('UPDATE web_rule_messages SET turn_id=COALESCE(?,turn_id),accepted=1 WHERE id=?').run(turnId ?? null, metadata.messageId);
     else this.db.prepare('DELETE FROM web_rule_messages WHERE id=? AND accepted=0').run(metadata.messageId);
   }
-  private async cwd() {
+  private async cwd(id?: string) {
+    const selected = id ? this.db.prepare('SELECT directory FROM web_session_workspaces WHERE id=?').get(id) : undefined;
+    if (selected) return resolveSessionWorkspace(this.config.homeDir, selected.directory);
     const dir = path.join(this.config.homeDir, 'mydir/codex/workspace'); await mkdir(dir, { recursive: true, mode: 0o700 });
     const s = await lstat(dir), real = await realpath(dir);
     requireValue(s.isDirectory() && !s.isSymbolicLink() && real.startsWith(await realpath(this.config.homeDir) + path.sep), '客户工作目录越界', 403); return real;
@@ -401,7 +419,7 @@ export class Conversations {
     } catch (error) { throw cliError(error); } finally { cli.close(); }
   }
   private removeIndex(id: string) {
-    for (const table of ['web_threads', 'pins', 'web_model_preferences', 'web_thread_titles', 'web_title_migrated']) this.db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
+    for (const table of ['web_threads', 'pins', 'web_model_preferences', 'web_thread_titles', 'web_title_migrated', 'web_session_workspaces']) this.db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
     this.db.prepare('DELETE FROM web_turns WHERE thread_id=?').run(id);
     this.db.prepare('DELETE FROM web_rule_messages WHERE thread_id=?').run(id);
     this.jobs.delete(id);
@@ -565,7 +583,7 @@ export class Conversations {
     this.compactions.set(id, state);
     try {
       return await this.runAuxiliary(async () => {
-        const cwd = await this.cwd(), cli = this.open(cwd);
+        const cwd = await this.cwd(id), cli = this.open(cwd);
         state.cli = cli;
         let finish: ((error?: Error) => void) | undefined;
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -702,7 +720,7 @@ export class Conversations {
     const model = catalog.models.find(m => m.model === modelId);
     requireValue(modelId === undefined || model, '所选模型不可用，请重新选择模型');
     requireValue(effort === undefined || model?.efforts.includes(effort), '所选模型不支持该推理强度');
-    const cwd = await this.cwd();
+    const cwd = await this.cwd(id);
     const effectiveRules = this.modelPolicies.get(owner) ?? openModelPolicy;
     const effectiveEffort = effort ?? model?.defaultEffort;
     const fast = body.fast ?? (preference ? Boolean(preference.fast) : undefined);
@@ -901,7 +919,7 @@ export class Conversations {
       metadata = this.compose(id, owner, body, prepared, baseDirectory);
       this.saveRuleMessage(id, owner, metadata, baseDirectory !== undefined);
       startStage = 'turn/start';
-      const result = await cli.request('turn/start', { threadId: nativeId, input: inputs(metadata), approvalPolicy: policy === 'request' ? 'on-request' : 'never',
+      const result = await cli.request('turn/start', { threadId: nativeId, cwd, input: inputs(metadata), approvalPolicy: policy === 'request' ? 'on-request' : 'never',
         sandboxPolicy: policy === 'readonly' ? { type: 'readOnly', networkAccess: false } : { type: 'externalSandbox', networkAccess: 'enabled' },
         ...(metadata && { clientUserMessageId: metadata.messageId }),
         ...(modelId ? { model: modelId } : {}), ...(effort || effectiveRules.disabled.length ? { effort: effectiveEffort } : {}),

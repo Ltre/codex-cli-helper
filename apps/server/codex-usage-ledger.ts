@@ -26,6 +26,7 @@ const standardAPI: Record<string, [Triplet, Triplet]> = {
   'gpt-6-astra': [[10,1,50],[20,2,75]],
   'gpt-6-sol': [[2,0.2,10],[4,0.4,15]],
   'gpt-6-luna': [[0.1,0.01,0.5],[0.2,0.02,0.75]],
+  'gpt-5.6-luna': [[0.20,0.02,1.20],[0.40,0.04,1.80]],
 };
 const aliases: Record<string, string> = { 'gpt-6.2-sol-work': 'gpt-6.2-sol' };
 const dimensions = { customer: 'customer', environment: 'environment', account: 'account', session: 'session', task: 'task', model: 'model',
@@ -46,10 +47,23 @@ const tokenSummary = `count(event) AS events,count(DISTINCT CASE WHEN task<>'' T
   sum(output) AS output,sum(reasoning) AS reasoning,sum(output-reasoning) AS plain_output,sum(cache_write) AS cache_write,
   coalesce(sum(partial),0) AS partial,min(at) AS first,max(at) AS updated`;
 const moneySummary = `,sum(credits) AS credits,sum(usd) AS usd,
+  sum(credits_reference) AS credits_reference,sum(usd_reference) AS usd_reference,
+  count(credits_reference) AS credits_reference_events,count(usd_reference) AS usd_reference_events,
   count(credits) AS credits_events,count(usd) AS usd_events,
   coalesce(sum(CASE WHEN credits IS NOT NULL THEN input+output END),0) AS credits_tokens,
   coalesce(sum(CASE WHEN usd IS NOT NULL THEN input+output END),0) AS usd_tokens`;
 type Summary = Record<string, bigint | string | null>;
+
+function referenceCost(currency: Currency) {
+  return `CASE WHEN ${currency} IS NULL AND partial=0 AND model<>'' ${currency === 'usd' ? 'AND NOT coalesce(cache_write,0)' : ''} THEN (
+    SELECT (dated.input-dated.cached)*r.input + dated.cached*r.cached + dated.output*r.output
+    FROM codex_usage_rates r WHERE r.currency='${currency}'
+    AND r.model=CASE dated.model WHEN 'gpt-6.2-sol-work' THEN 'gpt-6.2-sol' ELSE dated.model END
+    AND r.speed=coalesce(nullif(dated.speed,''),'standard') AND r.effective<=unixepoch('now')*1000
+    AND r.context IN ('all',CASE WHEN dated.input>272000 THEN 'long' ELSE 'short' END)
+    AND (r.plans='*' OR instr(','||r.plans||',',','||dated.plan||',')>0)
+    ORDER BY r.effective DESC,r.context='all',r.id DESC LIMIT 1) END AS ${currency}_reference`;
+}
 
 export class CodexUsageLedger {
   constructor(private db: DatabaseSync) {
@@ -105,8 +119,9 @@ export class CodexUsageLedger {
     for (const [model, columns] of Object.entries(standardAPI)) {
       for (const [index, rates] of columns.entries()) {
         const context = index === 0 ? 'short' : 'long';
-        insert('usd', model, 'standard', rates, context, '*', rateStart, '公开标准 API，长上下文阈值 272,000 输入 TOKEN');
-        insert('usd', model, 'fast', rates.map(n => n * 2) as unknown as Triplet, context);
+        const effective = model === 'gpt-5.6-luna' ? Date.parse('2026-12-25T00:00:00+08:00') : rateStart;
+        insert('usd', model, 'standard', rates, context, '*', effective, '公开标准 API，长上下文阈值 272,000 输入 TOKEN');
+        if (model !== 'gpt-5.6-luna') insert('usd', model, 'fast', rates.map(n => n * 2) as unknown as Triplet, context);
         if (model === 'gpt-6.2-astra' || model === 'gpt-6.2-sol') {
           insert('usd', model, 'ultrafast', rates.map(n => n * 3) as unknown as Triplet, context);
           insert('usd', model, 'ultrafast', rates.map(n => n * 6) as unknown as Triplet, context, '*', promotionEnd);
@@ -241,7 +256,7 @@ export class CodexUsageLedger {
         '','','','','',t.profile,t.source,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'',t.status
       FROM codex_usage_tasks t WHERE NOT EXISTS(SELECT 1 FROM codex_usage_events e WHERE e.environment=t.environment AND e.task=t.task)
     ), dated AS (SELECT * FROM logs WHERE at>=? AND at<?${scoped}),
-      selected AS (SELECT * FROM dated ${predicates.length ? 'WHERE ' + predicates.join(' AND ') : ''}) `;
+      selected AS (SELECT *${client ? '' : ', ' + referenceCost('credits') + ', ' + referenceCost('usd')} FROM dated ${predicates.length ? 'WHERE ' + predicates.join(' AND ') : ''}) `;
     const sums = tokenSummary + (client ? '' : moneySummary);
     const all = (query: string, ...rest: (string | number)[]) => {
       const stmt = this.db.prepare(selection + query);
@@ -249,7 +264,7 @@ export class CodexUsageLedger {
       return stmt.all(...args, ...filters, ...rest).map(row => {
         const normalized = row as Summary;
         return Object.fromEntries(Object.entries(normalized).map(([key, value]) => [key,
-          key === 'credits' || key === 'usd' ? decimal(value as bigint | null) : typeof value === 'bigint' ? Number(value) : value]));
+          ['credits','usd','credits_reference','usd_reference'].includes(key) ? decimal(value as bigint | null) : typeof value === 'bigint' ? Number(value) : value]));
       });
     };
     const total = all('SELECT ' + sums + ' FROM selected')[0];
@@ -260,10 +275,10 @@ export class CodexUsageLedger {
     const modelGrouping = group === 'model' && historicalModels ? ", coalesce(nullif(model_label,''),model)" : '';
     const rows = all(`SELECT coalesce(CAST(${column} AS TEXT),'') AS key,
       ${group === 'customer' ? 'max(username)' : group === 'model' ? historicalModels ? "coalesce(nullif(model_label,''),model)" : 'model' : "''"} AS label,${sums}
-      FROM selected GROUP BY ${column}${modelGrouping} ORDER BY ${metric} DESC,key,label LIMIT 31 OFFSET ?`, (page - 1) * 30);
+      FROM selected GROUP BY ${column}${modelGrouping} ORDER BY ${metric === 'tokens' ? metric : `coalesce(${metric},${metric}_reference)`} DESC,key,label LIMIT 31 OFFSET ?`, (page - 1) * 30);
     if (client) return { from, to, bucket, total, trend, rows: rows.slice(0,30), more: rows.length > 30 };
     const detailed = raw.detail === '1' ? all(`SELECT environment,event,at,customer,username,account,workspace,plan,session,task,turn,parent,model,
-      model_label,requested,effort,speed,profile,source,status,partial,input,cached,output,reasoning,cache_write,credits,usd,credits_rate,usd_rate
+      model_label,requested,effort,speed,profile,source,status,partial,input,cached,output,reasoning,cache_write,credits,usd,credits_rate,usd_rate,credits_reference,usd_reference
       FROM selected ORDER BY at DESC,environment,event LIMIT 31 OFFSET ?`, (page - 1) * 30) : [];
     return { from, to, bucket, total, trend, rows: rows.slice(0,30), more: rows.length > 30, detail: detailed.slice(0,30),
       moreDetail: detailed.length > 30,

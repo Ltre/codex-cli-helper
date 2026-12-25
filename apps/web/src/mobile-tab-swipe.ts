@@ -47,20 +47,19 @@ export function useMobileTabSwipe<T extends string>(tabs: readonly T[], active: 
     const element = track.value;
     clearMotion();
     const end = (activeIndex.value - target) * width;
+    active.value = tabs[target];
     if (!element || Math.abs(offset - end) < 1 || matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      active.value = tabs[target];
       return;
     }
     const bounce = Math.sign(end - offset) * Math.min(5, Math.abs(end - offset) / 8);
     const motion = element.animate([
-      { transform: translate(offset), easing: 'cubic-bezier(.16,.72,.25,1)' },
-      { transform: translate(end + bounce), offset: .8, easing: 'ease-out' },
-      { transform: translate(end) },
+      { transform: translate(offset - end), easing: 'cubic-bezier(.16,.72,.25,1)' },
+      { transform: translate(bounce), offset: .8, easing: 'ease-out' },
+      { transform: translate(0) },
     ], { duration: Math.min(310, 165 + Math.abs(end - offset) * .38), fill: 'forwards' });
     animation = { motion, target };
     motion.onfinish = () => {
       if (animation?.motion !== motion) return;
-      active.value = tabs[target];
       void nextTick(() => { if (animation?.motion === motion) clearMotion(); });
     };
   }

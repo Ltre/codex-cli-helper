@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 const props = defineProps<{ request: (url: string) => Promise<any> }>();
 type Task = { account: number; username: string; environment: string; session: string; first: number; paid: number; slotSource?: 'reserve' | 'immediate' | 'rented' };
-type Summary = { id: number; username: string; today: number; todayDuration: number; todayUpload: number; todayDownload: number;
+type Summary = { id: number; username: string; today: number; todayDuration: number; todayUpload: number; todayDownload: number; todayMilk: number;
   total: number; duration: number; upload: number; download: number };
 const report = ref<{ active: Task[]; accounts: Summary[]; limits: Record<string, number>; public: { capacity: number; occupied: number; waiting: number } }>();
 const clock = ref(Date.now()), failure = ref('');
@@ -59,13 +59,14 @@ const formatBytes = (bytes: number) => bytes < 1024 ? bytes + ' B' : new Intl.Nu
     </template>
   </section>
   <section class="admin-panel">
-    <h2>全部客户的任务及流量统计</h2>
+    <h2>全部客户的任务及用量统计</h2>
     <el-table :data="report?.accounts || []" empty-text="暂无统计">
       <el-table-column prop="username" label="客户" min-width="120" />
       <el-table-column prop="today" label="今日任务数" />
       <el-table-column label="今日总时长" min-width="106"><template #default="{ row }">{{ elapsed(row.todayDuration) }}</template></el-table-column>
       <el-table-column label="今日上传" min-width="100"><template #default="{ row }">{{ formatBytes(row.todayUpload) }}</template></el-table-column>
       <el-table-column label="今日下载" min-width="100"><template #default="{ row }">{{ formatBytes(row.todayDownload) }}</template></el-table-column>
+      <el-table-column label="今日奶粉消耗" min-width="112"><template #default="{ row }">{{ row.todayMilk }}g</template></el-table-column>
       <el-table-column prop="total" label="历史任务数" />
       <el-table-column label="历史总时长" min-width="106"><template #default="{ row }">{{ elapsed(row.duration) }}</template></el-table-column>
       <el-table-column label="历史上传" min-width="100"><template #default="{ row }">{{ formatBytes(row.upload) }}</template></el-table-column>

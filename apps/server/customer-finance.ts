@@ -5,15 +5,16 @@ import type { RuntimeSlots } from './runtime-slots.js';
 
 const day = 86_400_000, offset = 8 * 3600_000;
 const categories = ['充值', '扣费', '退款', '人工调整', '奖励'];
-const history = `WITH history AS (
-  SELECT 'manual:'||id AS id,id AS sequence,0 AS source,occurred,delta,balance,note AS purpose,
-    CASE
+const manualKind = `CASE
       WHEN note IN ('基础月费套餐到账','普通充值到账') THEN '充值'
       WHEN note IN ('运行环境槽位租用','运行环境槽位结算','运行环境槽位租用(多退少补)','运行环境槽位租用(退订)',
         '附加租用任务槽位调整（多退少补）') THEN IIF(delta>0,'退款','扣费')
       WHEN note IN ('客户额外运行环境月费','闲置运行环境存储费','并行任务槽位租用') THEN '扣费'
       WHEN note IN ('每日活跃奖励','时段活跃奖励','首次登录体验奖励') THEN '奖励'
-      ELSE '人工调整' END AS kind
+      ELSE '人工调整' END`;
+const history = `WITH history AS (
+  SELECT 'manual:'||id AS id,id AS sequence,0 AS source,occurred,delta,balance,note AS purpose,
+    ${manualKind} AS kind
     FROM milk_entries WHERE account_id=?
   UNION ALL
   SELECT 'billing:'||sequence,sequence,1,occurred,-amount,balance,purpose,'扣费'
@@ -41,6 +42,14 @@ function filters(account: number, query: Record<string, string>) {
 
 export class CustomerFinance {
   constructor(private db: DatabaseSync, private runtime: RuntimeSlots, private taskRate = () => taskRentalPrice) {}
+  todaySpend(now = Date.now()) {
+    const today = Math.floor((now + offset) / day) * day - offset;
+    const next = today + day;
+    return new Map(this.db.prepare(`SELECT account_id,sum(amount) AS total FROM (
+      SELECT account_id,amount FROM milk_billing_ledger WHERE occurred>=? AND occurred<?
+      UNION ALL SELECT account_id,-delta FROM milk_entries WHERE occurred>=? AND occurred<? AND ${manualKind}='扣费'
+    ) GROUP BY account_id`).all(today, next, today, next).map(row => [Number(row.account_id), Number(row.total)]));
+  }
   private customer(id: number) {
     const account = this.db.prepare('SELECT username,milk,storage_quota FROM accounts WHERE id=? AND admin=0').get(id);
     requireValue(account, '客户账号不存在', 404);
@@ -55,6 +64,11 @@ export class CustomerFinance {
       FROM entries WHERE occurred>=? AND occurred<?`).get(...range)!;
     const composition = this.db.prepare(history + ` SELECT purpose,sum(-delta) AS net FROM entries
       WHERE occurred>=? AND occurred<? AND kind IN ('扣费','退款') GROUP BY purpose ORDER BY net DESC`).all(...range);
+    const local = "(occurred+28800000)/1000,'unixepoch'";
+    const periodKey = query.spendPeriod === '周' ? `date(${local},'weekday 0','-6 days')` : query.spendPeriod === '月' ?
+      `strftime('%Y-%m',${local})` : `date(${local})`;
+    const spend = this.db.prepare(history + ` SELECT ${periodKey} AS period,purpose,sum(-delta) AS amount FROM entries
+      WHERE occurred>=? AND occurred<? AND kind IN ('扣费','退款') GROUP BY period,purpose ORDER BY period DESC,purpose`).all(...range);
     const calendar = new Date(now + offset);
     const thisMonth = Date.UTC(calendar.getUTCFullYear(), calendar.getUTCMonth(), 1) - offset;
     const nextMonth = Date.UTC(calendar.getUTCFullYear(), calendar.getUTCMonth() + 1, 1) - offset;
@@ -120,7 +134,7 @@ export class CustomerFinance {
     const daily = activeDays ? monthNet / activeDays : 0;
     return { customer, core: { recharge: Number(core.recharge), debit: Number(core.debit), refund: Number(core.refund),
       adjustments: Number(core.adjustments), net, monthNet, activeDays, days: daily > 0 ? Math.max(0, Math.floor(Number(customer.milk) / daily)) : null },
-      composition, trend, balance, ledger, total, page, size, purposes, forecast, rental };
+      composition, spend, trend, balance, ledger, total, page, size, purposes, forecast, rental };
   }
   csv(account: number, query: Record<string, string>) {
     this.customer(account);

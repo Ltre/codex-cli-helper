@@ -1,0 +1,408 @@
+Q-261225-1｜开发与 SG_TEST 发布
+原始提问发送时刻未提供。记录日期 Asia/Singapore，收尾 2026-12-25 04:19:55 +08:00。
+起始工作区/暂存区干净，dev/2612-s3 / 26412cd516d4f0326fe139b130ad263fa59f7977。详见 doc/acceptance/20261225-R01-auto-Q-261225-1-工作台用量和财务.md。
+
+[用户问题原文]
+【旧】[Q-261225-1]问：
+
+
+	1、SG_PROD和SG_TX也需要检查是否需要在root执行补丁脚本，以确保实现[Q-261223-3]的第7条需求。
+	
+	2、前台web的`codex账号`区域，在手机端显示的每一行账号的按钮`切换使用`、`重新登录`、`解绑`排版混乱，歪歪扭扭，间距不统一，被挤压到下一行按钮有时跟上面的按钮上下贴合，非常难看。该区域的最后一行不要只显示openai账号的邮箱或账号名，而是要显示为`当前使用: XXXXXX`，并且使用浅色的分隔线与上面的账号列表隔开。
+	
+	3、前台web的`codex账号`区域点击`切换使用`后，看来应该是切换成功了，不过该区域底部上还显示红色的"正在切换codex账号，请稍后再试"。测试了，看起来是使用新切换的账号进行codex任务，从会话列表底部显示的账号及会话区域的输入框里的可用模型看出已经切换到了一个免费的账号。
+
+	4、SG_TEST服务器上测试，移动端窄屏打开前台web的会话列表，点击会话标题经常要第二次才打开并切换到会话内容视图。感觉很不灵敏，不知道是数据加载原因还是其它BUG。有时候点击反应又挺快。
+	
+	5、前台web设置界面的`Codex账号`区域，点击某个账号的`切换使用`按钮后，应该立即在词账号的行的边框播放光龙穿梭特效，直到切换完成或中止。
+	
+	6、测试SG_TEST服务器，移动端chrome网页内打开`老柳1号`环境的网盘里的一个SVG的webview，弹出已安装的PWA，显示"请先登录    请回到创建预览的应用或浏览器，再从 我的文件 打开预览"。接着，我在这个PWA点击`返回工作台`，看到打开的也是`老柳1号`环境，这他妈的登录态也是打通的啊！！怎么会有这种操蛋的提示？而且我还测试了chrome退出账号，那么PWA也跟着退出了，说明登录态确实是同步的！你个狗操的写的什么判断逻辑？
+	
+	7、前台web退出账号后，应该删除网址尾部hash中的`[env=运行环境ID]`串，否则在原地登录别的账号后，会看到页面顶栏的运行环境切换组件显示
+	
+	8、前台web的`压图`区域，要为每条压缩记录提供`清除`按钮。
+
+	9、【这个BUG还没解决】后台`codex用量`切换到`Credits等价值`和`API美元等价值`时并没有对应的等价值数据，只显示TOKEN数。不就是获取一下官方的计价费率，然后套公式计算吗？妈逼的怎么老不解决！
+	
+	10、会话要支持设置codex原生的工作区目录，可选择范围限于 `~/mydir/codex/workspace-list` 内。在会话标题处的右键菜单中新增选项`指定工作区目录`，点击这个选项会打开文件目录树选择器，这个选择器要支持在任意目录节点右键新建子目录。
+
+	11、操你妈！服务器SG_TX的后台`客户财务汇总`界面，在`消费构成`区域，你怎么把百分比圆盘组件的位置放在各项数据之上方？以前是在数据的右侧！
+	最少在版本[9070f5e55bbc2e3aa9fa3d407ea62b8f5c4a66ad]之前，消费构成圆盘组件是正常显示的。
+	你个狗操的都不知道在哪个版本把这个圆盘搞没了！傻逼玩意儿！
+	另外还他妈的直接用文案“圆盘”！你妈死了吗？你就不会从旧版代码里找这个组件原来长什么样，放在什么位置，用的什么文案？别他妈的改功能改着就把无关的别的功能给弄没了。这个圆盘原本之前就有的，被你个狗操的在不知道哪个版本弄没了！
+
+	12、前台web测试发现免费账号统计TOKEN数很不及时，有时等了大概一个小时才看到TOKEN数变化，有时就稍微快一点。不知道收费openai账号会不会也这样。
+	
+	13、后台`客户财务汇总`还要显示每日/周/月在各类消费的汇总表格，纵轴是按日/周/月切换查看，横轴是各种消费类目。周是自然周。
+	
+	14、后台`客户任务看板`要把`全部客户的任务及流量统计`文案改成`全部客户的任务及用量统计`，并在此表格增加列`今日奶粉消耗`，不用增加`历史奶粉消耗`。
+
+
+# 【新，已优化旧的提示词】[Q-261225-1]问
+
+	1、SG_PROD 和 SG_TX 也需要检查是否需要以 root 身份执行补丁脚本，以确保实现 [Q-261223-3] 第 7 条需求。核对两台服务器当前的安装状态，确认是否还存在需要补齐的内容。
+
+	2、前台 Web 的 `Codex 账号` 区域，在手机端显示时，每一行账号的 `切换使用`、`重新登录`、`解绑` 按钮排版混乱，按钮间距不统一，部分按钮被挤压到下一行，甚至与上一行按钮上下紧贴，视觉效果很差。
+
+	需要调整手机端的按钮布局，保持排列整齐、间距统一。
+
+	另外，该区域最后一行不要只显示 OpenAI 账号的邮箱或账号名，而应修改为 `当前使用：XXXXXX`，居中显示，并使用浅色分隔线与上方的账号列表隔开。
+
+	3、前台 Web 的 `Codex 账号` 区域，点击某个账号的 `切换使用` 后，看起来已经切换成功，但该区域底部仍然显示红色提示：`正在切换 Codex 账号，请稍后再试`。
+
+	实际测试发现，切换后已经能够使用新账号执行 Codex 任务。从会话列表底部显示的账号信息，以及会话输入框中可用的模型来看，已经成功切换到了一个免费账号。
+
+	需要检查并修正切换成功后仍然显示错误提示的问题。
+
+	4、在 SG_TEST 服务器上测试，移动端窄屏打开前台 Web 的会话列表时，点击会话标题经常需要点击第二次才能打开会话并切换到会话内容视图。操作响应不够灵敏，但有时又能一次点击成功。需要排查这一现象的原因。
+
+	5、前台 Web 设置界面的 `Codex 账号` 区域，点击某个账号的 `切换使用` 按钮后，应立即在该账号所在行的边框播放光龙穿梭特效，并持续到账号切换完成或中止。
+
+	6、在 SG_TEST 服务器上测试，使用移动端 Chrome 打开前台 Web，在 `老柳1号` 运行环境的网盘中打开一个 SVG WebView，随后弹出已安装的 PWA，却显示：
+
+	`请先登录。请回到创建预览的应用或浏览器，再从“我的文件”打开预览。`
+
+	接着，在该 PWA 中点击 `返回工作台`，发现打开的也是 `老柳1号` 运行环境。
+
+	我还测试了在 Chrome 中退出账号，PWA 也会同步退出。这说明两者的登录态实际上是同步的。
+
+	操你妈！怎么会出现这种错误提示？你个狗操的写的什么判断逻辑？
+
+	需要检查并修正 PWA 对登录状态及预览来源的判断逻辑。
+
+	7、前台 Web 退出账号后，应清除网址尾部 hash 中的 `[env=运行环境ID]` 标记。否则，在原页面重新登录其他账号后，顶栏的运行环境切换组件仍可能显示之前账号的运行环境。
+
+	8、前台 Web 的 `压图` 区域，需要为每条图片压缩任务记录增加一个 `清除` 按钮。
+
+	9、【这个 BUG 还没解决】后台 `Codex 用量` 切换到 `Credits 等价值` 和 `API 美元等价值` 时，没有显示对应的等价值数据，仍然只显示 TOKEN 数。
+
+	不就是获取官方的计价费率，然后套公式计算吗？妈逼的怎么老不解决！
+
+	需要检查并完成这两种等价值的计算及显示。
+
+	10、会话需要支持设置 Codex 原生工作区目录，可选择的目录范围限定在 `~/mydir/codex/workspace-list` 内。
+
+	在会话标题处的右键菜单中新增 `指定工作区目录` 选项。点击后打开文件目录树选择器，并支持在任意目录节点上右键新建子目录。
+
+	11、操你妈！服务器 SG_TX 的后台 `客户财务汇总` 界面中，`消费构成` 区域的百分比圆盘组件，为什么被放到了各项数据的上方？以前明明是在数据的右侧！
+
+	至少在版本 `[9070f5e55bbc2e3aa9fa3d407ea62b8f5c4a66ad]` 之前，该组件一直正常显示。
+
+	你个狗操的都不知道在哪个版本把这个圆盘搞没了！傻逼玩意儿！
+
+	另外，还他妈的直接使用文案“圆盘”！你妈死了吗？你就不会从旧版代码里找这个组件原来长什么样、放在什么位置、使用的什么文案？
+
+	别他妈的改功能改着就把无关的其他功能给弄没了。这个圆盘原本就是已经存在的组件，被你个狗操的在不知道哪个版本弄没了！
+
+	要参照旧版正常实现，恢复该组件原有的显示样式和布局位置，不要擅自改变其他内容。
+
+	12、前台 Web 测试发现，免费 OpenAI 账号的 TOKEN 消耗统计非常不及时，有时需要等待大约一个小时才能看到 TOKEN 数量变化，有时则稍快一些。
+
+	目前还不确定收费 OpenAI 账号是否也存在同样的问题，需要一并核对。
+
+	13、后台 `客户财务汇总` 还需要增加每日、每周、每月各类消费的汇总表格。
+
+	表格纵轴按照日、周、月切换查看，横轴显示各种消费类别。其中，周按照自然周统计。
+
+	14、后台 `客户任务看板` 中，将 `全部客户的任务及流量统计` 文案修改为 `全部客户的任务及用量统计`。
+
+	同时，在该表格中增加 `今日奶粉消耗` 列，不需要增加 `历史奶粉消耗` 列。
+
+[用户补充]
+SG_TEST 当前空闲，可以发布
+
+[可见决策和操作]
+SG_PROD、SG_TX 只读查证，准备按主机 SSH 公钥绑定的 root 专项更新。SG_TEST 用户确认空闲后发布。公开价格核对、现场用量形态、浏览器验证和各项限制见逐项验收。未动 Nginx 或 Git 历史。
+
+[AI正式回答原文]
+**SG_TEST 已发布**，线上构建 `20261225-97951cc058ed4c19a12a518d7b1a7211`。SG_PROD、SG_TX 本轮仅做了只读核查。
+
+### SG_PROD 和 SG_TX 辅助程序
+
+**两台都需要 root 专项升级。** 旧版 `provision verify` 均要求 root。新版候选已用 Deploy 分别核验 2 个和 4 个受管 Socket。专项脚本已准备好，更新范围为 `provision` 和 `manage-services`。[root 执行及回退步骤](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/deploy/r01-build-and-deploy.md>)
+
+### 本轮修复
+
+- 手机端账号按钮对齐，切换时在目标行播放光效，成功后清除旧提示。单次触摸可进入会话，退出会清除环境标记。压图记录可在任务结束后清除。
+- WebView 首次跨站打开时会在同源页面复验登录态。会话可在 `workspace-list` 内指定原生工作目录，并在目录树中右键创建子目录。
+- SG_TEST 的免费和 Plus 样本都发现了速度字段缺失。后台为这类记录另列按官方费率计算的参考值。回合完成后优先入库已确认的 TOKEN，再由 Rollout 去重补齐。[Credits 费率](https://help.openai.com/en/articles/12642688-chatgpt-rate-card-for-plus-pro-and-business) · [API 费率](https://developers.openai.com/api/docs/pricing) · [GPT-5.6 Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna)
+- 「消费构成」图恢复到数据右侧，新增按日、自然周和月的分类汇总。客户任务看板新增「今日奶粉消耗」。
+
+### 验收
+
+本地 152 项通过、4 项跳过。SG_TEST 的前后台回环、公网 PWA 及匿名鉴权已核验。定向 Chrome 回归通过，旧综合横滑用例仍卡在代码滚动样本。原 Android PWA、真实工作区落盘和免费、付费账号的线上 TOKEN 入库耗时待现场复验。[逐项验收](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261225-R01-auto-Q-261225-1-工作台用量和财务.md>)
+
+**Git title**
+
+```text
+修复工作台与用量，恢复财务图表并验证 SG_TEST 发布
+```
+
+**Git description**
+
+```text
+修复手机账号及会话交互、WebView 登录续接、压图清除与工作区选择。
+补齐用量参考值和 TOKEN 补记，恢复消费构成布局并新增分类汇总及今日消耗。
+仅发布 SG_TEST。SG_PROD 与 SG_TX 已核查，root 辅助程序专项更新待执行。
+未切分支、暂存、提交或推送。
+```
+
+apps/server/codex-usage-ledger.ts | +21/-6
+apps/server/codex-usage-source.ts | +9/-4
+apps/server/compression-jobs.ts | +11/-1
+apps/server/conversations.ts | +23/-5
+apps/server/customer-finance.ts | +19/-5
+apps/server/gateway.ts | +17/-4
+apps/server/session-workspaces.ts | +43/-0
+apps/server/webview-routes.ts | +11/-2
+apps/server/worker.ts | +5/-0
+apps/web/src/App.vue | +1/-0
+apps/web/src/BatchFileDialog.vue | +10/-8
+apps/web/src/ClientSettings.vue | +39/-22
+apps/web/src/ClientWorkspace.vue | +29/-1
+apps/web/src/CodexUsagePanel.vue | +9/-6
+apps/web/src/CustomerFinance.vue | +32/-6
+apps/web/src/CustomerTaskBoard.vue | +3/-2
+apps/web/src/ImageCompressionPanel.vue | +14/-0
+apps/web/src/mobile-tab-swipe.ts | +4/-5
+doc/acceptance/20261225-R01-auto-Q-261225-1-工作台用量和财务.md | +29/-0
+doc/deploy/r01-build-and-deploy.md | +15/-0
+doc/dev-log/dev-20261225.md | +51/-0
+doc/dev-progress/acceptance-snapshot/acceptance-20261225-041955.md | +431/-0
+doc/dev-progress/acceptance.md | +2/-0
+doc/dev-progress/R01.md | +4/-0
+doc/dev-progress/status-snapshot/status-20261225-041955.md | +522/-0
+doc/dev-progress/status.md | +9/-3
+prompt/QA-log/QA-20261225.clog | +187/-0
+prompt/routemap/change-requests/20261225-Q-261225-1-工作台与财务复验.md | +5/-0
+test/codex-usage.test.ts | +20/-1
+test/conversations.test.ts | +10/-1
+test/e2e/chrome-viewport.mjs | +39/-2
+test/e2e/totp-page-fixture.mjs | +22/-0
+test/e2e/webview-browser.mjs | +8/-1
+test/helpers/webview-fixture.ts | +13/-2
+test/q-261221-1.test.ts | +20/-0
+test/webview.test.ts | +3/-0
+tool/create-deploy-user/upgrade-installed-261225.py | +62/-0
+tool/create-deploy-user/upgrade-sg-test-261224.py | +5/-4
+
+────────────────────────────────────────
+Q-261225-1 生产旧机专项上传与交接
+用户原始发送时间未提供。回复记录 2026-12-25 04:26:56 +08:00。分支 dev/2612-s3，HEAD 26412cd516d4f0326fe139b130ad263fa59f7977。详见 doc/acceptance/20261225-R01-auto-Q-261225-1-工作台用量和财务.md。
+
+[用户问题原文]
+按上次 SG_TEST 的方式，把补丁文件分别传到 SG_PROD 和 SG_TX，再给我两段能直接复制执行的 root 命令。先预检、备份，再只更新这两个辅助程序。别重跑整套初始化，等我执行完再说发布。
+
+[可见决策及实际结果]
+首次校验发现 SG_TX 候选指纹不符，修正漏录的 SHA-256 字符及补充测试，再将最终源文件上传到两台 Deploy 私有目录。候选 verify 和读回校验通过。root 预检、备份和安装由用户在各主机执行。
+
+[AI 正式回答原文]
+**两台的补丁已上传，四个文件均通过读回校验。** 新版 `verify` 以 Deploy 身份试跑通过，SG_PROD 核对了 2 个受管 Socket，SG_TX 核对了 4 个。 两台上传的都是修正 SG_TX 候选哈希后的同一版文件。
+
+在对应机器的 **root Shell** 整段执行。命令先校验文件并预检，随后备份原件，只替换 `provision` 和 `manage-services`。
+
+### SG_PROD
+
+```bash
+(
+  set -eu
+  umask 077
+  src=/home/codex-web-deploy/.q261225-1-helpers.c3Jtqu
+  stage=$(mktemp -d /root/codexch-q261225-input.XXXXXX)
+  cd "$stage"
+  mkdir customer-shell
+  for file in upgrade-installed-261225.py upgrade-sg-test-261224.py customer-shell/provision.py manage-services.sh; do
+    runuser -u codex-web-deploy -- /bin/cat "$src/$file" > "$file"
+  done
+  printf '%s  %s\n' \
+    5a71916a1cebbabe4d7ecda2ee9709a974574bb6843cab69c8e9855da562b593 upgrade-installed-261225.py \
+    51cb159db78c24e8a30ff08d82567d57c2c644a589173f3d58cc787ed1b5c67c upgrade-sg-test-261224.py \
+    532336ee9a99d66cc8b148880215359dce4bea242389a248bc38974b46657689 customer-shell/provision.py \
+    103939697add771cbd8c667a3969c380397e0635c32f5917a460c378776d04c4 manage-services.sh | sha256sum -c -
+  printf 'root 源码目录 %s\n' "$stage"
+  /usr/bin/python3 -I -B ./upgrade-installed-261225.py SG_PROD check
+  /usr/bin/python3 -I -B ./upgrade-installed-261225.py SG_PROD apply
+)
+```
+
+### SG_TX
+
+```bash
+(
+  set -eu
+  umask 077
+  src=/home/codex-web-deploy/.q261225-1-helpers.zeMVHJ
+  stage=$(mktemp -d /root/codexch-q261225-input.XXXXXX)
+  cd "$stage"
+  mkdir customer-shell
+  for file in upgrade-installed-261225.py upgrade-sg-test-261224.py customer-shell/provision.py manage-services.sh; do
+    runuser -u codex-web-deploy -- /bin/cat "$src/$file" > "$file"
+  done
+  printf '%s  %s\n' \
+    5a71916a1cebbabe4d7ecda2ee9709a974574bb6843cab69c8e9855da562b593 upgrade-installed-261225.py \
+    51cb159db78c24e8a30ff08d82567d57c2c644a589173f3d58cc787ed1b5c67c upgrade-sg-test-261224.py \
+    532336ee9a99d66cc8b148880215359dce4bea242389a248bc38974b46657689 customer-shell/provision.py \
+    103939697add771cbd8c667a3969c380397e0635c32f5917a460c378776d04c4 manage-services.sh | sha256sum -c -
+  printf 'root 源码目录 %s\n' "$stage"
+  /usr/bin/python3 -I -B ./upgrade-installed-261225.py SG_TX check
+  /usr/bin/python3 -I -B ./upgrade-installed-261225.py SG_TX apply
+)
+```
+
+执行完请发回两台的备份目录和最终 `Deploy verify` 结果。本次操作止于上传和只读校验。
+
+tool/create-deploy-user/upgrade-installed-261225.py | +1/-1
+test/deploy/sg-test-helper-upgrade.py | +14/-0
+doc/dev-progress/status.md | +1/-1
+doc/dev-progress/acceptance.md | +1/-1
+doc/dev-progress/R01.md | +1/-1
+doc/acceptance/20261225-R01-auto-Q-261225-1-工作台用量和财务.md | +56/-0
+doc/dev-log/dev-20261225.md | +22/-0
+prompt/QA-log/QA-20261225.clog | +82/-0
+doc/dev-progress/status-snapshot/status-20261225-042656.md | +528/-0
+doc/dev-progress/acceptance-snapshot/acceptance-20261225-042656.md | +433/-0
+
+[可复制 Git title]
+暂存 SG_PROD、SG_TX 两文件 root 专项更新
+
+[可复制 Git description]
+修正 SG_TX Python 3.14 版 provision 的候选摘要并补足回归。已上传并读回校验四份源文件，等待两台 root 安装回执。 本次没有变更分支、暂存、提交或推送。
+
+======== Q-261225-1｜生产发布与会话工作区澄清 ========
+类型：R01 发布续作。原始提问时间未提供。首次可核对记录约 2026-12-25 04:40:30 +08:00。回复记录 2026-12-25 04:47:13 +08:00
+项目分支 dev/2612-s3，HEAD 26412cd516d4f0326fe139b130ad263fa59f7977。记录见 doc/dev-progress/status.md、doc/dev-log/dev-20261225.md。
+
+[用户问题原文]
+SG_PROD：
+
+root@localhost:~# (
+  set -eu
+  umask 077
+  src=/home/codex-web-deploy/.q261225-1-helpers.c3Jtqu
+  stage=$(mktemp -d /root/codexch-q261225-input.XXXXXX)
+  cd "$stage"
+  mkdir customer-shell
+  for file in upgrade-installed-261225.py upgrade-sg-test-261224.py customer-shell/provision.py manage-services.sh; do
+    runuser -u codex-web-deploy -- /bin/cat "$src/$file" > "$file"
+  done
+  printf '%s  %s\n' \
+    5a71916a1cebbabe4d7ecda2ee9709a974574bb6843cab69c8e9855da562b593 upgrade-installed-261225.py \
+    51cb159db78c24e8a30ff08d82567d57c2c644a589173f3d58cc787ed1b5c67c upgrade-sg-test-261224.py \
+    532336ee9a99d66cc8b148880215359dce4bea242389a248bc38974b46657689 customer-shell/provision.py \
+    103939697add771cbd8c667a3969c380397e0635c32f5917a460c378776d04c4 manage-services.sh | sha256sum -c -
+  printf 'root 源码目录 %s\n' "$stage"
+  /usr/bin/python3 -I -B ./upgrade-installed-261225.py SG_PROD check
+  /usr/bin/python3 -I -B ./upgrade-installed-261225.py SG_PROD apply
+)
+upgrade-installed-261225.py: OK
+upgrade-sg-test-261224.py: OK
+customer-shell/provision.py: OK
+manage-services.sh: OK
+root 源码目录 /root/codexch-q261225-input.8BJ76K
+已安装 /usr/local/lib/codexch-customer-shell/provision SHA-256 dab7be749d4040a3f3a011e5cf432f398682f5f6229e12760b907529b5b87933
+已安装 /opt/codex-web-provision/manage-services SHA-256 63cb1fdbc6b3e4cc421c4d5bcb50b672430e053444d48d7a793013277d38bb50
+待安装 /usr/local/lib/codexch-customer-shell/provision SHA-256 1cc5aee47333056bdf5a362ae25c6d1deb30afc92cc87a294f52ea159f8f2882
+待安装 /opt/codex-web-provision/manage-services SHA-256 103939697add771cbd8c667a3969c380397e0635c32f5917a460c378776d04c4
+PASS: 独立运维 Shell 安装及客户 Socket，共 2 个受管客户
+SG_PROD 预检通过。
+已安装 /usr/local/lib/codexch-customer-shell/provision SHA-256 dab7be749d4040a3f3a011e5cf432f398682f5f6229e12760b907529b5b87933
+已安装 /opt/codex-web-provision/manage-services SHA-256 63cb1fdbc6b3e4cc421c4d5bcb50b672430e053444d48d7a793013277d38bb50
+待安装 /usr/local/lib/codexch-customer-shell/provision SHA-256 1cc5aee47333056bdf5a362ae25c6d1deb30afc92cc87a294f52ea159f8f2882
+待安装 /opt/codex-web-provision/manage-services SHA-256 103939697add771cbd8c667a3969c380397e0635c32f5917a460c378776d04c4
+PASS: 独立运维 Shell 安装及客户 Socket，共 2 个受管客户
+备份目录 /root/codexch-q261225-sg_prod-5z7z1fo1
+已安装 /usr/local/lib/codexch-customer-shell/provision SHA-256 1cc5aee47333056bdf5a362ae25c6d1deb30afc92cc87a294f52ea159f8f2882
+已安装 /opt/codex-web-provision/manage-services SHA-256 103939697add771cbd8c667a3969c380397e0635c32f5917a460c378776d04c4
+PASS: 独立运维 Shell 安装及客户 Socket，共 2 个受管客户
+两个辅助程序已经验证，Deploy verify 退出码 0。
+
+SG_TX：
+
+root@VM-0-6-ubuntu:~# (
+  set -eu
+  umask 077
+  src=/home/codex-web-deploy/.q261225-1-helpers.zeMVHJ
+  stage=$(mktemp -d /root/codexch-q261225-input.XXXXXX)
+  cd "$stage"
+  mkdir customer-shell
+  for file in upgrade-installed-261225.py upgrade-sg-test-261224.py customer-shell/provision.py manage-services.sh; do
+    runuser -u codex-web-deploy -- /bin/cat "$src/$file" > "$file"
+  done
+  printf '%s  %s\n' \
+    5a71916a1cebbabe4d7ecda2ee9709a974574bb6843cab69c8e9855da562b593 upgrade-installed-261225.py \
+    51cb159db78c24e8a30ff08d82567d57c2c644a589173f3d58cc787ed1b5c67c upgrade-sg-test-261224.py \
+    532336ee9a99d66cc8b148880215359dce4bea242389a248bc38974b46657689 customer-shell/provision.py \
+    103939697add771cbd8c667a3969c380397e0635c32f5917a460c378776d04c4 manage-services.sh | sha256sum -c -
+  printf 'root 源码目录 %s\n' "$stage"
+  /usr/bin/python3 -I -B ./upgrade-installed-261225.py SG_TX check
+  /usr/bin/python3 -I -B ./upgrade-installed-261225.py SG_TX apply
+)
+upgrade-installed-261225.py: OK
+upgrade-sg-test-261224.py: OK
+customer-shell/provision.py: OK
+manage-services.sh: OK
+root 源码目录 /root/codexch-q261225-input.Iu9XzV
+已安装 /usr/local/lib/codexch-customer-shell/provision SHA-256 fbde1b4c13afcd93b2cca42a97bdb9bc214a8b2e585fbc087c82e7a7c78e1bb3
+已安装 /opt/codex-web-provision/manage-services SHA-256 63cb1fdbc6b3e4cc421c4d5bcb50b672430e053444d48d7a793013277d38bb50
+待安装 /usr/local/lib/codexch-customer-shell/provision SHA-256 79cebf106e1b071cd6d2399e7145d8f92ffd6ef8d1ddf0bd2610de3b7e983cbc
+待安装 /opt/codex-web-provision/manage-services SHA-256 103939697add771cbd8c667a3969c380397e0635c32f5917a460c378776d04c4
+PASS: 独立运维 Shell 安装及客户 Socket，共 4 个受管客户
+SG_TX 预检通过。
+已安装 /usr/local/lib/codexch-customer-shell/provision SHA-256 fbde1b4c13afcd93b2cca42a97bdb9bc214a8b2e585fbc087c82e7a7c78e1bb3
+已安装 /opt/codex-web-provision/manage-services SHA-256 63cb1fdbc6b3e4cc421c4d5bcb50b672430e053444d48d7a793013277d38bb50
+待安装 /usr/local/lib/codexch-customer-shell/provision SHA-256 79cebf106e1b071cd6d2399e7145d8f92ffd6ef8d1ddf0bd2610de3b7e983cbc
+待安装 /opt/codex-web-provision/manage-services SHA-256 103939697add771cbd8c667a3969c380397e0635c32f5917a460c378776d04c4
+PASS: 独立运维 Shell 安装及客户 Socket，共 4 个受管客户
+备份目录 /root/codexch-q261225-sg_tx-ows84ndp
+已安装 /usr/local/lib/codexch-customer-shell/provision SHA-256 79cebf106e1b071cd6d2399e7145d8f92ffd6ef8d1ddf0bd2610de3b7e983cbc
+已安装 /opt/codex-web-provision/manage-services SHA-256 103939697add771cbd8c667a3969c380397e0635c32f5917a460c378776d04c4
+PASS: 独立运维 Shell 安装及客户 Socket，共 4 个受管客户
+两个辅助程序已经验证，Deploy verify 退出码 0。
+
+以上两台机器的脚本已执行完。机器空闲。可以发布
+
+顺便说下：
+
+	特别注意，我在[Q-261225-1]第条需求说的工作区目录设置，该功能跟网盘无关。而是为了让多个会话不要都默认在 ~/mydir/codex/workspace 而准备的"工作区容器"。网盘的功能照旧不要改动。新建的会话如果不设置工作区目录，那么还是默认在 `~/mydir/codex/workspace` 中读写，或是根据用户提示词安排。
+
+[AI思考输出／可见分析摘要]
+收到两台的 root 更新回执。我会先独立复核辅助程序和机器状态，同时核对工作区选择器、默认目录和网盘接口的边界。确认后发布 SG_PROD 和 SG_TX。
+两台的运维 Shell 检查都已通过。逐个受管环境核对后，执行中和排队任务均为 0。会话工作区走独立接口，未指定时仍使用 ~/mydir/codex/workspace，相关回归也已通过。先发布 SG_PROD，再发布 SG_TX。
+
+[操作与测试记录]
+node --import tsx --test test/conversations.test.ts，退出 0，5/5。使用正常 SSH 发布脚本，SG_PROD 43 秒，SG_TX 44 秒，均退出 0。系统 Node 不在 SSH PATH，改用项目私有 Node 完成回环复核。Deploy 读取 0700 的 manage-services 返回 EACCES，通过已核验的 root 摘要回执与 Deploy 权限校验确认。两台 HTTPS、PWA、产物、鉴权和 Shell 验收详见报告。
+线上构建 SG_PROD 20261225-c613ab55f4fb4232b7e6595eb71c4c16、SG_TX 20261225-62d0cdb3425442fb80d69f6d53c414fa。证据 doc/acceptance/20261225-R01-auto-Q-261225-1-工作台用量和财务.md
+
+[AI正式回答原文]
+## 发布结果
+
+SG_PROD 和 SG_TX 已发布。两台的前后台回环、公网前台、PWA 资源、匿名接口 `401` 和独立运维 Shell 均已核验。
+
+| 环境 | 线上构建 |
+| --- | --- |
+| SG_PROD | `20261225-c613ab55f4fb4232b7e6595eb71c4c16` |
+| SG_TX | `20261225-62d0cdb3425442fb80d69f6d53c414fa` |
+
+## 会话工作区
+
+指定目录只设置该会话的 Codex 原生工作目录，选择范围限于 `~/mydir/codex/workspace-list`。新会话未指定时仍默认使用 `~/mydir/codex/workspace`，提示词中的路径要求仍按既有规则处理。网盘继续使用独立的目录和接口。
+
+会话回归 5 项通过，真实 Codex 落盘仍待现场验证。 [完整验收记录](/E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261225-R01-auto-Q-261225-1-工作台用量和财务.md)
+
+[本次已修改文件与增删行数]
+比较基准为本次修改前原件。无产品代码差异。
+doc/dev-progress/status.md | +1/-1
+doc/dev-progress/acceptance.md | +1/-1
+doc/dev-progress/R01.md | +1/-1
+doc/acceptance/20261225-R01-auto-Q-261225-1-工作台用量和财务.md | +24/-0
+prompt/routemap/change-requests/20261225-Q-261225-1-工作台与财务复验.md | +4/-0
+doc/dev-progress/status-snapshot/status-20261225-044713.md | +528/-0
+doc/dev-progress/acceptance-snapshot/acceptance-20261225-044713.md | +433/-0
+doc/dev-log/dev-20261225.md | +19/-0
+prompt/QA-log/QA-20261225.clog | +139/-0
+
+[可复制 Git title]
+发布 SG_PROD、SG_TX 并复核会话工作区边界
+
+[可复制 Git description]
+验收两台 root 专项更新和应用发布，记录线上版本、工作区隔离和待现场验证项。本次仅新增记录，不操作分支、暂存、提交或推送。

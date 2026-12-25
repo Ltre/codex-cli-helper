@@ -150,5 +150,25 @@ test('image compression jobs convert without overwriting and settle the exact nu
   assert.equal((await jobs.submit(owner, id, spec, gibibyte, () => {})).state, 'done');
   assert.deepEqual(accounts.milkBilling.wallet(account), { balance: 99, available: 99, frozen: 0 });
   assert.throws(() => jobs.cancel({ ...owner, environment: 'b'.repeat(32) }, id), (error: unknown) => error instanceof AppError && error.statusCode === 404);
+  assert.throws(() => jobs.clear({ ...owner, environment: 'b'.repeat(32) }, id), (error: unknown) => error instanceof AppError && error.statusCode === 404);
+  jobs.clear(owner, id);
+  assert.equal(jobs.list(owner).length, 0);
+  assert.equal((await jobs.submit(owner, id, spec, gibibyte, () => {})).state, 'done');
+  assert.equal((await sharp(output).metadata()).width, 16);
   await jobs.close();
+});
+
+test('finance groups categories at Monday Singapore boundaries and counts only today’s debits', async () => {
+  const accounts = new Accounts(':memory:');
+  try {
+    const account = await accounts.create('calendar-fixture', 'fixture password 123');
+    new TaskSlots(accounts.db, accounts.milkBilling);
+    const insert = accounts.db.prepare('INSERT INTO milk_entries(account_id,username,delta,balance,note,occurred) VALUES(?,?,?,?,?,?)');
+    for (const [at, delta] of [['2026-12-20T23:59:00+08:00', -4], ['2026-12-21T00:00:00+08:00', -8], ['2026-12-21T01:00:00+08:00', 3]] as const)
+      insert.run(account, 'calendar-fixture', delta, 100, '运行环境槽位租用', Date.parse(at));
+    const finance = new CustomerFinance(accounts.db, accounts.runtimeSlots);
+    const now = Date.parse('2026-12-21T02:00:00+08:00');
+    assert.deepEqual(finance.view(account, { spendPeriod: '周' }, now).spend.map(row => [row.period, row.amount]), [['2026-12-21', 5], ['2026-12-14', 4]]);
+    assert.equal(finance.todaySpend(now).get(account), 8);
+  } finally { accounts.close(); }
 });

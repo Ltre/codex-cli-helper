@@ -23,7 +23,10 @@ test('WebView resources stay bound to the creating session, preview and root', a
   assert.equal(signedOutNavigation.statusCode, 401);
   assert.match(String(signedOutNavigation.headers['content-type']), /text\/html/);
   assert.match(signedOutNavigation.body, /返回工作台/);
+  assert.match(signedOutNavigation.body, /credentials:"same-origin"/);
+  assert.match(signedOutNavigation.body, /_wv_resume/);
   assert.doesNotMatch(signedOutNavigation.body, /data-view="shell"/);
+  assert.match((await get('entry.HTML?_wv_resume=1', { cookie: ownerHeaders.cookie })).body, /data-view="shell"/);
   for (const [file, type] of [['entry.HTML', 'text/html'], ['pages/detail.htm', 'text/html'],
     ['assets/image.SvG', 'image/svg+xml'], ['assets/css/main.css', 'text/css'], ['assets/main.mjs', 'text/javascript'],
     ['assets/data.json', 'application/json']]) {

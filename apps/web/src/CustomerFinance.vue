@@ -8,15 +8,16 @@ const props = defineProps<{ id: number; request: (url: string, method?: string, 
 const emit = defineEmits<{ close: [] }>();
 const data = ref<any>(), error = ref(''), pending = ref(false), detail = shallowRef<any>();
 const start = ref(''), end = ref(''), kind = ref(''), purpose = ref(''), period = ref('月'), page = ref(1);
+const spendPeriod = ref('日');
 const endpoint = '/admin/accounts/' + props.id + '/finance';
 const filters = computed(() => new URLSearchParams({ start: start.value, end: end.value, kind: kind.value, purpose: purpose.value }));
 watch([start, end, kind, purpose], () => { page.value = 1; });
-watch([filters, page, period], async (_, __, cleanup) => {
+watch([filters, page, period, spendPeriod], async (_, __, cleanup) => {
   let active = true;
   cleanup(() => { active = false; });
   pending.value = true; error.value = '';
   try {
-    const next = await props.request(endpoint + '?' + filters.value + '&page=' + page.value + '&period=' + encodeURIComponent(period.value));
+    const next = await props.request(endpoint + '?' + filters.value + '&' + new URLSearchParams({ page: String(page.value), period: period.value, spendPeriod: spendPeriod.value }));
     if (active) data.value = next;
   } catch (reason: any) { if (active) error.value = reason.message; }
   finally { if (active) pending.value = false; }
@@ -46,6 +47,16 @@ const colors = ['#1b6eae', '#25a084', '#696abb', '#e19440', '#b15f91', '#4e8caf'
 const compositionTotal = computed(() => (data.value?.composition ?? [])
   .reduce((total: number, row: { net: number }) => total + Math.max(0, row.net), 0));
 const compositionHasRefund = computed(() => (data.value?.composition ?? []).some((row: { net: number }) => row.net < 0));
+const spendTable = computed(() => {
+  const purposes = new Set<string>(), periods = new Map<string, Record<string, number>>();
+  for (const entry of (data.value?.spend ?? []) as { period: string; purpose: string; amount: number }[]) {
+    purposes.add(entry.purpose);
+    let amounts = periods.get(entry.period);
+    if (!amounts) { amounts = Object.create(null) as Record<string, number>; periods.set(entry.period, amounts); }
+    amounts[entry.purpose] = entry.amount;
+  }
+  return { purposes: [...purposes], rows: Array.from(periods, ([period, amounts]) => ({ period, amounts })) };
+});
 const ring = computed(() => {
   if (!compositionTotal.value) return '';
   let cursor = 0;
@@ -90,15 +101,17 @@ const balancePlot = computed(() => {
         </div>
         <div class="finance-columns">
           <section><h3>消费构成</h3>
-            <div v-if="ring" class="finance-ring" :style="{ background: ring }"><strong>{{ fmt(compositionTotal) }}</strong></div>
-            <p v-else>当前范围没有可绘制的净消费占比。</p>
-            <p v-if="ring && compositionHasRefund">圆盘按正净消费计算占比。退款超过扣费的类别单独列出。</p>
+            <p v-if="!ring">当前范围没有可绘制的净消费占比。</p>
+            <div class="finance-composition">
             <ul><li v-for="(row, index) in data.composition" :key="row.purpose">
               <i class="finance-key" :style="{ background: colors[Number(index) % colors.length] }"></i>{{ milkRecordLabel(row.purpose) }} · {{ fmt(row.net) }}
               <span v-if="ring && row.net > 0"> · {{ (row.net / compositionTotal * 100).toFixed(1) }}%</span>
               <small v-if="row.purpose === '客户额外运行环境月费'" class="finance-note">旧版登记基础月费时一并扣收</small>
               <small v-if="row.purpose === '运行环境槽位租用'" class="finance-note">新版独立租用，按实际结算时间入账</small>
             </li></ul>
+            <div v-if="ring" class="finance-ring" :style="{ background: ring }" role="img" aria-label="消费构成占比"><strong>{{ fmt(compositionTotal) }}</strong></div>
+            </div>
+            <p v-if="ring && compositionHasRefund" class="finance-note">占比按正净消费计算，退款超过扣费的类别单独列出。</p>
           </section>
           <section><div class="finance-top"><h3>充值与消费趋势</h3><el-radio-group v-model="period" size="small">
             <el-radio-button v-for="unit in ['日','周','月','年']" :key="unit" :value="unit">{{ unit }}</el-radio-button>
@@ -141,6 +154,17 @@ const balancePlot = computed(() => {
           <p>并行任务槽位预计续费 {{ fmt(data.forecast.taskDue) }} · 闲置环境 {{ data.forecast.idle }} 个 · 每环境 {{ fmt(data.forecast.daily) }}/天</p>
           <p>预计下月闲置费用 {{ fmt(data.forecast.idleNext) }} · 预计下月合计 {{ fmt(data.forecast.fixed === null ? null : data.forecast.fixed + data.forecast.idleNext) }}</p>
           <small>按当前资源和预付有效期估算。附加并行槽位按当前 {{ data.forecast.taskRate }}g/月/个预测。余额可用天数按本月 {{ data.core.activeDays ?? 0 }} 个有扣费记录的日期计算日均净消费。</small>
+        </section>
+        <section>
+          <div class="finance-top"><h3>各类消费汇总</h3><el-radio-group v-model="spendPeriod" size="small" aria-label="消费汇总周期">
+            <el-radio-button v-for="unit in ['日','周','月']" :key="unit" :value="unit">{{ unit }}</el-radio-button>
+          </el-radio-group></div>
+          <el-table :data="spendTable.rows" empty-text="该日期范围没有消费记录" max-height="420">
+            <el-table-column :label="spendPeriod === '周' ? '周起始日（周一）' : spendPeriod === '月' ? '月份' : '日期'" prop="period" min-width="155" fixed />
+            <el-table-column v-for="item in spendTable.purposes" :key="item" :label="milkRecordLabel(item)" min-width="130">
+              <template #default="{ row }">{{ fmt(row.amounts[item] ?? 0) }}</template>
+            </el-table-column>
+          </el-table>
         </section>
         <section v-if="data.rental?.periods.length" class="finance-rental-periods">
           <h3>运行环境槽位租期</h3>
@@ -208,7 +232,9 @@ const balancePlot = computed(() => {
 .finance-metrics strong { color: #184d79; font-size: 19px; }
 .finance-columns { align-items: stretch; }
 .finance-columns>section { flex: 1; min-width: min(330px, 100%); }
-.finance-ring { width: 132px; height: 132px; margin: 12px auto; display: grid; place-items: center; border-radius: 50%; }
+.finance-composition { display: flex; align-items: center; gap: clamp(8px, 3vw, 24px); }
+.finance-composition ul { flex: 1; min-width: 0; padding-inline-start: 18px; overflow-wrap: anywhere; }
+.finance-ring { width: clamp(88px, 16vw, 132px); aspect-ratio: 1; flex: none; margin: 12px 0; display: grid; place-items: center; border-radius: 50%; }
 .finance-ring strong { display: grid; place-items: center; border-radius: 50%; width: 76%; height: 76%; background: var(--app-surface); }
 .finance-key { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-inline-end: 8px; }
 .finance-bars { display: flex; gap: 8px; overflow: auto; height: 190px; }

@@ -213,6 +213,31 @@ async function newSession() {
   }
 }
 async function pinSession(s: any) { await run(async () => { await api('/sessions/' + s.id + '/pin', 'PUT', { pinned: !s.pinned }); await refreshSessions(); sessionNotice.value = s.pinned ? '已取消置顶。' : '会话已置顶。'; }); }
+const workspacePicker = ref<{ id: string; path: string }>();
+let workspacePickerVersion = 0;
+let workspaceSaving = false;
+function openSessionWorkspace(id: string) {
+  const version = ++workspacePickerVersion;
+  void run(async () => {
+    const response = await api('/sessions/' + id + '/workspace');
+    if (version === workspacePickerVersion && isActive.value) workspacePicker.value = { id, path: response.path ?? '' };
+  });
+}
+function workspaceTree(url: string, method?: string, body?: unknown) {
+  return api('/sessions/workspace-tree' + (url.startsWith('/files?') ? url.slice('/files'.length) : ''), method, body);
+}
+async function chooseWorkspace(path: string) {
+  const picker = workspacePicker.value;
+  if (!picker || workspaceSaving) return;
+  workspaceSaving = true;
+  try {
+    await run(async () => {
+      await api('/sessions/' + picker.id + '/workspace', 'PUT', { path });
+      if (workspacePicker.value === picker) workspacePicker.value = undefined;
+      sessionNotice.value = '已设置工作区目录。';
+    });
+  } finally { workspaceSaving = false; }
+}
 async function deleteSession(s: any) {
   if (deletingSessions.has(s.id)) return;
   try { await whileActive(ElMessageBox.confirm('永久删除“' + s.title + '”及其派生子会话？Codex原始会话记录也会删除，无法恢复。', '删除Codex会话', { type: 'warning', confirmButtonText: '永久删除', cancelButtonText: '取消' })); } catch { return; }
@@ -1615,7 +1640,7 @@ onUnmounted(() => {
         <template v-for="(s, index) in sessions" :key="s.id">
         <hr v-if="index > 0 && sessions[index - 1].pinned && !s.pinned" class="session-pin-divider" />
         <el-dropdown trigger="contextmenu" placement="bottom-start" popper-class="session-context-menu" class="session-wrap" :disabled="s.id === draftSessionId || deletingSessions.has(s.id)"
-          @command="(command: string) => command === 'rename' ? renameSession(s) : command === 'pin' ? pinSession(s) : deleteSession(s)">
+          @command="(command: string) => command === 'rename' ? renameSession(s) : command === 'pin' ? pinSession(s) : command === 'workspace' ? openSessionWorkspace(s.id) : deleteSession(s)">
           <button class="session" :class="{ active: selected === s.id, 'session-deleting': deletingSessions.has(s.id) }" :aria-pressed="selected === s.id" @pointerdown="flashSession"
             :aria-busy="s.id === draftSessionId || deletingSessions.has(s.id)" :disabled="s.id === draftSessionId || deletingSessions.has(s.id)"
             :title="[s.title, displayTime(s.modified)].filter(Boolean).join('\n')" @click="inspectSessionTitle(s.id, 'list'); choose(s.id)">
@@ -1624,6 +1649,7 @@ onUnmounted(() => {
           </button>
           <template #dropdown><el-dropdown-menu>
             <el-dropdown-item command="rename"><span aria-hidden="true">✎</span> 修改标题</el-dropdown-item>
+            <el-dropdown-item command="workspace">指定工作区目录</el-dropdown-item>
             <el-dropdown-item command="pin"><span aria-hidden="true">⚑</span> {{ s.pinned ? '取消置顶' : '置顶' }}</el-dropdown-item>
             <el-dropdown-item command="delete" divided class="session-context-delete"><span aria-hidden="true">⌫</span> 删除</el-dropdown-item>
             <template v-if="displayTime(s.modified)">
@@ -2001,6 +2027,8 @@ onUnmounted(() => {
     </button>
   </nav>
   <BatchFileDialog v-if="batchFile" v-bind="batchFile" :request="api" @close="batchFile = undefined" @done="batchFinished" />
+  <BatchFileDialog v-if="workspacePicker" operation="workspace" :items="[]" :initial-folder="workspacePicker.path" :request="workspaceTree"
+    @close="workspacePicker = undefined" @select="chooseWorkspace" />
   <el-dialog :model-value="!!fullCode" title="代码全文" append-to-body align-center width="55vw"
     :fullscreen="narrow" class="full-code-dialog" @close="fullCode = undefined">
     <template v-if="fullCode">

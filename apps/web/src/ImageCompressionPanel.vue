@@ -10,6 +10,7 @@ const emit = defineEmits<{ navigate: [path: string]; showJobs: []; problem: [err
 const jobs = ref<Job[]>([]), rate = ref<number>(), problem = ref('');
 const dialog = ref<{ entry: Entry; id: string; selection?: Entry[] }>(), focusedJob = ref<string>();
 const scale = ref(100), quality = ref(90), saving = ref(false);
+const clearing = ref<string>();
 const current = computed(() => jobs.value.find(job => job.id === focusedJob.value));
 const states = { queued: '排队中', running: '正在压缩', done: '已完成', failed: '压缩失败', cancelled: '已取消' };
 const activeJob = (job: Job) => job.state === 'queued' || job.state === 'running';
@@ -72,6 +73,18 @@ async function cancel(job: Job) {
     jobs.value = jobs.value.map(row => row.id === job.id ? updated : row);
   } catch (error: any) { problem.value = error.message; }
 }
+async function clearRecord(job: Job) {
+  if (activeJob(job) || clearing.value) return;
+  clearing.value = job.id;
+  try {
+    await props.request('/files/compression/' + job.id + '/record', 'DELETE');
+    stopPolling();
+    jobs.value = jobs.value.filter(row => row.id !== job.id);
+    if (focusedJob.value === job.id) focusedJob.value = undefined;
+    void refresh();
+  } catch (error: any) { problem.value = error.message; }
+  finally { clearing.value = undefined; }
+}
 function minimize() { focusedJob.value = undefined; emit('showJobs'); }
 function closeDialog() { if (!saving.value) dialog.value = undefined; }
 watch(() => props.active, active => { if (!active) { dialog.value = undefined; focusedJob.value = undefined; } });
@@ -91,6 +104,7 @@ defineExpose({ open, openSelection });
         <el-button text @click="emit('navigate', directoryOf(job, job.source))">原目录</el-button>
         <el-button v-if="job.destination" text @click="emit('navigate', directoryOf(job, job.destination))">新目录</el-button>
         <el-button v-if="activeJob(job)" text type="danger" :disabled="job.cancelling" @click="cancel(job)">取消</el-button>
+        <el-button text :disabled="activeJob(job) || !!clearing" :loading="clearing === job.id" @click="clearRecord(job)">清除</el-button>
       </div>
     </article>
   </div>

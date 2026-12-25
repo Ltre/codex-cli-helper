@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import { cancelled } from './browser-state';
 import { displayTime } from './display-time';
@@ -163,14 +163,17 @@ const bindingCache = new Map<string, { generation: string; bound: boolean; ident
 type CodexBinding = { id: string; type: string; email?: string; name?: string; plan?: string };
 const boundCodex = ref<{ current: string | null; generation: string; accounts: CodexBinding[]; unmanaged?: boolean }>();
 const bindingDialog = ref<{ environment: string; generation: string; expected?: string }>();
-const bindingBusy = ref(false);
+const switching = ref<{ environment: string; id: string }>();
+const bindingBusy = computed(() => switching.value?.environment === props.environment);
+const currentBinding = computed(() => boundCodex.value?.accounts.find(account => account.id === boundCodex.value?.current));
 async function listBindings() {
   const environment = props.environment;
-  if (!environment || !props.active) return;
+  const operation = epoch;
+  if (!environment || !props.active || bindingBusy.value) return;
   try {
     const response = await props.request(scoped('/codex/bindings', environment));
-    if (props.environment === environment && props.active) boundCodex.value = response;
-  } catch (error: any) { if (props.environment === environment && !cancelled(error)) logoutError.value = error.message; }
+    if (epoch === operation && props.active) boundCodex.value = response;
+  } catch (error: any) { if (epoch === operation && !cancelled(error)) logoutError.value = error.message; }
 }
 function startBinding(expected?: string) {
   if (boundCodex.value && !boundCodex.value.unmanaged)
@@ -185,7 +188,9 @@ async function stagedRequest(url: string, method?: string, body?: any) {
 }
 async function bindingChanged() {
   const environment = props.environment;
+  epoch++;
   bindingDialog.value = undefined;
+  logoutError.value = ''; quotaError.value = '';
   bindingCache.delete(environment);
   quota.value = undefined; cards.value = undefined;
   emit('codexLogout', environment);
@@ -198,15 +203,20 @@ async function closeBinding() {
 }
 async function switchBinding(account: CodexBinding) {
   const environment = props.environment, generation = boundCodex.value?.generation;
-  if (!generation || bindingBusy.value) return;
-  bindingBusy.value = true; logoutError.value = '';
+  if (!generation || switching.value || logoutBusy.value) return;
+  switching.value = { environment, id: account.id }; epoch++;
+  logoutError.value = ''; quotaError.value = ''; loading.value = false;
   try {
-    await props.request(scoped('/codex/bindings/switch', environment), 'POST', { id: account.id, generation });
-    if (environment === props.environment) await bindingChanged();
+    const updated = await props.request(scoped('/codex/bindings/switch', environment), 'POST', { id: account.id, generation });
+    if (environment === props.environment) {
+      boundCodex.value = updated;
+      switching.value = undefined;
+      await bindingChanged();
+    }
   } catch (error: any) { if (environment === props.environment && !cancelled(error)) logoutError.value = error.message; }
-  finally { bindingBusy.value = false; }
+  finally { switching.value = undefined; }
 }
-let bindingInFlight = false;
+let bindingInFlight: number | undefined;
 const attempts = new Map<string, string>();
 
 function scoped(url: string, environment: string) {
@@ -215,8 +225,8 @@ function scoped(url: string, environment: string) {
 const ruleRequest = (url: string, method?: string, body?: any) => props.request(scoped(url, props.environment), method, body);
 async function loadCards(refreshQuota = true) {
   const environment = props.environment, operation = epoch;
-  if (!environment || bindingInFlight || !props.active) return;
-  bindingInFlight = true;
+  if (!environment || bindingInFlight === operation || bindingBusy.value || !props.active) return;
+  bindingInFlight = operation;
   if (refreshQuota) { loading.value = true; quotaError.value = ''; }
   try {
     const state = await props.request(scoped('/codex/binding', environment));
@@ -243,9 +253,8 @@ async function loadCards(refreshQuota = true) {
     }
   } catch (error: any) { if (epoch === operation && !cancelled(error)) quotaError.value = error.message; }
   finally {
-    bindingInFlight = false;
+    if (bindingInFlight === operation) bindingInFlight = undefined;
     if (epoch === operation) loading.value = false;
-    else if (props.active) void loadCards();
   }
 }
 watch(() => props.environment, () => {
@@ -391,24 +400,22 @@ async function submitPassword() {
       </el-radio-group>
     </section>
     <section v-if="environment" class="settings-card">
-      <div class="panel-heading"><h2>Codex 账号</h2><el-button :disabled="!boundCodex || boundCodex.unmanaged" @click="startBinding()">绑定新账号</el-button></div>
+      <div class="panel-heading"><h2>Codex 账号</h2><el-button :disabled="!boundCodex || boundCodex.unmanaged || bindingBusy" @click="startBinding()">绑定新账号</el-button></div>
       <p v-if="boundCodex?.unmanaged">当前认证无法识别为独立文件账号。</p>
       <div v-for="account in boundCodex?.accounts" :key="account.id" class="settings-row codex-binding-row">
         <span>{{ account.email || account.name || 'OpenAI 账号' }}<small>{{ [account.email ? account.name : '', account.plan, boundCodex?.current === account.id ? signedIn ? '当前使用' : '当前账号 · 登录不可用' : '已绑定'].filter(Boolean).join(' · ') }}</small></span>
-        <span>
+        <span class="codex-binding-actions">
           <el-button v-if="boundCodex?.current !== account.id" :disabled="bindingBusy" @click="switchBinding(account)">切换使用</el-button>
           <el-button :disabled="bindingBusy" @click="startBinding(account.id)">重新登录</el-button>
-          <el-button type="danger" plain :disabled="logoutBusy" @click="signOutCodex(account)">解绑</el-button>
+          <el-button type="danger" plain :disabled="logoutBusy || bindingBusy" @click="signOutCodex(account)">解绑</el-button>
         </span>
+        <ComposerGlow :active="bindingBusy && switching?.id === account.id" :cycle="1150" :fade-out="0" />
       </div>
       <el-dialog :model-value="!!bindingDialog" append-to-body title="绑定 OpenAI 账号" @close="closeBinding">
         <CodexSignIn v-if="bindingDialog" :request="stagedRequest" active manage @ready="$event && bindingChanged()" />
       </el-dialog>
-      <p v-if="identity?.workspaceName">工作区 · {{ identity.workspaceName }}</p>
-      <p v-else-if="identity?.name">{{ identity.name }}</p>
-      <p v-if="identity?.email">{{ identity.email }}</p>
-      <p v-else-if="identity?.type === 'apiKey'">API Key</p>
       <el-alert v-if="logoutError" :title="logoutError" type="error" :closable="false" />
+      <p v-if="currentBinding || identity" class="codex-binding-current">当前使用：{{ currentBinding?.email || currentBinding?.name || identity?.email || identity?.name || (identity?.type === 'apiKey' ? 'API Key' : 'OpenAI 账号') }}</p>
     </section>
     <section v-if="signedIn || environment" class="settings-card">
       <h2>Codex 额度</h2>
@@ -561,6 +568,16 @@ async function submitPassword() {
 .settings-card .el-alert { margin: 8px 0; }
 .settings-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--app-line); }
 .settings-row small { display: block; margin-top: 4px; }
+.codex-binding-row { position: relative; gap: 8px 12px; padding-inline: 8px; border-radius: 9px; }
+.codex-binding-row > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.codex-binding-actions { display: flex; flex: none; flex-wrap: wrap; gap: 8px; }
+.codex-binding-actions :deep(.el-button) { margin: 0; }
+.codex-binding-current { margin: 8px 0 0; padding: 10px 0 0; border-top: 1px solid var(--app-line); text-align: center; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .codex-binding-row { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .codex-binding-actions { justify-content: end; }
+  .codex-binding-actions :deep(.el-button) { padding-inline: 9px; }
+}
 .settings-download { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .settings-download h2, .settings-download p { margin: 0; }
 .settings-download p { margin-top: 4px; font-size: 13px; color: var(--app-muted); }

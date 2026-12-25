@@ -31,10 +31,12 @@ const metrics = { tokens: 'TOKEN', credits: 'Credits 等价值', usd: 'API 美�
 const metricLabel = computed(() => metrics[metric.value as keyof typeof metrics]);
 const numbers = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 6 });
 const fmt = (value: unknown) => value == null ? '—' : numbers.format(Number(value));
+const amount = (currency: string, value: unknown) => value == null ? '待计价' : (currency === 'usd' ? '$' : '') + fmt(value);
 const accessPoint = computed(() => props.admin ? '/admin/codex-usage' : '/codex/usage');
 let gen = 0, abort: AbortController | undefined;
 const track = computed(() => report.value?.trend ?? []);
-const peak = computed(() => Math.max(1, ...track.value.map((row: Row) => Number(row[metric.value] ?? 0))));
+const trendValue = (row: Row) => row[metric.value] ?? row[metric.value + '_reference'] ?? 0;
+const peak = computed(() => Math.max(1, ...track.value.map((row: Row) => Number(trendValue(row)))));
 const scopeMax = computed(() => Math.max(1, ...(official.value?.samples ?? []).map((row: Row) => Number(row.used))));
 const tokens = [
   { key: 'tokens', label: '总 TOKEN' }, { key: 'input', label: '总输入' },
@@ -197,19 +199,20 @@ onBeforeUnmount(() => { gen++; abort?.abort(); sessionsRequest?.abort(); clearIn
         <template v-if="report">
           <dl class="usage-cards">
             <template v-if="admin && metric !== 'tokens'">
-              <div><dt>{{ metricLabel }}</dt><dd>{{ report.total[metric] == null ? '待计价' : (metric === 'usd' ? '$' : '') + fmt(report.total[metric]) }}</dd></div>
+              <div><dt>{{ metricLabel }}</dt><dd>{{ amount(metric, report.total[metric]) }}</dd></div>
+              <div v-if="report.total[metric + '_reference'] != null"><dt>待计价记录参考值</dt><dd>约 {{ amount(metric, report.total[metric + '_reference']) }}</dd></div>
               <div><dt>已计价事件</dt><dd>{{ report.total[metric + '_events'] }} / {{ report.total.events }}</dd></div>
             </template>
             <template v-if="!admin || metric === 'tokens'"><div v-for="item in tokens" :key="item.key"><dt>{{ item.label }}</dt><dd>{{ fmt(report.total[item.key]) }}</dd></div></template>
             <div v-if="admin"><dt>任务 / 缺少用量</dt><dd>{{ report.total.tasks }} / {{ report.total.missing_tasks }}</dd></div>
           </dl>
           <p v-if="!report.total.events">所选期间暂无已采集的用量记录。</p>
-          <p v-else-if="admin && metric !== 'tokens' && report.total[metric + '_events'] < report.total.events">部分记录缺少模型、速度、适用费率或必要字段，汇总仅包含已计价记录。</p>
+          <p v-else-if="admin && metric !== 'tokens' && report.total[metric + '_events'] < report.total.events">待计价记录有完整 TOKEN 和模型时，按当前公开费率另列参考值。速度缺失时按标准速率参考。</p>
           <p v-else>最新记录 {{ displayTime(report.total.updated) }}<span v-if="report.total.partial"> · {{ report.total.partial }} 条只确认了部分计量字段</span></p>
           <p v-if="admin && report.coverageStart">历史采集最早记录 {{ displayTime(report.coverageStart) }}。Credits 与美元为估算值。</p>
           <div v-if="track.length" class="usage-trend" aria-label="用量趋势">
             <div v-for="row in track" :key="row.label" :title="row.label + ' · ' + fmt(row[metric])">
-              <span>{{ row.label }}</span><progress :value="row[metric] ?? 0" :max="peak"></progress><strong>{{ fmt(row[metric]) }}</strong>
+              <span>{{ row.label }}</span><progress :value="trendValue(row)" :max="peak"></progress><strong>{{ metric === 'tokens' ? fmt(row[metric]) : row[metric] == null && row[metric + '_reference'] != null ? '约 ' + amount(metric, row[metric + '_reference']) : amount(metric, row[metric]) }}</strong>
             </div>
           </div>
           <div v-if="!detail" class="usage-table">
@@ -217,7 +220,7 @@ onBeforeUnmount(() => { gen++; abort?.abort(); sessionsRequest?.abort(); clearIn
               <thead><tr><th>{{ admin ? dimensions[group as keyof typeof dimensions] : '模型' }}</th><th v-if="admin && group === 'environment'">别名</th><th v-if="admin && group === 'account'">邮箱/账号名</th><th v-if="admin && metric !== 'tokens'">{{ metricLabel }}</th><template v-else><th v-for="item in tokens" :key="item.key">{{ item.label }}</th></template></tr></thead>
               <tbody><tr v-for="row in report.rows" :key="row.key + ':' + row.label"><td><el-button v-if="admin" link @click="drill(row)">{{ group === 'model' ? modelName(row.key,row.label) : row.label || displayKey(group,row.key) }}</el-button><template v-else>{{ modelName(row.key,row.label) }}</template></td>
                 <td v-if="admin && group === 'environment'">{{ row.environmentAlias || '—' }}</td><td v-if="admin && group === 'account'">{{ row.accountLabel || '—' }}</td>
-                <td v-if="admin && metric !== 'tokens'">{{ row[metric] == null ? '待计价' : (metric === 'usd' ? '$' : '') + fmt(row[metric]) }}</td><template v-else><td v-for="item in tokens" :key="item.key">{{ fmt(row[item.key]) }}</td></template></tr></tbody>
+                <td v-if="admin && metric !== 'tokens'">{{ amount(metric, row[metric]) }}<small v-if="row[metric + '_reference'] != null"><br>另有参考 {{ amount(metric, row[metric + '_reference']) }}</small></td><template v-else><td v-for="item in tokens" :key="item.key">{{ fmt(row[item.key]) }}</td></template></tr></tbody>
             </table>
           </div>
           <div v-else-if="admin" class="usage-table">
@@ -227,7 +230,7 @@ onBeforeUnmount(() => { gen++; abort?.abort(); sessionsRequest?.abort(); clearIn
                 <td>{{ displayTime(row.at) }}</td><td>{{ row.task }}<br>{{ row.turn }}<br><small v-if="row.parent">子代理 · {{ row.parent }}</small></td>
                 <td>{{ row.model_label || row.model || '待核对' }} / {{ row.requested || '—' }}</td><td>{{ row.effort || '—' }} / {{ row.speed || '待核对' }}</td>
                 <td>{{ [row.input,row.cached,row.output,row.reasoning].map(fmt).join(' / ') }}</td>
-                <td>{{ fmt(row.credits) }} / {{ fmt(row.usd) }}</td><td>{{ row.credits_rate ?? '—' }} / {{ row.usd_rate ?? '—' }}</td>
+                <td>{{ fmt(row.credits) }} / {{ fmt(row.usd) }}<small v-if="row.credits_reference != null || row.usd_reference != null"><br>参考 {{ fmt(row.credits_reference) }} / {{ fmt(row.usd_reference) }}</small></td><td>{{ row.credits_rate ?? '—' }} / {{ row.usd_rate ?? '—' }}</td>
                 <td>{{ row.source }} · {{ statusLabels[row.status] || row.status }}<br><small v-if="row.partial">部分字段</small></td>
               </tr></tbody>
             </table>

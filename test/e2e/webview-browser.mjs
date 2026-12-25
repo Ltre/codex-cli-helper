@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export async function checkWebview(send) {
+export async function checkWebview(send, handoff = false) {
   const sessions = new Map();
   const read = async expression => {
     const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
@@ -46,6 +46,13 @@ export async function checkWebview(send) {
       image:document.querySelector('#picture')?.naturalWidth, scripts:[...document.scripts].map(x=>({type:x.type,src:x.src}))
     })`).catch(() => '');
     throw new Error(description + ' · ' + await read('document.body.textContent') + ' · ' + state);
+  }
+  if (handoff) {
+    await waitFor(() => read("!!document.querySelector('#handoff')"), '外部应用入口未加载');
+    await read("document.querySelector('#handoff').click()");
+    await waitFor(() => read("!!document.querySelector('#preview')").catch(() => false), '外部站点未加载');
+    await read("document.querySelector('#preview').click()");
+    await waitFor(() => read("new URLSearchParams(location.search).get('_wv_resume') === '1'").catch(() => false), 'Strict Cookie 跨站导航未从同站复验后恢复');
   }
   const result = await waitFor(() => inFrame(`(async () => {
     if (document.body.dataset.json !== 'ok' || !document.querySelector('#picture')?.complete) return null;

@@ -108,3 +108,18 @@ SSH 测试隧道建立在运行浏览器的个人电脑上。默认在个人电�
 早期独立运维 Shell 可以执行 `EXEC` 和打开 PTY，但其 `provision verify` 仍需要 root。若 SSH 发布预检在这里收到「需要 root 执行」，先从当前源码的完整 `tool/create-deploy-user` 目录更新该服务器的辅助程序。更新后，Deploy 应能运行只读 `verify`，授权管理仍由 root 执行。后台的客户 Worker 启动、停止和重启也依赖新版 `manage-services`。
 
 已部署的 SG_TEST 在 Q-261224-1 使用[两文件专项更新](../acceptance/20261224-R01-auto-Q-261224-1-SG_TEST辅助程序专项更新.md#sg_test-root-执行步骤)。管理员先从检查输出确认现有文件来源，再备份并安装，只更新 `provision` 与 `manage-services`。旧机存在其他改动时，先按实际差异另行确定更新范围。
+
+### SG_PROD 与 SG_TX 已部署旧机（Q-261225-1）
+
+两台的旧 `provision verify` 以 Deploy 执行均返回 1「需要 root 执行」。本轮只读试跑新版候选，SG_PROD 校验 2 个受管 Socket，SG_TX 校验 4 个。两台均需要管理员更新 `provision` 与支持单 Worker 启停的 `manage-services`。后者是 `root:root 0700`，其原件哈希由 `check` 在 root 侧确认。
+
+把 `tool/create-deploy-user/` 下的 `upgrade-installed-261225.py`、`upgrade-sg-test-261224.py`、`manage-services.sh`、`customer-shell/provision.py` 复制到同一个 root 管理的目录并保留层级。目录及文件须由 root 拥有，组和其他用户不可写。只需这四个源文件。
+
+在各自机器的该目录由 root 执行。以 SG_PROD 为例，SG_TX 两处参数都换为 `SG_TX`。
+
+```bash
+/usr/bin/python3 -I -B ./upgrade-installed-261225.py SG_PROD check &&
+  /usr/bin/python3 -I -B ./upgrade-installed-261225.py SG_PROD apply
+```
+
+专项更新核对不同服务器的 SSH 主机公钥指纹、系统 Python 和旧文件 SHA-256。成功时打印 root 私有备份目录和 Deploy 校验结果。需回退时，同机用 `rollback /root/实际备份目录` 替换 `apply`。操作只替换两个辅助文件，不调用服务启停。管理员回执后，以 Deploy 复核 `provision verify`，再择空闲窗口发布应用和验收后台 Worker 管理。

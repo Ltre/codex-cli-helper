@@ -168,7 +168,10 @@ export class WorkerCodexUsage {
     this.db.prepare(`INSERT INTO codex_usage_live(turn,updated,body) VALUES(?,?,?)
       ON CONFLICT(turn) DO UPDATE SET updated=excluded.updated,body=excluded.body`).run(turn, at, JSON.stringify({ running, event }));
   }
-  finish(turn: string) { this.db.prepare('UPDATE codex_usage_live SET finished=1 WHERE turn=?').run(turn); }
+  finish(turn: string) {
+    this.db.prepare('UPDATE codex_usage_live SET finished=1 WHERE turn=?').run(turn);
+    this.publishFallbacks(turn);
+  }
   snapshot(owner: string, identity: UsageIdentity, result: unknown) {
     if (!identity.account && !identity.workspace) return;
     const quota = quotaWindows(result);
@@ -194,6 +197,7 @@ export class WorkerCodexUsage {
   }
   async close() { this.stopped = true; await this.collecting; }
   private async collect() {
+    this.publishFallbacks();
     const budget = Date.now() + 6000;
     for (const [index, root] of this.roots.entries()) {
       const guard = await new FileGuard(root).init().catch(() => undefined);
@@ -224,10 +228,11 @@ export class WorkerCodexUsage {
       } finally { await guard.close(); }
     }
     if (Date.now() - this.lastList > 30_000) this.lastList = Date.now();
-    if (this.stopped) return;
-    const candidates = this.db.prepare(`SELECT body FROM codex_usage_live l WHERE finished=1 AND updated<?
+  }
+  private publishFallbacks(turn?: string) {
+    const candidates = this.db.prepare(`SELECT turn,body FROM codex_usage_live l WHERE finished=1 AND (? IS NULL OR turn=?)
       AND NOT EXISTS(SELECT 1 FROM codex_usage_rollout_turns r WHERE r.turn=l.turn)
-      ORDER BY updated LIMIT 100`).all(Date.now() - 15_000);
+      ORDER BY updated LIMIT 100`).all(turn ?? null, turn ?? null);
     for (const row of candidates) {
       const event = JSON.parse(String(row.body)).event as UsageEvent;
       this.db.exec('BEGIN');

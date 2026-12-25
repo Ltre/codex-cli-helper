@@ -25,6 +25,20 @@ class SourceChecks(unittest.TestCase):
         self.assertEqual([upgrade.sha(data) for data in proposed.values()], [file.after for file in upgrade.FILES])
         run.assert_called_once_with(['/bin/bash', '-p', '-n'], input=proposed[upgrade.FILES[1]], check=True, timeout=15)
 
+    def test_production_profiles_render_the_reviewed_provision_on_each_python_version(self):
+        adapter_spec = importlib.util.spec_from_file_location('installed_upgrade', source / 'upgrade-installed-261225.py')
+        adapter = importlib.util.module_from_spec(adapter_spec)
+        adapter_spec.loader.exec_module(adapter)
+        self.assertEqual(set(adapter.profiles), {'SG_PROD', 'SG_TX'})
+        self.assertEqual(len({values[0] for values in adapter.profiles.values()}), 2)
+        provision, services = upgrade.FILES
+        for profile, (_, python, old, new) in adapter.profiles.items():
+            with self.subTest(profile=profile), patch.object(upgrade, 'PYTHON', python), \
+                    patch.object(upgrade, 'FILES', (provision._replace(before=(old,), after=new), services)), \
+                    patch.object(upgrade, 'read_trusted', side_effect=Path.read_bytes), patch.object(upgrade.subprocess, 'run'):
+                candidate = upgrade.candidate(source)
+                self.assertEqual([upgrade.sha(data) for data in candidate.values()], [file.after for file in upgrade.FILES])
+
     def test_trust_rejects_wrong_owner_write_permissions_and_links(self):
         file = Path('test-file')
         for mode, uid, gid, links in ((stat.S_IFREG | 0o775, 0, 0, 1), (stat.S_IFREG | 0o700, 1001, 0, 1),

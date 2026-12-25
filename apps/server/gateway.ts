@@ -513,6 +513,11 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     requireValue(selected, '运行环境未绑定', 409);
     return compression.cancel({ account: account.id, environment: selected.id, uid: selected.uid }, request.params.id);
   });
+  app.delete<{ Params: { id: string } }>('/api/files/compression/:id/record', async request => {
+    const account = auth(request), selected = clientEnvironment(account.id, (request.query as any).environment);
+    requireValue(selected, '运行环境未绑定', 409);
+    return compression.clear({ account: account.id, environment: selected.id, uid: selected.uid }, request.params.id);
+  });
   app.post('/api/account/storage/expand', async request => {
     const a = auth(request), body = request.body as any;
     requireValue(body?.version === storagePriceVersion, '扩容价格已变化，请刷新后重试', 409);
@@ -1071,11 +1076,12 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     auth(request, true);
     const began = performance.now();
     const report = tasks.overview();
+    const spend = finance.todaySpend(report.now);
     const limits = Object.fromEntries(accounts.db.prepare(`SELECT b.id,COALESCE(l.slots,2) AS slots
       FROM environment_bindings b LEFT JOIN account_base_task_slots l ON b.account_id=l.account`).all()
       .map(row => [String(row.id), Number(row.slots)]));
     reply.header('Server-Timing', 'tasks;dur=' + (performance.now() - began).toFixed(1));
-    return { ...report, limits, public: paidSlots.publicUsage() };
+    return { ...report, accounts: report.accounts.map(row => ({ ...row, todayMilk: spend.get(Number(row.id)) ?? 0 })), limits, public: paidSlots.publicUsage() };
   });
   app.get('/api/admin/linux-users/:uid/codex-status', async (request, reply) => {
     auth(request, true);
@@ -1261,6 +1267,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['DELETE', '/api/codex/skills/:name', '/codex/skills/:name'],
     ['DELETE', '/api/codex/login', '/codex/login'], ['POST', '/api/codex/callback', '/codex/callback'],
     ['GET', '/api/sessions/:id/preferences', '/sessions/:id/preferences'], ['PUT', '/api/sessions/:id/preferences', '/sessions/:id/preferences'],
+    ['GET', '/api/sessions/workspace-tree', '/sessions/workspace-tree'], ['POST', '/api/sessions/workspace-tree', '/sessions/workspace-tree'],
+    ['GET', '/api/sessions/:id/workspace', '/sessions/:id/workspace'], ['PUT', '/api/sessions/:id/workspace', '/sessions/:id/workspace'],
     ['POST', '/api/sessions/:id/approvals', '/sessions/:id/approvals'], ['POST', '/api/sessions/:id/compact', '/sessions/:id/compact'],
     ['POST', '/api/sessions/:id/questions', '/sessions/:id/questions'],
   ];
@@ -1568,11 +1576,16 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.get('/api/codex/usage', async request => {
     const account = auth(request), query = (request.query ?? {}) as Record<string, unknown>;
     const environment = clientEnvironment(account.id, query.environment);
-    // Kick the selected Worker without delaying a query against its committed ledger.
+    // Give fresh Worker rows a bounded chance to reach the ledger before rendering.
     if (audience === 'client' && !usageAbort.signal.aborted && Number(query.to ?? Date.now()) >= Date.now() - 60_000) {
       const binding = accounts.db.prepare(usageBindingQuery + ' AND b.id=?').get(environment.id) as unknown as UsageBinding | undefined;
-      if (binding) void webRelease().catch(() => undefined).then(release =>
-        collectEnvironmentUsage(binding, release?.profile || '未标记'));
+      if (binding) {
+        const pending = webRelease().catch(() => undefined).then(release => collectEnvironmentUsage(binding, release?.profile || '未标记', 4));
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try { await Promise.race([pending, new Promise<void>(resolve => { timer = setTimeout(resolve, 1600); })]); }
+        finally { clearTimeout(timer); }
+        requireValue(auth(request).id === account.id && clientEnvironment(account.id, environment.id)?.uid === environment.uid, '运行环境已变更', 409);
+      }
     }
     return usageLedger.query(query, { environment: environment.id, account: account.id });
   });

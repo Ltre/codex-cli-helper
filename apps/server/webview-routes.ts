@@ -73,9 +73,18 @@ export function addWebviewRoutes(app: FastifyInstance, { webviews, auth, clientE
     try { a = auth(request); }
     catch (error) {
       if (read || !request.headers.accept?.includes('text/html') || !(error instanceof AppError) || error.statusCode !== 401) throw error;
+      const nonce = randomUUID();
+      // A cross-site app launch can omit the Strict cookie on the first navigation.
+      // Recheck from this same-origin document before showing the sign-in message.
       return reply.code(401).type('text/html; charset=utf-8')
-        .header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
-        .send('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>请先登录</title><h1>请先登录</h1><p>请回到创建预览的应用或浏览器，再从「我的文件」打开预览。</p><a href="/">返回工作台</a>');
+        .header('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`)
+        .send('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>文件预览</title>' +
+          '<p id="status" role="status">正在检查预览登录状态…</p><a href="/">返回工作台</a>' +
+          '<script nonce="' + nonce + '">(async()=>{const status=document.getElementById("status");const url=new URL(location.href);' +
+          'try{const response=await fetch(url,{cache:"no-store",credentials:"same-origin",redirect:"error",headers:{Accept:"application/json"},signal:AbortSignal.timeout(8000)});' +
+          'if(response.ok&&!url.searchParams.has("_wv_resume")){url.searchParams.set("_wv_resume","1");location.replace(url);return;}' +
+          'const result=await response.json().catch(()=>null);status.textContent=result?.error||(response.ok?"请从我的文件重新打开预览。":"请先登录，再从我的文件打开预览。");' +
+          '}catch{status.textContent="暂时无法确认登录状态，请从我的文件重新打开预览。";}})();</script>');
     }
     const { username, id } = request.params as { username: string; id: string };
     const preview = webviews.get(id, username, a.id, a.csrf);

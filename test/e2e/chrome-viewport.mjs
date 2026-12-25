@@ -63,7 +63,38 @@ try {
   }
   if (process.argv.includes('--check-webview')) {
     const { checkWebview } = await import('./webview-browser.mjs');
-    featureChecks = await checkWebview(send);
+    featureChecks = await checkWebview(send, process.argv.includes('--check-webview-handoff'));
+  }
+  if (process.argv.includes('--check-q261225')) {
+    const evaluate = async expression => {
+      const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description);
+      return result.result.value;
+    };
+    const until = async expression => {
+      for (let attempt = 0; attempt < 70; attempt++) { const value = await evaluate(expression); if (value) return value; await wait(40); }
+      throw Error(expression + ' not ready');
+    };
+    await evaluate("document.querySelector('[data-tab=sessions]').click()");
+    const point = await until(`(() => { const row=document.querySelector('.session'); if(!row)return;const r=row.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}; })()`);
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 1, ...point }] });
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await until(`!document.querySelector('.conversation')?.inert && document.querySelector('[data-tab=conversation][aria-current=page]') !== null`);
+    await evaluate(`document.querySelector('[aria-label="设置"]').click()`);
+    await until(`document.querySelector('.codex-binding-current')?.textContent.includes('plus@example.test')`);
+    const aligned = await evaluate(`(() => {
+      const actions=[...document.querySelectorAll('.codex-binding-actions')].at(-1), rects=[...actions.querySelectorAll('button')].map(button=>button.getBoundingClientRect());
+      return rects.length===3 && rects.every(rect=>rect.top===rects[0].top && rect.right<=innerWidth) && Math.abs(rects[1].left-rects[0].right-(rects[2].left-rects[1].right))<1;
+    })()`);
+    await evaluate(`[...document.querySelectorAll('.codex-binding-actions button')].find(button=>button.textContent.trim()==='切换使用').click()`);
+    await until(`document.querySelector('.codex-binding-row:last-of-type .composer-glow.tracing') !== null`);
+    await until(`document.querySelector('.codex-binding-current')?.textContent.includes('当前使用：free@example.test')`);
+    const settled = await evaluate(`!document.querySelector('.codex-binding-row .composer-glow.tracing') && !document.querySelector('.codex-binding-current').parentElement.innerText.includes('正在切换 Codex')`);
+    await evaluate(`(() => { history.replaceState(history.state,'',location.pathname+location.search+'#[env='+'a'.repeat(32)+']');
+      [...document.querySelectorAll('header button')].find(button=>button.textContent.trim()==='退出').click(); })()`);
+    await until(`!location.hash`);
+    featureChecks = { aligned, firstTap: true, glow: true, settled, logoutClearsBinding: true };
+    if (!Object.values(featureChecks).every(Boolean)) throw Error(JSON.stringify(featureChecks));
   }
   if (process.argv.includes('--check-pwa-release')) {
     const { checkPwaRelease } = await import('./pwa-release-browser.mjs');
@@ -1330,6 +1361,7 @@ try {
       }
       const checks = {};
       if (mode==='admin') {
+        if (${financeOnly}) await click('客户账号');
         await click('客户详情');
         const panel = await until(()=>element('.customer-details'),'customer detail');
         const box = panel.getBoundingClientRect();
@@ -1343,7 +1375,12 @@ try {
         const chart=await until(()=>element('.finance-ring',finance),'expense chart with a refund');
         checks.financeWithRefund=getComputedStyle(chart).backgroundImage.startsWith('conic-gradient(') &&
           chart.textContent.includes('14,000') && finance.innerText.includes('退款样本') && finance.innerText.includes('80.0%');
-        if (${financeOnly}) return { financeWithRefund: checks.financeWithRefund };
+        if (${financeOnly}) {
+          const legend=finance.querySelector('.finance-composition ul').getBoundingClientRect(), ring=chart.getBoundingClientRect();
+          (await until(()=>[...finance.querySelectorAll('[aria-label="消费汇总周期"] label')].find(label=>label.textContent.trim()==='周'), 'week selector')).click();
+          const naturalWeek=await until(()=>finance.innerText.includes('2026-12-21') && finance.innerText.includes('周起始日'),'weekly expense summary');
+          return { financeWithRefund: checks.financeWithRefund, rightAligned: ring.left>=legend.right && ring.top<legend.bottom, naturalWeek };
+        }
         checks.rentalStates=rental.innerText.includes('当月生效 2,800g') && rental.innerText.includes('未来预付 8,400g') && finance.innerText.includes('旧版登记基础月费时一并扣收');
         finance.querySelector('.el-dialog__headerbtn').click();
         await click('生成一次性支持链接',panel);

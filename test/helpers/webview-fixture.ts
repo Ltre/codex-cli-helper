@@ -83,10 +83,21 @@ export async function webviewFixture(browser = false) {
   app.get('/fixture-observed', async () => ({ outside }));
   const create = () => app.inject({ method: 'POST', url: '/api/files/webview?environment=' + environment,
     headers: ownerHeaders, payload: { path: 'album/entry.HTML' } });
-  if (browser) app.get('/fixture-open', async (_req, reply) => {
+  let handoffPath = '';
+  if (browser) app.get('/fixture-open', async (req, reply) => {
     const result = await create();
     requireValue(result.statusCode === 200, result.body);
-    return reply.setCookie('session', 'owner', { path: '/', httpOnly: true, sameSite: 'strict' }).redirect(result.json().url);
+    reply.setCookie('session', 'owner', { path: '/', httpOnly: true, sameSite: 'strict' });
+    if ((req.query as { handoff?: string }).handoff === '1') {
+      handoffPath = result.json().url;
+      const port = new URL('http://' + req.host).port;
+      return reply.type('text/html').send('<a id="handoff" href="http://localhost:' + port + '/fixture-other-site">外部应用</a>');
+    }
+    return reply.redirect(result.json().url);
+  });
+  if (browser) app.get('/fixture-other-site', async (req, reply) => {
+    const port = new URL('http://' + req.host).port;
+    return reply.type('text/html').send('<a id="preview" href="http://127.0.0.1:' + port + handoffPath + '">预览</a>');
   });
   return { app, album, upload, create, advance: (ms: number) => { clock += ms; },
     logout: () => { sessions.delete('owner'); webviews.revoke('owner'); },

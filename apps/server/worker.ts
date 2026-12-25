@@ -9,6 +9,7 @@ import { ChunkUploads } from './chunk-uploads.js';
 import { Rollouts } from './rollouts.js';
 import { AppError, requireValue, type WorkerConfig } from './common.js';
 import { Conversations } from './conversations.js';
+import { createSessionWorkspace, listSessionWorkspaces } from './session-workspaces.js';
 import { Codex } from './codex.js';
 import { CodexAccount } from './codex-account.js';
 import { CodexCredentials } from './codex-credentials.js';
@@ -581,6 +582,10 @@ export async function worker(config: WorkerConfig) {
     } catch (error) { await handle.close(); throw error; }
   });
   app.get('/sessions', async request => ({ sessions: await conversations.list((request.query as any)?.names === '1'), adapter: 'G0_NOT_VERIFIED' }));
+  app.get('/sessions/workspace-tree', async request => listSessionWorkspaces(config.homeDir, (request.query as { path?: string }).path ?? ''));
+  app.post('/sessions/workspace-tree', async request => createSessionWorkspace(config.homeDir, (request.body as { path?: unknown })?.path));
+  app.get<{ Params: { id: string } }>('/sessions/:id/workspace', async request => conversations.getWorkspace(request.params.id));
+  app.put<{ Params: { id: string } }>('/sessions/:id/workspace', async request => conversations.setWorkspace(request.params.id, (request.body as { path?: unknown })?.path));
   app.get('/sessions/:id/subagents', async request => {
     const { child, before, generation } = request.query as { child?: string; before?: string; generation?: string };
     requireValue(child === undefined || typeof child === 'string' && /^[a-f0-9]{64}$/.test(child), '子代理标识无效');

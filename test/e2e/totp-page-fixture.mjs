@@ -12,6 +12,11 @@ const managedTerminal = process.argv.includes('--managed-terminal');
 const q2 = process.argv.includes('--q2-feedback');
 const chatRegression = process.argv.includes('--chat-regression');
 const q261223 = process.argv.includes('--q261223');
+const q261225 = process.argv.includes('--q261225');
+let selectedCodex = 'plus', changingCodex = false;
+const codexBindings = () => ({ current: selectedCodex, generation: selectedCodex, accounts: [
+  { id: 'plus', email: 'plus@example.test', plan: 'plus' }, { id: 'free', email: 'free@example.test', plan: 'free' },
+] });
 const messageDebug = process.argv.includes('--message-debug') || q261223;
 const expandedRound = process.argv.includes('--q208-2');
 const uploadBatchReview = process.argv.includes('--upload-batch-settlement');
@@ -304,6 +309,7 @@ const app = http.createServer(async (request, response) => {
     if (url.pathname === '/api/admin/accounts/2/finance') return json({ customer: { username: 'alice', milk: 450 },
       core: { net: 13900 }, composition: [{ purpose: '运行环境槽位租用', net: 11200 },
         { purpose: '客户额外运行环境月费', net: 2800 }, { purpose: '退款样本', net: -100 }],
+      spend: [{ period: url.searchParams.get('spendPeriod') === '周' ? '2026-12-21' : '2026-12-25', purpose: '运行环境槽位租用', amount: 15 }],
       rental: { active: 2800, prepaid: 8400, periods: [{ starts: 1796054400000, end: 1798732800000, slots: 3, paid: 2800, status: '当月生效' },
         { starts: 1798732800000, end: 1801411200000, slots: 3, paid: 2800, status: '未来预付' }] },
       forecast: { rented: [], capacity: 1073741824 }, balance: [], trend: [], ledger: [], purposes: [], total: 0, size: 80 });
@@ -422,6 +428,22 @@ const app = http.createServer(async (request, response) => {
   if (url.pathname === '/api/admin/totp/confirm') { bound = true; return json({ account: account(), csrf: 'fixture-only' }); }
   if (url.pathname === '/api/fixture-state') return json({ accountPosts, workbenchRequests, delayed, usedCards, slotSettlementRequests });
   if (q210Review && url.pathname === '/api/codex/logout') { q210Codex = false; return json({ ok: true }); }
+  if (q261225 && url.pathname === '/api/codex/bindings/switch' && request.method === 'POST') {
+    const body = await read();
+    changingCodex = true;
+    await new Promise(resolve => setTimeout(resolve, 800));
+    selectedCodex = body.id; changingCodex = false;
+    return json(codexBindings());
+  }
+  if (q261225 && ['/api/codex/bindings','/api/codex/binding','/api/codex/account'].includes(url.pathname)) {
+    if (changingCodex) {
+      response.writeHead(409, { 'content-type': 'application/json' });
+      return response.end(JSON.stringify({ error: '正在切换 Codex 账号，请稍后重试' }));
+    }
+    if (url.pathname.endsWith('/bindings')) return json(codexBindings());
+    if (url.pathname.endsWith('/binding')) return json({ bound: true, generation: selectedCodex });
+    return json({ status: 'ready', account: { email: selectedCodex + '@example.test', type: 'chatgpt' } });
+  }
   if (url.pathname === '/api/codex/binding') return json({ bound: !q210Review || q210Codex, generation: q210Codex ? 'bound' : 'unbound' });
   if (url.pathname === '/api/files/capacity') return json({ used: 2_500_000, total: 512_000_000 });
   if (q210Review && url.pathname === '/api/account/totp/start') return json({ uri: 'otpauth://totp/Codex%3Aalice?secret=' + key });

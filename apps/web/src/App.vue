@@ -362,6 +362,7 @@ async function logout() {
 }
 function clearAccount() {
   if (account.value && !account.value.admin) void clearMediaCache(account.value.id);
+  if (surface.value === 'client' && hashEnvironment() !== undefined) history.replaceState(history.state, '', location.pathname + location.search);
   clearTimeout(balanceTimer); walletOpen.value = billingGuideOpen.value = totpReminder.value = false;
   walletSnapshot.value = undefined;
   sessionMissing.value = false;
