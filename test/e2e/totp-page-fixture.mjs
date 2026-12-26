@@ -14,6 +14,10 @@ const chatRegression = process.argv.includes('--chat-regression');
 const q261223 = process.argv.includes('--q261223');
 const q261225 = process.argv.includes('--q261225');
 const followup = process.argv.includes('--q261225-followup');
+const poolReview = process.argv.includes('--q261226-pool');
+const fixtureFolders = ['项目', '333', 'example-dir'];
+const poolEnv = { id: 'a'.repeat(32), uid: 1000, customer: 'alice', username: 'codex-user-fixture', label: '测试环境' };
+const poolRows = ['first', 'second'].map((name, index) => ({ id: String(index + 1).repeat(64), email: name + '@example.test', status: 'valid', checked: Date.now(), bindings: [] }));
 let fixtureIdentity = 'alice', fixtureWorkspace = null, clearedRecords = 0, logoutCalls = 0;
 let selectedCodex = 'plus', changingCodex = false;
 let plusReads = 0;
@@ -140,9 +144,22 @@ const app = http.createServer(async (request, response) => {
       if (request.method === 'PUT') fixtureWorkspace = (await read()).path;
       return json({ path: fixtureWorkspace });
     }
-    if (url.pathname === '/api/sessions/workspace-tree') return json({ files: [{ name: '项目', path: '项目', directory: true }] });
+    if (url.pathname === '/api/sessions/workspace-tree') {
+      if (request.method === 'POST') {
+        const { path } = await read();
+        fixtureFolders.push(path);
+        return json({ path });
+      }
+      const parent = url.searchParams.get('path');
+      return json({ files: fixtureFolders.filter(path => path.split('/').slice(0, -1).join('/') === parent)
+        .map(path => ({ path, name: path.split('/').at(-1), directory: true })) });
+    }
     if (url.pathname === '/api/sessions/demo-session/workspace-files') {
       const path = url.searchParams.get('path');
+      if (fixtureWorkspace === '333') {
+        const names = { '': ['新建文件夹', 'a'], '新建文件夹': ['新建文件夹', 'b'], a: ['b'], 'a/b': ['c'] }[path] ?? [];
+        return json({ workspace: fixtureWorkspace, files: names.map(name => ({ name, directory: true })) });
+      }
       return json({ workspace: fixtureWorkspace, files: path ? [{ name: '文件.txt', directory: false }] : [{ name: '子目录', directory: true }] });
     }
     if (url.pathname === '/api/files/compression') return json({ rate: 1, jobs: clearedRecords ? [] :
@@ -593,6 +610,21 @@ const app = http.createServer(async (request, response) => {
       response.writeHead(409, { 'content-type': 'application/json' });
       return response.end('{"error":"fixture: Codex 尚未登录"}');
     }
+  }
+  if (poolReview && url.pathname === '/api/admin/codex-pool') return json({ accounts: poolRows, environments: [poolEnv] });
+  if (poolReview && url.pathname === '/api/admin/linux-users/1000/codex-accounts') return json({
+    environment: poolEnv, accounts: poolRows.filter(row => row.bindings.length).map(row => ({ ...row, current: row.bindings[0].current })),
+  });
+  if (poolReview && url.pathname.startsWith('/api/admin/codex-pool/')) {
+    const { environment, ids } = await read();
+    if (environment !== poolEnv.id) throw Error('Unexpected environment');
+    return json({ results: ids.map(id => {
+      const row = poolRows.find(item => item.id === id);
+      const bind = url.pathname.endsWith('/bind');
+      if (bind && row.bindings.length) throw Error('Repeated binding');
+      row.bindings = bind ? [{ ...poolEnv, current: id === poolRows[0].id }] : [];
+      return { id, status: bind ? 'bound' : 'unbound' };
+    }) });
   }
   if (url.pathname === '/api/admin/accounts') {
     if (request.method === 'POST') {

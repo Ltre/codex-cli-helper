@@ -16,7 +16,10 @@ const expanded = ref(['', ...segments.map((_, index) => segments.slice(0, index 
 const menu = ref<{ path: string; x: number; y: number }>();
 const remaining = ref(props.items.slice());
 const load: LoadFunction = async (node, resolve, reject) => {
-  if (node.level === 0 && !workspace) { resolve([{ name: '根目录', path: '', directory: true }]); return; }
+  if (node.level === 0) {
+    resolve([{ name: workspace ? '工作区根部' : '根目录', path: '', directory: true }]);
+    return;
+  }
   try {
     const data = await props.request('/files?' + new URLSearchParams({ path: node.data.path ?? '' }));
     resolve(data.files.filter((item: FileEntry) => !item.unsupported && item.directory));
@@ -116,7 +119,8 @@ onBeforeUnmount(clearHold);
       </template>
       <template v-else>
         <div v-if="!selecting" class="batch-methods"><button type="button" :aria-pressed="operation === 'copy'" @click="operation = 'copy'">复制到</button><button type="button" :aria-pressed="operation === 'move'" @click="operation = 'move'">移动到</button></div>
-        <p>{{ operation === 'select' ? '选择网盘根目录或其子目录。' : '点击选择目标。右键或长按目录可新建子目录。' }}</p>
+        <p v-if="workspace">请选择工作区根部下的目录。右键或长按任意目录可新建子目录。</p>
+        <p v-else>{{ operation === 'select' ? '选择网盘根目录或其子目录。' : '点击选择目标。右键或长按目录可新建子目录。' }}</p>
         <el-tree ref="tree" :key="treeVersion" class="batch-tree" lazy :load="load" node-key="path" :props="{ label: 'name' }"
           :expand-on-click-node="true" :default-expanded-keys="expanded" :current-node-key="folder" @node-click="(node: FileEntry) => { folder = node.path; }">
           <template #default="{ data }"><span class="batch-node" :class="{ 'node-selected': folder === data.path }" @contextmenu.stop="showMenu($event, data)" @pointerdown="startHold($event, data)" @pointermove="moveHold" @pointerup="clearHold" @pointercancel="clearHold"><span aria-hidden="true">📁</span>{{ data.name }}</span></template>

@@ -71,7 +71,9 @@ type queuedTask struct {
 }
 
 type desktopUI struct {
-	lastWorkspace                                                                               workspaceLocation
+	lastWorkspace                                                                               workspacePreferences
+	manualSelection                                                                             bool
+	restoreIncomplete                                                                           bool
 	localHome, localScope                                                                       string
 	localFolders                                                                                map[string]string
 	directorySizeJob                                                                            *directorySizeJob
@@ -422,6 +424,8 @@ func startUI(address string) (*desktopUI, error) {
 
 func (ui *desktopUI) checkSessions() {
 	ui.checking = true
+	ui.manualSelection = false
+	ui.restoreIncomplete = false
 	ui.loginButton.SetEnabled(false)
 	ui.loginNote.SetTitle("正在检查登录状态…")
 	origin, storage := ui.address, ui.config
@@ -434,12 +438,7 @@ func (ui *desktopUI) checkSessions() {
 				if !ui.window.IsValid() || origin != ui.address {
 					return
 				}
-				current := ui.current
-				ui.addAccount(client)
-				if current != nil {
-					ui.current = current
-				}
-				ui.restoreWorkspaceLocation()
+				ui.restoreAccount(client)
 				ui.display()
 			})
 		})
@@ -448,7 +447,12 @@ func (ui *desktopUI) checkSessions() {
 				return
 			}
 			ui.checking = false
-			ui.saveWorkspaceLocation()
+			if !checked && !ui.manualSelection {
+				// A temporary network failure must not persist a fallback over the preferred account.
+				ui.restoreIncomplete = true
+			} else if !ui.manualSelection {
+				ui.saveWorkspaceLocation()
+			}
 			ui.loginButton.SetEnabled(true)
 			ui.loginNote.SetTitle("")
 			if !checked {
@@ -640,22 +644,15 @@ func (ui *desktopUI) addAccount(client *webClient) {
 			view.client = client
 			view.latestEnvironments = nil
 			view.panes = make(map[string]*filePane)
-			view.selected = environment{}
-			if len(client.account.Environments) != 0 {
-				view.selected = client.account.Environments[0]
-			}
+			ui.selectSavedEnvironment(view)
 			ui.current = view
-			ui.saveWorkspaceLocation()
 			return
 		}
 	}
 	view := &accountView{client: client, panes: make(map[string]*filePane)}
-	if len(client.account.Environments) != 0 {
-		view.selected = client.account.Environments[0]
-	}
+	ui.selectSavedEnvironment(view)
 	ui.accounts = append(ui.accounts, view)
 	ui.current = view
-	ui.saveWorkspaceLocation()
 }
 
 func (ui *desktopUI) login() {
@@ -706,6 +703,7 @@ func (ui *desktopUI) completeLogin(request func(context.Context) (*webClient, er
 			}
 			ui.username.SetText("")
 			ui.addAccount(client)
+			ui.saveSelection()
 			ui.signingIn = false
 			ui.showingQueue = false
 			if err := saveDevice(ui.config, client); err != nil {
@@ -767,6 +765,7 @@ func (ui *desktopUI) logout() {
 	if len(ui.accounts) > 0 {
 		ui.current = ui.accounts[0]
 	}
+	ui.saveSelection()
 	if err := removeSavedSession(ui.config, filepath.Join(ui.dataDir, "sessions.dat"), account.client); err != nil {
 		ui.notice.SetTitle("未能移除本地会话记录：" + err.Error())
 	}

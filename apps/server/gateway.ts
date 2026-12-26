@@ -34,6 +34,7 @@ import { Webviews } from './webview.js';
 import { addWebviewRoutes } from './webview-routes.js';
 import { HomeStorageAlerts, homeStorageAlertInterval } from './home-storage-alerts.js';
 import { CodexUsageLedger } from './codex-usage-ledger.js';
+import { CodexPool, type PoolEnvironment } from './codex-pool.js';
 
 // A tunnel preserves a literal loopback Host. Reverse proxies must not qualify for enrollment.
 export function directLoopback(request: any) {
@@ -690,6 +691,82 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     return { slot: paidSlots.list(account.id, environment.id, session), prices: { reserve, immediate } };
   });
   const changingCodex = new Set<string>();
+  async function poolEnvironments() {
+    const managed = new Map((await identities()).filter(managedCustomer).map(user => [user.uid, user]));
+    const rows = accounts.db.prepare(`SELECT b.id,b.uid,a.username AS customer,COALESCE(l.label,'') AS label
+      FROM environment_bindings b JOIN accounts a ON a.id=b.account_id
+      LEFT JOIN environment_labels l ON l.uid=b.uid WHERE a.admin=0 ORDER BY a.username,b.rowid`).all();
+    return rows.flatMap(row => {
+      const user = managed.get(Number(row.uid));
+      return user ? [{ id: String(row.id), uid: user.uid, username: user.username, customer: String(row.customer), label: String(row.label) }] : [];
+    });
+  }
+  async function poolWorker(env: PoolEnvironment, route: string, data?: unknown) {
+    const worker = await health(env.uid, 4000);
+    const user = (await identities()).find(u => u.uid === env.uid && managedCustomer(u));
+    requireValue(user?.username === env.username && worker.homeDir === user.home &&
+      accounts.db.prepare('SELECT 1 FROM environment_bindings WHERE id=? AND uid=?').get(env.id, env.uid),
+      '运行环境绑定已变化', 409);
+    if (route === '/install' || route === '/refresh') requireNoPaidReservation(env.id);
+    return jsonUpstream(worker.socket, data ? 'POST' : 'GET', '/internal/codex-pool' + route, data, { 'x-codex-environment': env.id }, 75_000);
+  }
+  const pool = await CodexPool.create(config.stateDir, poolEnvironments, poolWorker);
+  if (audience === 'admin') app.addHook('onReady', async () => { pool.start(); });
+  async function observeBinding(environment: { id: string; uid: number }) {
+    const env = (await poolEnvironments()).find(item => item.id === environment.id && item.uid === environment.uid);
+    if (env) await pool.observe(env);
+  }
+  app.get('/api/admin/codex-pool', async request => {
+    auth(request, true);
+    return pool.list();
+  });
+  app.get('/api/admin/linux-users/:uid/codex-accounts', async request => {
+    auth(request, true);
+    const uid = Number((request.params as { uid: string }).uid);
+    const user = (await identities()).find(item => item.uid === uid && managedCustomer(item));
+    requireValue(user, '受管 Linux 客户不存在', 404);
+    const env = (await poolEnvironments()).find(item => item.uid === uid);
+    if (!env) return { accounts: [], environment: null };
+    await pool.observe(env);
+    const list = await pool.list();
+    return { environment: env, accounts: list.accounts.filter(row => row.bindings.some(link => link.id === env.id))
+      .map(({ bindings, ...row }) => ({ ...row, current: bindings.some(link => link.id === env.id && link.current) })) };
+  });
+  for (const action of ['bind', 'unbind'] as const) app.post('/api/admin/codex-pool/' + action, async request => {
+    const actor = auth(request, true);
+    const { environment, ids } = (request.body ?? {}) as Record<string, unknown>;
+    requireValue(typeof environment === 'string' && /^[a-f0-9]{32}$/.test(environment) && Array.isArray(ids) &&
+      ids.length > 0 && ids.every(id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)) &&
+      new Set(ids).size === ids.length && (action === 'bind' || ids.length === 1), '账号或运行环境参数无效');
+    const target = (await poolEnvironments()).find(env => env.id === environment);
+    requireValue(target, '未找到已绑定的受管运行环境', 404);
+    requireValue(!changingCodex.has(target.id), '此环境正在变更账号', 409);
+    changingCodex.add(target.id);
+    try {
+      const group = audit.start(actor.id, 'Codex 账号池', { uid: target.uid, linuxUser: target.username, username: target.customer });
+      const results = [];
+      for (const id of ids) {
+        auth(request, true);
+        try {
+          const status = await group.run((action === 'bind' ? '绑定' : '解绑') + ' Codex 账号 ' + id.slice(0, 12), async () => {
+            if (action === 'bind') return pool.bind(target, id);
+            await pool.unbind(target, id, async (generation, active) => {
+              if (active) requireNoPaidReservation(target.id);
+              const worker = await health(target.uid);
+              auth(request, true);
+              requireValue(accounts.db.prepare('SELECT 1 FROM environment_bindings WHERE id=? AND uid=?').get(target.id, target.uid), '运行环境已变更', 409);
+              await jsonUpstream(worker.socket, 'POST', '/codex/bindings/unbind', { id, generation }, { 'x-codex-environment': target.id }, 75_000);
+            });
+            return 'unbound';
+          });
+          results.push({ id, status });
+        } catch (error) {
+          results.push({ id, status: 'failed', error: error instanceof AppError && error.statusCode < 500 ? error.message : '环境不可用，请刷新核对' });
+        }
+      }
+      return { results };
+    } finally { changingCodex.delete(target.id); }
+  });
   app.post('/api/sessions/:id/paid-slot', async request => {
     const { account, environment, session } = paidContext(request), body = request.body as any;
     requireValue(!changingCodex.has(environment.id), 'Codex 账号正在切换', 409);
@@ -1290,7 +1367,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       requireValue(accounts.environments(a.id).some(row => row.id === environment.id && row.uid === environment.uid), '运行环境已变更', 409);
       requireNoPaidReservation(environment.id);
       accounts.verifyCodexUnbind(a.id, (request.body as { totp?: unknown } | undefined)?.totp);
-      return await jsonUpstream(w.socket, 'POST', '/codex/logout', {}, { 'x-codex-environment': environment.id }, 75_000);
+      await observeBinding(environment).catch(() => {});
+      const result = await jsonUpstream(w.socket, 'POST', '/codex/logout', {}, { 'x-codex-environment': environment.id }, 75_000);
+      await observeBinding(environment).catch(() => {});
+      return result;
     } finally { changingCodex.delete(environment.id); }
   });
   for (const action of ['switch', 'unbind'] as const) app.post('/api/codex/bindings/' + action, async request => {
@@ -1307,8 +1387,11 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       const changesActive = action === 'switch' || active.current === id;
       if (changesActive) requireNoPaidReservation(environment.id);
       if (action === 'unbind') accounts.verifyCodexUnbind(a.id, totp);
-      return await jsonUpstream(w.socket, 'POST', '/codex/bindings/' + action, { id, generation },
+      if (action === 'unbind') await observeBinding(environment).catch(() => {});
+      const result = await jsonUpstream(w.socket, 'POST', '/codex/bindings/' + action, { id, generation },
         { 'x-codex-environment': environment.id }, 75_000);
+      await observeBinding(environment).catch(() => {});
+      return result;
     } finally { changingCodex.delete(environment.id); }
   });
   for (const [method, url, target] of mappings) app.route({ method: method as any, url,
@@ -1476,6 +1559,9 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (target === '/codex/account' && response.statusCode === 200 && Date.now() - (loginImports.get(environment.id) ?? 0) > 15_000) {
       loginImports.set(environment.id, Date.now());
       void collectLogins(a.id, environment).catch(() => {});
+    }
+    if (response.statusCode === 200 && ['/codex/bindings/login', '/codex/bindings/callback', '/codex/callback', '/codex/login'].includes(target)) {
+      reply.raw.once('finish', () => { if (!closing) void observeBinding(environment).catch(() => {}); });
     }
     for (const name of ['content-type', 'content-disposition', 'content-security-policy', 'content-length', 'cache-control', 'x-content-type-options', 'x-codex-preview-source']) if (response.headers[name]) reply.header(name, response.headers[name]!);
     if (target === '/files/folder-download' && response.statusCode === 303) reply.header('Location', '/desktop-download');
@@ -1703,6 +1789,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     usageAbort.abort();
     io.removeAllListeners();
     await usageCollection; await Promise.all(usageInFlight.values());
+    await pool.close();
     await homeAlerts?.close(); await compression.close(); await generalTickets.close();
     await backupManager?.then(manager => manager.close(), () => {});
     accounts.close(); await web?.close();

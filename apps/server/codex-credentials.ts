@@ -30,7 +30,7 @@ async function replace(file: string, value: Buffer | string) {
   } finally { await rm(temporary, { force: true }); }
 }
 
-function identity(native: any, bytes: Buffer): BoundCodexAccount {
+export function identity(native: any, bytes: Buffer): BoundCodexAccount {
   const account = native?.account;
   let file: any;
   try { file = JSON.parse(bytes.toString()); } catch { requireValue(false, 'Codex 文件凭据格式不受支持', 409); }
@@ -39,6 +39,7 @@ function identity(native: any, bytes: Buffer): BoundCodexAccount {
   }
   const user = native?.userId;
   const workspace = native?.workspaceRouting?.chatgptAccountId ?? file?.tokens?.account_id;
+  requireValue(!file?.tokens?.account_id || workspace === file.tokens.account_id, '凭据工作区与原生身份不符', 409);
   requireValue(account?.type === 'chatgpt' && typeof user === 'string' && !!user && typeof workspace === 'string' && !!workspace &&
     typeof file?.tokens?.refresh_token === 'string' && !file.accounts, '无法用官方身份确认独立文件凭据，保留现有登录', 409);
   return { type: 'chatgpt', id: digest(JSON.stringify([user, workspace])),
@@ -99,6 +100,65 @@ export class CodexCredentials {
     } finally { this.mutating = false; }
   }
   private backup(id: string) { return path.join(this.directory, id + '.json'); }
+  private file(id: string) {
+    requireValue(this.state.accounts.some(item => item.id === id), '账号未绑定', 404);
+    return id === this.state.current ? this.active : this.backup(id);
+  }
+  async poolSnapshot() {
+    const records = [];
+    for (const account of this.state.accounts) {
+      const bytes = await readPrivate(this.file(account.id));
+      records.push({ account, fingerprint: bytes && createHash('sha256').update(bytes).digest('hex') });
+    }
+    return { generation: this.state.generation, current: this.state.current, records };
+  }
+  async poolExport(id: string, fingerprint: string) {
+    const bytes = await readPrivate(this.file(id));
+    requireValue(bytes && createHash('sha256').update(bytes).digest('hex') === fingerprint, '凭据已变化，请重新核对', 409);
+    return { data: bytes.toString('base64') };
+  }
+  async refreshActive(id: string, expected: string, readIdentity: (refresh: boolean) => Promise<any>) {
+    requireValue(this.state.current === id, '当前账号已变化', 409);
+    const bytes = await readPrivate(this.active);
+    requireValue(bytes && createHash('sha256').update(bytes).digest('hex') === expected, '当前凭据已更新', 409);
+    requireValue(identity(await readIdentity(false), bytes).id === id, '当前账号身份不符', 409);
+    const native = await readIdentity(true);
+    const fresh = await readPrivate(this.active);
+    requireValue(fresh && identity(native, fresh).id === id, '刷新后的账号身份不符', 409);
+    await replace(this.backup(id), fresh);
+    return { ok: true };
+  }
+  async poolInstall(id: string, data: string, expected: string | undefined, readIdentity: (stage?: string) => Promise<any>) {
+    requireValue(/^[a-f0-9]{64}$/.test(id) && typeof data === 'string' && data.length < 690_000, '账号参数错误');
+    const present = this.state.accounts.some(row => row.id === id);
+    requireValue(present === !!expected, present ? '该账号已绑定' : '账号已解绑', 409);
+    if (!present && !this.state.current) {
+      requireValue(!await readPrivate(this.active), '请先核对现有 Codex 登录', 409);
+    }
+    const bytes = Buffer.from(data, 'base64');
+    const stage = await this.stage();
+    try {
+      await replace(path.join(stage, 'auth.json'), bytes);
+      const account = identity(await readIdentity(stage), bytes);
+      requireValue(account.id === id, '凭据与指定账号的身份不符', 409);
+      if (present) {
+        const file = this.file(id);
+        const before = await readPrivate(file);
+        requireValue(before && createHash('sha256').update(before).digest('hex') === expected, '本地凭据已更新', 409);
+        await replace(file, bytes);
+        if (id === this.state.current) await replace(this.backup(id), bytes);
+      } else {
+        const next = { ...this.view(), accounts: [...this.state.accounts, account] };
+        if (this.state.current) {
+          await replace(this.backup(id), bytes);
+          await this.commit({ ...this.state, ...next, generation: randomUUID() });
+        } else {
+          await this.activate(id, () => readIdentity(), { account, bytes, next });
+        }
+      }
+      return this.poolSnapshot();
+    } finally { await rm(stage, { recursive: true, force: true }); }
+  }
   private async commit(next: State) {
     next = { ...next, owner: next.owner ?? this.state.owner };
     await replace(this.manifest, JSON.stringify(next));

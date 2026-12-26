@@ -50,6 +50,66 @@ func TestLogoutBeforeSavedAccountsFinishRestoring(t *testing.T) {
 	}
 }
 
+func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
+	configureRendering()
+	t.Setenv("APPDATA", t.TempDir())
+	server := fakeDesktopAPI(t)
+	defer server.Close()
+	alice, err := loginWeb(context.Background(), server.URL, "alice", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := loginWeb(context.Background(), server.URL, "bob", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	old := desktopStateDirectory
+	desktopStateDirectory = filepath.Base(root)
+	defer func() { desktopStateDirectory = old }()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(filepath.Dir(executable), desktopStateDirectory)
+	saved := &desktopUI{dataDir: data}
+	saved.loadWorkspaceLocation()
+	saved.loadLocalFolders()
+	saved.addAccount(bob)
+	saved.saveSelection()
+	saved.rememberLocalFolder(bob.key().scope()+"|env-bob", root)
+	if err := saveSessions(endpointSessionFile(data, server.URL), []*webClient{alice, bob}); err != nil {
+		t.Fatal(err)
+	}
+	var ui *desktopUI
+	var startup error
+	screen, err := unison.StartHeadless(unison.HeadlessConfig{Width: 1440, Height: 900}, unison.StartupFinishedCallback(func() {
+		ui, startup = startUI(server.URL)
+		if startup == nil {
+			ui.window.Show()
+		}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Stop()
+	if startup != nil {
+		t.Fatal(startup)
+	}
+	for i := 0; i < 100; i++ {
+		var ready bool
+		screen.Do(func() {
+			ready = !ui.checking && ui.current != nil && ui.current.client.account.ID == bob.account.ID &&
+				ui.current.selected.ID == "env-bob" && ui.local.loaded && ui.local.directory == root
+		})
+		if ready {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("restored UI did not show the saved account, environment and local directory")
+}
+
 func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 	configureRendering()
 	t.Setenv("APPDATA", t.TempDir())

@@ -230,12 +230,48 @@ export async function worker(config: WorkerConfig) {
     return homeStorage.finishDatabase(owner(request), id, key, archived);
   });
   app.get('/codex/account', async request => codexAccount.status(owner(request)));
-  app.get('/codex/bindings', async request => {
-    if (!credentials.view().current && !staged) {
-      try { return await credentials.exclusive(owner(request), () => credentials.adopt(() => readIdentity())); }
+  async function bindings(environment: string) {
+    credentials.validateOwner(environment);
+    if (!credentials.view().current && !staged && !codexAccount.loginPending) {
+      try { return await credentials.exclusive(environment, () => credentials.adopt(() => readIdentity())); }
       catch { return { ...credentials.view(), unmanaged: true }; }
     }
     return credentials.view();
+  }
+  app.get('/codex/bindings', request => bindings(owner(request)));
+  // Internal routes only. The Gateway never maps these to the public customer API.
+  app.get('/internal/codex-pool', async request => {
+    const environment = owner(request);
+    requireValue(/^[a-f0-9]{32}$/.test(environment), '运行环境无效', 403);
+    requireValue(!conversations.changingAccount && !conversations.inMaintenance, '当前运行环境正在变更或维护', 409);
+    const state = await bindings(environment);
+    requireValue(!('unmanaged' in state), '此环境的凭据需要人工核对', 409);
+    return credentials.exclusive(environment, () => credentials.poolSnapshot());
+  });
+  app.post('/internal/codex-pool/export', async request => {
+    const { id, generation, fingerprint } = (request.body ?? {}) as Record<string, string>;
+    return credentials.exclusive(owner(request), () => {
+      validateGeneration(generation);
+      return credentials.poolExport(id, fingerprint);
+    });
+  });
+  app.post('/internal/codex-pool/refresh', async request => {
+    const { id, generation, expected } = (request.body ?? {}) as Record<string, string>;
+    return changeActive(() => credentials.exclusive(owner(request), async () => {
+      validateGeneration(generation);
+      requireValue(!staged, '请等待登录结束', 409);
+      return credentials.refreshActive(id, expected, refresh => readIdentity(undefined, refresh));
+    }));
+  });
+  app.post('/internal/codex-pool/install', async request => {
+    const { id, generation, data, expected } = (request.body ?? {}) as Record<string, string>;
+    const install = () => credentials.exclusive(owner(request), () => {
+      validateGeneration(generation);
+      requireValue(!staged && !codexAccount.loginPending && !conversations.inMaintenance, '请等待登录或维护结束', 409);
+      return credentials.poolInstall(id, data, expected, stage => readIdentity(stage));
+    });
+    if (!credentials.view().current || credentials.view().current === id) return changeActive(install);
+    return install();
   });
   app.post('/codex/logout', async request => changeActive(() => credentials.exclusive(owner(request), async () => {
     const { current } = await credentials.adopt(() => readIdentity());

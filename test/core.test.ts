@@ -131,6 +131,12 @@ test('Gateway authentication, CSRF, origin, roles and client UID isolation', asy
     assert.equal((await app.inject({ url: '/api/admin/accounts', headers: { cookie: userCookie } })).statusCode, 401);
     assert.equal((await app.inject({ url: '/api/admin/codex-usage/rates', headers: { cookie: userCookie } })).statusCode, 401);
     assert.equal((await client.inject({ url: '/api/admin/codex-usage/rates', headers: { cookie: userCookie } })).statusCode, 404);
+    assert.equal((await app.inject('/api/admin/codex-pool')).statusCode, 401);
+    assert.equal((await client.inject({ url: '/api/admin/codex-pool', headers: { cookie: userCookie } })).statusCode, 404);
+    assert.equal((await app.inject({ url: '/api/admin/codex-pool', headers: { cookie: userCookie } })).statusCode, 401);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/admin/codex-pool/bind', headers: { cookie }, payload: {} })).statusCode, 403);
+    assert.equal((await app.inject({ url: '/api/admin/codex-pool', headers: { cookie } })).statusCode, 200);
+    assert.equal((await client.inject({ url: '/internal/codex-pool/export', headers: { cookie: userCookie } })).statusCode, 404);
     assert.equal((await client.inject({ url: '/api/codex/usage?environment=' + 'a'.repeat(32), headers: { cookie: userCookie } })).statusCode, 403);
     assert.equal((await app.inject({ url: '/api/admin/codex-usage/rates', headers: { cookie } })).statusCode, 200);
     assert.equal((await app.inject({ url: '/api/admin/codex-usage', headers: { cookie } })).statusCode, 200);

@@ -14,7 +14,7 @@ export async function checkFollowup(send, url) {
     throw Error('Not observed: ' + expression + ' ' + JSON.stringify(state));
   };
   const click = async (selector, text) => {
-    const target = `[...document.querySelectorAll(${JSON.stringify(selector)})].find(el => el.getClientRects().length && el.textContent.trim() === ${JSON.stringify(text)})`;
+    const target = `[...document.querySelectorAll(${JSON.stringify(selector)})].find(el => el.getClientRects().length && el.textContent.replace('📁','').trim() === ${JSON.stringify(text)})`;
     await wait(`Boolean(${target})`);
     await evaluate(`${target}.click()`);
   };
@@ -45,7 +45,7 @@ export async function checkFollowup(send, url) {
   await wait("document.querySelector('.batch-tree .batch-node')");
   if (!await evaluate("document.querySelector('.batch-dialog .el-button--primary').disabled && !document.querySelector('.batch-tree').textContent.includes('workspace-list')"))
     throw Error('Workspace root still selectable');
-  await evaluate("document.querySelector('.batch-tree .batch-node').click()");
+  await click('.batch-tree .batch-node', '项目');
   await click('.batch-dialog button', '确认');
   await wait("!document.querySelector('.batch-dialog')");
   await switchPanel('files');
@@ -61,6 +61,39 @@ export async function checkFollowup(send, url) {
   await wait("document.querySelector('.workspace-entries')?.innerText.includes('文件.txt')");
   await click('.files .toolbar button', '上级');
   await wait("document.querySelector('.workspace-entries button')?.textContent.includes('子目录')");
+  await switchPanel('sessions');
+  const reopen = async () => {
+    await evaluate("document.querySelector('.session.active').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:100,clientY:160}))");
+    await click('.session-context-menu li', '指定工作区目录');
+    await wait("document.querySelector('.batch-tree .batch-node')?.textContent.includes('工作区根部')");
+  };
+  await reopen();
+  await evaluate("document.querySelector('.batch-tree .batch-node').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:100,clientY:160}))");
+  await click('.tree-context', '新建子目录');
+  await evaluate("const field = document.querySelector('.batch-inline input'); field.value = '新目录'; field.dispatchEvent(new Event('input',{bubbles:true}))");
+  await click('.batch-inline button', '创建');
+  await wait("document.querySelector('.batch-path')?.textContent.endsWith('/新目录')");
+  await click('.batch-dialog button', '确认');
+  await wait("!document.querySelector('.batch-dialog')");
+  await reopen();
+  await click('.batch-tree .batch-node', '333');
+  await click('.batch-dialog button', '确认');
+  await wait("!document.querySelector('.batch-dialog')");
+  await switchPanel('files');
+  await wait("document.querySelector('.workspace-entries button')?.textContent.includes('新建文件夹')");
+  const point = await evaluate("(()=>{const box=document.querySelector('.workspace-entries button').getBoundingClientRect();return {x:box.x+box.width/2,y:box.y+box.height/2}})()");
+  const press = async clickCount => {
+    for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount });
+  };
+  await press(1);
+  await wait("document.querySelector('.workspace-entries')?.textContent.includes('b')");
+  await press(2);
+  await wait("document.querySelector('.workspace-entries')?.getAttribute('aria-busy') === 'false'");
+  if (!await evaluate("document.querySelector('.breadcrumb-path')?.textContent === '/工作区/新建文件夹' && document.querySelector('.workspace-entries')?.textContent.includes('b')"))
+    throw Error('Double click entered a second directory');
+  await click('.breadcrumb-path button', '工作区');
+  for (const name of ['a','b','c']) await click('.workspace-entries button', name);
+  await wait("document.querySelector('.breadcrumb-path')?.textContent === '/工作区/a/b/c'");
   await switchPanel('sessions');
   await evaluate("document.querySelectorAll('.session')[1].click()");
   await wait("!document.querySelector('.workspace-entries') && !document.querySelector('.file-main-tabs').textContent.includes('工作区')");

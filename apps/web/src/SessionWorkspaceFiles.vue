@@ -11,6 +11,11 @@ const path = ref<string[]>([]);
 const entries = ref<{ name: string; directory: boolean }[]>([]);
 const pending = ref(false), error = ref('');
 let current: AbortController | undefined;
+function enter(event: MouseEvent, name: string) {
+  // A fast response can replace the clicked row with a same-named child before the second click.
+  if (pending.value || event.detail > 1) return;
+  void browse([...path.value, name]);
+}
 async function browse(segments: string[]) {
   current?.abort();
   const attempt = current = new AbortController();
@@ -40,7 +45,7 @@ onUnmounted(() => current?.abort());
   </div>
   <nav class="breadcrumb" aria-label="工作区路径">
     <div class="breadcrumb-path">
-      <button type="button" :aria-current="!path.length ? 'page' : undefined" @click="browse([])">{{ workspace.split('/').at(-1) }}</button>
+      <span aria-hidden="true">/</span><button type="button" :aria-current="!path.length ? 'page' : undefined" @click="browse([])">工作区</button>
       <template v-for="(name, index) in path" :key="index">
         <span aria-hidden="true">/</span>
         <button type="button" :aria-current="index === path.length - 1 ? 'page' : undefined" @click="browse(path.slice(0, index + 1))">{{ name }}</button>
@@ -50,8 +55,8 @@ onUnmounted(() => current?.abort());
   <el-alert v-if="error" :title="error" type="error" :closable="false" />
   <div class="side-scroll workspace-entries" :aria-busy="pending">
     <p v-if="!pending && !error && !entries.length">此目录为空。</p>
-    <div v-for="entry in entries" :key="entry.name" class="workspace-entry">
-      <button v-if="entry.directory" type="button" @click="browse([...path, entry.name])">
+    <div v-for="entry in entries" :key="path.join('/') + '/' + entry.name" class="workspace-entry">
+      <button v-if="entry.directory" type="button" :disabled="pending" @click="enter($event, entry.name)">
         <span aria-hidden="true">📁</span>{{ entry.name }}
       </button>
       <span v-else><span aria-hidden="true">📄</span>{{ entry.name }}</span>

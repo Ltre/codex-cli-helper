@@ -15,6 +15,7 @@ import AdminRecharge from './AdminRecharge.vue';
 import AdminGeneralTickets from './AdminGeneralTickets.vue';
 import CodexUsagePanel from './CodexUsagePanel.vue';
 import AdminBackups from './AdminBackups.vue';
+import CodexPoolPanel from './CodexPoolPanel.vue';
 import { taskRentalChanges } from '../../../packages/task-rental';
 const CustomerFinance = defineAsyncComponent(() => import('./CustomerFinance.vue'));
 const HomeStorage = defineAsyncComponent(() => import('./HomeStorage.vue'));
@@ -31,6 +32,7 @@ const AdminTerminal = defineAsyncComponent({
   timeout: 12_000,
 });
 const terminalUser = ref<{uid: number; username: string}>(), terminalOpen = ref(false);
+const codexListUser = ref<{uid: number; username: string}>();
 const terminalMinimized = ref(false), terminalFullscreen = ref(false);
 const codexStates = reactive<Record<number, string>>({});
 const usersLoaded = ref(false);
@@ -597,15 +599,15 @@ onUnmounted(() => {
           <el-table :data="users" :empty-text="usersLoaded ? '暂无本系统创建的普通 Linux 客户。' : pending.users ? '正在加载 Linux 客户…' : 'Linux 客户列表尚未加载。'">
             <el-table-column prop="username" label="Linux 用户名" min-width="190" />
             <el-table-column prop="uid" label="UID" width="90" />
-            <el-table-column prop="home" label="HOME" min-width="200" />
             <el-table-column label="运行环境备注名" min-width="160">
               <template #default="s"><span class="environment-label"><span :title="s.row.label">{{ s.row.label || '<空>' }}</span><button class="environment-edit" type="button" title="编辑备注名" aria-label="编辑备注名" @click="renameEnvironment(s.row)">🖉</button></span></template>
             </el-table-column>
             <el-table-column label="Codex 状态" min-width="130"><template #default="s">{{ codexStates[s.row.uid] || '待查询' }}</template></el-table-column>
             <el-table-column prop="webState" label="Web 状态" min-width="100" />
-            <el-table-column label="管理" min-width="220">
+            <el-table-column label="管理" min-width="340">
               <template #default="s">
                 <el-button text title="打开客户终端" aria-label="打开客户终端" @click="openTerminal(s.row)">&gt;_</el-button>
+                <el-button text @click="codexListUser = s.row">Codex账号列表</el-button>
                 <el-button text :loading="pending['user-' + s.row.uid]" @click="inspect(s.row)">扫描残留 / 删除</el-button>
                 <small v-if="s.row.bound" class="binding-warning">删除前须解绑</small>
                 <p v-if="notices['user-' + s.row.uid]" class="row-result" :class="notices['user-' + s.row.uid].type" role="status">{{ notices['user-' + s.row.uid].text }}</p>
@@ -669,6 +671,7 @@ onUnmounted(() => {
       <el-tab-pane label="充值工单" name="recharge"><AdminRecharge v-if="tab === 'recharge'" mode="tickets" :request="tabRequest" /></el-tab-pane>
       <el-tab-pane label="通用工单" name="general-tickets"><AdminGeneralTickets v-if="tab === 'general-tickets'" :request="tabRequest" /></el-tab-pane>
       <el-tab-pane label="Codex 用量" name="codex-usage"><CodexUsagePanel v-if="tab === 'codex-usage'" admin :request="tabRequest" /></el-tab-pane>
+      <el-tab-pane label="Codex 账号池" name="codex-pool"><CodexPoolPanel v-if="tab === 'codex-pool'" :request="tabRequest" /></el-tab-pane>
       <el-tab-pane label="备份与还原" name="backups"><AdminBackups v-if="tab === 'backups'" :request="tabRequest" /></el-tab-pane>
       <el-tab-pane label="配额管理" name="reserve">
         <section class="admin-panel">
@@ -685,6 +688,10 @@ onUnmounted(() => {
         </section>
       </el-tab-pane>
     </el-tabs>
+    <el-dialog v-if="codexListUser" :model-value="true" :title="codexListUser.username + ' · Codex账号列表'"
+      width="min(680px, 94vw)" append-to-body @close="codexListUser = undefined">
+      <CodexPoolPanel :request="tabRequest" :uid="codexListUser.uid" />
+    </el-dialog>
     <el-dialog v-model="paymentOpen" :title="'登记收款 · ' + (paymentTarget?.username || '')" width="min(460px, 94vw)" append-to-body>
       <el-form v-if="paymentOptions" label-position="top" @submit.prevent="recordPayment">
         <el-form-item label="收款用途">

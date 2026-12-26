@@ -68,7 +68,7 @@ export class Codex extends EventEmitter {
   private id = 0; closed = false; ready: Promise<void>;
   private processClosed?: Promise<void>;
   constructor(home: string, cwd: string, launch = (args: string[], env: NodeJS.ProcessEnv) => spawn(process.execPath, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }), isolationCheck = verifyOuterIsolation,
-    private credentialHome?: string) {
+    private credentialHome?: string, private authOnly = false) {
     super();
     this.ready = isolationCheck(home).then(() => this.start(home, launch));
     this.ready.catch(() => {});
@@ -86,7 +86,7 @@ export class Codex extends EventEmitter {
     }
     if (this.closed) throw new Error('CLI disconnected');
     if (this.credentialHome) env.CODEX_HOME = this.credentialHome;
-    this.child = launch([launcher, '-c', 'sandbox_mode="danger-full-access"',
+    this.child = launch([launcher, '-c', this.authOnly ? 'sandbox_mode="read-only"' : 'sandbox_mode="danger-full-access"',
       ...(this.credentialHome ? ['-c', 'cli_auth_credentials_store="file"'] : []), 'app-server', '--listen', 'stdio://'], env);
     this.processClosed = new Promise(resolve => this.child!.once('close', () => resolve()));
     this.child.stderr.on('data', () => { /* never return raw CLI diagnostics or authentication output */ });
@@ -128,6 +128,8 @@ export class Codex extends EventEmitter {
   resolveServerRequest(id: ServerRequest['id'], result: unknown) { this.write({ id, result }); }
   rejectServerRequest(id: ServerRequest['id']) { this.write({ id, error: { code: -32601, message: 'Unsupported Web request' } }); }
   request(method: string, params?: unknown): Promise<any> {
+    if (this.authOnly && !['initialize', 'account/read', 'account/rateLimits/read'].includes(method))
+      return Promise.reject(new AppError(403, '账号校验仅允许身份与额度查询'));
     if (this.closed) return Promise.reject(new Error('CLI disconnected'));
     const id = ++this.id;
     return new Promise((resolve, reject) => {

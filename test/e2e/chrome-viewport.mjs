@@ -118,6 +118,48 @@ try {
     const { checkFollowup } = await import('./workspace-261225-browser.mjs');
     featureChecks = await checkFollowup(send, url);
   }
+  if (process.argv.includes('--check-q261226-pool')) {
+    const run = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      const wait = async (find) => {
+        for (let i=0; i<100; i++) {
+          const hit = find();
+          if (hit) return hit;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        throw Error('Missing: ' + find + ' ' + document.querySelector('.pool')?.innerText + ' ' + document.querySelector('.el-message-box')?.innerText);
+      };
+      const click = async (selector, text) => (await wait(() => [...document.querySelectorAll(selector)]
+        .find(el => el.getClientRects().length && !el.disabled && el.textContent.includes(text)))).click();
+      const pool = document.querySelector('#tab-codex-pool');
+      if (pool?.nextElementSibling?.id !== 'tab-backups') throw Error('Wrong tab position');
+      pool.click();
+      await wait(() => document.querySelectorAll('.pool-name').length === 2);
+      for (const input of document.querySelectorAll('.pool .el-checkbox input')) {
+        input.click();
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+      document.querySelector('.pool .el-select__wrapper').click();
+      await click('.el-select-dropdown__item', '测试环境');
+      await click('.pool-actions button', '绑定所选账号（2）');
+      await click('.el-message-box__btns .el-button--primary', '绑定');
+      await wait(() => document.querySelector('.pool-actions small')?.textContent.includes('已绑定 2 个'));
+      await click('.pool-name', 'second@example.test');
+      await click('.pool-bindings button', '解绑');
+      await click('.el-message-box__btns .el-button--primary', '解绑');
+      await wait(() => document.querySelector('.pool-bindings')?.textContent.includes('暂无绑定'));
+      document.querySelector('#tab-users').click();
+      await wait(() => document.querySelector('#pane-users .el-table__body tr'));
+      if (document.querySelector('#pane-users th')?.closest('thead').textContent.includes('HOME')) throw Error('HOME column remains');
+      const shell = document.querySelector('#pane-users button[aria-label="打开客户终端"]');
+      if (!shell.nextElementSibling.textContent.includes('Codex账号列表')) throw Error('Wrong account button position');
+      shell.nextElementSibling.click();
+      await wait(() => document.querySelector('.el-dialog .pool')?.textContent.includes('first@example.test'));
+      if (document.querySelector('.el-dialog .pool').textContent.includes('second@example.test')) throw Error('Unbound account listed');
+      return { pool: true, batch: true, duplicateSkipped: true, unbind: true, linuxUser: true };
+    })()` });
+    if (run.exceptionDetails) throw Error(run.exceptionDetails.exception.description);
+    featureChecks = run.result.value;
+  }
   if (process.argv.includes('--check-pwa-release')) {
     const { checkPwaRelease } = await import('./pwa-release-browser.mjs');
     featureChecks = await checkPwaRelease(send);

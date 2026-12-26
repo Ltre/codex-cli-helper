@@ -5,9 +5,78 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestWorkspacePreferenceRestartAndLateAccount(t *testing.T) {
+	root := t.TempDir()
+	newUI := func() *desktopUI {
+		ui := &desktopUI{dataDir: root, checking: true}
+		ui.loadWorkspaceLocation()
+		ui.loadLocalFolders()
+		return ui
+	}
+	client := func(id int) *webClient {
+		c, err := newWebClient("https://fixture.example")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.account = customer{ID: id, Environments: []environment{{ID: "first"}, {ID: "second"}}}
+		return c
+	}
+	if err := os.WriteFile(filepath.Join(root, "last-workspace.json"), []byte(`{"Origin":"https://fixture.example","Account":2,"Environment":"second"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ui := newUI()
+	ui.restoreAccount(client(1))
+	ui.restoreAccount(client(2))
+	if ui.current.client.account.ID != 2 || ui.current.selected.ID != "second" {
+		t.Fatal("legacy location was lost")
+	}
+	ui.current = ui.accounts[0]
+	ui.current.selected = ui.current.environments()[1]
+	ui.saveSelection()
+	ui.restoreAccount(client(3))
+	if ui.current.client.account.ID != 1 || ui.current.selected.ID != "second" {
+		t.Fatal("late account replaced manual selection")
+	}
+	for _, account := range ui.accounts[:2] {
+		for _, env := range account.environments() {
+			scope := account.client.key().scope() + "|" + env.ID
+			ui.rememberLocalFolder(scope, filepath.Join(root, scope[len(scope)-8:]))
+		}
+	}
+	for _, order := range [][]int{{1, 2}, {2, 1}} {
+		restarted := newUI()
+		for _, id := range order {
+			restarted.restoreAccount(client(id))
+		}
+		if restarted.current.client.account.ID != 1 || restarted.current.selected.ID != "second" {
+			t.Fatal("account and environment did not survive restart")
+		}
+		for _, account := range restarted.accounts {
+			if account.selected.ID != "second" {
+				t.Fatal("account selection was reset")
+			}
+			for _, env := range account.environments() {
+				scope := account.client.key().scope() + "|" + env.ID
+				if restarted.localFolders[scope] != ui.localFolders[scope] || restarted.localFolders[scope] == "" {
+					t.Fatal("local directory was not restored")
+				}
+			}
+		}
+	}
+	restarted := newUI()
+	removed := client(1)
+	removed.account.Environments = removed.account.Environments[:1]
+	restarted.restoreAccount(removed)
+	if restarted.current.selected.ID != "first" {
+		t.Fatal("missing environment did not fall back")
+	}
+}
 
 func TestRestoredSessionCanBrowseAndWriteWhileOtherAccountIsSlow(t *testing.T) {
 	release := make(chan struct{})

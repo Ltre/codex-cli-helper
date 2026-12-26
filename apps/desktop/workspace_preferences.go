@@ -15,51 +15,81 @@ import (
 
 const environmentRefreshInterval = 15 * time.Second
 
-type workspaceLocation struct {
-	Origin      string
-	Account     int
-	Environment string
+type workspacePreferences struct {
+	Accounts     map[string]int
+	Environments map[string]string
+}
+
+func (key accountKey) scope() string {
+	return key.origin + "|" + strconv.Itoa(key.id)
 }
 
 func (ui *desktopUI) loadWorkspaceLocation() {
+	ui.lastWorkspace = workspacePreferences{make(map[string]int), make(map[string]string)}
 	data, err := os.ReadFile(filepath.Join(ui.dataDir, "last-workspace.json"))
-	if err == nil {
-		_ = json.Unmarshal(data, &ui.lastWorkspace)
+	if err != nil {
+		return
+	}
+	var saved workspacePreferences
+	if json.Unmarshal(data, &saved) == nil && saved.Accounts != nil && saved.Environments != nil {
+		ui.lastWorkspace = saved
+		return
+	}
+	// The previous file stored a single location, including its API origin.
+	var old struct {
+		Origin      string
+		Account     int
+		Environment string
+	}
+	if json.Unmarshal(data, &old) == nil && old.Origin != "" && old.Account > 0 {
+		ui.lastWorkspace.Accounts[old.Origin] = old.Account
+		ui.lastWorkspace.Environments[accountKey{old.Origin, old.Account}.scope()] = old.Environment
 	}
 }
 
-func (ui *desktopUI) restoreWorkspaceLocation() {
-	for _, account := range ui.accounts {
-		key := account.client.key()
-		if key.origin != ui.lastWorkspace.Origin || key.id != ui.lastWorkspace.Account {
-			continue
-		}
-		for _, env := range account.environments() {
-			if env.ID == ui.lastWorkspace.Environment {
-				account.selected = env
-				break
-			}
-		}
-		ui.current = account
+func (ui *desktopUI) selectSavedEnvironment(account *accountView) {
+	account.selected = environment{}
+	envs := account.environments()
+	if len(envs) == 0 {
 		return
 	}
+	account.selected = envs[0]
+	want := ui.lastWorkspace.Environments[account.client.key().scope()]
+	for _, env := range envs {
+		if env.ID == want {
+			account.selected = env
+			return
+		}
+	}
+}
+
+func (ui *desktopUI) restoreAccount(client *webClient) {
+	previous := ui.current
+	ui.addAccount(client)
+	key := client.key()
+	if ui.manualSelection || previous != nil && ui.lastWorkspace.Accounts[key.origin] != key.id {
+		ui.current = previous
+	}
+}
+
+func (ui *desktopUI) saveSelection() {
+	ui.manualSelection = true
+	ui.saveWorkspaceLocation()
 }
 
 func (ui *desktopUI) saveWorkspaceLocation() {
-	if ui.checking || ui.current == nil {
+	if ui.current == nil || (ui.checking || ui.restoreIncomplete) && !ui.manualSelection {
 		return
 	}
 	key := ui.current.client.key()
-	location := workspaceLocation{key.origin, key.id, ui.current.selected.ID}
-	if location == ui.lastWorkspace {
-		return
-	}
-	data, err := json.Marshal(location)
+	ui.lastWorkspace.Accounts[key.origin] = key.id
+	ui.lastWorkspace.Environments[key.scope()] = ui.current.selected.ID
+	data, err := json.Marshal(ui.lastWorkspace)
 	if err == nil {
 		err = writeWorkspacePreference(ui.dataDir, "last-workspace.json", data)
 	}
-	if err == nil {
-		ui.lastWorkspace = location
+	if err != nil && ui.notice != nil {
+		ui.notice.SetTitle("账号及运行环境保存失败：" + err.Error())
 	}
 }
 
@@ -122,9 +152,8 @@ func (ui *desktopUI) restoreLocalFolder() {
 		return
 	}
 	scope := ""
-	if ui.current != nil && !ui.signingIn && ui.current.selected.ID != "" {
-		account := ui.current.client.key()
-		scope = account.origin + "|" + strconv.Itoa(account.id) + "|" + ui.current.selected.ID
+	if ui.current != nil && ui.current.selected.ID != "" {
+		scope = ui.current.client.key().scope() + "|" + ui.current.selected.ID
 	}
 	if scope == ui.localScope {
 		return
@@ -147,7 +176,7 @@ func (ui *desktopUI) restoreLocalFolder() {
 
 func (ui *desktopUI) rememberLocalFolder(scope, directory string) {
 	ui.localFolders[scope] = directory
-	if err := ui.writeLocalFolders(); err != nil {
+	if err := ui.writeLocalFolders(); err != nil && ui.notice != nil {
 		ui.notice.SetTitle("本地目录偏好保存失败")
 	}
 }
@@ -170,6 +199,9 @@ func writeWorkspacePreference(directory, name string, data []byte) error {
 	}
 	defer os.Remove(file.Name())
 	_, err = file.Write(data)
+	if err == nil {
+		err = file.Sync()
+	}
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
