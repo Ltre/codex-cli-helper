@@ -6,6 +6,18 @@ export type InputPrompt = { id: string; questions: Question[]; blocking: boolean
 const key = (id: ServerRequest['id']) => typeof id + ':' + id;
 const bounded = (value: unknown, length: number) => typeof value === 'string' ? value.slice(0, length) : '';
 
+// Async requests arrive as agent messages. They have no RPC request ID to resolve.
+export function asyncPrompt(item: any): InputPrompt | undefined {
+  if (!['agentMessage', 'AgentMessage'].includes(item?.type) || typeof item.id !== 'string' || item.delivery !== 'async' || !Array.isArray(item.questions) || !item.questions.length) return;
+  const questions: Question[] = item.questions.slice(0, 12).map((row: any, index: number) => ({
+    id: String(index), header: '', question: bounded(row?.title, 4000), isOther: true, isSecret: false,
+    options: Array.isArray(row?.options) ? row.options.slice(0, 20).filter((label: unknown) => typeof label === 'string' && label.trim())
+      .map((label: string) => ({ label: bounded(label, 300), description: '' })) : [],
+  }));
+  if (questions.some(row => !row.question.trim())) return;
+  return { id: item.id, questions, blocking: false };
+}
+
 export class UserInputs {
   private pending = new Map<string, { nativeId: ServerRequest['id']; prompt: InputPrompt }>();
   add(request: ServerRequest) {

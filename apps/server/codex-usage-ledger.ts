@@ -17,6 +17,22 @@ const standardCredits: Record<string, Triplet> = {
   'gpt-6-sol':[50,5,250], 'gpt-6-luna':[2.5,0.25,12.5], 'gpt-5.6-sol':[125,12.5,750],
   'gpt-5.6-terra':[50,5,300], 'gpt-5.6-luna':[5,0.5,30], 'gpt-5.3-codex':[43.75,4.375,350], 'gpt-5.2':[43.75,4.375,350],
 };
+// Compare the same standard-speed token mix across the models actually offered by the account.
+export function lowestCostModel(models: { model: string; defaultEffort?: string; isDefault: boolean }[], disabled: { model: string; effort: string }[]) {
+  const floor = standardCredits['gpt-6-luna'];
+  const available = models.filter(row => !disabled.some(pair =>
+    pair.model === row.model && (pair.effort === '*' || pair.effort === row.defaultEffort)));
+  let best: string | undefined;
+  let cost = Infinity;
+  for (const row of available) {
+    const key = row.model.toLowerCase();
+    const prices = standardCredits[aliases[key] ?? key];
+    if (!prices || prices.some((price, index) => price < floor[index])) continue;
+    const total = prices[0] + prices[1] + prices[2];
+    if (total < cost) { cost = total; best = row.model; }
+  }
+  return best;
+}
 const standardAPI: Record<string, [Triplet, Triplet]> = {
   'gpt-6.3-astra': [[8,0.4,40],[16,0.8,60]],
   'gpt-6.2-astra': [[8,0.4,40],[16,0.8,60]],

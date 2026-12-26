@@ -7,7 +7,8 @@ import { AppError, requireValue, type WorkerConfig } from './common.js';
 import { assistantMarker, contextUsagePercent, Rollouts } from './rollouts.js';
 import { Approvals } from './approvals.js';
 import { isApprovalPolicy, type ApprovalPolicy } from '../../packages/approval-policy.js';
-import { UserInputs } from './user-input.js';
+import { UserInputs, asyncPrompt, type InputPrompt } from './user-input.js';
+import { lowestCostModel } from './codex-usage-ledger.js';
 import { applyProgress, isNativeImageGeneration, type Progress } from './turn-progress.js';
 import { composeRules, legacyOutputDirectoryMarker, Rules, type AppliedRule, type RuleMessage, type RuleSnapshot } from './rules.js';
 import type { WorkMeter } from './work-meter.js';
@@ -20,7 +21,7 @@ type Followup = { id: string; text: string; order: number; attachments?: Message
 type SteerReceipt = { text: string; images: string[]; row: Followup };
 type Live = {
   busy: boolean; userText: string; userItemId?: string; status: string; revision: number; progress: Progress[];
-  messages: { id: string; text: string; done: boolean; order: number; phase?: 'final_answer' }[]; error?: string; turnId?: string; startedAt?: string;
+  messages: { id: string; text: string; done: boolean; order: number; phase?: 'final_answer'; prompt?: InputPrompt }[]; error?: string; turnId?: string; startedAt?: string;
   attachments?: MessageAttachment[];
   ruleMessage?: RuleMessage;
   followups?: Followup[];
@@ -519,7 +520,7 @@ export class Conversations {
       throw translated;
     } finally { cli?.close(); this.deleting.delete(id); }
   }
-  async models() {
+  async models(owner = '') {
     const cli = this.open(await this.cwd());
     try {
       await cli.ready; const result = [], cursors = new Set<string>(); let cursor: string | undefined;
@@ -527,7 +528,9 @@ export class Conversations {
         const page = await cli.request('model/list', { includeHidden: false, limit: 50, ...(cursor ? { cursor } : {}) }); requireValue(Array.isArray(page.data), '模型列表无效', 502);
         for (const m of page.data) if (!m.hidden && typeof m.model === 'string') result.push({ model: m.model, label: m.displayName || m.model, efforts: (m.supportedReasoningEfforts || []).map((e: any) => e.reasoningEffort), defaultEffort: m.defaultReasoningEffort, isDefault: m.isDefault === true });
         cursor = page.nextCursor; requireValue(!cursor || typeof cursor === 'string' && !cursors.has(cursor) && cursors.size < 20, '模型分页无效', 502); if (cursor) cursors.add(cursor);
-      } while (cursor); return { models: result };
+      } while (cursor);
+      const defaultModel = lowestCostModel(result, this.modelPolicies.get(owner)?.disabled ?? []);
+      return { models: result, defaultModel };
     } catch (error) { throw cliError(error); } finally { cli.close(); }
   }
   async quota(owner = '', credentialGeneration?: string) {
@@ -646,6 +649,7 @@ export class Conversations {
   answerQuestion(id: string, body: any, owner = '') {
     const job = this.jobs.get(id);
     requireValue(job?.live.busy && job.owner === owner, '问题已回答或不再有效', 409);
+    requireValue(body?.expectedTurnId === undefined || body.expectedTurnId === job.live.turnId, '当前回合已变化，请重新核对问题', 409);
     const answer = job.questions.answer(body?.id, body?.values);
     job.cli.resolveServerRequest(answer.id, { answers: answer.answers });
     this.update(job);
@@ -694,11 +698,20 @@ export class Conversations {
       const messageId = metadata?.messageId ?? randomUUID();
       const row: Followup = { id: messageId, text: userText, attachments: this.uploadAttachments(images, body.references),
         order: 0, awaitingNativeId: true, ...(metadata && { ruleMessage: metadata }) };
+      const question = running.live.messages.find(item => item.prompt?.id === body.questionId && item.prompt);
+      if (body.questionId !== undefined) requireValue(question, '问题已回答或不再有效', 409);
       running.steers.set(messageId, { text: metadata?.composedPrompt ?? body.text, images, row });
       this.saveRuleMessage(id, owner, metadata, baseDirectory !== undefined, turnId);
+      const prompt = question?.prompt;
+      if (question) delete question.prompt;
       try {
         await running.cli.request('turn/steer', { threadId: t.nativeId, expectedTurnId: turnId, input: inputs(metadata), clientUserMessageId: messageId });
-      } catch (error) { running.steers.delete(messageId); this.settleRule(metadata, undefined, false); throw cliError(error); }
+      } catch (error) {
+        if (question && running.live.busy) question.prompt = prompt;
+        running.steers.delete(messageId);
+        this.settleRule(metadata, undefined, false);
+        throw cliError(error);
+      }
       this.settleRule(metadata, turnId);
       if (operation) {
         this.meter?.record(owner, id, turnId, operation, 'sent', operation + ':sent', requested);
@@ -712,6 +725,9 @@ export class Conversations {
       this.update(running);
       return { accepted: true, steered: true, state: this.live(id, owner) };
     }
+    if (body.mode === 'queue' && body.expectedTurnId !== undefined)
+      requireValue(!running?.live.busy && (!running || running.owner === owner && running.live.turnId === body.expectedTurnId),
+        '当前回合已变化，请重新核对问题', 409);
     if (body.mode === 'queue' && running?.live.busy) {
       requireValue(running.owner === owner, '该会话正在由其它连接处理', 409);
       const pending = this.queued.get(id) ?? [];
@@ -725,11 +741,12 @@ export class Conversations {
       return { accepted: true, queued: true, state: this.live(id, owner) };
     }
     requireValue(!this.jobs.get(id)?.live.busy && !this.compactions.has(id), '该会话正在处理，请稍后再发送', 409);
-    const preference = this.modelPreference(id), rules = this.modelPolicies.get(owner) ?? openModelPolicy;
+    const preference = this.modelPreference(id);
     const selectedModel = preference?.model || body.model || undefined;
     const effort = preference ? preference.effort ?? undefined : body.effort;
-    const catalog = await this.models();
-    const modelId = selectedModel ?? (rules.disabled.length ? catalog.models.find(row => row.isDefault)?.model ?? catalog.models[0]?.model : undefined);
+    const catalog = await this.models(owner);
+    const modelId = selectedModel ?? catalog.defaultModel;
+    requireValue(modelId || !catalog.models.length, '当前模型缺少可用费率，请手动选择模型');
     const model = catalog.models.find(m => m.model === modelId);
     requireValue(modelId === undefined || model, '所选模型不可用，请重新选择模型');
     requireValue(effort === undefined || model?.efforts.includes(effort), '所选模型不支持该推理强度');
@@ -839,6 +856,9 @@ export class Conversations {
       } else if (method === 'item/completed' && p.item?.type === 'agentMessage' && typeof p.item.id === 'string' && typeof p.item.text === 'string') {
         const phase = p.item.phase;
         updateMessage(p.item.id, p.item.text, true, phase);
+        const prompt = asyncPrompt(p.item);
+        const message = live.messages.find(item => item.id === p.item.id);
+        if (prompt && message) message.prompt = prompt;
         if (operation && live.turnId && p.item.text.trim() && ['commentary', 'partial_answer', 'final_answer'].includes(phase))
           this.meter?.record(owner, id, live.turnId, operation, phase === 'final_answer' ? 'final' : 'commentary', live.turnId + ':reply:' + p.item.id);
       } else if ((method === 'item/started' || method === 'item/completed') && p.item?.type === 'userMessage' && typeof p.item.id === 'string') {

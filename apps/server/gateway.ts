@@ -325,7 +325,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     requireValue(Array.isArray(result.records), '登录记录不可用', 502);
     for (const row of result.records) {
       if (row.kind === 'codex_login' && row.environment === env.id && /^[a-f0-9]{32}$/.test(row.id) && Number.isSafeInteger(row.occurred) && row.occurred > 0) {
-        activity.record(String(accountId), 'codex_login', env.id, row.occurred, row.id);
+        activity.record(String(accountId), 'codex_login', env.id, row.occurred, row.id, row.ip);
       }
     }
   }
@@ -351,7 +351,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       const desktop = clientKind(request) === 'desktop';
       const kind = unavailableReason(result.account) ? 'restricted_login' : desktop ? 'desktop_login' : 'web_login';
       if (kind === 'web_login' && milkBilling.rewardFirstWebLogin(result.account.id)) result.account = accounts.get(result.account.id)!;
-      activity.record(String(result.account.id), kind, '');
+      activity.record(String(result.account.id), kind, '', undefined, undefined, request.ip);
       const remembered = 'device' in result && typeof result.device === 'string'
         ? result.device : request.cookies[clientDeviceCookie(result.account.username)];
       accounts.trackDevice(result.token, clientKind(request), request.headers['user-agent'] ?? '', request.ip, true, remembered);
@@ -389,7 +389,10 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     }
     return accounts.totpReminder(account.id, snooze === true ? { snooze: true } : undefined);
   });
-  app.get('/api/account/recharge', async request => { auth(request); return recharge.publicConfig(); });
+  app.get('/api/account/recharge', async request => {
+    const customer = auth(request);
+    return { ...recharge.publicConfig(), currentSlots: runtimeSlots.view(customer.id).current };
+  });
   app.get('/api/account/recharge-tickets', async request => recharge.customerList(auth(request).id, (request.query as any)?.page));
   app.get('/api/account/recharge-tickets/:id', async (request, reply) =>
     reply.header('Cache-Control', 'private, no-store').send(recharge.detail((request.params as any).id, auth(request).id)));
@@ -408,18 +411,18 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.get('/api/admin/operations', async request => { auth(request, true); return recharge.adminConfig(); });
   app.put('/api/admin/operations', { bodyLimit: 3 * 1024 ** 2 }, async request => {
     const actor = auth(request, true);
-    return audit.start(actor.id, '运营信息', {}).run('更新收款码及通知配置', () => recharge.configure((request.body as any) ?? {}));
+    return audit.start(actor.id, '运营信息', {}, request.ip).run('更新收款码及通知配置', () => recharge.configure((request.body as any) ?? {}));
   });
   app.get('/api/admin/operations/activity-rewards', async request => { auth(request, true); return milkBilling.activityPolicy(); });
   app.get('/api/admin/operations/prices', async request => { auth(request, true); return milkBilling.prices(); });
   app.put('/api/admin/operations/prices', async request => {
     const admin = auth(request, true);
-    return audit.start(admin.id, '运营信息', {}).run('更新计费参数', () => milkBilling.setPrices(request.body));
+    return audit.start(admin.id, '运营信息', {}, request.ip).run('更新计费参数', () => milkBilling.setPrices(request.body));
   });
   app.get('/api/account/prices', async request => { auth(request); return milkBilling.prices(); });
   app.put('/api/admin/operations/activity-rewards', async request => {
     const admin = auth(request, true), { hours, amount } = (request.body ?? {}) as Record<string, unknown>;
-    return audit.start(admin.id, '运营信息', {}).run('更新活跃奖励发放策略', () => milkBilling.setActivityPolicy(hours, amount));
+    return audit.start(admin.id, '运营信息', {}, request.ip).run('更新活跃奖励发放策略', () => milkBilling.setActivityPolicy(hours, amount));
   });
   app.get('/api/admin/recharge-tickets', async request => { auth(request, true); return recharge.list(); });
   app.get('/api/admin/recharge-tickets/:id', async request => {
@@ -433,28 +436,27 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.post('/api/admin/recharge-tickets/:id/projects/:kind', async request => {
     const actor = auth(request, true), { id, kind } = request.params as { id: string; kind: string };
     const order = recharge.project(id, kind);
-    return audit.start(actor.id, '充值工单', accountTarget(order.account)).run('核对收款并代办充值项目',
+    return audit.start(actor.id, '充值工单', accountTarget(order.account), request.ip).run('核对收款并代办充值项目',
       async () => recharge.fulfill(id, kind, request.body));
   });
   app.get('/api/admin/recharge-tickets/:id/runtime-quote', async request => {
     auth(request, true);
-    const order = recharge.runtimeOrder((request.params as any).id);
-    const quote = runtimeSlots.quote(order.account, order.slots, order.months);
-    return { ...quote, yuan: quote.total / milkPerYuan, milkPerYuan };
+    const target = (request.query as any).slots;
+    return recharge.runtimeQuote((request.params as any).id, target === undefined ? undefined : Number(target));
   });
   app.post('/api/admin/recharge-tickets/:id/runtime', async request => {
     const actor = auth(request, true), id = (request.params as any).id, body = request.body as any;
     const order = recharge.runtimeOrder(id);
     requireValue(typeof body?.yuan === 'number', '请核对槽位租用实收金额');
     requireValue(body.note === undefined || typeof body.note === 'string' && body.note.length <= 1500, '处理备注不能超过 1500 字');
-    return audit.start(actor.id, '充值工单', accountTarget(order.account)).run('确认到账并代办运行环境槽位', () => {
-      return runtimeSlots.purchase(order.account, { operation: id, slots: order.slots, months: order.months, expected: body.expected, expectedDetails: body.expectedDetails },
+    return audit.start(actor.id, '充值工单', accountTarget(order.account), request.ip).run('确认到账并代办运行环境槽位', () => {
+      return runtimeSlots.purchase(order.account, { operation: id, slots: body.slots ?? order.slots, months: order.months, expected: body.expected, expectedDetails: body.expectedDetails },
         { reference: order.reference, yuan: body.yuan, milkPerYuan }, () => recharge.saveHandling(id, 'runtime', body.note ?? ''));
     });
   });
   app.put('/api/admin/recharge-tickets/:id', async request => {
     const actor = auth(request, true), body = request.body as any;
-    return audit.start(actor.id, '充值工单', {}).run('确认充值工单处理结果',
+    return audit.start(actor.id, '充值工单', {}, request.ip).run('确认充值工单处理结果',
       () => recharge.resolve((request.params as any).id, body?.status, body?.note));
   });
   app.get('/api/account/runtime-slots', async request => runtimeSlots.view(auth(request).id));
@@ -474,7 +476,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       const { id } = request.params;
       const ticket = generalTickets.detail(id);
       const { status, note } = request.body ?? {};
-      return audit.start(actor.id, '通用工单', accountTarget(ticket.account)).run('确认通用工单处理结果',
+      return audit.start(actor.id, '通用工单', accountTarget(ticket.account), request.ip).run('确认通用工单处理结果',
         () => generalTickets.resolve(id, status, note));
     });
   app.post('/api/account/runtime-slots/quote', async request => {
@@ -551,20 +553,20 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.put<{ Params: { kind: string }; Body: Record<string, unknown> }>('/api/admin/backups/:kind/destination', async request => {
     const actor = auth(request, true);
     const { kind } = request.params;
-    return audit.start(actor.id, '对象存储备份', {}).run('验证并保存 S3 目的地', async () => (await backups()).configure(kind, request.body));
+    return audit.start(actor.id, '对象存储备份', {}, request.ip).run('验证并保存 S3 目的地', async () => (await backups()).configure(kind, request.body));
   });
   app.post<{ Params: { kind: string } }>('/api/admin/backups/:kind/start', async request => {
     const actor = auth(request, true);
-    return audit.start(actor.id, '对象存储备份', {}).run('启动备份任务', async () => (await backups()).start(request.params.kind));
+    return audit.start(actor.id, '对象存储备份', {}, request.ip).run('启动备份任务', async () => (await backups()).start(request.params.kind));
   });
   app.post<{ Params: { id: string } }>('/api/admin/backups/:id/cleanup', async request => {
     const actor = auth(request, true);
-    return audit.start(actor.id, '对象存储备份', {}).run('清理失败备份产生的对象', async () => (await backups()).clean(request.params.id));
+    return audit.start(actor.id, '对象存储备份', {}, request.ip).run('清理失败备份产生的对象', async () => (await backups()).clean(request.params.id));
   });
   app.post('/api/admin/backups/recovery-key', async (request, reply) => {
     const actor = auth(request, true);
     reply.header('Cache-Control', 'no-store');
-    return audit.start(actor.id, '对象存储备份', {}).run('读取备份恢复密钥', async () => ({ key: (await backups()).recoveryKey() }));
+    return audit.start(actor.id, '对象存储备份', {}, request.ip).run('读取备份恢复密钥', async () => ({ key: (await backups()).recoveryKey() }));
   });
   app.get('/api/admin/accounts/:id/payment', async request => {
     auth(request, true);
@@ -581,12 +583,12 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.post('/api/admin/accounts/:id/refund', async request => {
     const actor = auth(request, true), id = Number((request.params as any).id);
-    return audit.start(actor.id, '套餐取消与退款', accountTarget(id)).run('执行退订或收回奶粉，转待人工退款',
+    return audit.start(actor.id, '套餐取消与退款', accountTarget(id), request.ip).run('执行退订或收回奶粉，转待人工退款',
       () => milkBilling.refund(id, (request.body as any) ?? {}));
   });
   app.post('/api/admin/accounts/:id/refund/verify', async request => {
     const actor = auth(request, true), id = Number((request.params as any).id);
-    return audit.start(actor.id, '套餐取消与退款', accountTarget(id)).run('核实线下人工退款',
+    return audit.start(actor.id, '套餐取消与退款', accountTarget(id), request.ip).run('核实线下人工退款',
       () => milkBilling.verifyRefund(id, (request.body as any) ?? {}, actor.id));
   });
   app.get('/api/admin/accounts/:id/finance', async request => {
@@ -641,7 +643,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         return finish(true);
       };
       return workerRoute === '/execute' || workerRoute === '/database' || workerRoute === '/images/execute'
-        ? audit.start(actor.id, '客户 HOME 存储维护', { accountId: id, uid: environment.uid })
+        ? audit.start(actor.id, '客户 HOME 存储维护', { accountId: id, uid: environment.uid }, request.ip)
           .run(workerRoute === '/execute' ? '执行已确认会话清理计划'
             : workerRoute === '/database' ? '回收已确认数据库空间' : '清理已确认无引用的生图副本', work)
         : work();
@@ -649,7 +651,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   }
   app.post('/api/admin/accounts/:id/payment', async request => {
     const actor = auth(request, true), id = Number((request.params as any).id);
-    return audit.start(actor.id, '奶粉账户', { accountId: id }).run('登记人工收款并结算',
+    return audit.start(actor.id, '奶粉账户', { accountId: id }, request.ip).run('登记人工收款并结算',
       async () => {
         const { kind, yuan, reference, endAt, expectedMilk } = (request.body as any) ?? {};
         return milkBilling.receivePayment(id, { kind, yuan, reference, endAt, expectedMilk });
@@ -743,7 +745,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     requireValue(!changingCodex.has(target.id), '此环境正在变更账号', 409);
     changingCodex.add(target.id);
     try {
-      const group = audit.start(actor.id, 'Codex 账号池', { uid: target.uid, linuxUser: target.username, username: target.customer });
+      const group = audit.start(actor.id, 'Codex 账号池', { uid: target.uid, linuxUser: target.username, username: target.customer }, request.ip);
       const results = [];
       for (const id of ids) {
         auth(request, true);
@@ -793,7 +795,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.put('/api/admin/quota/reserve-slots', async request => {
     const actor = auth(request, true);
-    return audit.start(actor.id, '任务槽配额', {}).run('更新公共备用槽位数量', async () => milkBilling.setReserveSlotCap((request.body as any)?.override));
+    return audit.start(actor.id, '任务槽配额', {}, request.ip).run('更新公共备用槽位数量', async () => milkBilling.setReserveSlotCap((request.body as any)?.override));
   });
   app.post('/api/logout', async (request, reply) => {
     const session = auth(request, false, true, true);
@@ -806,7 +808,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const a = auth(request), body = request.body as any;
     requireValue(body && body.password === body.repeat, '两次新密码不一致');
     const result = await accounts.changePassword(a.id, request.cookies[cookieName]!, body.oldPassword, body.password);
-    activity.record(String(a.id), 'change_password', '');
+    activity.record(String(a.id), 'change_password', '', undefined, undefined, request.ip);
     return setSession(request, reply, result);
   });
   app.post('/api/account/totp/start', async request => {
@@ -846,7 +848,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.delete<{ Params: { id: string; device: string } }>('/api/admin/accounts/:id/devices/:device', async request => {
     const actor = auth(request, true), accountId = Number(request.params.id);
-    return audit.start(actor.id, '客户设备', { accountId }).run('退出指定设备', async () => {
+    return audit.start(actor.id, '客户设备', { accountId }, request.ip).run('退出指定设备', async () => {
       accounts.kickDevice(accountId, request.params.device);
       return { ok: true };
     });
@@ -857,7 +859,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.post('/api/admin/accounts/:id/totp/unbind', async request => {
     const a = auth(request, true), id = Number((request.params as any).id);
-    return audit.start(a.id, '客户登录验证', { accountId: id }).run('解绑客户 TOTP', async () => {
+    return audit.start(a.id, '客户登录验证', { accountId: id }, request.ip).run('解绑客户 TOTP', async () => {
       accounts.unbindTotp(id, undefined, true);
       return accounts.totpInfo(id);
     });
@@ -931,7 +933,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const user = (await identities()).find(candidate => candidate.uid === uid && managedCustomer(candidate));
     requireValue(user && !deletingCustomers.has(uid), '该受管客户不可用', 404);
     await registered(uid);
-    return audit.start(actor.id, '管理客户 Worker', { uid, linuxUser: user.username }).run(
+    return audit.start(actor.id, '管理客户 Worker', { uid, linuxUser: user.username }, request.ip).run(
       { start: '启动', stop: '停止', restart: '重启' }[action], async () => {
         const result = await jsonUpstream(config.managerSocket, 'POST', '/workers/service', { uid, action }, undefined, 120_000);
         systemSample = undefined;
@@ -991,7 +993,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.delete('/api/admin/accounts/:id', async request => {
     const actor = auth(request, true);
     const id = Number((request.params as any).id);
-    const group = audit.start(actor.id, 'Web 客户账号管理', accountTarget(id));
+    const group = audit.start(actor.id, 'Web 客户账号管理', accountTarget(id), request.ip);
     await group.run('删除 Web 客户账号', () => {
       accounts.remove(id);
       activity.forget(String(id));
@@ -1001,7 +1003,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   app.post('/api/admin/accounts', async request => {
     const actor = auth(request, true), b = request.body as any;
     requireValue(typeof b?.username === 'string' && /^[a-zA-Z0-9_.-]{3,48}$/.test(b.username), '账号名无效');
-    const group = audit.start(actor.id, 'Web 客户账号管理', { username: b.username });
+    const group = audit.start(actor.id, 'Web 客户账号管理', { username: b.username }, request.ip);
     const id = await group.run('创建 Web 客户账号', () => accounts.create(b.username, b.password));
     group.identify({ accountId: id });
     return { id };
@@ -1012,7 +1014,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const configuring = ['enabled', 'reason', 'expiresAt', 'note', 'storageQuota'].some(key => b[key] !== undefined);
     requireValue(b.password !== undefined || configuring, '需要指定有变更的账号字段');
     const id = Number((request.params as any).id);
-    const group = audit.start(actor.id, 'Web 客户账号管理', accountTarget(id));
+    const group = audit.start(actor.id, 'Web 客户账号管理', accountTarget(id), request.ip);
     if (b.password !== undefined) await group.run('修改 Web 客户密码', () => accounts.update(id, undefined, b.password));
     if (configuring) await group.run(b.enabled === undefined ? '更新 Web 客户账号设置' : b.enabled ? '启用 Web 客户账号' : '停用 Web 客户账号', () => accounts.configure(id, b));
     return { ok: true };
@@ -1021,7 +1023,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const actor = auth(request, true), { id, environment } = request.params as { id: string; environment: string };
     const binding = accounts.environments(Number(id)).find(value => value.id === environment);
     requireValue(binding, '运行环境未绑定到此客户', 404);
-    const group = audit.start(actor.id, 'Web 客户账号管理', { ...accountTarget(Number(id)), uid: binding.uid });
+    const group = audit.start(actor.id, 'Web 客户账号管理', { ...accountTarget(Number(id)), uid: binding.uid }, request.ip);
     return group.run('更新账号统一基础任务槽位', () => taskSlots.configure(Number(id), (request.body as any)?.slots, taskSlots.view(Number(id)).rentals
       .reduce<(number | null)[]>((values, row) => { values[Number(row.slot) - 1] = Number(row.expires); return values; }, [])));
   });
@@ -1037,7 +1039,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.put('/api/admin/accounts/:id/task-slots', async request => {
     const actor = auth(request, true), account = Number((request.params as any).id), body = request.body as any;
-    return audit.start(actor.id, '任务槽位', accountTarget(account)).run('调整基础数量及附加租用有效期',
+    return audit.start(actor.id, '任务槽位', accountTarget(account), request.ip).run('调整基础数量及附加租用有效期',
       () => taskSlots.configure(account, body?.base, body?.expiries, body?.settlement));
   });
   app.get('/api/admin/accounts/:id/runtime-slots', async request => {
@@ -1054,18 +1056,18 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.post('/api/admin/accounts/:id/runtime-slots/purchase', async request => {
     const actor = auth(request, true), id = Number((request.params as any).id);
-    return audit.start(actor.id, '运行环境槽位', accountTarget(id)).run('购买或调整租用槽位',
+    return audit.start(actor.id, '运行环境槽位', accountTarget(id), request.ip).run('购买或调整租用槽位',
       () => runtimeSlots.purchase(id, (request.body as any) ?? {}));
   });
   app.put('/api/admin/accounts/:id/runtime-slots/:environment', async request => {
     const actor = auth(request, true), params = request.params as any, id = Number(params.id);
-    return audit.start(actor.id, '运行环境槽位', accountTarget(id)).run('调整环境占用槽位',
+    return audit.start(actor.id, '运行环境槽位', accountTarget(id), request.ip).run('调整环境占用槽位',
       () => runtimeSlots.assign(id, params.environment, (request.body as any)?.slot));
   });
   const deletingCustomers = new Set<number>();
   app.post('/api/admin/accounts/:id/support-link', async request => {
     const actor = auth(request, true), id = Number((request.params as any).id);
-    return audit.start(actor.id, '客户技术支持', accountTarget(id)).run('生成一次性支持链接',
+    return audit.start(actor.id, '客户技术支持', accountTarget(id), request.ip).run('生成一次性支持链接',
       () => support.create(id, request.cookies[cookieName]!));
   });
   app.post('/api/support/redeem', async (request, reply) => {
@@ -1073,8 +1075,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     requireValue(typeof request.headers.origin === 'string' &&
       (!request.headers['sec-fetch-site'] || request.headers['sec-fetch-site'] === 'same-origin'), '请求来源不允许', 403);
     const result = support.redeem((request.body as { token?: unknown } | undefined)?.token, (actor, customer) => {
-      audit.start(actor, '客户技术支持', accountTarget(customer)).record('通过一次性链接登录客户工作台', 'succeeded');
-      activity.record(String(customer), 'support_login', '');
+      audit.start(actor, '客户技术支持', accountTarget(customer), request.ip).record('通过一次性链接登录客户工作台', 'succeeded');
+      activity.record(String(customer), 'support_login', '', undefined, undefined, request.ip);
     });
     return setSession(request, reply, result);
   });
@@ -1090,13 +1092,13 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.put('/api/admin/accounts/:id/model-policy', async request => {
     const actor = auth(request, true), id = Number((request.params as any).id);
-    return audit.start(actor.id, 'Web 客户账号管理', accountTarget(id)).run('修改模型限制', () => accounts.setModelPolicy(id, request.body));
+    return audit.start(actor.id, 'Web 客户账号管理', accountTarget(id), request.ip).run('修改模型限制', () => accounts.setModelPolicy(id, request.body));
   });
   app.put('/api/admin/accounts/:id/binding', async request => {
     const actor = auth(request, true), uid = (request.body as any)?.uid;
     requireValue(uid === null || Number.isSafeInteger(uid), '绑定UID无效');
     const id = Number((request.params as any).id);
-    const group = audit.start(actor.id, 'Linux 环境绑定', { ...accountTarget(id), uid: uid ?? accounts.get(id)?.worker_uid ?? undefined });
+    const group = audit.start(actor.id, 'Linux 环境绑定', { ...accountTarget(id), uid: uid ?? accounts.get(id)?.worker_uid ?? undefined }, request.ip);
     await group.run(uid === null ? '解除 Web 客户与 Linux 用户的绑定' : '绑定 Web 客户与 Linux 用户', async () => {
       if (uid !== null) {
         requireValue(!provisioningAccounts.has(id), '此账号正在创建运行环境', 409);
@@ -1115,7 +1117,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     requireValue(Number.isSafeInteger(uid), '绑定 UID 无效');
     const user = (await identities()).find(u => u.uid === uid && managedCustomer(u));
     requireValue(user, '只允许绑定本系统创建的普通 Linux 客户', 403);
-    const group = audit.start(actor.id, 'Linux 环境绑定', { ...accountTarget(id), uid, linuxUser: user.username });
+    const group = audit.start(actor.id, 'Linux 环境绑定', { ...accountTarget(id), uid, linuxUser: user.username }, request.ip);
     await group.run('绑定 Web 客户与 Linux 用户', async () => {
       await health(uid);
       requireValue(!deletingCustomers.has(uid), '该 Linux 客户正在清理，暂不能绑定', 409);
@@ -1128,7 +1130,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const actor = auth(request, true), { id, environment } = request.params as { id: string; environment: string };
     const accountId = Number(id), binding = accounts.environments(accountId).find(item => item.id === environment);
     requireValue(binding, '运行环境未绑定', 404);
-    const group = audit.start(actor.id, 'Linux 环境绑定', { ...accountTarget(accountId), uid: binding.uid });
+    const group = audit.start(actor.id, 'Linux 环境绑定', { ...accountTarget(accountId), uid: binding.uid }, request.ip);
     await group.run('解除 Web 客户与 Linux 用户的绑定', async () => {
       await collectLogins(accountId, binding).catch(() => {});
       accounts.removeEnvironment(accountId, environment);
@@ -1182,7 +1184,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const actor = auth(request, true), uid = Number((request.params as any).uid);
     const user = (await identities()).find(u => u.uid === uid && managedCustomer(u));
     requireValue(user, '受管 Linux 客户不存在', 404);
-    const group = audit.start(actor.id, 'Linux 环境管理', { uid, linuxUser: user.username });
+    const group = audit.start(actor.id, 'Linux 环境管理', { uid, linuxUser: user.username }, request.ip);
     await group.run('修改运行环境备注', () => accounts.setEnvironmentLabel(uid, (request.body as any)?.label));
     return { ok: true };
   });
@@ -1194,7 +1196,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const actor = auth(request, true), uid = Number((request.params as any).uid);
     const user = (await identities()).find(u => u.uid === uid && managedCustomer(u));
     requireValue(user && !deletingCustomers.has(uid), '目标受管 Linux 客户不可用', 404);
-    const group = audit.start(actor.id, '管理客户终端', { uid, linuxUser: user.username });
+    const group = audit.start(actor.id, '管理客户终端', { uid, linuxUser: user.username }, request.ip);
     return group.run('打开客户终端', async () => {
       const worker = await health(uid, 8000);
       requireValue(!deletingCustomers.has(uid), '该 Linux 客户正在清理', 409);
@@ -1240,7 +1242,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const user = (await identities()).find(u => u.uid === uid && managedCustomer(u));
     requireValue(user, '只管理本系统创建的普通客户Linux账号', 403);
     requireValue(!accounts.bound(uid) && !deletingCustomers.has(uid), '请先解除 Web 绑定或等待清理完成', 409);
-    const group = audit.start(actor.id, '客户 Linux 残留管理', { uid, linuxUser: user.username });
+    const group = audit.start(actor.id, '客户 Linux 残留管理', { uid, linuxUser: user.username }, request.ip);
     deletingCustomers.add(uid);
     try { return await group.run('请求停止客户会话进程', () => jsonUpstream(config.managerSocket, 'POST', '/customers/stop', { uid, process: (request.body as any)?.process })); }
     finally { deletingCustomers.delete(uid); }
@@ -1250,7 +1252,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const user = (await identities()).find(u => u.uid === uid && managedCustomer(u));
     requireValue(user, '只管理本系统创建的普通客户Linux账号', 403);
     requireValue(!deletingCustomers.has(uid), '该 Linux 客户正在清理', 409);
-    const group = audit.start(actor.id, '删除客户 Linux 环境', { uid, linuxUser: user.username });
+    const group = audit.start(actor.id, '删除客户 Linux 环境', { uid, linuxUser: user.username }, request.ip);
     if (accounts.bound(uid)) {
       group.record('删除 Linux 用户', 'failed');
       group.record('清理 Linux 用户残留', 'skipped');
@@ -1278,7 +1280,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const target = accounts.get(b.accountId);
     requireValue(target && !target.admin, '请选择普通 Web 客户账号');
     requireValue(typeof b.linuxUser === 'string' && /^codex-user-[a-z][a-z0-9-]{0,20}$/.test(b.linuxUser), '受管Linux用户名无效');
-    const group = audit.start(actor.id, '创建客户 Linux 环境', { ...accountTarget(target.id), linuxUser: b.linuxUser });
+    const group = audit.start(actor.id, '创建客户 Linux 环境', { ...accountTarget(target.id), linuxUser: b.linuxUser }, request.ip);
     requireValue(!provisioningAccounts.has(target.id), '此账号正在创建运行环境', 409);
     runtimeSlots.checkSpace(target.id);
     provisioningAccounts.add(target.id);
@@ -1470,6 +1472,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     }
     if (method !== 'GET' || target === '/files/download' || target === '/desktop/file') tasks.touch(environment.id);
     const headers = { 'x-codex-environment': environment.id, 'x-codex-task-slots': String(taskSlots.base(a.id)),
+      'x-codex-client-ip': request.ip,
       'x-codex-storage-quota': String(a.storage_quota),
       'x-codex-model-policy': JSON.stringify(accounts.modelPolicy(a.id)),
       ...(operation ? { 'x-codex-billing-operation': operation } : {}),
@@ -1551,7 +1554,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (kind && response.statusCode && response.statusCode >= 200 && response.statusCode < 300) {
       reply.raw.once('finish', () => {
         try {
-          if (accounts.session(request.cookies[cookieName])?.id === a.id) activity.record(String(a.id), kind, environment.id);
+          if (accounts.session(request.cookies[cookieName])?.id === a.id) activity.record(String(a.id), kind, environment.id, undefined, undefined, request.ip);
         }
         catch { request.log.error('Customer activity record failed'); }
       });
@@ -1721,7 +1724,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.post('/api/admin/codex-usage/rates', async request => {
     const administrator = auth(request, true);
-    const group = audit.start(administrator.id, '新增 Codex 官方费率版本', {});
+    const group = audit.start(administrator.id, '新增 Codex 官方费率版本', {}, request.ip);
     return group.run('保存估算费率', async () => usageLedger.addRate(request.body));
   });
   const homeAlerts = audience === 'client' ? new HomeStorageAlerts(accounts.db, async () => {

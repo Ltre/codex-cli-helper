@@ -157,7 +157,7 @@ func TestLocalMutationRejectsStaleAndConflictingTargets(t *testing.T) {
 	}
 }
 
-func fakeDesktopAPI(t *testing.T) *httptest.Server {
+func fakeDesktopAPI(t *testing.T, multiple ...bool) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -183,10 +183,16 @@ func fakeDesktopAPI(t *testing.T) *httptest.Server {
 			if name == "bob" {
 				id = 2
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"csrf": "csrf-" + name, "account": customer{ID: id, Username: name, Environments: []environment{{ID: "env-" + name, Label: name}}}})
+			envs := []environment{{ID: "env-" + name, Label: name}}
+			if len(multiple) > 0 && multiple[0] {
+				envs = append(envs, environment{ID: "second-" + name, Label: "second " + name})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"csrf": "csrf-" + name, "account": customer{ID: id, Username: name, Environments: envs}})
 			return
 		}
-		if cookie == nil || r.URL.Query().Get("environment") != "env-"+name || r.Header.Get("X-CSRF-Token") != "csrf-"+name {
+		requested := r.URL.Query().Get("environment")
+		valid := requested == "env-"+name || len(multiple) > 0 && multiple[0] && requested == "second-"+name
+		if cookie == nil || !valid || r.Header.Get("X-CSRF-Token") != "csrf-"+name {
 			http.Error(w, "wrong account", 403)
 			return
 		}

@@ -293,6 +293,8 @@ export class CodexPool {
     try {
       const state = await this.observe(env);
       requireValue(state.records.some(row => row.account.id === id), '该环境未绑定此账号', 409);
+      // observe() persists the account and, when available, seals its credentials before removing the last link.
+      requireValue(this.account(id), '账号尚未保存到账号池，暂不能解绑', 409);
       await remove(state.generation, state.current === id);
       requireValue(!(await this.observe(env)).records.some(item => item.account.id === id), '解绑结果待核对，请刷新', 409);
     } finally { this.working.delete(id); }

@@ -4,7 +4,7 @@ export type ConversationStep = { id: string; label: string; text?: string; outpu
 export type MessageAttachment = { path: string; image: boolean };
 export type RuleMessage = { messageId: string; originalPrompt: string; composedPrompt: string; changed: boolean;
   appliedRules: { filename: string; path: string; scope: 'user' | 'session' | 'both'; injectContent: boolean }[] };
-export type ConversationMessage = { id: string; role: 'user' | 'assistant' | 'operation'; text: string;
+export type ConversationMessage = { prompt?: InputPrompt; id: string; role: 'user' | 'assistant' | 'operation'; text: string;
   time?: string; turnId?: string; itemId?: string; phase?: 'final_answer'; step?: ConversationStep; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage };
 export type PreviewAttempt = { context: string; url: string; index: number; fallback: boolean;
   phase: 'request' | 'http' | 'response' | 'transfer' | 'decode' | 'ready'; status?: number; code?: string; history?: boolean };
@@ -13,7 +13,7 @@ export type InputPrompt = { id: string; blocking: boolean; questions: { id: stri
 
 export type LiveTurn = {
   busy: boolean; userText: string; userItemId?: string; turnId?: string; status: string; revision: number; startedAt?: string;
-  messages: { id: string; text: string; done: boolean; order?: number; phase?: 'final_answer' }[];
+  messages: { id: string; text: string; prompt?: InputPrompt; done: boolean; order?: number; phase?: 'final_answer' }[];
   progress: ConversationStep[];
   approvals: { id: string; title: string; details?: string; canAccept: boolean; canAcceptForSession?: boolean }[];
   questions?: InputPrompt[];
@@ -79,14 +79,14 @@ export function mergeTranscript(history: ConversationMessage[], turns: LiveTurn[
       ...followups.map(item => ({ id: 'live:' + turnKey + ':' + item.id, role: 'user' as const,
         itemId: item.awaitingNativeId ? undefined : item.id, text: item.text,
         order: item.order, attachments: item.attachments, ruleMessage: item.ruleMessage })),
-      ...turn.messages.map(item => ({ id: 'live:' + turnKey + ':' + item.id, role: 'assistant' as const, itemId: item.id, text: item.text, order: item.order, phase: item.phase })),
+      ...turn.messages.map(item => ({ id: 'live:' + turnKey + ':' + item.id, role: 'assistant' as const, itemId: item.id, text: item.text, order: item.order, phase: item.phase, prompt: item.prompt })),
       ...turn.progress.map(step => ({ id: 'live:' + turnKey + ':op:' + step.id, role: 'operation' as const, itemId: step.id, text: '', step, order: step.order })),
     ];
     const items: ConversationMessage[] = [
       first,
       ...body.sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity)),
     ].map(item => ({ ...item, turnId: turn.turnId }));
-    for (const item of items.filter(item => item.text || item.step || item.attachments?.length)) {
+    for (const item of items.filter(item => item.text || item.step || item.prompt || item.attachments?.length)) {
       const index = messages.findIndex((message, index) => {
         if (message.role !== item.role) return false;
         if (message.ruleMessage && item.ruleMessage) return message.ruleMessage.messageId === item.ruleMessage.messageId;
@@ -104,7 +104,7 @@ export function mergeTranscript(history: ConversationMessage[], turns: LiveTurn[
         messages.splice(index, 1);
         const step = item.step && message.step?.imageHistory && item.step.image === message.step.image && item.step.imageSource === message.step.imageSource
           ? { ...item.step, imageHistory: message.step.imageHistory } : item.step ?? message.step;
-        messages.splice(destination, 0, { ...message, turnId: message.turnId ?? turn.turnId, step, phase: item.phase ?? message.phase,
+        messages.splice(destination, 0, { ...message, turnId: message.turnId ?? turn.turnId, step, phase: item.phase ?? message.phase, prompt: item.prompt ?? message.prompt,
           ...(item.ruleMessage ? { ruleMessage: item.ruleMessage, text: item.text } : {}),
           ...(item.attachments?.length ? { attachments: item.attachments, text: item.text } : {}) });
         position = destination + 1;

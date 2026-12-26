@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { Accounts } from '../apps/server/accounts.js';
-import { CodexUsageLedger } from '../apps/server/codex-usage-ledger.js';
+import { CodexUsageLedger, lowestCostModel } from '../apps/server/codex-usage-ledger.js';
 import { readUsageRow, WorkerCodexUsage, type UsageEvent } from '../apps/server/codex-usage-source.js';
 
 const start = Date.parse('2026-12-23T13:05:00+08:00');
@@ -14,6 +14,16 @@ const record = (patch: Partial<UsageEvent> = {}): UsageEvent => ({
   owner: envA, thread: 'thread-a', parent: '', turn: 'turn-a', rootTurn: 'turn-a', model: 'gpt-6.2-sol',
   requested: 'gpt-6.2-sol', modelLabel: '历史模型名', effort: 'high', speed: 'standard', source: 'rollout:0.174.0',
   tokens: { input: 10_000, cached: 2_000, output: 1_000, reasoning: 500, cacheWrite: 0 }, ...patch,
+});
+
+test('default model uses available standard rates and respects model restrictions', () => {
+  const models = ['gpt-6.3-astra', 'gpt-6.1-terra', 'gpt-6-luna', 'unknown'].map(model => ({
+    model, isDefault: model.endsWith('astra'), defaultEffort: 'medium',
+  }));
+  assert.equal(lowestCostModel(models, []), 'gpt-6-luna');
+  assert.equal(lowestCostModel(models, [{ model: 'gpt-6-luna', effort: '*' }]), 'gpt-6.1-terra');
+  assert.equal(lowestCostModel(models.slice(0, 2), []), 'gpt-6.1-terra');
+  assert.equal(lowestCostModel(models.slice(-1), []), undefined);
 });
 
 test('Rollout counters count each increment once and preserve observed turn metadata', () => {

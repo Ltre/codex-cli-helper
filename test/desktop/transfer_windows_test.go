@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -52,16 +53,21 @@ func TestLogoutBeforeSavedAccountsFinishRestoring(t *testing.T) {
 
 func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 	configureRendering()
-	t.Setenv("APPDATA", t.TempDir())
-	server := fakeDesktopAPI(t)
-	defer server.Close()
-	alice, err := loginWeb(context.Background(), server.URL, "alice", "fixture")
-	if err != nil {
-		t.Fatal(err)
+	if url := os.Getenv("DESKTOP_RESTART_FIXTURE"); url != "" {
+		desktopStateDirectory = os.Getenv("DESKTOP_RESTART_STATE")
+		checkRestartedUI(t, url, os.Getenv("DESKTOP_RESTART_DIRECTORY"))
+		return
 	}
-	bob, err := loginWeb(context.Background(), server.URL, "bob", "fixture")
-	if err != nil {
-		t.Fatal(err)
+	t.Setenv("APPDATA", t.TempDir())
+	server := fakeDesktopAPI(t, true)
+	defer server.Close()
+	var clients []*webClient
+	for _, name := range []string{"alice", "bob"} {
+		client, err := loginWeb(context.Background(), server.URL, name, "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		clients = append(clients, client)
 	}
 	root := t.TempDir()
 	old := desktopStateDirectory
@@ -72,19 +78,99 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := filepath.Join(filepath.Dir(executable), desktopStateDirectory)
-	saved := &desktopUI{dataDir: data}
-	saved.loadWorkspaceLocation()
-	saved.loadLocalFolders()
-	saved.addAccount(bob)
-	saved.saveSelection()
-	saved.rememberLocalFolder(bob.key().scope()+"|env-bob", root)
-	if err := saveSessions(endpointSessionFile(data, server.URL), []*webClient{alice, bob}); err != nil {
+	if err := saveSessions(endpointSessionFile(data, server.URL), clients); err != nil {
 		t.Fatal(err)
 	}
 	var ui *desktopUI
 	var startup error
-	screen, err := unison.StartHeadless(unison.HeadlessConfig{Width: 1440, Height: 900}, unison.StartupFinishedCallback(func() {
+	start := func() {
 		ui, startup = startUI(server.URL)
+		if startup == nil {
+			ui.window.Show()
+		}
+	}
+	screen, err := unison.StartHeadless(unison.HeadlessConfig{Width: 1440, Height: 900}, unison.StartupFinishedCallback(start))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Stop()
+	wait := func(label string, ready func() bool) {
+		t.Helper()
+		for i := 0; i < 160; i++ {
+			var done bool
+			screen.Do(func() {
+				done = startup == nil && !ui.checking && ui.current != nil && ui.local.loaded && ready()
+			})
+			if done {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("did not restore %s: %v", label, startup)
+	}
+	wait("two accounts", func() bool { return len(ui.accounts) == 2 })
+	selectAccount := func(name string) {
+		screen.Do(func() {
+			ui.accountToggle.ClickCallback()
+			for i, account := range ui.accounts {
+				if account.client.account.Username == name {
+					ui.accountPopup.Children()[i].Self.(*unison.Button).ClickCallback()
+					break
+				}
+			}
+		})
+		wait(name, func() bool { return ui.current.client.account.Username == name })
+	}
+	selectEnv := func(index int) {
+		screen.Do(func() {
+			heading := ui.remotePane(ui.current).heading.Children()
+			heading[len(heading)-1].Self.(*unison.Button).ClickCallback()
+			ui.accountPopup.Children()[index].Self.(*unison.Button).ClickCallback()
+		})
+		wait("environment", func() bool {
+			return ui.current.selected.ID == ui.current.environments()[index].ID && ui.remotePane(ui.current).loaded
+		})
+	}
+	folders := make(map[string]string)
+	for _, name := range []string{"alice", "bob"} {
+		selectAccount(name)
+		for index := range 2 {
+			selectEnv(index)
+			dir := t.TempDir()
+			screen.Do(func() {
+				folders[ui.current.selected.ID] = dir
+				ui.loadPane(ui.local, nil, environment{}, dir, false)
+			})
+			wait(dir, func() bool { return ui.local.directory == dir })
+		}
+	}
+	screen.Do(func() { ui.window.AttemptClose() })
+	// Simulate a new download. The adjacent directory contains only the DPAPI sessions.
+	next := filepath.Join(t.TempDir(), "CodexCH.exe")
+	binary, err := os.ReadFile(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(next, binary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSessions(endpointSessionFile(filepath.Join(filepath.Dir(next), desktopStateDirectory), server.URL), clients); err != nil {
+		t.Fatal(err)
+	}
+	restart := exec.Command(next, "-test.run=^TestDesktopRestoresSelectedEnvironmentAndLocalDirectory$")
+	restart.Env = append(os.Environ(), "DESKTOP_RESTART_FIXTURE="+server.URL, "DESKTOP_RESTART_STATE="+desktopStateDirectory,
+		"DESKTOP_RESTART_DIRECTORY="+folders["second-bob"])
+	if output, err := restart.CombinedOutput(); err != nil {
+		t.Fatalf("restarted process: %v %s", err, output)
+	}
+}
+
+func checkRestartedUI(t *testing.T, url, directory string) {
+	t.Helper()
+	var ui *desktopUI
+	var startup error
+	screen, err := unison.StartHeadless(unison.HeadlessConfig{Width: 1440, Height: 900}, unison.StartupFinishedCallback(func() {
+		ui, startup = startUI(url)
 		if startup == nil {
 			ui.window.Show()
 		}
@@ -96,18 +182,18 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 	if startup != nil {
 		t.Fatal(startup)
 	}
-	for i := 0; i < 100; i++ {
+	for i := 0; i < 160; i++ {
 		var ready bool
 		screen.Do(func() {
-			ready = !ui.checking && ui.current != nil && ui.current.client.account.ID == bob.account.ID &&
-				ui.current.selected.ID == "env-bob" && ui.local.loaded && ui.local.directory == root
+			ready = !ui.checking && ui.current != nil && ui.current.client.account.Username == "bob" &&
+				ui.current.selected.ID == "second-bob" && ui.remotePane(ui.current).loaded && ui.local.loaded && ui.local.directory == directory
 		})
 		if ready {
 			return
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	t.Fatal("restored UI did not show the saved account, environment and local directory")
+	t.Fatal("restarted process did not restore bob, second environment and local directory")
 }
 
 func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {

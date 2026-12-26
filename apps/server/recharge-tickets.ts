@@ -195,6 +195,16 @@ export class RechargeTickets {
     }
     return this.detail(id);
   }
+  runtimeQuote(id: string, target?: number) {
+    const order = this.runtimeOrder(id);
+    const { current, environments } = this.runtime.view(order.account);
+    const minimum = Math.max(1, environments.filter(env => env.slot !== null && Number(env.slot) > 0).length);
+    const maximum = slotPrices.length - 1;
+    // An older ticket can request fewer slots than are now occupied. Quote a new target for review.
+    const slots = target ?? (order.slots < minimum ? Math.min(current + 1, maximum) : order.slots);
+    const quote = this.runtime.quote(order.account, slots, order.months);
+    return { ...quote, slots, minimum, maximum, yuan: quote.total / milkPerYuan, milkPerYuan };
+  }
   runtimeOrder(id: string) {
     const row = this.db.prepare('SELECT account,items,status FROM recharge_tickets WHERE id=?').get(id);
     requireValue(row && row.status === 'pending', '只能代办待处理工单', 409);

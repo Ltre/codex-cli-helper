@@ -8,13 +8,15 @@ export class BusinessAudit {
   constructor(private db: DatabaseSync) {
     db.exec(`CREATE TABLE IF NOT EXISTS admin_business_audit (
       id INTEGER PRIMARY KEY, started TEXT NOT NULL, actorId INTEGER NOT NULL,
-      groupName TEXT NOT NULL, target TEXT NOT NULL, steps TEXT NOT NULL
+      groupName TEXT NOT NULL, target TEXT NOT NULL, steps TEXT NOT NULL, ip TEXT
     )`);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('admin_business_audit') WHERE name='ip'").get())
+      db.exec('ALTER TABLE admin_business_audit ADD COLUMN ip TEXT');
   }
 
-  start(actorId: number, groupName: string, target: Target) {
-    const id = Number(this.db.prepare('INSERT INTO admin_business_audit(started,actorId,groupName,target,steps) VALUES(?,?,?,?,?)')
-      .run(new Date().toISOString(), actorId, groupName, JSON.stringify(target), '[]').lastInsertRowid);
+  start(actorId: number, groupName: string, target: Target, ip: string | null = null) {
+    const id = Number(this.db.prepare('INSERT INTO admin_business_audit(started,actorId,groupName,target,steps,ip) VALUES(?,?,?,?,?,?)')
+      .run(new Date().toISOString(), actorId, groupName, JSON.stringify(target), '[]', ip).lastInsertRowid);
     const steps: Step[] = [];
     const persist = () => this.db.prepare('UPDATE admin_business_audit SET steps=?,target=? WHERE id=?')
       .run(JSON.stringify(steps), JSON.stringify(target), id);

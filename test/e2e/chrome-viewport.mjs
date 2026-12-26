@@ -95,6 +95,7 @@ try {
     })()`);
     await evaluate(`fetch('/api/fixture-delay-quota').then(() => [...document.querySelectorAll('.settings-card button')].find(button=>button.textContent.trim()==='刷新额度').click())`);
     await until(`document.querySelector('.settings-card button.is-loading') !== null`);
+    await until(`document.querySelector('.quota-loading')?.getBoundingClientRect().height >= 140`);
     await wait(100);
     await evaluate(`[...document.querySelectorAll('.codex-binding-actions button')].find(button=>button.textContent.trim()==='切换使用').click()`);
     await until(`document.querySelector('.codex-binding-row:last-of-type .composer-glow.tracing') !== null`);
@@ -118,6 +119,43 @@ try {
     const { checkFollowup } = await import('./workspace-261225-browser.mjs');
     featureChecks = await checkFollowup(send, url);
   }
+  if (process.argv.includes('--check-q261226-questions')) {
+    const run = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      const until = async (fn) => {
+        for (let i = 0; i < 160; i++) {
+          if (fn()) return;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        throw Error('Missing ' + fn + ' ' + document.querySelector('.codex-question')?.innerText + ' ' + (await (await fetch('/api/fixture-answer')).text()));
+      };
+      await until(() => document.querySelector('.session'));
+      document.querySelector('.session').click();
+      await until(() => document.querySelectorAll('.codex-question fieldset').length === 3);
+      await until(() => document.querySelector('.composer')?.textContent.includes('GPT-6 Luna'));
+      await until(() => document.querySelectorAll('.gallery-thumbnails img').length === 17);
+      const buttons = [...document.querySelectorAll('.gallery-thumbnails button')];
+      const boxes = buttons.map(button => button.getBoundingClientRect());
+      if (!boxes.every((box,i) => box.height >= 35 && Math.abs(box.height - box.width) < 1 && (!i || box.top > boxes[i-1].bottom))) throw Error('Overlapping thumbnails');
+      const strip = buttons[0].parentNode;
+      strip.scrollTop = strip.scrollHeight;
+      buttons.at(-1).click();
+      if (strip.scrollTop === 0 || boxes.at(-1).height > strip.clientHeight) throw Error('Bad gallery scroll');
+      const input = document.querySelector('.composer-editor textarea');
+      input.value = '保留草稿';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      const fields = [...document.querySelectorAll('.codex-question fieldset')];
+      for (const field of fields) field.querySelectorAll('label')[1].click();
+      await until(() => !document.querySelector('.codex-question button').disabled);
+      document.querySelector('.codex-question button').click();
+      await until(() => !document.querySelector('.codex-question') || document.querySelector('.codex-question button:disabled')?.innerText.includes('已提交'));
+      const reply = await (await fetch('/api/fixture-answer')).json();
+      if (reply.mode !== 'steer' || reply.expectedTurnId !== 'question-turn' || reply.questionId !== 'question-item' ||
+          !['茶','山里','电影'].every(value => reply.text.includes(value)) || input.value !== '保留草稿') throw Error('Answer mismatch');
+      return { questions: 3, selected: 3, steer: true, draft: true, gallery: 17, model: 'GPT-6 Luna' };
+    })()` });
+    if (run.exceptionDetails) throw Error(run.exceptionDetails.exception.description);
+    featureChecks = run.result.value;
+  }
   if (process.argv.includes('--check-q261226-pool')) {
     const run = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
       const wait = async (find) => {
@@ -130,10 +168,34 @@ try {
       };
       const click = async (selector, text) => (await wait(() => [...document.querySelectorAll(selector)]
         .find(el => el.getClientRects().length && !el.disabled && el.textContent.includes(text)))).click();
+      const track = document.querySelector('.admin-main-tabs .el-tabs__nav');
+      const right = document.querySelector('.admin-main-tabs .el-tabs__nav-next');
+      const left = document.querySelector('.admin-main-tabs .el-tabs__nav-prev');
+      const hover = (arrow, type) => arrow.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'mouse' }));
+      const first = track.getBoundingClientRect().left;
+      hover(right, 'pointerover');
+      await wait(() => track.getBoundingClientRect().left < first - 15);
+      hover(right, 'pointerout');
+      await new Promise(resolve => setTimeout(resolve, 400));
+      const moved = track.getBoundingClientRect().left;
+      hover(left, 'pointerover');
+      await wait(() => track.getBoundingClientRect().left > moved + 5);
+      hover(left, 'pointerout');
       const pool = document.querySelector('#tab-codex-pool');
       if (pool?.nextElementSibling?.id !== 'tab-backups') throw Error('Wrong tab position');
       pool.click();
-      await wait(() => document.querySelectorAll('.pool-name').length === 2);
+      await wait(() => document.querySelectorAll('.pool tbody tr').length === 2);
+      const rows = [...document.querySelectorAll('.pool tbody tr')];
+      const checks = [...document.querySelectorAll('.pool .el-checkbox input')];
+      rows[0].querySelector('td:nth-child(2)').click();
+      await wait(() => checks[0].checked);
+      rows[0].click();
+      await wait(() => !checks[0].checked);
+      rows[1].querySelector('button').click();
+      await wait(() => document.querySelector('.pool-bindings'));
+      if (checks.some(input => input.checked)) throw Error('View toggled a row');
+      document.querySelector('.pool-bindings .el-dialog__headerbtn').click();
+      await wait(() => !document.querySelector('.pool-bindings'));
       for (const input of document.querySelectorAll('.pool .el-checkbox input')) {
         input.click();
         await new Promise(resolve => requestAnimationFrame(resolve));
@@ -143,10 +205,13 @@ try {
       await click('.pool-actions button', '绑定所选账号（2）');
       await click('.el-message-box__btns .el-button--primary', '绑定');
       await wait(() => document.querySelector('.pool-actions small')?.textContent.includes('已绑定 2 个'));
-      await click('.pool-name', 'second@example.test');
+      await click('.pool tbody tr:nth-child(2) button', '查看');
+      if (!checks.every(input => input.checked)) throw Error('Lost checked row');
       await click('.pool-bindings button', '解绑');
       await click('.el-message-box__btns .el-button--primary', '解绑');
       await wait(() => document.querySelector('.pool-bindings')?.textContent.includes('暂无绑定'));
+      document.querySelector('.pool-bindings .el-dialog__headerbtn').click();
+      await wait(() => !document.querySelector('.pool-bindings'));
       document.querySelector('#tab-users').click();
       await wait(() => document.querySelector('#pane-users .el-table__body tr'));
       if (document.querySelector('#pane-users th')?.closest('thead').textContent.includes('HOME')) throw Error('HOME column remains');
@@ -155,7 +220,30 @@ try {
       shell.nextElementSibling.click();
       await wait(() => document.querySelector('.el-dialog .pool')?.textContent.includes('first@example.test'));
       if (document.querySelector('.el-dialog .pool').textContent.includes('second@example.test')) throw Error('Unbound account listed');
-      return { pool: true, batch: true, duplicateSkipped: true, unbind: true, linuxUser: true };
+      await wait(() => !document.querySelector('.el-message-box'));
+      await click('.el-dialog .pool button', '解绑');
+      await wait(() => document.querySelector('.el-message-box')?.innerText.includes('first@example.test'));
+      await click('.el-message-box__btns .el-button--primary', '解绑');
+      await wait(() => document.querySelector('.el-dialog .pool')?.textContent.includes('已绑定 0 个账号'));
+      document.querySelector('.el-dialog .pool').closest('.el-dialog').querySelector('.el-dialog__headerbtn').click();
+      await wait(() => !document.querySelector('.el-dialog .pool'));
+      document.querySelector('#tab-audit').click();
+      await wait(() => document.querySelector('#pane-audit')?.innerText.includes('2001:db8::1'));
+      document.querySelector('#tab-activity').click();
+      await wait(() => document.querySelector('#pane-activity')?.innerText.includes('192.0.2.1'));
+      document.querySelector('#tab-recharge').click();
+      await click('#pane-recharge button', '查看');
+      await click('.el-dialog button', '核算并代办运行环境槽位租用');
+      await wait(() => document.querySelector('.el-dialog')?.innerText.includes('现按 11 个核算'));
+      await click('.el-dialog button', '代办并行任务槽位租用');
+      const input = await wait(() => [...document.querySelectorAll('.el-dialog input[type=number][step="0.01"]')].find(el =>
+        el.closest('.el-form-item')?.innerText.includes('实收人民币')));
+      input.value = '5.01';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      if (!input.checkValidity()) throw Error(input.validationMessage);
+      await wait(() => [...document.querySelectorAll('.el-dialog button')].some(el => el.innerText.includes('确认到账并办理') && !el.disabled));
+      return { pool: true, batch: true, duplicateSkipped: true, unbind: true, linuxUser: true, auditIP: true, rental: true, cents: true, hover: true };
     })()` });
     if (run.exceptionDetails) throw Error(run.exceptionDetails.exception.description);
     featureChecks = run.result.value;

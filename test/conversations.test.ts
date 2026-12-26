@@ -11,6 +11,25 @@ import { Conversations } from '../apps/server/conversations.js';
 import { Rollouts } from '../apps/server/rollouts.js';
 import { AppError } from '../apps/server/common.js';
 
+test('native async questions keep their options when reading an old rollout', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'async-question-'));
+  const rollouts = new Rollouts(root);
+  try {
+    const item = { type: 'AgentMessage', id: 'question', phase: 'final_answer', delivery: 'async',
+      content: [{ type: 'Text', text: '选择颜色？' }], questions: [{ title: '选择颜色？', options: ['蓝色', '橙色'] }] };
+    const event = (value: unknown) => JSON.stringify({ type: 'event_msg', payload: { type: 'item_completed', turn_id: 'turn', item: value } });
+    await writeFile(path.join(root, 'rollout-fixture.jsonl'), [event(item), event({ ...item, id: 'normal', delivery: null })].join('\n') + '\n');
+    const [session] = await rollouts.list();
+    const { events } = await rollouts.recent(session.id, 10);
+    assert.equal(events[0].prompt?.questions[0].options[1].label, '橙色');
+    assert.equal(events[0].turnId, 'turn');
+    assert.equal(events[1].prompt, undefined);
+  } finally {
+    await rollouts.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('systemd HOME mask may be mounted rw, but other customer mounts and unsafe worker state fail', () => {
   const home = '/home/codex-user-example';
   const status = 'NoNewPrivs:\t1\nCapEff:\t0000000000000000\n';
@@ -199,7 +218,14 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     assert.deepEqual(calls.find(x => x.method === 'server-response').result, { decision: 'decline' });
     await assert.rejects(c.send(id, { mode: 'steer', text: 'stale', expectedTurnId: 'wrong' }, [], 'environment-a'), /回合已变化/);
     await assert.rejects(c.send(id, { mode: 'queue', text: 'not their turn' }, [], 'environment-b'), /其它连接/);
-    const steered = await c.send(id, { mode: 'steer', text: 'add detail', expectedTurnId: 'turn-test' }, [], 'environment-a');
+    const question = { id: 'async-request', type: 'agentMessage', delivery: 'async', phase: 'final_answer',
+      text: '选择一种颜色', questions: [{ title: '选择一种颜色', options: ['蓝色', '橙色'] }] };
+    notify('item/completed', { item: question });
+    assert.equal(c.live(id, 'environment-a').messages.at(-1)?.prompt?.questions[0].options[1].label, '橙色');
+    assert.throws(() => c.answerQuestion(id, { id: 'async-request', values: {} }, 'environment-a'), /不再有效/);
+    const answer = { mode: 'steer', text: 'add detail', expectedTurnId: 'turn-test', questionId: 'async-request' };
+    const steered = await c.send(id, answer, [], 'environment-a');
+    await assert.rejects(c.send(id, answer, [], 'environment-a'), /不再有效/);
     assert.equal(steered.steered, true);
     const steer = calls.find(x => x.method === 'turn/steer').params;
     assert.equal(steer.expectedTurnId, 'turn-test');

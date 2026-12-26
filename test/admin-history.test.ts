@@ -30,7 +30,9 @@ test('authenticated history pages preserve stored labels and never parse legacy 
     book.db.prepare('UPDATE milk_entries SET occurred=? WHERE id=?').run(1000, old);
     book.db.prepare('INSERT INTO milk_billing_ledger(account_id,username,operation_id,purpose,amount,balance,occurred) VALUES(?,?,?,?,?,?,?)')
       .run(account, 'history-fixture', 'transfer-fixture', 'transfer_up', 1, 4699, 1500);
-    new ClientActivity(book.db).record(String(account), 'upload', '');
+    book.db.exec("CREATE TABLE client_activity(id TEXT PRIMARY KEY,subject TEXT,kind TEXT,occurred INTEGER,environment TEXT)");
+    book.db.prepare("INSERT INTO client_activity VALUES(?,?,?,?,?)").run('legacy', String(account), 'download', 1, '');
+    new ClientActivity(book.db).record(String(account), 'upload', '', Date.now(), 'new', '2001:db8::5');
     app = await gateway({ host: '127.0.0.1', port: 0, stateDir: root, workerRegistry: registry, managerSocket: 'unused' }, path.join(root, 'web'), 'admin');
     assert.equal((await app.inject('/api/admin/milk')).statusCode, 401);
     for (const [index, expected] of ['运行环境槽位租用(多退少补)', 'transfer_up', '运行环境槽位租用'].entries()) {
@@ -42,6 +44,7 @@ test('authenticated history pages preserve stored labels and never parse legacy 
     const audit = await app.inject({ url: '/api/admin/client-activity?page=1&size=150', headers: { cookie } });
     assert.equal(audit.statusCode, 200, audit.body);
     assert.equal(audit.json().records[0].kind, 'upload');
+    assert.deepEqual(audit.json().records.map((row: any) => row.ip), ['2001:db8::5', null]);
     assert.equal(book.milkBilling.statement(account).find(row => row.id === 'manual:' + old)?.purpose, '运行环境槽位租用');
     assert.ok(new CustomerFinance(book.db, book.runtimeSlots).view(account, {}).composition.some(row => row.purpose === '运行环境槽位租用'));
     assert.equal(book.db.prepare('SELECT details FROM runtime_slot_transactions WHERE operation=?').get('old-fixture')?.details, 'unavailable legacy detail');

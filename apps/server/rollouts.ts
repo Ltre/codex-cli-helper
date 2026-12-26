@@ -2,11 +2,12 @@ import { readdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { FileGuard } from './guard.js';
+import { asyncPrompt, type InputPrompt } from './user-input.js';
 import { AppError, requireValue } from './common.js';
 import { completedProgress, isNativeImageGeneration, type Progress } from './turn-progress.js';
 const maxRecord = 16 * 1024 ** 2;
 const pageBytes = 4 * 1024 ** 2;
-type Message = { id: string; role: 'user' | 'assistant' | 'operation'; text: string; time?: string; turnId?: string; itemId?: string; step?: Progress; images?: string[]; phase?: 'final_answer' };
+type Message = { prompt?: InputPrompt; id: string; role: 'user' | 'assistant' | 'operation'; text: string; time?: string; turnId?: string; itemId?: string; step?: Progress; images?: string[]; phase?: 'final_answer' };
 export function assistantMarker(events: Message[]) {
   const latest = events.findLast(event => event.role === 'assistant' && event.text.trim());
   if (!latest) return '';
@@ -35,7 +36,8 @@ function publicMessage(payload: any): Omit<Message, 'id' | 'time'> | undefined {
     .map((part: any) => part.text).join('');
   const hasImage = role === 'user' && item.content.some((part: any) => ['image', 'local_image'].includes(part?.type));
   const images = role === 'user' ? item.content.filter((part: any) => ['local_image', 'localImage'].includes(part?.type) && typeof part.path === 'string').map((part: any) => part.path).slice(0, 8) : [];
-  if (text || hasImage || images.length) return { role, text: text || '［图片］', turnId, itemId: typeof item.id === 'string' ? item.id : undefined,
+  const prompt = asyncPrompt(item);
+  if (text || hasImage || images.length || prompt) return { role, text: text || (prompt ? '' : '［图片］'), ...(prompt && { prompt }), turnId, itemId: typeof item.id === 'string' ? item.id : undefined,
     ...(role === 'assistant' && item.phase === 'final_answer' ? { phase: 'final_answer' as const } : {}), ...(images.length ? { images } : {}) };
 }
 

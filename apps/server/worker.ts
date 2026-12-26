@@ -11,6 +11,7 @@ import { AppError, requireValue, type WorkerConfig } from './common.js';
 import { Conversations } from './conversations.js';
 import { createSessionWorkspace, listSessionWorkspaces } from './session-workspaces.js';
 import { Codex } from './codex.js';
+import { isIP } from 'node:net';
 import { CodexAccount } from './codex-account.js';
 import { CodexCredentials } from './codex-credentials.js';
 import { CustomerTerminal } from './customer-terminal.js';
@@ -89,11 +90,15 @@ export async function worker(config: WorkerConfig) {
   conversations.usage = codexUsage;
   const paidTurns = new PaidTurns(loginDb);
   const activity = new ClientActivity(loginDb);
-  const codexAccount = new CodexAccount(() => nativeClient(config.homeDir), owner => {
-    if (/^[a-f0-9]{32}$/.test(owner)) activity.record(owner, 'codex_login', owner);
+  const loginIP = (request: { headers: Record<string, unknown> }) => {
+    const ip = request.headers['x-codex-client-ip'];
+    return typeof ip === 'string' && isIP(ip) ? ip : undefined;
+  };
+  const codexAccount = new CodexAccount(() => nativeClient(config.homeDir), (owner, ip) => {
+    if (/^[a-f0-9]{32}$/.test(owner)) activity.record(owner, 'codex_login', owner, undefined, undefined, ip);
   });
   const terminal = new CustomerTerminal(config);
-  let staged: { owner: string; path: string; login: CodexAccount; expected?: string; expires?: ReturnType<typeof setTimeout>; checking?: Promise<any> } | undefined;
+  let staged: { owner: string; path: string; login: CodexAccount; ip?: string; expected?: string; expires?: ReturnType<typeof setTimeout>; checking?: Promise<any> } | undefined;
   async function readIdentity(credentialHome?: string, refreshToken = false) {
     const cli = nativeClient(config.homeDir, credentialHome, true);
     try { await cli.ready; return await cli.request('account/read', { refreshToken }); }
@@ -321,6 +326,7 @@ export async function worker(config: WorkerConfig) {
         await clearStaged();
         await changeActive(() => credentials.exclusive(requestOwner, () => credentials.activate(fresh.account.id, refresh => readIdentity(undefined, refresh), fresh)));
       } else await clearStaged();
+      activity.record(requestOwner, 'codex_login', requestOwner, undefined, undefined, attempt.ip);
       return { status: 'ready' as const };
     })().catch(async error => {
       if (staged === attempt) await clearStaged();
@@ -339,7 +345,7 @@ export async function worker(config: WorkerConfig) {
     }
     const environment = owner(request);
     const login = new CodexAccount(() => nativeClient(config.homeDir, stage));
-    staged = { owner: environment, path: stage, login, expected: expected as string | undefined };
+    staged = { owner: environment, path: stage, login, ip: loginIP(request), expected: expected as string | undefined };
     staged.expires = setTimeout(() => { if (!staged?.checking) void clearStaged().catch(() => {}); }, 16 * 60_000).unref();
     try {
       const state = await login.start(mode, apiKey, environment);
@@ -378,7 +384,7 @@ export async function worker(config: WorkerConfig) {
   app.post('/codex/login', async request => {
     const body = request.body as any;
     requireValue(!credentials.view().current && !staged, '请到设置完成已绑定账号或正在进行的登录', 409);
-    try { return await codexAccount.start(body?.mode, body?.apiKey, owner(request)); }
+    try { return await codexAccount.start(body?.mode, body?.apiKey, owner(request), loginIP(request)); }
     finally { if (body && typeof body === 'object') delete body.apiKey; }
   });
   app.post('/codex/callback', async request => codexAccount.submitCallback((request.body as any)?.url, owner(request)));
@@ -723,7 +729,7 @@ export async function worker(config: WorkerConfig) {
     return paidTurns.start(environment, id, (session, body) => sendMessage(session, { ...body, mode: undefined, operation: paidMessageOperation(id) }, environment, true),
       (session, turn) => conversations.paidTurnRunning(session, environment, turn));
   });
-  app.get('/models', async () => conversations.models());
+  app.get('/models', async request => conversations.models(owner(request)));
   app.get('/quota', async (request, reply) => {
     const credentialGeneration = credentials.activeGeneration();
     const result = await conversations.quota(owner(request), credentialGeneration);

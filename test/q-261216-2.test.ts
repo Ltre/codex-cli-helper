@@ -101,6 +101,25 @@ test('recharge tickets expose only owned details and keep submitted and actual m
     assert.equal(tickets.detail(id, account).proof, undefined);
     assert.deepEqual(tickets.detail(id, account).items.slotQuote, quote);
     assert.equal(tickets.detail(id).proof?.length, 1);
+    const changed = randomUUID();
+    await tickets.submit(other, 'other', { id: changed, monthly: 0, months: 1, slots: 1, slotMonths: 1, exchange: 0,
+      expectedSlotYuan: 12, note: '待核对', proof: [proof] });
+    const current = book.runtimeSlots.quote(other, 10, 1);
+    book.runtimeSlots.purchase(other, { operation: randomUUID(), slots: 10, months: 1, expected: current.total },
+      { reference: 'fixture-10', yuan: current.total / 100, milkPerYuan: 100 });
+    for (let uid = 3000; uid <= 3010; uid++) book.addEnvironment(other, uid, true);
+    const revised = tickets.runtimeQuote(changed);
+    assert.deepEqual([revised.minimum, revised.currentSlots, revised.slots, revised.maximum], [10, 10, 11, 11]);
+    assert.throws(() => tickets.runtimeQuote(changed, 12), /1～11/);
+    assert.throws(() => tickets.runtimeQuote(changed, 1), /腾出/);
+    assert.throws(() => book.runtimeSlots.purchase(other, { operation: changed, slots: 11, months: 1, expected: revised.total, expectedDetails: revised.details },
+      { reference: 'fixture-11', yuan: 12, milkPerYuan: 100 }), /实收金额/);
+    book.runtimeSlots.purchase(other, { operation: changed, slots: 11, months: 1, expected: revised.total, expectedDetails: revised.details },
+      { reference: 'fixture-11', yuan: revised.yuan, milkPerYuan: 100 });
+    book.addEnvironment(other, 3011, true);
+    assert.equal(book.runtimeSlots.active(other).size, 12);
+    assert.equal(tickets.detail(changed).items.slots, 1);
+    assert.equal(tickets.detail(changed).results.runtime?.slots, 11);
     const order = tickets.runtimeOrder(id);
     assert.match(order.reference, /^ticket-.*-runtime$/);
     assert.throws(() => book.runtimeSlots.purchase(account, { operation: id, slots: 2, months: 2, expected: quote.total, expectedDetails: [] }), /明细已变化/);

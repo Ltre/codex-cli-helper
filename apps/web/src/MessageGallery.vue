@@ -127,9 +127,19 @@ function choose(index: number) {
 .gallery-arrow.previous { left: 6px; }
 .gallery-arrow.next { right: 6px; }
 .gallery-index { bottom: 6px; padding: 2px 9px; pointer-events: none; font-size: 12px; }
-.gallery-thumbnails { display: grid; grid-template-columns: repeat(var(--gallery-columns), clamp(30px, 12cqw, 66px)); gap: 5px; align-content: start; overflow: auto; max-height: clamp(150px, 56cqw, 320px); padding: 2px; }
-.gallery-thumbnails button { overflow: hidden; aspect-ratio: 1; border: 1px solid var(--app-line); border-radius: 7px; background: var(--app-surface); color: inherit; padding: 0; cursor: pointer; }
+.gallery-thumbnails {
+  --thumbnail: clamp(36px, 12cqw, 66px);
+  display: grid;
+  grid-template-columns: repeat(var(--gallery-columns), var(--thumbnail));
+  grid-auto-rows: var(--thumbnail);
+  gap: 5px;
+  align-content: start;
+  overflow-y: auto;
+  max-height: clamp(150px, 56cqw, 320px);
+  padding: 2px;
+}
+.gallery-thumbnails button { min-width: 0; min-height: 0; width: 100%; height: 100%; overflow: hidden; border: 1px solid var(--app-line); border-radius: 7px; background: var(--app-surface); color: inherit; padding: 0; cursor: pointer; }
 .gallery-thumbnails button[aria-pressed="true"] { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
-.gallery-thumbnails :deep(img) { display: block; width: 100%; height: 100%; object-fit: cover; }
+.gallery-thumbnails :deep(img) { display: block; width: 100%; height: 100%; object-fit: contain; }
 .gallery-load-state { font-size: 11px; }
 </style>

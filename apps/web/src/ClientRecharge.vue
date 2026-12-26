@@ -4,7 +4,7 @@ import { ElMessageBox, ElNotification } from 'element-plus';
 import { readRechargeImage } from './recharge-image';
 import ComposerGlow from './ComposerGlow.vue';
 const props = defineProps<{ request: (url: string, method?: string, body?: unknown) => Promise<any> }>();
-type Prices = { qr: string | null; monthly: [number, number][]; recharge: [number, number][]; slotPrices: number[]; slotYuanPrices: number[]; taskSlotYuan: number; version: number };
+type Prices = { currentSlots?: number; qr: string | null; monthly: [number, number][]; recharge: [number, number][]; slotPrices: number[]; slotYuanPrices: number[]; taskSlotYuan: number; version: number };
 type SlotQuote = {
   slots: number; months: number; currentSlots: number; yuan: number; milkPerYuan: number;
   details: { month: number; starts: number; before: number; slots: number; amount: number }[];
@@ -65,6 +65,7 @@ async function open() {
     if (!prices.value?.qr) { window.alert('该功能未开放'); return; }
     if (sent.value || !operation) {
       operation = crypto.randomUUID(); sent.value = false; proof.value = [];
+      form.slots = Math.min((prices.value.currentSlots ?? 0) + 1, prices.value.slotPrices.length - 1);
       Object.assign(form, { plan: false, rent: false, exchange: false, parallel: false, months: 1, slotMonths: 1, taskSlots: 1, taskMonths: 1, note: '' });
     }
     show.value = true;
@@ -161,7 +162,7 @@ async function submit() {
         </div>
         <div class="recharge-line">
           <el-checkbox v-model="form.rent">运行环境槽位租用</el-checkbox>
-          <template v-if="form.rent"><el-input-number v-model="form.slots" :min="1" :max="prices.slotPrices.length - 1" :precision="0" aria-label="槽位数量" />
+          <template v-if="form.rent"><span>附加槽位总数</span><el-input-number v-model="form.slots" :min="1" :max="prices.slotPrices.length - 1" :precision="0" aria-label="槽位数量" />
             <div class="recharge-months">
               <label :for="rentalMonthsId">选择月数</label>
               <el-input-number :id="rentalMonthsId" v-model="form.slotMonths" :min="1" :max="1200" :precision="0" aria-label="租用月数" />

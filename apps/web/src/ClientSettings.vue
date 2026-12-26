@@ -456,7 +456,10 @@ async function submitPassword() {
         <h2>Codex 额度</h2>
         <el-button v-if="environment" text :loading="loading" :disabled="bindingBusy || using" @click="loadCards()">刷新额度</el-button>
       </div>
-      <QuotaWindows v-if="signedIn" :windows="quota?.windows" />
+      <div v-if="loading" class="quota-loading" role="status">
+        <span aria-hidden="true"></span>正在刷新 Codex 额度…
+      </div>
+      <QuotaWindows v-else-if="signedIn" :windows="quota?.windows" />
       <CodexUsagePanel v-if="environment" :environment="environment" :active="active" :request="request" />
     </section>
     <section v-if="signedIn" class="settings-card">
@@ -580,6 +583,27 @@ async function submitPassword() {
 </template>
 
 <style scoped>
+.quota-loading {
+  min-height: 148px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 14px;
+  font-weight: 600;
+  color: var(--el-color-primary);
+  background: var(--app-subtle);
+  border-radius: 12px;
+}
+.quota-loading span {
+  width: 46px;
+  height: 46px;
+  border: 4px solid var(--app-line);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: quota-spin .85s linear infinite;
+}
+@keyframes quota-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .quota-loading span { animation: none; } }
 .installed-skill-heading,.installed-skill-row { display:flex; justify-content:space-between; align-items:center; gap:12px; }
 .installed-skill-list { min-height:150px; max-width:920px; margin:auto; }
 .installed-skill-row { padding:12px 0; border-bottom:1px solid var(--el-border-color-lighter); overflow-wrap:anywhere; }

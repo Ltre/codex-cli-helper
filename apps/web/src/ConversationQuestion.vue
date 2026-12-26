@@ -40,9 +40,22 @@ async function submit() {
 </template>
 
 <style scoped>
-.codex-question { display: grid; gap: 10px; }
+.codex-question { display: grid; gap: 12px; margin-top: 10px; }
+.codex-question legend { padding: 0 6px; font-weight: 600; }
+.codex-question label:has(input:checked) { border-color: var(--el-color-primary); color: var(--el-color-primary); }
 fieldset { min-width: 0; border: 1px solid var(--app-line); border-radius: 6px; }
-.codex-question label { display: flex; align-items: start; gap: 6px; margin-block: 5px; }
+.codex-question label {
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+  border: 1px solid var(--app-line);
+  border-radius: 8px;
+  background: var(--app-surface);
+  cursor: pointer;
+  gap: 10px;
+  margin-block: 6px;
+}
+.codex-question input[type="radio"] { accent-color: var(--el-color-primary); }
 small { display: block; color: var(--app-muted); }
 .el-button { justify-self: start; }
 </style>

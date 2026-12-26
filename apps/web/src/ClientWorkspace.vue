@@ -24,7 +24,7 @@ import { displayTime } from './display-time';
 import { cancelled, remember, remembered, sessionAborted } from './browser-state';
 import { endUploadBatch, uploadChunks, type UploadedFile } from './chunk-transfer';
 import { useMobileTabSwipe } from './mobile-tab-swipe';
-import { imagePreviewLink, localReferenceLink, mergeTranscript, replyImages, sessionTitlePreview, uploadDownloadLink, type ConversationMessage, type ConversationStep, type LiveTurn, type PreviewAttempt, type RuleMessage } from './conversation-content';
+import { imagePreviewLink, localReferenceLink, mergeTranscript, replyImages, sessionTitlePreview, uploadDownloadLink, type ConversationMessage, type ConversationStep, type InputPrompt, type LiveTurn, type PreviewAttempt, type RuleMessage } from './conversation-content';
 const emit = defineEmits<{ wallet: [value: { balance: number; available: number }]; storageLimit: []; rechargeNeeded: [] }>();
 const props = defineProps<{
   request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any>;
@@ -158,6 +158,7 @@ const submissionHere = computed(() => pendingSubmission.value?.session === selec
 const queuedLive = computed(() => submissionHere.value ? submissionHere.value.live : live.value);
 const finishedTurns = ref<LiveTurn[]>([]);
 const rulePreview = ref<{ mode: 'rules' | 'prompt'; message: RuleMessage }>();
+const defaultModel = ref('');
 const selectedModel = computed(() => modelList.value.find(m => m.model === model.value));
 const deletingSessions = reactive(new Set<string>());
 const removedSessions = new Set<string>();
@@ -168,8 +169,9 @@ async function loadModels() {
     const result = await api('/models');
     if (revision !== accountDataRevision) return;
     modelList.value = result.models;
-    if (!model.value) {
-      model.value = modelList.value[0]?.model || '';
+    defaultModel.value = result.defaultModel ?? '';
+    if (!model.value || !selectedModel.value) {
+      model.value = defaultModel.value;
       effort.value = selectedModel.value?.defaultEffort || '';
     }
     modelError.value = '';
@@ -278,6 +280,25 @@ async function deleteSession(s: any) {
       void refreshSessions().catch(() => {});
     } finally { deletingSessions.delete(s.id); }
   });
+}
+async function answerPrompt(prompt: InputPrompt, values: Record<string, string>, questionTurn?: string) {
+  const id = selected.value, expectedTurnId = live.value?.turnId;
+  if (!id || (live.value?.busy && (!expectedTurnId || questionTurn && expectedTurnId !== questionTurn)))
+    throw new Error('当前回合已变化，请重新核对问题');
+  const path = '/sessions/' + id;
+  if (questionTurn) {
+    const text = prompt.questions.map(q => q.question + '\n' + values[q.id]).join('\n\n');
+    const routing = live.value?.busy ? { mode: 'steer', expectedTurnId, questionId: prompt.id } : { mode: 'queue', expectedTurnId: questionTurn };
+    const result = await api(path + '/messages', 'POST', { ...routing, text,
+      operationId: crypto.randomUUID(), ...(credentialGeneration && { authGeneration: credentialGeneration }) });
+    if (!result.accepted) throw new Error('未收到回答确认，请核对会话');
+    if (id === selected.value && result.state) {
+      setLive(result.state);
+      watchLive();
+    }
+  } else {
+    await api(path + '/questions', 'POST', { id: prompt.id, expectedTurnId, values });
+  }
 }
 async function sendMessage(steer = false) {
   if (!steer && ['waiting', 'starting'].includes(paidSlot.value?.state || '')) return;
@@ -855,6 +876,15 @@ async function jumpSent(item: ConversationMessage) {
 const hasOlder = computed(() => olderCursor.value !== null || renderedTranscript.value.length < visibleTranscript.value.length);
 const imagesByReply = computed(() => replyImages(visibleTranscript.value, live.value?.busy ? live.value.turnId : undefined));
 const attachedSteps = computed(() => new Set([...imagesByReply.value.values()].flat().map(preview)));
+const openQuestions = computed(() => {
+  const ids = new Set<string>();
+  for (let i = visibleTranscript.value.length - 1; i >= 0; i--) {
+    const row = visibleTranscript.value[i];
+    if (row.role === 'user') break;
+    if (row.prompt && row.turnId) ids.add(row.id);
+  }
+  return ids;
+});
 const messages = computed(() => renderedTranscript.value.map(message => {
   const previews = new Set((imagesByReply.value.get(message.id) ?? []).map(preview));
   for (const attachment of message.attachments ?? []) if (attachment.image) previews.add(imagePreviewLink(attachment.path, 'upload', props.environment));
@@ -1245,7 +1275,7 @@ async function choose(id: string) {
   modelError.value = '';
   if (!id) {
     const draft = remembered<{ model: string; effort: string; fast: boolean; policy?: ApprovalPolicy }>(storageKey + ':new-preferences', { model: '', effort: '', fast: false });
-    model.value = draft.model || modelList.value[0]?.model || '';
+    model.value = draft.model && modelList.value.some(row => row.model === draft.model) ? draft.model : defaultModel.value;
     effort.value = draft.effort || selectedModel.value?.defaultEffort || '';
     fastTurn.value = draft.fast;
     policy.value = isApprovalPolicy(draft.policy) ? draft.policy : defaultPolicy;
@@ -1255,7 +1285,7 @@ async function choose(id: string) {
   try {
     const saved = await api('/sessions/' + id + '/preferences');
     if (epoch !== preferenceEpoch) return;
-    model.value = saved.model || modelList.value[0]?.model || '';
+    model.value = saved.model || defaultModel.value;
     effort.value = saved.effort || selectedModel.value?.defaultEffort || '';
     fastTurn.value = saved.fast === true || saved.fast === 1;
     policy.value = isApprovalPolicy(saved.policy) ? saved.policy : defaultPolicy;
@@ -1332,7 +1362,7 @@ function codexReady(ready: boolean) {
   available.value = ready;
   if (!ready) {
     accountDataRevision++;
-    quota.value = undefined; quotaError.value = ''; modelList.value = []; modelError.value = '';
+    quota.value = undefined; quotaError.value = ''; modelList.value = []; defaultModel.value = ''; modelError.value = '';
     socket?.disconnect();
     panelMode.value = 'files';
     showingPrompts.value = false;
@@ -1718,7 +1748,9 @@ onUnmounted(() => {
               @pointerdown.prevent @click="openMessageDebug(m)">⋯</button>
             <ComposerGlow v-if="m.role === 'user' && sentGlow === sentKey(m)" :active="true" :cycle="1000" :fade-out="0" />
             <small>{{ m.role === 'user' ? '你' : 'Codex' }}{{ m.time ? ' · ' + displayTime(m.time) : '' }}</small>
-            <div v-html="m.html" @click="messageAction"></div>
+            <ConversationQuestion v-if="m.prompt && openQuestions.has(m.id)"
+              :prompt="m.prompt" :answer="values => answerPrompt(m.prompt!, values, m.turnId)" />
+            <div v-else v-html="m.html" @click="messageAction"></div>
             <template v-if="galleryByMessage.has(m.id)">
               <MessageGallery v-if="galleryByMessage.get(m.id)?.length" :items="galleryByMessage.get(m.id)!" :account="accountId"
                 :context="galleryContext" @enlarge="imageDialog = $event" @diagnostic="recordPreviewAttempt(m.id, $event)" />
@@ -1744,7 +1776,7 @@ onUnmounted(() => {
           </article>
         </template>
         <ConversationQuestion v-for="question in live?.questions || []" :key="selected + ':' + live?.turnId + ':' + question.id" :prompt="question"
-          :answer="values => api('/sessions/' + selected + '/questions', 'POST', { id: question.id, values })" />
+          :answer="values => answerPrompt(question, values)" />
         <div v-for="approval in live?.approvals || []" :key="approval.id" class="approval-card" role="status">
           <strong>待审批 · {{ approval.title }}</strong>
           <pre v-if="approval.details">{{ approval.details }}</pre>

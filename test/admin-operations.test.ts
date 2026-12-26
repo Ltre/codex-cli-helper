@@ -71,6 +71,7 @@ test('Admin API audits semantic steps and only offers or binds managed ordinary 
     assert.equal((await app.inject({ method: 'DELETE', url: '/api/admin/accounts/' + id, headers })).statusCode, 200);
     const audit = await app.inject({ url: '/api/admin/audit', headers }); assert.equal(audit.statusCode, 200);
     const records = audit.json().records;
+    assert.ok(records.every((row: any) => row.ip === '127.0.0.1'));
     assert.deepEqual(records.find((r: any) => r.groupName === '创建客户 Linux 环境').steps, [{ action: '创建 Linux 用户', outcome: 'succeeded' }, { action: '绑定 Web 客户与 Linux 用户', outcome: 'skipped' }]);
     assert.ok(records.some((r: any) => r.steps.some((s: any) => s.action === '删除 Web 客户账号' && s.outcome === 'succeeded')));
     assert.ok(records.some((r: any) => r.steps.length === 2 && r.steps[0].action === '修改 Web 客户密码' && r.steps[1].action === '停用 Web 客户账号'));

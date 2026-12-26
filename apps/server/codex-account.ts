@@ -12,6 +12,7 @@ type LoginView = {
   account?: { type: string; email?: string; name?: string };
 };
 type Attempt = {
+  ip?: string;
   owner: string;
   cli: Codex;
   view: LoginView;
@@ -37,7 +38,7 @@ export class CodexAccount {
   private bound?: boolean;
   private bindingGeneration = randomUUID();
   private checkingBinding?: Promise<boolean>;
-  constructor(private open: () => Codex, private onLogin: (owner: string) => void = () => {}) {}
+  constructor(private open: () => Codex, private onLogin: (owner: string, ip?: string) => void = () => {}) {}
   get loginPending() { return this.attempt !== undefined; }
 
   async inspect(externalRunning: () => Promise<boolean>, activeTurn?: Codex) {
@@ -103,14 +104,14 @@ export class CodexAccount {
     finally { cli.close(); }
   }
 
-  async start(mode: unknown, apiKey: unknown, owner = ''): Promise<LoginView> {
+  async start(mode: unknown, apiKey: unknown, owner = '', ip?: string): Promise<LoginView> {
     requireValue(mode === 'device' || mode === 'browser' || mode === 'apiKey', '登录方式无效');
     requireValue(!this.signingOut, '正在退出 Codex，请稍后重试', 409);
     if (this.attempt?.owner === owner) return this.attempt.view;
     if (this.attempt) { this.attempt.cli.close(); }
     if (mode === 'apiKey') requireValue(typeof apiKey === 'string' && apiKey.length > 0 && apiKey.length <= 2048 && !/\s/.test(apiKey), '请输入有效的 OpenAI API Key');
     const cli = this.getClient();
-    const attempt: Attempt = { cli, owner, view: { status: 'pending', mode } };
+    const attempt: Attempt = { cli, owner, ip, view: { status: 'pending', mode } };
     this.attempt = attempt;
     this.failure = undefined;
     const notify = ({ method, params }: any) => {
@@ -177,7 +178,7 @@ export class CodexAccount {
     this.cleanup?.();
     this.cleanup = undefined;
     this.failure = success ? undefined : { status: 'failed', message };
-    if (success) { this.setBinding(true); this.onLogin(attempt.owner); }
+    if (success) { this.setBinding(true); this.onLogin(attempt.owner, attempt.ip); }
   }
 
   async submitCallback(value: unknown, owner = '') {

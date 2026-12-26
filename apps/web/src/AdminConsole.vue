@@ -529,7 +529,35 @@ onMounted(() => {
       void refreshUsers(!usersLoaded.value);
   }, 5000);
 });
+let menuFrame = 0;
+function stopMenuScroll() {
+  cancelAnimationFrame(menuFrame);
+  menuFrame = 0;
+}
+function scrollMenu(event: PointerEvent) {
+  if (event.pointerType !== 'mouse') return;
+  const arrow = (event.target as Element).closest('.el-tabs__nav-prev, .el-tabs__nav-next');
+  if (!arrow || arrow.contains(event.relatedTarget as Node | null)) return;
+  const track = arrow.parentElement?.querySelector('.el-tabs__nav');
+  if (!track) return;
+  const direction = arrow.classList.contains('el-tabs__nav-prev') ? -1 : 1;
+  stopMenuScroll();
+  let last = performance.now();
+  function tick(now: number) {
+    if (!arrow?.isConnected || arrow.classList.contains('is-disabled')) return;
+    // Use the tabs' own wheel handler so clicks, keyboard navigation and the active tab share one offset.
+    track?.dispatchEvent(new WheelEvent('wheel', { deltaX: direction * Math.min(32, now - last) * 0.18, cancelable: true }));
+    last = now;
+    menuFrame = requestAnimationFrame(tick);
+  }
+  menuFrame = requestAnimationFrame(tick);
+}
+function leaveMenu(event: PointerEvent) {
+  const arrow = (event.target as Element).closest('.el-tabs__nav-prev, .el-tabs__nav-next');
+  if (arrow && !arrow.contains(event.relatedTarget as Node | null)) stopMenuScroll();
+}
 onUnmounted(() => {
+  stopMenuScroll();
   tabReads.abort();
   clearInterval(webStatesTimer);
   window.removeEventListener('click', closeCustomerMenu);
@@ -540,7 +568,7 @@ onUnmounted(() => {
 <template>
   <main class="admin">
     <div v-show="!accountOpen" class="page-heading"><div><span class="eyebrow">管理控制台</span><h1>账号与环境<span class="heading-dot">.</span></h1><p>客户、独立环境与操作轨迹。</p></div><div class="page-meta"><span><b>{{ accounts.length }}</b> 客户账号</span><span><b>{{ accounts.filter(hasBinding).length }}</b> 已绑定</span></div></div>
-    <el-tabs v-show="!accountOpen" v-model="tab" class="admin-main-tabs">
+    <el-tabs v-show="!accountOpen" v-model="tab" class="admin-main-tabs" @pointerover="scrollMenu" @pointerout="leaveMenu" @pointercancel="stopMenuScroll">
       <el-tab-pane label="客户账号" name="accounts">
         <section class="admin-panel">
           <div class="section-heading"><span class="section-index">01</span><div><h2>Web 账号</h2><p>创建客户的前台登录账号。</p></div></div>
@@ -623,6 +651,7 @@ onUnmounted(() => {
           <el-table :data="audit" v-loading="pending.audit && !audit.length" row-key="id" empty-text="暂无业务操作记录。">
             <el-table-column label="时间" min-width="165"><template #default="s">{{ new Date(s.row.started).toLocaleString('zh-CN') }}</template></el-table-column>
             <el-table-column label="身份" width="105"><template #default="s">管理员 #{{ s.row.actorId }}</template></el-table-column>
+            <el-table-column label="IP" min-width="160"><template #default="s">{{ s.row.ip || '—' }}</template></el-table-column>
             <el-table-column prop="groupName" label="操作组名" min-width="160" />
             <el-table-column label="操作目标" min-width="185"><template #default="s">{{ auditTarget(s.row.target) }}</template></el-table-column>
             <el-table-column label="具体操作及结果" min-width="310">
@@ -644,6 +673,7 @@ onUnmounted(() => {
           <el-alert v-if="notices.activity" :title="notices.activity.text" type="error" show-icon :closable="false" />
           <el-table class="audit-table" v-if="clientAudit.loaded || pending.activity" :data="clientAudit.records" v-loading="pending.activity && !clientAudit.loaded" row-key="id" :empty-text="clientAudit.loaded ? '暂无客户活动记录' : '正在加载记录'">
             <el-table-column prop="username" label="Web 账号" min-width="150" />
+            <el-table-column label="IP" min-width="160"><template #default="s">{{ s.row.ip || '—' }}</template></el-table-column>
             <el-table-column label="运行环境" min-width="140"><template #default="s">{{ s.row.label || '—' }}</template></el-table-column>
             <el-table-column label="活动" min-width="150"><template #default="s">{{ activityKinds[s.row.kind] ?? s.row.kind }}</template></el-table-column>
             <el-table-column label="时间" min-width="185"><template #default="s">{{ formatTime(s.row.occurred) }}</template></el-table-column>

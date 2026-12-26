@@ -15,6 +15,14 @@ const q261223 = process.argv.includes('--q261223');
 const q261225 = process.argv.includes('--q261225');
 const followup = process.argv.includes('--q261225-followup');
 const poolReview = process.argv.includes('--q261226-pool');
+const questionsReview = process.argv.includes('--q261226-questions');
+let answer;
+const prompt = { id: 'question-item', blocking: false, questions: [
+  ['你更喜欢喝什么？', '咖啡', '茶', '白水'],
+  ['你更想去哪里度假？', '海边', '山里', '城市'],
+  ['你闲暇时更喜欢哪种消遣？', '书', '电影', '游戏'],
+].map(([question, ...labels], index) => ({ question, id: String(index), header: '', isOther: true, isSecret: false,
+  options: labels.map(label => ({ label, description: '' })) })) };
 const fixtureFolders = ['项目', '333', 'example-dir'];
 const poolEnv = { id: 'a'.repeat(32), uid: 1000, customer: 'alice', username: 'codex-user-fixture', label: '测试环境' };
 const poolRows = ['first', 'second'].map((name, index) => ({ id: String(index + 1).repeat(64), email: name + '@example.test', status: 'valid', checked: Date.now(), bindings: [] }));
@@ -112,6 +120,26 @@ const app = http.createServer(async (request, response) => {
   const alternate = url.searchParams.get('environment') === environments[1].id;
   const read = async () => { let text = ''; for await (const chunk of request) text += chunk; return JSON.parse(text || '{}'); };
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
+  if (questionsReview) {
+    const turnId = 'question-turn';
+    const question = { id: prompt.id, prompt, text: '三组问题', phase: 'final_answer', done: true, order: 1 };
+    const live = { ...idleTurn, userText: '请提问', busy: !answer, turnId, revision: answer ? 2 : 1, messages: [question],
+      followups: answer ? [{ id: 'reply', text: answer.text, order: 2 }] : [] };
+    if (url.pathname === '/api/models') return json({ defaultModel: 'gpt-6-luna', models: [
+      { model: 'expensive', label: '高成本模型' }, { model: 'gpt-6-luna', label: 'GPT-6 Luna', efforts: ['medium'], defaultEffort: 'medium' },
+    ] });
+    if (url.pathname === '/api/sessions/demo-session/live') return json(live);
+    if (url.pathname === '/api/sessions/demo-session/messages' && request.method === 'POST') {
+      answer = await read();
+      return json({ accepted: true, state: { ...live, busy: false, revision: 2, followups: [{ id: 'reply', text: answer.text, order: 2 }] } });
+    }
+    if (url.pathname === '/api/fixture-answer') return json(answer ?? {});
+    if (url.pathname === '/api/sessions/demo-session/events') return json({ cursor: 1, generation: '1:1', events: [
+      { id: 'gallery', turnId: 'gallery-turn', role: 'assistant', phase: 'final_answer',
+        text: Array.from({ length: 17 }, (_, i) => '[图](' + uploadRoot + '/figure-' + i + '.png)').join('\n') },
+    ] });
+    if (url.pathname === '/api/files/preview-pairs') return json({ pairs: [], sizes: {} });
+  }
   if (followup && clientWorkspace) {
     const state = () => ({ account: fixtureIdentity === 'bob' ? { ...account(), username: 'bob', id: 2,
       environments: [{ id: 'b'.repeat(32), label: 'B 首个环境' }, { id: 'c'.repeat(32), label: 'B 其他环境' }] } : account(),
@@ -554,11 +582,11 @@ const app = http.createServer(async (request, response) => {
     busy: true, turnId: 'fixture-turn', userText: '会话进度样本', status: '正在处理',
     messages: [], progress: [{ id: 'step', label: '会话钩子', text: '可见输出样本' }], revision: 1,
   });
-  if ((expandedRound || q2) && url.pathname === '/api/admin/client-activity') {
+  if ((expandedRound || q2 || poolReview) && url.pathname === '/api/admin/client-activity') {
     const page = Number(url.searchParams.get('page'));
     const size = Number(url.searchParams.get('size'));
     return json({ total: 151, records: Array.from({ length: page === 1 ? size : 1 }, (_, i) =>
-      ({ id: (page - 1) * size + i + 1, username: '客户-' + (i + 1 + (page - 1) * size), label: '运行环境甲', kind: 'question', occurred: 1796500000000 })) });
+      ({ id: (page - 1) * size + i + 1, username: '客户-' + (i + 1 + (page - 1) * size), label: '运行环境甲', kind: 'question', ip: '192.0.2.1', occurred: 1796500000000 })) });
   }
   if (expandedRound && url.pathname === '/api/admin/milk') return json({ total: 1, records: [{ id: 1, username: 'alice', delta: 450, note: '测试发放', occurred: 1796500000000 }] });
   if (expandedRound && url.pathname === '/api/quota/reset-card') { usedCards++; return json({ outcome: 'reset' }); }
@@ -611,6 +639,14 @@ const app = http.createServer(async (request, response) => {
       return response.end('{"error":"fixture: Codex 尚未登录"}');
     }
   }
+  if (poolReview && url.pathname === '/api/admin/recharge-tickets') return json([{ id: 'rent', username: 'alice', created: Date.now(), yuan: 17.01, status: 'pending' }]);
+  if (poolReview && url.pathname === '/api/admin/recharge-tickets/rent') return json({ id: 'rent', username: 'alice', status: 'pending',
+    items: { slots: 1, slotMonths: 1, slotYuan: 12, taskSlots: 1, taskMonths: 1, taskYuan: 5.01 }, proof: [q215Image] });
+  if (poolReview && url.pathname === '/api/admin/recharge-tickets/rent/projects/parallel')
+    return json({ kind: 'parallel', yuan: 5.01, reference: 'fixture', months: 1, quantity: 1 });
+  if (poolReview && url.pathname === '/api/admin/recharge-tickets/rent/runtime-quote')
+    return json({ currentSlots: 10, slots: 11, minimum: 10, maximum: 11, total: 10000, yuan: 100, milkPerYuan: 100,
+      details: [{ month: 1, starts: Date.now(), before: 10, slots: 11, amount: 800 }, { month: 2, starts: Date.now() + 2678400000, before: 0, slots: 11, amount: 9200 }] });
   if (poolReview && url.pathname === '/api/admin/codex-pool') return json({ accounts: poolRows, environments: [poolEnv] });
   if (poolReview && url.pathname === '/api/admin/linux-users/1000/codex-accounts') return json({
     environment: poolEnv, accounts: poolRows.filter(row => row.bindings.length).map(row => ({ ...row, current: row.bindings[0].current })),
@@ -642,7 +678,7 @@ const app = http.createServer(async (request, response) => {
     if (request.method !== 'GET') return json({ ok: true });
     return json({ cursor: 1, closed: false, output: url.searchParams.get('cursor') === '0' ? [Buffer.from('fixture-shell> ').toString('base64')] : [] });
   }
-  if (url.pathname === '/api/admin/audit') return json({ records: [{ id: 1, actorId: 1, started: '2026-12-05T00:00:00Z', groupName: '创建客户 Linux 环境', target: { username: 'alice', linuxUser: 'codex-user-alice', uid: 1000 }, steps: [{ action: '创建 Linux 用户', outcome: 'succeeded' }, { action: '绑定 Web 客户与 Linux 用户', outcome: 'skipped' }] }], nextBefore: null });
+  if (url.pathname === '/api/admin/audit') return json({ records: [{ id: 1, actorId: 1, ip: '2001:db8::1', started: '2026-12-05T00:00:00Z', groupName: '创建客户 Linux 环境', target: { username: 'alice', linuxUser: 'codex-user-alice', uid: 1000 }, steps: [{ action: '创建 Linux 用户', outcome: 'succeeded' }, { action: '绑定 Web 客户与 Linux 用户', outcome: 'skipped' }] }], nextBefore: null });
   if (url.pathname === '/api/models') return json({ models: [{model:'fixture-model',label:'Fixture model',efforts:['medium','high'],defaultEffort:'medium'}] });
   if (url.pathname === '/api/codex/account') {
     if (mercuryReview) return json({ status: 'ready', account: { email: 'fixture@example.test', type: 'chatgpt' } });
@@ -711,7 +747,7 @@ const app = http.createServer(async (request, response) => {
   }
   if (chatRegression && url.pathname === '/api/sessions/demo-session/live' && turns.length) return json(turns.at(-1));
   if (chatRegression && url.pathname.endsWith('/log')) return json({ text: '回放 fixture log', truncated: false });
-  if ((chatRegression || messageDebug) && url.pathname === '/api/files/preview') {
+  if ((questionsReview || chatRegression || messageDebug) && url.pathname === '/api/files/preview') {
     response.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
     return response.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+kvygAAAAASUVORK5CYII=', 'base64'));
   }

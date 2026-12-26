@@ -9,7 +9,8 @@ import { priceGroups, type BillingPrices } from '../../../packages/billing-price
 const props = defineProps<{ mode: 'operations' | 'tickets'; request: (url: string, method?: string, body?: unknown) => Promise<any> }>();
 const info = ref<any>(), rows = ref<any[]>([]), ticket = ref<any>();
 const qr = ref<string | null>(), token = ref(''), chat = ref(''), note = ref(''), error = ref(''), pending = ref(false);
-const rentQuote = ref<{ total: number; yuan: number; milkPerYuan: number; currentSlots: number; details: { month: number; starts: number; before: number; slots: number; amount: number }[] }>(), received = ref<number>();
+const rentalTarget = ref<number>();
+const rentQuote = ref<{ slots: number; minimum: number; maximum: number; total: number; yuan: number; milkPerYuan: number; currentSlots: number; details: { month: number; starts: number; before: number; slots: number; amount: number }[] }>(), received = ref<number>();
 const projectQuote = ref<any>(), receivedProject = ref<number>();
 type RewardPolicy = { hours: number; amount: number };
 type RewardSettings = { options: number[]; current: RewardPolicy; next: (RewardPolicy & { starts: number }) | null };
@@ -71,21 +72,26 @@ async function save(removeToken = false) {
 async function read(id: string) {
   await act(async () => {
     ticket.value = await props.request('/admin/recharge-tickets/' + id); note.value = ticket.value.handling ?? '';
-    rentQuote.value = undefined; received.value = undefined;
+    rentalTarget.value = undefined; rentQuote.value = undefined; received.value = undefined;
     projectQuote.value = undefined;
   });
 }
 async function quoteRental() {
   await act(async () => {
-    rentQuote.value = await props.request('/admin/recharge-tickets/' + ticket.value.id + '/runtime-quote');
+    const path = '/admin/recharge-tickets/' + ticket.value.id + '/runtime-quote';
+    const quote = await props.request(path + (rentalTarget.value === undefined ? '' : '?slots=' + rentalTarget.value));
+    rentQuote.value = quote;
+    rentalTarget.value = quote.slots;
+    received.value = undefined;
   });
 }
 async function fulfillRental() {
   if (!rentQuote.value) return;
-  const { total, details } = rentQuote.value, id = ticket.value.id;
+  const { total, details, slots } = rentQuote.value, id = ticket.value.id;
+  if (slots !== rentalTarget.value) return;
   await act(async () => {
     await props.request('/admin/recharge-tickets/' + id + '/runtime', 'POST',
-      { expected: total, expectedDetails: details, yuan: received.value, note: note.value });
+      { slots, expected: total, expectedDetails: details, yuan: received.value, note: note.value });
     ticket.value = await props.request('/admin/recharge-tickets/' + id);
     rentQuote.value = undefined;
   });
@@ -204,9 +210,17 @@ async function resolve(status: 'processed' | 'returned') {
         <template v-else-if="ticket.status === 'pending'">
           <el-button :loading="pending" @click="quoteRental">核算并代办运行环境槽位租用</el-button>
           <el-form v-if="rentQuote" label-position="top" @submit.prevent="fulfillRental">
+            <el-form-item :label="'附加槽位总数（基础槽位另计 1 个，当前 ' + rentQuote.currentSlots + ' 个）'">
+              <el-input-number v-model="rentalTarget" :min="rentQuote.minimum" :max="rentQuote.maximum" :precision="0"
+                :disabled="pending" @change="received = undefined" />
+              <el-button :disabled="!rentalTarget" :loading="pending" @click="quoteRental">重新核算</el-button>
+            </el-form-item>
+            <el-alert v-if="rentalTarget !== rentQuote.slots" type="warning" title="数量已调整，请重新核算。" :closable="false" />
+            <el-alert v-else-if="rentQuote.slots !== ticket.items.slots" type="warning" :closable="false"
+              :title="'工单原申请 ' + ticket.items.slots + ' 个，现按 ' + rentQuote.slots + ' 个核算。请与客户核对数量及实收金额。'" />
             <RechargeRentBreakdown :quote="rentQuote" :milk-per-yuan="rentQuote.milkPerYuan" />
-            <el-form-item label="槽位租用实收（元）"><el-input-number v-model="received" :min="0" :precision="2" /></el-form-item>
-            <el-button type="primary" native-type="submit" :loading="pending" :disabled="received !== rentQuote.yuan || rentQuote.yuan <= 0">确认到账并开通槽位</el-button>
+            <el-form-item label="槽位租用实收（元）"><el-input-number v-model="received" :min="0" :step="0.01" :precision="2" /></el-form-item>
+            <el-button type="primary" native-type="submit" :loading="pending" :disabled="rentalTarget !== rentQuote.slots || received !== rentQuote.yuan || rentQuote.yuan <= 0">确认到账并开通槽位</el-button>
           </el-form>
         </template>
       </template>
@@ -221,7 +235,7 @@ async function resolve(status: 'processed' | 'returned') {
       <p v-else-if="projectQuote.kind === 'exchange'">{{ projectQuote.yuan }} 元兑换 {{ projectQuote.milk }}g</p>
       <p v-else>{{ projectQuote.quantity }} 个槽位 · {{ projectQuote.months }} 个月</p>
       <el-form-item label="转账参考号"><el-input :model-value="projectQuote.reference" readonly /></el-form-item>
-      <el-form-item :label="'实收人民币（请核对 ' + projectQuote.yuan + ' 元）'"><el-input-number v-model="receivedProject" :min="0" :precision="2" /></el-form-item>
+      <el-form-item :label="'实收人民币（请核对 ' + projectQuote.yuan + ' 元）'"><el-input-number v-model="receivedProject" :min="0" :step="0.01" :precision="2" /></el-form-item>
       <el-form-item label="处理备注"><el-input v-model="note" maxlength="1500" type="textarea" /></el-form-item>
       <el-alert v-if="error" :title="error" type="error" />
       <el-button type="primary" native-type="submit" :disabled="receivedProject !== projectQuote.yuan" :loading="pending">确认到账并办理</el-button>
