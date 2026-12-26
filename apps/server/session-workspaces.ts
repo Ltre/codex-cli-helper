@@ -17,12 +17,24 @@ async function root<T>(home: string, action: (guard: FileGuard) => Promise<T>) {
 }
 
 export function resolveSessionWorkspace(home: string, value: unknown) {
-  const segments = parts(value, true);
+  const segments = parts(value);
   return root(home, guard => guard.directory([base, ...segments].join('/'), async anchored => {
     const expected = path.join(guard.root, base, ...segments);
     requireValue(await realpath(anchored) === expected, '工作区目录已变化，请重新选择', 409);
     return expected;
   }));
+}
+
+export function browseSessionWorkspace(home: string, workspace: string, value: unknown) {
+  const relative = parts(value, true);
+  const directory = [base, ...parts(workspace), ...relative].join('/');
+  return root(home, guard => guard.directory(directory, async folder => ({
+    workspace,
+    files: (await readdir(folder, { withFileTypes: true }))
+      .filter(entry => entry.isFile() || entry.isDirectory())
+      .map(entry => ({ name: entry.name, directory: entry.isDirectory() }))
+      .sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name, 'zh-CN')),
+  })));
 }
 
 export function listSessionWorkspaces(home: string, value: unknown) {

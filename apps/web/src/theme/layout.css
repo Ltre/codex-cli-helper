@@ -129,6 +129,8 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .file-main-tabs { display: flex; gap: 5px; border-bottom: 1px solid var(--app-line); margin-bottom: 8px; }
 .file-main-tabs button { border: 1px solid transparent; border-radius: 8px 8px 0 0; padding: 5px 10px; color: var(--app-ink); background: transparent; }
 .file-main-tabs button[aria-pressed="true"] { color: var(--app-accent); background: var(--app-accent-soft); border-color: var(--app-line); }
+.file-main-tabs:has(> button:nth-child(4)) { flex-wrap: wrap; }
+.file-main-tabs:has(> button:nth-child(4)) button { padding-inline: 7px; white-space: nowrap; }
 .message-code-actions .copy-confirmed, .message-actions .copy-confirmed { color: #168349; }
 .conversation-history { scrollbar-width: thin; scrollbar-color: #9aa8bb50 transparent; }
 .conversation-history::-webkit-scrollbar { width: 3px; }

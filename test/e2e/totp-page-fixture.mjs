@@ -13,7 +13,11 @@ const q2 = process.argv.includes('--q2-feedback');
 const chatRegression = process.argv.includes('--chat-regression');
 const q261223 = process.argv.includes('--q261223');
 const q261225 = process.argv.includes('--q261225');
+const followup = process.argv.includes('--q261225-followup');
+let fixtureIdentity = 'alice', fixtureWorkspace = null, clearedRecords = 0, logoutCalls = 0;
 let selectedCodex = 'plus', changingCodex = false;
+let plusReads = 0;
+let delayQuota = false;
 const codexBindings = () => ({ current: selectedCodex, generation: selectedCodex, accounts: [
   { id: 'plus', email: 'plus@example.test', plan: 'plus' }, { id: 'free', email: 'free@example.test', plan: 'free' },
 ] });
@@ -104,6 +108,50 @@ const app = http.createServer(async (request, response) => {
   const alternate = url.searchParams.get('environment') === environments[1].id;
   const read = async () => { let text = ''; for await (const chunk of request) text += chunk; return JSON.parse(text || '{}'); };
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
+  if (followup && clientWorkspace) {
+    const state = () => ({ account: fixtureIdentity === 'bob' ? { ...account(), username: 'bob', id: 2,
+      environments: [{ id: 'b'.repeat(32), label: 'B 首个环境' }, { id: 'c'.repeat(32), label: 'B 其他环境' }] } : account(),
+      csrf: 'fixture-' + fixtureIdentity });
+    if (url.pathname === '/api/fixture-identity') {
+      const { identity, reset } = await read();
+      if (reset) { fixtureWorkspace = null; clearedRecords = 0; logoutCalls = 0; }
+      fixtureIdentity = identity;
+      return json({ clearedRecords, logoutCalls });
+    }
+    const reject = (status, code) => {
+      response.writeHead(status, { 'content-type': 'application/json', 'x-web-session-probe': request.headers['x-web-session-probe'] ?? '' });
+      response.end(JSON.stringify({ code, error: '请求校验失败' }));
+    };
+    if (url.pathname === '/api/me') {
+      if (['missing', 'expired'].includes(fixtureIdentity)) return reject(401, 'WEB_SESSION_' + fixtureIdentity.toUpperCase());
+      return json(state());
+    }
+    if (url.pathname === '/api/logout') {
+      logoutCalls++;
+      if (request.headers['x-csrf-token'] !== state().csrf) return reject(403, 'WEB_IDENTITY_CHANGED');
+      fixtureIdentity = 'missing';
+      return json({ ok: true });
+    }
+    if (url.pathname === '/api/sessions') return json({ sessions: [
+      { id: 'demo-session', title: '已设置的会话', workspace: fixtureWorkspace },
+      { id: 'demo-older', title: '其他会话' },
+    ] });
+    if (url.pathname === '/api/sessions/demo-session/workspace') {
+      if (request.method === 'PUT') fixtureWorkspace = (await read()).path;
+      return json({ path: fixtureWorkspace });
+    }
+    if (url.pathname === '/api/sessions/workspace-tree') return json({ files: [{ name: '项目', path: '项目', directory: true }] });
+    if (url.pathname === '/api/sessions/demo-session/workspace-files') {
+      const path = url.searchParams.get('path');
+      return json({ workspace: fixtureWorkspace, files: path ? [{ name: '文件.txt', directory: false }] : [{ name: '子目录', directory: true }] });
+    }
+    if (url.pathname === '/api/files/compression') return json({ rate: 1, jobs: clearedRecords ? [] :
+      [{ id: 'first', source: '测试.jpg', total: 1, done: 1, skipped: 0, state: 'done', fee: 1 }] });
+    if (url.pathname === '/api/files/compression/first/record' && request.method === 'DELETE') {
+      clearedRecords++;
+      return json({ ok: true });
+    }
+  }
   if (q261223 && request.method === 'POST' && url.pathname === '/api/sessions') {
     await read();
     await new Promise(resolve => setTimeout(resolve, 850));
@@ -309,7 +357,10 @@ const app = http.createServer(async (request, response) => {
     if (url.pathname === '/api/admin/accounts/2/finance') return json({ customer: { username: 'alice', milk: 450 },
       core: { net: 13900 }, composition: [{ purpose: '运行环境槽位租用', net: 11200 },
         { purpose: '客户额外运行环境月费', net: 2800 }, { purpose: '退款样本', net: -100 }],
-      spend: [{ period: url.searchParams.get('spendPeriod') === '周' ? '2026-12-21' : '2026-12-25', purpose: '运行环境槽位租用', amount: 15 }],
+      spend: Array.from({ length: followup ? 18 : 1 }, (_, i) => ({
+        period: url.searchParams.get('spendPeriod') === '周' ? '2026-12-21' : '2026-12-25',
+        purpose: i ? '消费分类 ' + i : '运行环境槽位租用', amount: 15,
+      })),
       rental: { active: 2800, prepaid: 8400, periods: [{ starts: 1796054400000, end: 1798732800000, slots: 3, paid: 2800, status: '当月生效' },
         { starts: 1798732800000, end: 1801411200000, slots: 3, paid: 2800, status: '未来预付' }] },
       forecast: { rented: [], capacity: 1073741824 }, balance: [], trend: [], ledger: [], purposes: [], total: 0, size: 80 });
@@ -441,7 +492,7 @@ const app = http.createServer(async (request, response) => {
       return response.end(JSON.stringify({ error: '正在切换 Codex 账号，请稍后重试' }));
     }
     if (url.pathname.endsWith('/bindings')) return json(codexBindings());
-    if (url.pathname.endsWith('/binding')) return json({ bound: true, generation: selectedCodex });
+    if (url.pathname.endsWith('/binding')) return json({ bound: true, generation: selectedCodex, credentialGeneration: selectedCodex });
     return json({ status: 'ready', account: { email: selectedCodex + '@example.test', type: 'chatgpt' } });
   }
   if (url.pathname === '/api/codex/binding') return json({ bound: !q210Review || q210Codex, generation: q210Codex ? 'bound' : 'unbound' });
@@ -585,6 +636,22 @@ const app = http.createServer(async (request, response) => {
     const id = url.pathname + ':' + alternate;
     if (request.method === 'PUT') preferences.set(id, await read());
     return json(preferences.get(id) || {});
+  }
+  if (q261225 && url.pathname === '/api/quota') {
+    const generation = selectedCodex;
+    if (delayQuota && generation === 'plus') {
+      delayQuota = false;
+      await new Promise(resolve => setTimeout(resolve, 1350));
+    }
+    const firstRead = generation === 'plus' && ++plusReads <= 2 && process.argv.includes('--quota-first-read');
+    const remaining = generation === 'plus' && !firstRead ? [30, process.argv.includes('--quota-first-read') ? 0 : 1] : [90, 9];
+    return json({ available: true, credentialGeneration: generation, windows: [
+      { minutes: 300, remaining: remaining[0] }, { minutes: 10080, remaining: remaining[1] },
+    ] });
+  }
+  if (q261225 && url.pathname === '/api/fixture-delay-quota') {
+    delayQuota = true;
+    return json({ ok: true });
   }
   if (url.pathname === '/api/quota') return json({ available:true, windows:[{minutes:300,remaining:68,resetsAt:1796500000},{minutes:10080,remaining:81,resetsAt:1796800000}],
     resetCredits: expandedRound ? { count: usedCards ? 0 : 1, cards: usedCards ? [] : [{ id: 'fixture-card', title: '测试卡', expiresAt: 1797000000 }] } : undefined });

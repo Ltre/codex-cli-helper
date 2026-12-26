@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue';
+import { cancelled } from './browser-state';
 
 type Mode = 'device' | 'browser' | 'apiKey';
 type Identity = { type: string; name?: string; email?: string };
@@ -24,7 +25,7 @@ async function retry() {
     const value = await props.request('/codex/account');
     if (generation === epoch) { error.value = ''; apply(value); }
   } catch (e: any) {
-    if (generation === epoch) { state.value = undefined; error.value = e.message; emit('ready', false); }
+    if (generation === epoch && !cancelled(e)) { state.value = undefined; error.value = e.message; emit('ready', false); }
   }
 }
 async function mutate(work: () => Promise<State>) {

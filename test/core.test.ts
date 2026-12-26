@@ -135,6 +135,11 @@ test('Gateway authentication, CSRF, origin, roles and client UID isolation', asy
     assert.equal((await app.inject({ url: '/api/admin/codex-usage/rates', headers: { cookie } })).statusCode, 200);
     assert.equal((await app.inject({ url: '/api/admin/codex-usage', headers: { cookie } })).statusCode, 200);
     assert.equal((await client.inject({ url: '/api/files?uid=0&socket=/run/docker.sock', headers: { cookie: userCookie } })).statusCode, 403);
+    const stale = await client.inject({ method: 'POST', url: '/api/logout', headers: { cookie: userCookie, 'x-csrf-token': 'stale' } });
+    assert.equal(stale.statusCode, 403);
+    assert.equal(stale.json().code, 'WEB_IDENTITY_CHANGED');
+    assert.equal((await client.inject({ url: '/api/me', headers: { cookie: userCookie } })).statusCode, 200);
+    assert.equal((await client.inject({ url: '/api/sessions/' + 'a'.repeat(64) + '/workspace-files?environment=' + 'a'.repeat(32), headers: { cookie: userCookie } })).statusCode, 403);
     assert.equal((await client.inject({ method: 'POST', url: '/api/logout', headers: { cookie: userCookie, 'x-csrf-token': user.json().csrf } })).statusCode, 200);
     assert.equal((await client.inject({ url: '/api/me', headers: { cookie: userCookie } })).statusCode, 401);
   } finally { await Promise.all([app.close(), client.close()]); await rm(dir, { recursive: true, force: true }); }

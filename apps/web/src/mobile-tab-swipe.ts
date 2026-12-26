@@ -12,6 +12,8 @@ type Drag = {
   lastX: number;
   lastTime: number;
   velocity: number;
+  sessionTap?: HTMLButtonElement;
+  pressedAt: number;
 };
 
 const translate = (offset: number) => `translate3d(${offset}px, 0, 0)`;
@@ -76,12 +78,14 @@ export function useMobileTabSwipe<T extends string>(tabs: readonly T[], active: 
     const width = viewport.value.clientWidth;
     if (!width) return;
     const resumeTab = animation?.target ?? activeIndex.value;
+    const sessionTap = event.target.closest<HTMLButtonElement>('.session:not(:disabled)') ?? undefined;
     const baseline = animation ? new DOMMatrixReadOnly(getComputedStyle(track.value).transform).m41 : 0;
     clearMotion();
     if (baseline) track.value.style.transform = translate(baseline);
     drag = {
       pointer: event.pointerId, startX: event.clientX, startY: event.clientY, width, baseline, resumeTab,
       offset: baseline, horizontal: false, lastX: event.clientX, lastTime: event.timeStamp, velocity: 0,
+      sessionTap, pressedAt: event.timeStamp,
     };
   }
 
@@ -90,7 +94,8 @@ export function useMobileTabSwipe<T extends string>(tabs: readonly T[], active: 
     const dx = event.clientX - drag.startX;
     const dy = event.clientY - drag.startY;
     if (!drag.horizontal) {
-      if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+      // A small drift over a session title should not capture the pointer as a horizontal swipe.
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < (drag.sessionTap ? 16 : 8)) return;
       if (Math.abs(dx) <= Math.abs(dy) * 1.15) {
         finishDrag(true);
         return;
@@ -133,7 +138,17 @@ export function useMobileTabSwipe<T extends string>(tabs: readonly T[], active: 
   }
 
   function endSwipe(event: PointerEvent) {
-    if (drag?.pointer === event.pointerId) finishDrag(event.type !== 'pointerup', event);
+    if (drag?.pointer !== event.pointerId) return;
+    const button = drag.sessionTap;
+    if (button && !drag.horizontal && event.type === 'pointerup' && event.timeStamp - drag.pressedAt < 500 &&
+        Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 16 &&
+        button.contains(document.elementFromPoint(event.clientX, event.clientY))) {
+      drag = undefined;
+      suppressClickUntil = performance.now() + 350;
+      button.click();
+      return;
+    }
+    finishDrag(event.type !== 'pointerup', event);
   }
 
   function suppressSwipeClick(event: MouseEvent) {

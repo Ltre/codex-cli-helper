@@ -16,9 +16,9 @@ const expanded = ref(['', ...segments.map((_, index) => segments.slice(0, index 
 const menu = ref<{ path: string; x: number; y: number }>();
 const remaining = ref(props.items.slice());
 const load: LoadFunction = async (node, resolve, reject) => {
-  if (node.level === 0) { resolve([{ name: workspace ? 'workspace-list' : '根目录', path: '', directory: true }]); return; }
+  if (node.level === 0 && !workspace) { resolve([{ name: '根目录', path: '', directory: true }]); return; }
   try {
-    const data = await props.request('/files?' + new URLSearchParams({ path: node.data.path }));
+    const data = await props.request('/files?' + new URLSearchParams({ path: node.data.path ?? '' }));
     resolve(data.files.filter((item: FileEntry) => !item.unsupported && item.directory));
   } catch (error: any) { issues.value = [error.message]; reject(); }
 };
@@ -88,7 +88,7 @@ async function multiLevel() {
   finally { pending.value = false; }
 }
 async function apply() {
-  if (selecting) { if (!pending.value) emit('select', folder.value); return; }
+  if (selecting) { if (!pending.value && (!workspace || folder.value)) emit('select', folder.value); return; }
   if (pending.value || !remaining.value.length) return;
   pending.value = true; issues.value = [];
   try {
@@ -122,9 +122,9 @@ onBeforeUnmount(clearHold);
           <template #default="{ data }"><span class="batch-node" :class="{ 'node-selected': folder === data.path }" @contextmenu.stop="showMenu($event, data)" @pointerdown="startHold($event, data)" @pointermove="moveHold" @pointerup="clearHold" @pointercancel="clearHold"><span aria-hidden="true">📁</span>{{ data.name }}</span></template>
         </el-tree>
         <form v-if="inline" class="batch-inline" @submit.prevent="saveInline"><span aria-hidden="true">📁</span><input ref="inlineInput" v-model="inline.name" aria-label="新建目录名称" @keydown.esc.stop="inline = undefined"><el-button size="small" native-type="submit" :loading="pending">创建</el-button><el-button size="small" @click="inline = undefined">取消</el-button></form>
-        <output class="batch-path" aria-label="已选目标目录">{{ workspace ? '~/mydir/codex/workspace-list' : '' }}/{{ folder }}</output>
+        <output class="batch-path" aria-label="已选目标目录">{{ workspace && !folder ? '请选择一个工作区目录' : (workspace ? '~/mydir/codex/workspace-list' : '') + '/' + folder }}</output>
         <button v-if="!selecting" class="batch-action" type="button" :disabled="pending" @click="multiLevel">创建多级目录并选中</button>
-        <button v-if="operation !== 'select'" class="batch-action" type="button" :disabled="pending" @click.stop="newFolder">在所选目录新建子目录</button>
+        <button v-if="operation !== 'select'" class="batch-action" type="button" :disabled="pending" @click.stop="newFolder">{{ workspace && !folder ? '新建工作区目录' : '在所选目录新建子目录' }}</button>
       </template>
       <ul v-if="issues.length" class="batch-items batch-errors"><li v-for="issue in issues" :key="issue">{{ issue }}</li></ul>
       <button v-if="menu" type="button" class="tree-context" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @click.stop="newFolder">新建子目录</button>
@@ -154,7 +154,7 @@ onBeforeUnmount(clearHold);
         </p>
       </div>
       <el-button :disabled="pending" @click="close">取消</el-button>
-      <el-button :type="operation === 'trash' ? 'danger' : 'primary'" :loading="pending" @click="apply">{{ selecting || operation === 'trash' ? '确认' : operation === 'copy' ? '复制' : '移动' }}</el-button>
+      <el-button :type="operation === 'trash' ? 'danger' : 'primary'" :loading="pending" :disabled="workspace && !folder" @click="apply">{{ selecting || operation === 'trash' ? '确认' : operation === 'copy' ? '复制' : '移动' }}</el-button>
     </template>
   </el-dialog>
 </template>

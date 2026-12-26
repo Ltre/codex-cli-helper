@@ -585,6 +585,8 @@ export async function worker(config: WorkerConfig) {
   app.get('/sessions/workspace-tree', async request => listSessionWorkspaces(config.homeDir, (request.query as { path?: string }).path ?? ''));
   app.post('/sessions/workspace-tree', async request => createSessionWorkspace(config.homeDir, (request.body as { path?: unknown })?.path));
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace', async request => conversations.getWorkspace(request.params.id));
+  app.get<{ Params: { id: string }; Querystring: { path?: string } }>('/sessions/:id/workspace-files',
+    async request => conversations.workspaceFiles(request.params.id, request.query.path ?? ''));
   app.put<{ Params: { id: string } }>('/sessions/:id/workspace', async request => conversations.setWorkspace(request.params.id, (request.body as { path?: unknown })?.path));
   app.get('/sessions/:id/subagents', async request => {
     const { child, before, generation } = request.query as { child?: string; before?: string; generation?: string };
@@ -686,7 +688,12 @@ export async function worker(config: WorkerConfig) {
       (session, turn) => conversations.paidTurnRunning(session, environment, turn));
   });
   app.get('/models', async () => conversations.models());
-  app.get('/quota', async request => conversations.quota(owner(request)));
+  app.get('/quota', async (request, reply) => {
+    const credentialGeneration = credentials.activeGeneration();
+    const result = await conversations.quota(owner(request), credentialGeneration);
+    reply.header('Cache-Control', 'private, no-store');
+    return { ...result, credentialGeneration };
+  });
   app.post('/quota/reset-card', async (request, reply) => {
     const result = await conversations.consumeResetCard(request.body);
     if (result.outcome === 'reset') reply.header('X-Codex-Reset-Applied', '1');

@@ -104,7 +104,12 @@ defineExpose({ open, openSelection });
         <el-button text @click="emit('navigate', directoryOf(job, job.source))">原目录</el-button>
         <el-button v-if="job.destination" text @click="emit('navigate', directoryOf(job, job.destination))">新目录</el-button>
         <el-button v-if="activeJob(job)" text type="danger" :disabled="job.cancelling" @click="cancel(job)">取消</el-button>
-        <el-button text :disabled="activeJob(job) || !!clearing" :loading="clearing === job.id" @click="clearRecord(job)">清除</el-button>
+        <el-popconfirm title="清除此条压图记录？" placement="top" :width="190" confirm-button-text="确认"
+          cancel-button-text="取消" :persistent="false" @confirm="clearRecord(job)">
+          <template #reference>
+            <el-button text :disabled="activeJob(job) || !!clearing" :loading="clearing === job.id">清除</el-button>
+          </template>
+        </el-popconfirm>
       </div>
     </article>
   </div>

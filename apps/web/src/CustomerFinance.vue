@@ -223,12 +223,16 @@ const balancePlot = computed(() => {
 
 <style scoped>
 .finance-note { display: block; margin-inline-start: 16px; color: var(--app-muted); }
-.finance-sheet { display: grid; gap: 16px; min-height: 160px; max-width: 1380px; margin: auto; }
+.finance-sheet { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-height: 160px; width: 100%; max-width: 1380px; margin: auto; }
+.finance-sheet > *, .finance-sheet section, .finance-sheet .el-table { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.finance-sheet .el-table { width: 100%; }
+.finance-sheet :is(a, strong, p, small) { overflow-wrap: anywhere; }
+.finance-sheet .finance-top > * { max-width: 100%; }
 .finance-top, .finance-metrics, .finance-columns { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .finance-top a { margin-inline-start: auto; }
 .finance-top h3 { margin: 0; }
 .finance-sheet section, .finance-metrics>div { background: var(--app-surface); border: 1px solid var(--app-line); border-radius: 12px; padding: 16px; }
-.finance-metrics>div { display: grid; flex: 1 0 125px; gap: 5px; }
+.finance-metrics>div { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1 0 125px; min-width: 0; gap: 5px; }
 .finance-metrics strong { color: #184d79; font-size: 19px; }
 .finance-columns { align-items: stretch; }
 .finance-columns>section { flex: 1; min-width: min(330px, 100%); }

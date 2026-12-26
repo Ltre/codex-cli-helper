@@ -72,9 +72,11 @@ try {
       return result.result.value;
     };
     const until = async expression => {
-      for (let attempt = 0; attempt < 70; attempt++) { const value = await evaluate(expression); if (value) return value; await wait(40); }
+      const attempts = process.argv.includes('--quota-first-read') ? 480 : 70;
+      for (let attempt = 0; attempt < attempts; attempt++) { const value = await evaluate(expression); if (value) return value; await wait(40); }
       throw Error(expression + ' not ready');
     };
+    await until("document.querySelector('[data-tab=sessions]') !== null");
     await evaluate("document.querySelector('[data-tab=sessions]').click()");
     const point = await until(`(() => { const row=document.querySelector('.session'); if(!row)return;const r=row.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}; })()`);
     await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 1, ...point }] });
@@ -82,19 +84,39 @@ try {
     await until(`!document.querySelector('.conversation')?.inert && document.querySelector('[data-tab=conversation][aria-current=page]') !== null`);
     await evaluate(`document.querySelector('[aria-label="设置"]').click()`);
     await until(`document.querySelector('.codex-binding-current')?.textContent.includes('plus@example.test')`);
+    const expectedPlus = process.argv.includes('--quota-first-read') ? '30,0' : '30,1';
+    if (process.argv.includes('--quota-first-read')) {
+      await until(`[...document.querySelectorAll('.settings-card .quota-window progress')].map(p=>p.value).join(',')==='90,9'`);
+    }
+    await until(`[...document.querySelectorAll('.settings-card .quota-window progress')].map(p=>p.value).join(',')==='${expectedPlus}'`);
     const aligned = await evaluate(`(() => {
       const actions=[...document.querySelectorAll('.codex-binding-actions')].at(-1), rects=[...actions.querySelectorAll('button')].map(button=>button.getBoundingClientRect());
       return rects.length===3 && rects.every(rect=>rect.top===rects[0].top && rect.right<=innerWidth) && Math.abs(rects[1].left-rects[0].right-(rects[2].left-rects[1].right))<1;
     })()`);
+    await evaluate(`fetch('/api/fixture-delay-quota').then(() => [...document.querySelectorAll('.settings-card button')].find(button=>button.textContent.trim()==='刷新额度').click())`);
+    await until(`document.querySelector('.settings-card button.is-loading') !== null`);
+    await wait(100);
     await evaluate(`[...document.querySelectorAll('.codex-binding-actions button')].find(button=>button.textContent.trim()==='切换使用').click()`);
     await until(`document.querySelector('.codex-binding-row:last-of-type .composer-glow.tracing') !== null`);
+    await until(`!document.querySelector('.settings-card .quota-window progress')`);
     await until(`document.querySelector('.codex-binding-current')?.textContent.includes('当前使用：free@example.test')`);
+    await until(`[...document.querySelectorAll('.settings-card .quota-window progress')].map(p=>p.value).join(',')==='90,9'`);
+    await wait(650);
+    if (await evaluate(`[...document.querySelectorAll('.settings-card .quota-window progress')].map(p=>p.value).join(',')`) !== '90,9')
+      throw Error('Previous quota response overwrote the selected account');
+    await evaluate(`[...document.querySelectorAll('.codex-binding-actions button')].find(button=>button.textContent.trim()==='切换使用').click()`);
+    await until(`document.querySelector('.codex-binding-current')?.textContent.includes('当前使用：plus@example.test')`);
+    await until(`[...document.querySelectorAll('.settings-card .quota-window progress')].map(p=>p.value).join(',')==='${expectedPlus}'`);
     const settled = await evaluate(`!document.querySelector('.codex-binding-row .composer-glow.tracing') && !document.querySelector('.codex-binding-current').parentElement.innerText.includes('正在切换 Codex')`);
     await evaluate(`(() => { history.replaceState(history.state,'',location.pathname+location.search+'#[env='+'a'.repeat(32)+']');
       [...document.querySelectorAll('header button')].find(button=>button.textContent.trim()==='退出').click(); })()`);
     await until(`!location.hash`);
-    featureChecks = { aligned, firstTap: true, glow: true, settled, logoutClearsBinding: true };
+    featureChecks = { aligned, firstTap: true, glow: true, settled, logoutClearsBinding: true, liveQuotaSwitch: true };
     if (!Object.values(featureChecks).every(Boolean)) throw Error(JSON.stringify(featureChecks));
+  }
+  if (process.argv.includes('--check-q261225-followup')) {
+    const { checkFollowup } = await import('./workspace-261225-browser.mjs');
+    featureChecks = await checkFollowup(send, url);
   }
   if (process.argv.includes('--check-pwa-release')) {
     const { checkPwaRelease } = await import('./pwa-release-browser.mjs');
@@ -1379,7 +1401,18 @@ try {
           const legend=finance.querySelector('.finance-composition ul').getBoundingClientRect(), ring=chart.getBoundingClientRect();
           (await until(()=>[...finance.querySelectorAll('[aria-label="消费汇总周期"] label')].find(label=>label.textContent.trim()==='周'), 'week selector')).click();
           const naturalWeek=await until(()=>finance.innerText.includes('2026-12-21') && finance.innerText.includes('周起始日'),'weekly expense summary');
-          return { financeWithRefund: checks.financeWithRefund, rightAligned: ring.left>=legend.right && ring.top<legend.bottom, naturalWeek };
+          const table = finance.querySelector('[aria-label="消费汇总周期"]').closest('section').querySelector('.el-table');
+          const sheet = finance.querySelector('.finance-sheet');
+          const rightGap = innerWidth - sheet.getBoundingClientRect().right;
+          const panelsFit = [...sheet.querySelectorAll('section, .finance-metrics>div, .el-table')].every(panel =>
+            panel.getBoundingClientRect().right <= innerWidth - 10);
+          if (finance.scrollWidth > finance.clientWidth || !panelsFit || rightGap < 10) {
+            throw Error('Finance overflow: ' + JSON.stringify({width:innerWidth, sheet:sheet.offsetWidth, scroll:finance.scrollWidth, rightGap}));
+          }
+          const content = table.querySelector('.el-scrollbar__wrap');
+          content.scrollLeft = content.scrollWidth;
+          return { financeWithRefund: checks.financeWithRefund, rightAligned: ring.left>=legend.right && ring.top<legend.bottom,
+            naturalWeek, panelsFit, internalScroll: content.scrollWidth <= content.clientWidth || content.scrollLeft > 0 };
         }
         checks.rentalStates=rental.innerText.includes('当月生效 2,800g') && rental.innerText.includes('未来预付 8,400g') && finance.innerText.includes('旧版登记基础月费时一并扣收');
         finance.querySelector('.el-dialog__headerbtn').click();

@@ -11,6 +11,7 @@ import PromptLibrary from './PromptLibrary.vue';
 import ComposerGlow from './ComposerGlow.vue';
 import RuleLibrary from './RuleLibrary.vue';
 import BatchFileDialog from './BatchFileDialog.vue';
+import SessionWorkspaceFiles from './SessionWorkspaceFiles.vue';
 import MessageGallery from './MessageGallery.vue';
 import ImageCompressionPanel from './ImageCompressionPanel.vue';
 import ComposerOutputDirectory from './ComposerOutputDirectory.vue';
@@ -174,13 +175,20 @@ async function loadModels() {
     modelError.value = '';
   } catch (error: any) { if (revision === accountDataRevision) modelError.value = error.message; }
 }
+let quotaRevision = 0;
 async function loadQuota() {
   const revision = accountDataRevision;
+  const request = ++quotaRevision;
   try {
     const result = await api('/quota');
-    if (revision !== accountDataRevision) return;
+    if (revision !== accountDataRevision || request !== quotaRevision) return;
+    if (credentialGeneration && result.credentialGeneration && result.credentialGeneration !== credentialGeneration) {
+      quota.value = undefined;
+      void readBinding();
+      return;
+    }
     quota.value = result; quotaError.value = '';
-  } catch (error: any) { if (revision === accountDataRevision) quotaError.value = error.message; }
+  } catch (error: any) { if (revision === accountDataRevision && request === quotaRevision) quotaError.value = error.message; }
 }
 const creatingSession = ref(false);
 const draftSessionId = ':creating:';
@@ -232,7 +240,9 @@ async function chooseWorkspace(path: string) {
   workspaceSaving = true;
   try {
     await run(async () => {
-      await api('/sessions/' + picker.id + '/workspace', 'PUT', { path });
+      const result = await api('/sessions/' + picker.id + '/workspace', 'PUT', { path });
+      const row = sessions.value.find(session => session.id === picker.id);
+      if (row) row.workspace = result.path;
       if (workspacePicker.value === picker) workspacePicker.value = undefined;
       sessionNotice.value = '已设置工作区目录。';
     });
@@ -487,7 +497,11 @@ let transientHistoryFailures = 0;
 function transientHistory(error: any) {
   return error instanceof TypeError || error?.name === 'TimeoutError' || [502, 503, 504].includes(error?.status);
 }
-const panelMode = ref<'files' | 'trash' | 'compression' | 'subagents'>('files');
+const panelMode = ref<'files' | 'trash' | 'compression' | 'subagents' | 'workspace'>('files');
+const sessionWorkspace = computed(() => sessions.value.find(session => session.id === selected.value)?.workspace);
+watch(sessionWorkspace, path => {
+  if (!path && panelMode.value === 'workspace') panelMode.value = 'files';
+});
 const compression = ref<InstanceType<typeof ImageCompressionPanel>>();
 type MenuFile = { path: string; name: string; version: string; directory: boolean; unsupported?: boolean; realPath: string };
 const fileMenu = ref<{ file: MenuFile; x: number; y: number }>();
@@ -1202,7 +1216,7 @@ let preferenceEpoch = 0;
 let savedPreference = { model: '', effort: '', fast: false, policy: defaultPolicy as ApprovalPolicy };
 function preferenceBody() { return { model: model.value, fast: fastTurn.value, policy: policy.value, ...(effort.value ? { effort: effort.value } : {}) }; }
 function flashSession(event: PointerEvent) {
-  if (event.button !== 0 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (event.pointerType === 'touch' || event.button !== 0 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   (event.currentTarget as HTMLElement).animate([ { filter: 'brightness(.91)', transform: 'scale(.985)' },
     { filter: 'brightness(1)', transform: 'scale(1)' } ], { duration: 240, easing: 'ease-out' });
 }
@@ -1293,7 +1307,7 @@ async function readBinding() {
     const result = await api('/codex/binding');
     if (!alive || !isActive.value) return;
     const changed = bindingGeneration && (result.generation !== bindingGeneration ||
-      result.credentialGeneration !== credentialGeneration);
+      (result.credentialGeneration ?? '') !== credentialGeneration);
     credentialGeneration = result.credentialGeneration ?? '';
     bindingGeneration = result.generation ?? '';
     if (changed) {
@@ -1356,6 +1370,7 @@ async function start() {
   await Promise.all([refreshFiles(), refreshSessions()]);
   if (!opened) {
     opened = true;
+    if (selected.value) return;
     let tabSession: string | null = null;
     try { tabSession = sessionStorage.getItem(storageKey); } catch { /* Fall back to the remembered session. */ }
     const prior = tabSession ?? remembered(storageKey, '');
@@ -1890,13 +1905,16 @@ onUnmounted(() => {
       @dragover.prevent @drop.prevent="sendFiles(Array.from($event.dataTransfer?.files || []))">
       <div class="file-main-tabs" aria-label="右栏视图">
         <button type="button" :aria-pressed="panelMode === 'files'" @click="panelMode = 'files'">我的文件</button>
+        <button v-if="sessionWorkspace" type="button" :aria-pressed="panelMode === 'workspace'" @click="panelMode = 'workspace'">工作区</button>
         <button type="button" :aria-pressed="panelMode === 'trash'" @click="showTrash">回收站</button>
         <button type="button" :aria-pressed="panelMode === 'compression'" @click="panelMode = 'compression'">压图</button>
         <button v-if="hasSubagents" type="button" class="agent-workspace-tab" :aria-pressed="panelMode === 'subagents'" @click="openSubagents()">子代理
           <ComposerGlow :active="agentTabNotice && panelMode !== 'subagents'" :cycle="1150" :halo=".36" />
         </button>
       </div>
-      <template v-if="panelMode === 'subagents'">
+      <SessionWorkspaceFiles v-if="panelMode === 'workspace' && sessionWorkspace" :key="selected + ':' + sessionWorkspace"
+        :session="selected" :workspace="sessionWorkspace" :request="api" />
+      <template v-else-if="panelMode === 'subagents'">
         <h2>子代理</h2>
         <div class="toolbar">
           <el-button v-for="agent in subagents" :key="agent.id" class="agent-tab" :class="{ 'agent-tab-selected': currentAgent === agent.id }" :aria-pressed="currentAgent === agent.id"

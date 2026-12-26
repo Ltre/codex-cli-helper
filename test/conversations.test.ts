@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { Codex, checkWorkerMounts, quotaView } from '../apps/server/codex.js';
@@ -31,6 +31,40 @@ test('Isolation failure never starts the external-sandbox CLI', async () => {
 test('Quota preserves 5h/week windows and never invents missing balances', () => {
   assert.equal(quotaView({}).available, false);
   assert.deepEqual(quotaView({ rateLimits: { primary: { usedPercent: 22, windowDurationMins: 300, resetsAt: 1796500000 }, secondary: { usedPercent: 41, windowDurationMins: 10080 } } }).windows.map(w => w.remaining), [78, 59]);
+  const pool = (five: number, week: number) => ({
+    primary: { usedPercent: five, windowDurationMins: 300 },
+    secondary: { usedPercent: week, windowDurationMins: 10080 },
+  });
+  const response = { rateLimits: pool(10, 91), rateLimitsByLimitId: { codex: pool(70, 99), other: pool(10, 91) } };
+  assert.deepEqual(quotaView(response).windows.map(w => w.remaining), [30, 1]);
+  assert.deepEqual(quotaView({ rateLimitsByLimitId: { codex: pool(70, 100) } }).windows.map(w => w.remaining), [30, 0]);
+  assert.deepEqual(quotaView({ rateLimits: { ...pool(10, 91), limitId: 'other' } }).windows, []);
+});
+test('Quota rejects other workspaces and late responses from an earlier credential generation', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'quota-account-'));
+  const config = { uid: 1000, socket: '', homeDir: home, sessionsDir: path.join(home, '.codex/sessions'), uploadDir: home, trashDir: home, stateDir: home };
+  const rollouts = new Rollouts(config.sessionsDir);
+  let accountId = 'another', current = 'first';
+  const calls: string[] = [];
+  const c = new Conversations(config, rollouts, () => ({
+    ready: Promise.resolve(), close() {},
+    async request(method: string) {
+      calls.push(method);
+      if (method === 'account/read') return { account: { type: 'chatgpt' }, workspaceRouting: { chatgptAccountId: 'expected' } };
+      return { accountId, rateLimits: { primary: { usedPercent: 70, windowDurationMins: 300 } } };
+    },
+  }) as Codex);
+  c.verifyAuthGeneration = generation => {
+    if (current !== generation) throw new AppError(409, '账号已变化');
+  };
+  try {
+    await assert.rejects(c.quota('env', 'first'), /额度与当前账号不一致/);
+    accountId = 'expected';
+    current = 'second';
+    await assert.rejects(c.quota('env', 'first'), /账号已变化/);
+    assert.equal((await c.quota('env', 'second')).windows[0].remaining, 30);
+    assert.deepEqual(calls, ['account/read', 'account/rateLimits/read', 'account/read', 'account/rateLimits/read', 'account/read', 'account/rateLimits/read']);
+  } finally { c.close(); await rollouts.close(); await rm(home, { recursive: true, force: true }); }
 });
 test('RPC handshake, matching replies, fail-closed approval and isolated environment', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'codex-rpc-fixture-'));
@@ -87,9 +121,19 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     const { id } = await c.create(); await c.pin(id, true); assert.equal((await c.list())[0].pinned, true);
     const workspace = path.join(home, 'mydir/codex/workspace-list/项目');
     await mkdir(workspace, { recursive: true });
+    await mkdir(path.join(workspace, '子目录'));
+    await writeFile(path.join(workspace, '子目录', '说明.txt'), 'fixture');
+    await symlink(home, path.join(workspace, '外部链接'), 'junction');
+    await assert.rejects(c.setWorkspace(id, ''), /相对路径/);
     await assert.rejects(c.setWorkspace(id, '../'), /路径越界/);
     assert.equal((await c.getWorkspace(id)).path, null);
+    await assert.rejects(c.workspaceFiles(id, ''), /未指定/);
     assert.deepEqual(await c.setWorkspace(id, '项目'), { path: '项目' });
+    assert.equal((await c.list())[0].workspace, '项目');
+    assert.deepEqual((await c.workspaceFiles(id, '')).files, [{ name: '子目录', directory: true }]);
+    assert.deepEqual((await c.workspaceFiles(id, '子目录')).files, [{ name: '说明.txt', directory: false }]);
+    await assert.rejects(c.workspaceFiles(id, '../'), /路径越界/);
+    await assert.rejects(c.workspaceFiles(id, '外部链接'), /目录身份已变化/);
     const beforeRename = calls.length;
     assert.deepEqual(await c.rename(id, '发送前标题'), { title: '发送前标题' });
     assert.equal((await c.list())[0].title, '发送前标题');
@@ -99,7 +143,7 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     assert.equal((await c.getPreferences(id) as any).model, 'test-model');
     const sending = c.send(id, { text: 'hi', model: 'changed-in-terminal' }, [], 'environment-a');
     await startReceived;
-    await assert.rejects(c.setWorkspace(id, ''), /任务结束后/);
+    await assert.rejects(c.setWorkspace(id, '项目/子目录'), /任务结束后/);
     assert.equal(c.live(id, 'environment-a').userText, '');
     confirm();
     const receipt = await sending;

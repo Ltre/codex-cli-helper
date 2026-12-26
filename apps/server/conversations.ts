@@ -14,7 +14,7 @@ import type { WorkMeter } from './work-meter.js';
 import { generatedPreviewRoot } from './preview-pairs.js';
 import { checkModelPolicy, openModelPolicy, type ModelPolicy } from './model-policy.js';
 import { usageIdentity, type ReadContext, type WorkerCodexUsage } from './codex-usage-source.js';
-import { resolveSessionWorkspace } from './session-workspaces.js';
+import { browseSessionWorkspace, resolveSessionWorkspace } from './session-workspaces.js';
 type Thread = { id: string; nativeId: string; title: string; modified: string; pinned: boolean; pendingFirstTurn?: number | null; rolloutId?: string; webOnly?: boolean };
 type Followup = { id: string; text: string; order: number; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage; awaitingNativeId?: true };
 type SteerReceipt = { text: string; images: string[]; row: Followup };
@@ -147,7 +147,9 @@ export class Conversations {
       await this.refreshNativeTitles(visible.filter(row => row.nativeId && row.pendingFirstTurn !== 1)).catch(() => {});
     }
     const titles = new Map(this.db.prepare('SELECT id,title FROM web_thread_titles').all().map(row => [row.id, row.title]));
+    const workspaces = new Map(this.db.prepare('SELECT id,directory FROM web_session_workspaces').all().map(row => [row.id, row.directory]));
     for (const r of visible) {
+      r.workspace = workspaces.get(r.id) || null;
       r.pinned = !!(this.db.prepare('SELECT pinned FROM pins WHERE id=?').get(r.id) as any)?.pinned;
       r.title = this.nativeNames.get(r.nativeId) ?? titles.get(r.id) ?? r.title;
       r.busy = this.jobs.get(r.id)?.live.busy === true;
@@ -214,7 +216,15 @@ export class Conversations {
   async getWorkspace(id: string) {
     await this.thread(id);
     const selected = this.db.prepare('SELECT directory FROM web_session_workspaces WHERE id=?').get(id);
-    return { path: selected?.directory ?? null };
+    return { path: selected?.directory || null };
+  }
+  async workspaceFiles(id: string, relative: unknown) {
+    const { path: workspace } = await this.getWorkspace(id);
+    requireValue(typeof workspace === 'string' && workspace, '当前会话未指定工作区目录', 409);
+    const listing = await browseSessionWorkspace(this.config.homeDir, workspace, relative);
+    const current = this.db.prepare('SELECT directory FROM web_session_workspaces WHERE id=?').get(id);
+    requireValue(current?.directory === workspace, '会话工作区已变化，请刷新会话列表', 409);
+    return listing;
   }
   async setWorkspace(id: string, directory: unknown) {
     await this.thread(id);
@@ -302,7 +312,7 @@ export class Conversations {
   }
   private async cwd(id?: string) {
     const selected = id ? this.db.prepare('SELECT directory FROM web_session_workspaces WHERE id=?').get(id) : undefined;
-    if (selected) return resolveSessionWorkspace(this.config.homeDir, selected.directory);
+    if (selected?.directory) return resolveSessionWorkspace(this.config.homeDir, selected.directory);
     const dir = path.join(this.config.homeDir, 'mydir/codex/workspace'); await mkdir(dir, { recursive: true, mode: 0o700 });
     const s = await lstat(dir), real = await realpath(dir);
     requireValue(s.isDirectory() && !s.isSymbolicLink() && real.startsWith(await realpath(this.config.homeDir) + path.sep), '客户工作目录越界', 403); return real;
@@ -520,16 +530,19 @@ export class Conversations {
       } while (cursor); return { models: result };
     } catch (error) { throw cliError(error); } finally { cli.close(); }
   }
-  async quota(owner = '') {
+  async quota(owner = '', credentialGeneration?: string) {
     const cli = this.open(await this.cwd());
     try {
       await cli.ready;
+      const identity = await cli.request('account/read', { refreshToken: false });
       const result = await cli.request('account/rateLimits/read');
+      if (credentialGeneration) this.verifyAuthGeneration?.(credentialGeneration);
+      const workspace = identity?.workspaceRouting?.chatgptAccountId;
+      requireValue(!workspace || !result?.accountId || workspace === result.accountId,
+        'Codex 返回的额度与当前账号不一致，请刷新后重试', 409);
       if (this.usage && owner) {
-        try {
-          const identity = await cli.request('account/read', { refreshToken: false });
-          this.usage.snapshot(owner, usageIdentity(identity), result);
-        } catch { /* Observation must not affect quota display. */ }
+        try { this.usage.snapshot(owner, usageIdentity(identity), result); }
+        catch { /* Observation must not affect quota display. */ }
       }
       return quotaView(result);
     } catch (error) { throw cliError(error); }

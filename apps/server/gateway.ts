@@ -200,7 +200,11 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     requireValue(!a.admin || a.mfa || allowSetup, '请先通过SSH隧道完成TOTP绑定', 403);
     if (admin) requireValue(a.admin, '需要管理员权限', 403);
     const csrf = request.headers['x-csrf-token'];
-    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) requireValue(typeof csrf === 'string' && equal(csrf, a.csrf), '请求校验失败', 403);
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
+      if (!a.admin && typeof csrf === 'string' && csrf && !equal(csrf, a.csrf))
+        throw new AppError(403, '请求校验失败', 'WEB_IDENTITY_CHANGED');
+      requireValue(typeof csrf === 'string' && equal(csrf, a.csrf), '请求校验失败', 403);
+    }
     else if (!a.admin && request.routeOptions.url !== '/api/me' && typeof csrf === 'string' && csrf && !equal(csrf, a.csrf))
       throw new AppError(409, '当前浏览器的登录账号已切换', 'WEB_IDENTITY_CHANGED');
     const reason = !a.admin && !allowUnavailable ? unavailableReason(a) : '';
@@ -1269,6 +1273,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['GET', '/api/sessions/:id/preferences', '/sessions/:id/preferences'], ['PUT', '/api/sessions/:id/preferences', '/sessions/:id/preferences'],
     ['GET', '/api/sessions/workspace-tree', '/sessions/workspace-tree'], ['POST', '/api/sessions/workspace-tree', '/sessions/workspace-tree'],
     ['GET', '/api/sessions/:id/workspace', '/sessions/:id/workspace'], ['PUT', '/api/sessions/:id/workspace', '/sessions/:id/workspace'],
+    ['GET', '/api/sessions/:id/workspace-files', '/sessions/:id/workspace-files'],
     ['POST', '/api/sessions/:id/approvals', '/sessions/:id/approvals'], ['POST', '/api/sessions/:id/compact', '/sessions/:id/compact'],
     ['POST', '/api/sessions/:id/questions', '/sessions/:id/questions'],
   ];

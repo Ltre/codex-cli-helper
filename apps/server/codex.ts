@@ -147,9 +147,12 @@ export class Codex extends EventEmitter {
   }
 }
 export function quotaView(result: any) {
-  const limit = result?.rateLimitsByLimitId?.codex || result?.rateLimits;
+  const fallback = result?.rateLimits;
+  const limit = result?.rateLimitsByLimitId?.codex ??
+    (!fallback?.limitId || fallback.limitId === 'codex' ? fallback : undefined);
   const windows = ['primary', 'secondary'].flatMap(key => {
-    const w = limit?.[key]; if (!Number.isFinite(w?.usedPercent) || !Number.isFinite(w?.windowDurationMins)) return [];
+    const w = limit?.[key];
+    if (!Number.isFinite(w?.usedPercent) || w.usedPercent < 0 || !Number.isFinite(w?.windowDurationMins)) return [];
     return [{ key, minutes: w.windowDurationMins, remaining: Math.max(0, Math.min(100, 100 - w.usedPercent)), resetsAt: Number.isFinite(w.resetsAt) ? w.resetsAt : null }];
   });
   const summary = result?.rateLimitResetCredits;

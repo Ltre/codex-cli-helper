@@ -124,6 +124,7 @@ function brandHome(event: MouseEvent) {
   settings.value = false;
 }
 let identityEpoch = 0, statusTimer: ReturnType<typeof setInterval>;
+let identityChannel: BroadcastChannel | undefined;
 let nextMediaSweep = 0;
 const surface = ref<'client' | 'admin'>(), initializing = ref(true), enrollmentAllowed = ref(false), totp = ref(''), totpSecret = ref(''), totpUri = ref('');
 const savedTheme = remembered<string>('client-theme', defaultClientTheme);
@@ -166,14 +167,15 @@ watch([totpUri, totpName, totpAccountName], async ([uri, name, accountName]) => 
 });
 async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal) {
   const epoch = identityEpoch;
-  if (signingOut.value && url !== '/logout') throw sessionAborted();
+  const blocked = () => signingOut.value && url !== '/logout' && url !== '/me';
+  if (blocked()) throw sessionAborted();
   const adminRead = method === 'GET' && /^\/admin\/(?:accounts|workers|linux-users|audit|client-activity|milk|system|tasks|recharge-tickets)(?:\?|$)/.test(url);
   if (adminRead) {
     const limit = AbortSignal.timeout(12_000);
     signal = signal ? AbortSignal.any([signal, limit]) : limit;
   }
   const send = () => {
-    if (epoch !== identityEpoch || signingOut.value && url !== '/logout') throw sessionAborted();
+    if (epoch !== identityEpoch || blocked()) throw sessionAborted();
     return fetch('/api' + url, { method, signal, cache: 'no-store', credentials: 'same-origin', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), 'x-csrf-token': csrf.value }, body: body === undefined ? undefined : JSON.stringify(body) });
   };
   const response = await (adminRead && signal ? retryAdminRead(send, signal) : send());
@@ -181,10 +183,10 @@ async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal
     if (cancelled(error) || response.ok) throw error;
     return { error: response.status >= 500 ? '服务暂不可用，请稍后重试' : '请求未完成' };
   });
-  if (epoch !== identityEpoch || signingOut.value && url !== '/logout') throw sessionAborted();
+  if (epoch !== identityEpoch || blocked()) throw sessionAborted();
   if (!response.ok) {
     if (value.code === 'STORAGE_QUOTA') offerBillingGuide('storage');
-    if (value.code === 'WEB_IDENTITY_CHANGED') {
+    if (value.code === 'WEB_IDENTITY_CHANGED' && url !== '/logout') {
       void refreshEnvironments().catch(() => {});
       throw sessionAborted();
     }
@@ -192,8 +194,7 @@ async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal
         ['WEB_SESSION_EXPIRED', 'WEB_SESSION_MISSING'].includes(value.code)) {
       const state = await confirmExpiredSession();
       if (epoch !== identityEpoch || signingOut.value) throw sessionAborted();
-      if (state === 'expired') { clearAccount(); throw sessionAborted(); }
-      if (state === 'missing') sessionMissing.value = true;
+      if (state === 'expired' || state === 'missing') { clearAccount(); throw sessionAborted(); }
     }
     if (value.code === 'ACCOUNT_UNAVAILABLE' && account.value && !account.value.admin) {
       account.value = { ...account.value, enabled: false, reason: value.error, environments: [] };
@@ -208,7 +209,6 @@ async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal
   }
   return value;
 }
-const sessionMissing = ref(false);
 type SessionProbe = 'missing' | 'expired' | 'uncertain';
 let expiryCheck: Promise<SessionProbe> | undefined;
 async function probeSession(): Promise<SessionProbe> {
@@ -227,12 +227,21 @@ function confirmExpiredSession() {
 }
 async function run(action: () => Promise<any>) { error.value = ''; try { return await action(); } catch (e: any) { if (cancelled(e)) return; error.value = e.message || '操作失败'; ElNotification({ title: '操作未完成', message: error.value, type: 'error', position: 'bottom-right', duration: 10000 }); } }
 function acceptIdentity(result: any) {
-  sessionMissing.value = false;
   const changedAccount = account.value?.id !== result.account.id;
-  if (csrf.value !== result.csrf) identityEpoch++;
+  const previous = account.value?.id ?? tabAccount();
+  const switched = previous !== undefined && previous !== result.account.id && !result.account.admin;
+  if (changedAccount || csrf.value !== result.csrf) identityEpoch++;
+  if (switched) {
+    clearEnvironmentBinding(previous);
+    error.value = '';
+    devicesOpen.value = false;
+    screensaver.value = '';
+    clearTimeout(balanceTimer);
+  }
   if (changedAccount) { settings.value = false; walletOpen.value = billingGuideOpen.value = totpReminder.value = false; }
   if (changedAccount || walletSnapshot.value?.balance !== result.account.milk) { walletSnapshot.value = undefined; ++walletRevision; }
   account.value = result.account; csrf.value = result.csrf;
+  if (switched && !separatePage) environmentState(environments.value[0]?.id ?? '', true);
   if (changedAccount && !account.value.admin) void pruneMediaCache(account.value.id).catch(() => {});
   if (!account.value.admin) remember('last-web-account', account.value.username);
 }
@@ -281,6 +290,7 @@ async function login() {
     if (r.totpRequired) { loginChallenge.value = r.challenge; password.value = ''; return; }
     loginChallenge.value = loginCode.value = '';
     password.value = ''; totp.value = ''; totpSecret.value = ''; totpUri.value = ''; totpQr.value = ''; acceptIdentity(r); await start();
+    if (!account.value?.admin) identityChannel?.postMessage('changed');
   } catch (reason: any) {
     if (cancelled(reason)) return;
     if (loginChallenge.value && reason.status !== 401) loginCodeError.value = reason.message;
@@ -301,12 +311,31 @@ function hashEnvironment() {
   if (!hash.startsWith('#[env=')) return undefined;
   return /^#\[env=([a-f0-9]{32})\]$/.exec(hash)?.[1] ?? ':invalid:';
 }
+function tabAccount() {
+  if (surface.value !== 'client' || separatePage) return;
+  try {
+    const value = sessionStorage.getItem('workbench-account');
+    if (value) return Number(value);
+  } catch { /* The current account remains available in memory. */ }
+}
+function clearEnvironmentBinding(id = account.value?.id ?? tabAccount()) {
+  if (surface.value !== 'client' || separatePage) return;
+  if (hashEnvironment() !== undefined) history.replaceState(history.state, '', location.pathname + location.search);
+  try {
+    if (id !== undefined) sessionStorage.removeItem('environment:' + id);
+    sessionStorage.removeItem('workbench-account');
+  } catch { /* Storage may be unavailable. */ }
+  activeEnvironment.value = '';
+}
 function environmentState(id: string, persist: boolean) {
   if (id !== activeEnvironment.value) settings.value = false;
   activeEnvironment.value = id;
   if (!persist || !availableEnvironment.value || !account.value || account.value.admin || separatePage) return;
   const key = 'environment:' + account.value.id;
-  try { sessionStorage.setItem(key, id); } catch { /* The URL still binds the current tab. */ }
+  try {
+    sessionStorage.setItem('workbench-account', String(account.value.id));
+    sessionStorage.setItem(key, id);
+  } catch { /* The URL still binds the current tab. */ }
   remember(key, id);
   history.replaceState(history.state, '', location.pathname + location.search + '#[env=' + id + ']');
 }
@@ -325,13 +354,13 @@ function selectEnvironment(id: string) {
   if (environments.value.some(item => item.id === id)) environmentState(id, true);
 }
 async function refreshEnvironments() {
-  if (!account.value || account.value.admin) return;
+  if (!account.value || account.value.admin || signingOut.value) return;
   const epoch = identityEpoch, previous = account.value.id;
   const result = await api('/me');
   if (epoch !== identityEpoch) return;
   acceptIdentity(result);
   if (!account.value.enabled) settings.value = false;
-  if (previous !== account.value.id || !activeEnvironment.value) await start();
+  if (previous === account.value.id && !activeEnvironment.value) await start();
 }
 watch(availableEnvironment, available => {
   if (!available && activeEnvironment.value) settings.value = false;
@@ -354,18 +383,31 @@ async function logout() {
   signingOut.value = true; identityEpoch++;
   try {
     await run(async () => {
-      try { await api('/logout', 'POST'); }
-      catch (e: any) { if (e.status !== 401) throw e; }
+      try {
+        try { await api('/logout', 'POST'); }
+        catch (reason: any) {
+          if (reason.status !== 403 || reason.code !== 'WEB_IDENTITY_CHANGED' || account.value?.admin) throw reason;
+          // The cookie may now belong to another tab's login. Only retry logout with the current session's CSRF.
+          const current = await api('/me');
+          if (current.csrf === csrf.value) throw reason;
+          if (typeof current.csrf !== 'string' || !current.csrf) throw reason;
+          csrf.value = current.csrf;
+          await api('/logout', 'POST');
+        }
+      } catch (reason: any) { if (reason.status !== 401) throw reason; }
       clearAccount();
+      if (surface.value === 'client') identityChannel?.postMessage('changed');
     });
   } finally { signingOut.value = false; }
 }
 function clearAccount() {
   if (account.value && !account.value.admin) void clearMediaCache(account.value.id);
-  if (surface.value === 'client' && hashEnvironment() !== undefined) history.replaceState(history.state, '', location.pathname + location.search);
+  clearEnvironmentBinding();
   clearTimeout(balanceTimer); walletOpen.value = billingGuideOpen.value = totpReminder.value = false;
   walletSnapshot.value = undefined;
-  sessionMissing.value = false;
+  error.value = '';
+  devicesOpen.value = false;
+  screensaver.value = '';
   identityEpoch++;
   account.value = undefined; activeEnvironment.value = ''; csrf.value = ''; settings.value = false;
   totpSecret.value = ''; totpUri.value = ''; totpQr.value = ''; totp.value = '';
@@ -399,13 +441,25 @@ async function initialize() {
     }
     catch (e: any) {
       if (e.status !== 401) throw e;
+      if (surface.value === 'client' && (e.code === 'WEB_SESSION_EXPIRED' || tabAccount() !== undefined)) clearEnvironmentBinding();
       if (surface.value === 'admin' && bootstrap.value && enrollmentAllowed.value) await beginTotp();
     }
   } catch (e: any) { surface.value = undefined; account.value = undefined; csrf.value = ''; error.value = '页面加载失败：' + (e.message || '请重试'); }
   finally { initializing.value = false; void checkTotpReminder(); }
 }
 onMounted(initialize);
+function recheckIdentity() {
+  if (!document.hidden && account.value && !account.value.admin && !signingOut.value)
+    void refreshEnvironments().catch(() => {});
+}
 onMounted(() => {
+  if (typeof BroadcastChannel !== 'undefined') {
+    identityChannel = new BroadcastChannel('codex-web-identity');
+    identityChannel.onmessage = () => { void refreshEnvironments().catch(() => {}); };
+  }
+  document.addEventListener('visibilitychange', recheckIdentity);
+  window.addEventListener('pageshow', recheckIdentity);
+  window.addEventListener('online', recheckIdentity);
   window.addEventListener('hashchange', onEnvironmentHash);
   window.addEventListener('keydown', closeSettingsOnEscape);
   document.addEventListener('visibilitychange', checkTotpReminder);
@@ -427,6 +481,10 @@ function closeSettingsOnEscape(event: KeyboardEvent) {
   settings.value = false;
 }
 onUnmounted(() => {
+  identityChannel?.close();
+  document.removeEventListener('visibilitychange', recheckIdentity);
+  window.removeEventListener('pageshow', recheckIdentity);
+  window.removeEventListener('online', recheckIdentity);
   window.removeEventListener('hashchange', onEnvironmentHash);
   clearInterval(statusTimer); clearTimeout(balanceTimer);
   window.removeEventListener('keydown', closeSettingsOnEscape);
@@ -448,7 +506,6 @@ onUnmounted(() => {
     <a v-if="surface !== 'admin'" class="brand brand-home" href="/" aria-label="Codex 托儿所" @click="brandHome"><img class="client-brand-icon" src="/favicon.png" alt="" width="36" height="36"><strong>Codex 托儿所</strong></a>
     <a v-else class="brand brand-home" href="/"><span class="brand-mark" aria-hidden="true">&gt;_</span><div><strong>Codex 辅助工作台</strong><small>管理后台</small></div></a>
     <div v-if="account" class="header-user">
-    <el-button v-if="sessionMissing" type="warning" text @click="clearAccount">登录凭据暂不可用，重新登录</el-button>
     <el-button v-if="!account.admin && account.enabled" circle text aria-label="设置" title="设置" @click="settings = !settings">
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 3h4l.6 2.5 2 .9 2.3-1.2 2 3.5-1.8 1.8.2 2.3 2 1.6-2 3.5-2.5-.8-2 1-.8 2.6h-4l-.6-2.5-2-.9-2.3 1.2-2-3.5L5 13.5l-.2-2.3-2-1.6 2-3.5 2.5.8 2-1z"/><circle cx="12" cy="12" r="3"/></svg>
     </el-button>
