@@ -972,7 +972,8 @@ try {
       for (const image of images) image.loading = 'eager';
       await Promise.all(images.map(image => image.decode()));
       return {screenshots: images.length === 3 && images.every(image => image.naturalWidth >= 1200),
-        download: !!document.querySelector('.product-copy a[href="/api/desktop/download"]')};`;
+        download: !!document.querySelector('.product-copy a[href="/api/desktop/download?sha256=' + 'a'.repeat(64) + '"]'),
+        build: document.querySelector('.product-build')?.textContent.includes('20261227.120000.002')};`;
     const workspace = `
       const filePanel = document.querySelector('.files');
       const controls = [...filePanel.querySelectorAll(':scope > h2, :scope > .toolbar, :scope > label, :scope > nav')];
@@ -1529,9 +1530,21 @@ try {
           chart.textContent.includes('14,000') && finance.innerText.includes('退款样本') && finance.innerText.includes('80.0%');
         if (${financeOnly}) {
           const legend=finance.querySelector('.finance-composition ul').getBoundingClientRect(), ring=chart.getBoundingClientRect();
-          (await until(()=>[...finance.querySelectorAll('[aria-label="消费汇总周期"] label')].find(label=>label.textContent.trim()==='周'), 'week selector')).click();
-          const naturalWeek=await until(()=>finance.innerText.includes('2026-12-21') && finance.innerText.includes('周起始日'),'weekly expense summary');
           const table = finance.querySelector('[aria-label="消费汇总周期"]').closest('section').querySelector('.el-table');
+          for (const [unit, period] of [['日','2026-12-25'], ['月','2026-12'], ['周','2026-12-21']]) {
+            const selector = [...finance.querySelectorAll('[aria-label="消费汇总周期"] label')].find(label=>label.textContent.trim()===unit);
+            selector.click();
+            await until(()=>table.querySelector('tbody tr td')?.innerText.trim() === period, unit+' expense summary');
+            const headings = [...table.querySelectorAll('thead th')].map(th=>th.innerText.trim());
+            const cells = [...table.querySelectorAll('tbody tr:first-child td')].map(td=>td.innerText.trim());
+            const idle = headings.indexOf('运行环境闲置');
+            const hasIdle = headings.includes('消费分类 2');
+            if (headings[1] !== '合计' || idle < 0 || headings[idle+1] !== '运行环境槽位租用' ||
+                cells[1] !== (hasIdle ? '250g' : '15g') || cells[idle] !== (hasIdle ? '15g' : '0g') || cells[idle+1] !== '15g') {
+              throw Error('Finance columns: ' + JSON.stringify({unit,headings,cells}));
+            }
+          }
+          const naturalWeek=table.innerText.includes('周起始日');
           const sheet = finance.querySelector('.finance-sheet');
           const rightGap = innerWidth - sheet.getBoundingClientRect().right;
           const panelsFit = [...sheet.querySelectorAll('section, .finance-metrics>div, .el-table')].every(panel =>

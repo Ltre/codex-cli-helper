@@ -15,7 +15,8 @@ import type { WorkMeter } from './work-meter.js';
 import { generatedPreviewRoot } from './preview-pairs.js';
 import { checkModelPolicy, openModelPolicy, type ModelPolicy } from './model-policy.js';
 import { usageIdentity, type ReadContext, type WorkerCodexUsage } from './codex-usage-source.js';
-import { browseSessionWorkspace, resolveSessionWorkspace } from './session-workspaces.js';
+import { browseSessionWorkspace, resolveSessionWorkspace, workspaceDirectory } from './session-workspaces.js';
+import type { DirectoryChanges } from './directory-changes.js';
 type Thread = { id: string; nativeId: string; title: string; modified: string; pinned: boolean; pendingFirstTurn?: number | null; rolloutId?: string; webOnly?: boolean };
 type Followup = { id: string; text: string; order: number; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage; awaitingNativeId?: true };
 type SteerReceipt = { text: string; images: string[]; row: Followup };
@@ -219,13 +220,19 @@ export class Conversations {
     const selected = this.db.prepare('SELECT directory FROM web_session_workspaces WHERE id=?').get(id);
     return { path: selected?.directory || null };
   }
-  async workspaceFiles(id: string, relative: unknown) {
-    const { path: workspace } = await this.getWorkspace(id);
-    requireValue(typeof workspace === 'string' && workspace, '当前会话未指定工作区目录', 409);
-    const listing = await browseSessionWorkspace(this.config.homeDir, workspace, relative);
-    const current = this.db.prepare('SELECT directory FROM web_session_workspaces WHERE id=?').get(id);
-    requireValue(current?.directory === workspace, '会话工作区已变化，请刷新会话列表', 409);
-    return listing;
+  async workspaceFiles(id: string, relative: unknown, watch?: { changes: DirectoryChanges; after: string; signal: AbortSignal }) {
+    // A continuation of an already opened workspace does not need to rescan every native thread.
+    if (!watch?.after || !this.index.has(id)) await this.thread(id);
+    const binding = this.db.prepare(`SELECT directory FROM web_session_workspaces WHERE id=?
+      AND NOT EXISTS (SELECT 1 FROM hidden_threads WHERE id=?)`);
+    const workspace = binding.get(id, id)?.directory;
+    requireValue(typeof workspace === 'string' && workspace && !this.deleting.has(id), '当前会话未指定工作区目录', 409);
+    const change = watch && await watch.changes.wait(workspaceDirectory(workspace, relative), watch.after || undefined, watch.signal);
+    watch?.signal.throwIfAborted();
+    const unchanged = !!watch?.after && watch.after === change?.revision;
+    const listing = unchanged ? { workspace, files: [] } : await browseSessionWorkspace(this.config.homeDir, workspace, relative);
+    requireValue(binding.get(id, id)?.directory === workspace && !this.deleting.has(id), '会话工作区已变化，请刷新会话列表', 409);
+    return watch ? { ...listing, ...change, unchanged } : listing;
   }
   async setWorkspace(id: string, directory: unknown) {
     await this.thread(id);

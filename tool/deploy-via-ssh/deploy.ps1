@@ -4,11 +4,13 @@ param(
     [string]$Profile,
     [string]$KnownHostsFile,
     [string]$NodePath,
+    [string]$DesktopOutputRoot,
     [switch]$SkipBuild
 )
 $ErrorActionPreference = 'Stop'
 $workspaceRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 . (Join-Path $PSScriptRoot 'deploy-config.ps1')
+. (Join-Path $workspaceRoot 'tool/build-desktop/desktop-release.ps1')
 
 function Invoke-Remote([string]$Command) {
     & $sshExe @sshArguments -- $serverHost $Command
@@ -62,7 +64,10 @@ $temp = Join-Path ([IO.Path]::GetTempPath()) "codexch-deploy-$id"
 $archive = Join-Path $temp 'release.tar.gz'
 $sshConfig = Join-Path $temp 'ssh_config'
 $desktopOutput = Join-Path $temp 'dist/desktop'
-$desktopFile = Join-Path $desktopOutput 'CodexDesktop.exe'
+$desktopFile = Join-Path $desktopOutput 'CodexCH.exe'
+$desktopManifest = Join-Path $desktopOutput 'desktop-update.json'
+if (-not $DesktopOutputRoot) { $DesktopOutputRoot = Join-Path $workspaceRoot 'dist/desktop' }
+$localDesktop = Join-Path $DesktopOutputRoot $deployment.Name
 $encoding = [Text.UTF8Encoding]::new($false)
 $previousEncoding = [Console]::OutputEncoding
 $previousPipeEncoding = $OutputEncoding
@@ -85,11 +90,18 @@ try {
         if (-not (Test-Path -LiteralPath (Join-Path $workspaceRoot $entry) -PathType Leaf)) { throw "缺少发布文件：$entry" }
     }
     Write-Host '编译该 profile 的 Windows 桌面客户端。'
-    & (Join-Path $workspaceRoot 'tool/build-desktop/build.ps1') -EndpointLines $deployment.EndpointLines -ReleaseProfile $deployment.Name -OutputDirectory $desktopOutput | Out-Null
+    $localExe = & (Join-Path $workspaceRoot 'tool/build-desktop/build.ps1') -Profile $deployment.Name -ConfigFile $ConfigFile -OutputDirectory $localDesktop
+    [void][IO.Directory]::CreateDirectory($desktopOutput)
+    [IO.File]::Copy($localExe, $desktopFile)
+    [IO.File]::Copy((Join-Path $localDesktop 'desktop-update.json'), $desktopManifest)
+    $update = Get-Content -LiteralPath $desktopManifest -Raw | ConvertFrom-Json
+    if ($update.profile -cne $deployment.Name -or $update.sha256 -cne (Get-DesktopDigest $desktopFile) -or
+        $update.size -ne [IO.FileInfo]::new($desktopFile).Length) { throw '本地桌面构建与发布包校验不一致。' }
+    Write-Host "桌面客户端 $localExe SHA-256 $($update.sha256)"
 
     $releaseItems = @('dist/server', 'dist/web', 'package.json', 'package-lock.json', 'scripts/check-node-version.mjs', 'tool/manage-service', 'tool/create-deploy-user/manage-services.sh')
     $tarArguments = @('-czf', $archive, '-C', $workspaceRoot) + $releaseItems
-    $tarArguments += @('-C', $temp, 'dist/desktop/CodexDesktop.exe')
+    $tarArguments += @('-C', $temp, 'dist/desktop/CodexCH.exe', 'dist/desktop/desktop-update.json')
     $tarArguments += @('-C', $PSScriptRoot, 'deploy-release.sh', 'prune-releases.py', 'prepare-web-release.mjs', 'verify-web-release.mjs', 'service-worker.js')
     Write-Host '正在打包并计算 SHA-256。'
     & $tar @tarArguments
@@ -133,7 +145,9 @@ try {
     [Console]::OutputEncoding = $previousEncoding
     $OutputEncoding = $previousPipeEncoding
     foreach ($file in @($archive, $sshConfig)) { if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) } }
-    if ([IO.File]::Exists($desktopFile)) { [IO.File]::Delete($desktopFile) }
+    foreach ($file in @($desktopFile, $desktopManifest)) {
+        if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) }
+    }
     foreach ($directory in @($desktopOutput, (Join-Path $temp 'dist'))) {
         if ([IO.Directory]::Exists($directory)) { [IO.Directory]::Delete($directory) }
     }

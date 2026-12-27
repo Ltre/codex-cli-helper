@@ -197,6 +197,25 @@ func fakeDesktopAPI(t *testing.T, multiple ...bool) *httptest.Server {
 			return
 		}
 		switch r.URL.Path {
+		case "/api/sessions":
+			w.Write([]byte(`{"sessions":[{"id":"plain","title":"No workspace"},{"id":"session","title":"Project","workspace":"333"}]}`))
+		case "/api/sessions/session/workspace-files":
+			if requested != "second-bob" {
+				http.Error(w, "wrong environment", 403)
+				return
+			}
+			if r.URL.Query().Get("path") == "sub" {
+				w.Write([]byte(`{"workspace":"333","files":[{"name":"child.txt"}]}`))
+				return
+			}
+			switch r.URL.Query().Get("after") {
+			case "":
+				w.Write([]byte(`{"workspace":"333","revision":"first","files":[{"name":"sub","directory":true},{"name":"stable.txt"}]}`))
+			case "first":
+				w.Write([]byte(`{"workspace":"333","revision":"second","files":[{"name":"new.txt"},{"name":"sub","directory":true},{"name":"stable.txt"}]}`))
+			case "second":
+				<-r.Context().Done()
+			}
 		case "/api/files/folder":
 			w.Write([]byte(`{"ok":true}`))
 		case "/api/files/content":
@@ -207,7 +226,7 @@ func fakeDesktopAPI(t *testing.T, multiple ...bool) *httptest.Server {
 			}
 			_ = json.NewEncoder(w).Encode(fileInfo{Path: r.URL.Query().Get("path"), Size: int64(len(data))})
 		case "/api/files":
-			entries := []fileInfo{{Name: "report.txt", Path: "sub/tree/report.txt", Size: 11}, {Name: "empty", Path: "sub/tree/empty", Directory: true}}
+			entries := []fileInfo{{Name: "report.txt", Path: "sub/tree/report.txt", Size: 11, Version: requested}, {Name: "empty", Path: "sub/tree/empty", Directory: true}}
 			if r.URL.Query().Get("path") == "sub/tree/empty" {
 				entries = nil
 			}

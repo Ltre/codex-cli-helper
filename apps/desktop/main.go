@@ -37,27 +37,28 @@ type accountView struct {
 }
 
 type filePane struct {
-	panel, rows         *unison.Panel
-	viewport            *unison.ScrollPanel
-	refreshing          bool
-	navigationVersion   uint64
-	address             *unison.Field
-	directory           string
-	entries             []fileInfo
-	entryViews          map[string]paneEntryView
-	renderedGrid        bool
-	marked              map[string]bool
-	anchor              string
-	selectAll, deselect *unison.Button
-	previous, next      []string
-	loading, loaded     bool
-	grid                bool
-	sortColumn          int
-	sortDescending      bool
-	heading             *unison.Panel
-	refresh, pickFolder *unison.Button
-	directorySizes      map[string]directoryMeasurement
-	directorySizeLabels map[string]*unison.Label
+	panel, rows          *unison.Panel
+	viewport             *unison.ScrollPanel
+	refreshing           bool
+	navigationVersion    uint64
+	address              *unison.Field
+	directory            string
+	entries              []fileInfo
+	entryViews           map[string]paneEntryView
+	renderedGrid         bool
+	marked               map[string]bool
+	anchor               string
+	selectAll, deselect  *unison.Button
+	previous, next       []string
+	loading, loaded      bool
+	grid                 bool
+	sortColumn           int
+	sortDescending       bool
+	heading, tableHeader *unison.Panel
+	tableAll             *unison.CheckBox
+	refresh, pickFolder  *unison.Button
+	directorySizes       map[string]directoryMeasurement
+	directorySizeLabels  map[string]*unison.Label
 }
 
 type queuedTask struct {
@@ -71,6 +72,7 @@ type queuedTask struct {
 }
 
 type desktopUI struct {
+	update                                                                                      updateStatus
 	lastWorkspace                                                                               workspacePreferences
 	manualSelection                                                                             bool
 	restoreIncomplete                                                                           bool
@@ -104,7 +106,8 @@ type desktopUI struct {
 	showingQueue, signingIn, checking, updating                                                 bool
 	queueFilter                                                                                 string
 	shownBody                                                                                   *unison.Panel
-	fileTab, taskTab, settingsTab                                                               *unison.Button
+	fileTab, taskTab, settingsTab, workspaceTab                                                 *unison.Button
+	workspace                                                                                   *sessionWorkspace
 	loginHeader, loginAccount, accountBar, loginUserRow, loginPassRow                           *unison.Panel
 	passwordToggle                                                                              *unison.Button
 	accountToggle, queueCaption                                                                 *unison.Button
@@ -191,7 +194,17 @@ func scroll(panel *unison.Panel) *unison.ScrollPanel {
 
 func main() {
 	address := flag.String("url", "", "临时使用的 Codex Web 前台根地址")
+	parent := flag.Uint64("apply-update", 0, "")
+	ready := flag.Uint64("update-ready", 0, "")
+	helper := flag.Uint64("update-helper", 0, "")
 	flag.Parse()
+	if *parent != 0 {
+		if err := applyDesktopUpdate(*parent, *address); err != nil {
+			log.Print(err)
+			os.Exit(1)
+		}
+		return
+	}
 	configureRendering()
 	unison.Start(unison.StartupFinishedCallback(func() {
 		ui, err := startUI(*address)
@@ -201,6 +214,7 @@ func main() {
 			return
 		}
 		ui.window.ToFront()
+		confirmDesktopStartup(*ready, *helper)
 	}))
 }
 
@@ -210,14 +224,14 @@ func configureRendering() {
 	}
 }
 
-var desktopStateDirectory = "data"
-
 func startUI(address string) (*desktopUI, error) {
-	executable, err := os.Executable()
+	dataDir, err := desktopDataPath()
 	if err != nil {
 		return nil, err
 	}
-	dataDir := filepath.Join(filepath.Dir(executable), desktopStateDirectory)
+	if err = os.MkdirAll(dataDir, 0700); err != nil {
+		return nil, err
+	}
 	var settings endpointSettings
 	if data, readErr := os.ReadFile(filepath.Join(dataDir, "endpoints.json")); readErr == nil {
 		if json.Unmarshal(data, &settings) != nil {
@@ -241,11 +255,11 @@ func startUI(address string) (*desktopUI, error) {
 	if icon := brandImage(); icon != nil {
 		window.SetTitleIcons([]*unison.Image{icon})
 	}
-	ui.contents, ui.header, ui.body = row(1), row(6), row(1)
+	ui.contents, ui.header, ui.body = row(1), row(7), row(1)
 	ui.contents.SetBorder(unison.NewEmptyBorder(geom.NewUniformInsets(16)))
 	surface(ui.contents, desktopBackground, 0)
 	ui.header.SetBorder(unison.NewEmptyBorder(geom.Insets{Left: 29, Right: 7}))
-	ui.header.SetLayout(&unison.FlexLayout{Columns: 6, HSpacing: 16, VAlign: align.Middle})
+	ui.header.SetLayout(&unison.FlexLayout{Columns: 7, HSpacing: 16, VAlign: align.Middle})
 	fill(ui.header, false)
 	fill(ui.body, true)
 	ui.loginHeader = row(6)
@@ -265,7 +279,7 @@ func startUI(address string) (*desktopUI, error) {
 	ui.loginAccount.SetLayout(loginCardBody{})
 	ui.loginHeader.AddChild(ui.loginAccount)
 	ui.loginHeader.AddChild(flatButton("", iconGear, ui.showSettings))
-	ui.loginHeader.AddChild(flatButton("", iconHelp, ui.showHelp))
+	ui.loginHeader.AddChild(ui.helpButton())
 	ui.loginHeader.AddChild(ui.windowControls())
 	ui.contents.AddChild(ui.header)
 	ui.contents.AddChild(ui.body)
@@ -281,6 +295,10 @@ func startUI(address string) (*desktopUI, error) {
 		return false
 	}
 	window.WillCloseCallback = func() {
+		if ui.update.cancel != nil {
+			ui.update.cancel()
+		}
+		ui.closeWorkspace()
 		ui.saveWorkspaceLocation()
 		for _, task := range ui.tasks {
 			if task.cancel != nil {
@@ -417,6 +435,7 @@ func startUI(address string) (*desktopUI, error) {
 	ui.queueView.AddChild(ui.queueToolbar)
 	ui.queueView.AddChild(scroll(ui.queueRows))
 	window.SetContentRect(geom.NewRect(65, 55, 1350, 760))
+	ui.configureUpdates(address)
 	ui.checkSessions()
 	ui.display()
 	return ui, nil
@@ -464,11 +483,16 @@ func (ui *desktopUI) checkSessions() {
 }
 
 func (ui *desktopUI) display() {
+	if w := ui.workspace; w != nil && (ui.current == nil || ui.current.client != w.client ||
+		ui.current.selected.ID != w.environment || ui.signingIn || ui.showingQueue) {
+		ui.closeWorkspace()
+	}
 	ui.restoreLocalFolder()
 	ui.closeAccountPopup()
 	if ui.current == nil && ui.accountToggle != nil {
 		ui.accountToggle.RemoveFromParent()
 		ui.header.RemoveAllChildren()
+		ui.update.space = nil
 		ui.loginAccount.RemoveAllChildren()
 		ui.accountToggle = nil
 		surface(ui.header, desktopCard, 0)
@@ -477,15 +501,22 @@ func (ui *desktopUI) display() {
 		brand := caption(appName, "")
 		brand.Drawable = brandMark()
 		ui.header.AddChild(brand)
-		ui.fileTab = flatButton("文件传输", iconFolder, func() { ui.showingQueue, ui.signingIn = false, false; ui.display() })
+		ui.fileTab = flatButton("文件传输", iconFolder, func() {
+			ui.closeWorkspace()
+			ui.showingQueue, ui.signingIn = false, false
+			ui.display()
+		})
+		ui.workspaceTab = flatButton("工作区", iconFolder, ui.openWorkspace)
 		ui.taskTab = flatButton("传输任务", iconClock, func() { ui.showingQueue, ui.signingIn = true, false; ui.display() })
 		ui.settingsTab = flatButton("设置", iconGear, ui.showSettings)
 		ui.header.AddChild(ui.fileTab)
+		ui.header.AddChild(ui.workspaceTab)
 		ui.header.AddChild(ui.taskTab)
 		ui.header.AddChild(ui.settingsTab)
 		spacer := row(1)
 		fill(spacer, false)
 		ui.enableTitleDrag(spacer)
+		ui.update.space = spacer
 		ui.header.AddChild(spacer)
 		ui.accountBar = row(4)
 		ui.accountToggle = button("账号", ui.openAccountPopup)
@@ -493,16 +524,19 @@ func (ui *desktopUI) display() {
 		ui.accountToggle.CornerRadius = geom.NewUniformSize(9)
 		ui.accountBar.AddChild(ui.accountToggle)
 		ui.accountBar.AddChild(flatButton("", iconGear, ui.showSettings))
-		ui.accountBar.AddChild(flatButton("", iconHelp, ui.showHelp))
+		ui.accountBar.AddChild(ui.helpButton())
 		ui.accountBar.AddChild(ui.windowControls())
 		ui.header.AddChild(ui.accountBar)
 	}
 	if ui.current != nil {
 		surface(ui.header, chromeColor, 0)
-		activeTab(ui.fileTab, !ui.signingIn && !ui.showingQueue)
+		ui.workspaceTab.SetEnabled(ui.current.selected.ID != "")
+		activeTab(ui.workspaceTab, ui.workspace != nil)
+		activeTab(ui.fileTab, !ui.signingIn && !ui.showingQueue && ui.workspace == nil)
 		activeTab(ui.taskTab, !ui.signingIn && ui.showingQueue)
 		setDropdownTitle(ui.accountToggle, ui.current.client.account.Username)
 	}
+	ui.placeUpdatePrompt()
 	swapBody := func(view *unison.Panel) {
 		if ui.shownBody == view {
 			return
@@ -536,7 +570,9 @@ func (ui *desktopUI) display() {
 	ui.contents.SetBorder(nil)
 	ui.body.SetLayout(&unison.FlexLayout{Columns: 1})
 	surface(ui.contents, desktopBackground, 0)
-	if ui.showingQueue {
+	if ui.workspace != nil {
+		swapBody(ui.workspace.panel)
+	} else if ui.showingQueue {
 		swapBody(ui.queueView)
 		ui.drawQueue()
 	} else {
@@ -569,8 +605,14 @@ func (ui *desktopUI) showSettings() {
 	ui.showEndpointSettings()
 }
 
+func (ui *desktopUI) helpButton() *unison.Button {
+	control := flatButton("", iconHelp, ui.showHelp)
+	control.Tooltip = unison.NewTooltipWithText("帮助")
+	return control
+}
+
 func (ui *desktopUI) showHelp() {
-	ui.openDialog(appName, "使用前台 Web 账号登录，登录后可在本地目录与服务器目录之间传输文件。", nil, "关闭", nil)
+	ui.openDialog(appName, "使用前台 Web 账号登录，登录后可在本地目录与服务器目录之间传输文件。\n编译版本号 "+desktopBuild, nil, "关闭", nil)
 }
 
 func (ui *desktopUI) enqueueFromToolbar() {
@@ -1004,7 +1046,7 @@ func (ui *desktopUI) loadPane(pane *filePane, account *accountView, env environm
 				pane.entryViews = nil
 			}
 			pane.directory, pane.loaded = directory, true
-			if account == nil && scope != "" && directory != ui.localFolders[scope] {
+			if account == nil && scope != "" && directory != ui.localFolders[scope] && !(restoring && directory == ui.localHome) {
 				ui.rememberLocalFolder(scope, directory)
 			}
 			pane.updateEntries(entries)
@@ -1054,9 +1096,29 @@ func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environm
 	if pane.entryViews == nil || pane.renderedGrid {
 		pane.rows.SetLayout(&unison.FlexLayout{Columns: 1, VSpacing: 1})
 	}
-	header := designRow(directoryColumns, 35)
-	surface(header, unison.RGB(245, 247, 250), 5)
-	all := designCheck()
+	if pane.tableHeader == nil {
+		header := designRow(directoryColumns, 35)
+		surface(header, unison.RGB(245, 247, 250), 5)
+		all := designCheck()
+		all.ClickCallback = func() {
+			if all.State == check.On {
+				ui.selectAllFiles(pane, account, env)
+			} else {
+				ui.clearSelection(pane, account, env)
+			}
+		}
+		header.AddChild(all)
+		for column := range 4 {
+			header.AddChild(flatButton("", "", func() {
+				pane.sortDescending = pane.sortColumn == column && !pane.sortDescending
+				pane.sortColumn = column
+				ui.drawPane(pane, account, env)
+			}))
+		}
+		pane.tableHeader, pane.tableAll = header, all
+	}
+	all := pane.tableAll
+	all.SetEnabled(len(pane.entries) != 0)
 	all.State = check.On
 	for _, entry := range pane.entries {
 		if !entry.Unsupported && !pane.marked[entry.Path] {
@@ -1066,16 +1128,7 @@ func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environm
 	}
 	if len(pane.entries) == 0 {
 		all.State = check.Off
-		all.SetEnabled(false)
 	}
-	all.ClickCallback = func() {
-		if all.State == check.On {
-			ui.selectAllFiles(pane, account, env)
-		} else {
-			ui.clearSelection(pane, account, env)
-		}
-	}
-	header.AddChild(all)
 	for column, name := range []string{"名称", "大小", "类型", "修改时间"} {
 		if column == pane.sortColumn {
 			if pane.sortDescending {
@@ -1084,23 +1137,18 @@ func (ui *desktopUI) drawPane(pane *filePane, account *accountView, env environm
 				name += " ↑"
 			}
 		}
-		header.AddChild(flatButton(name, "", func() {
-			pane.sortDescending = pane.sortColumn == column && !pane.sortDescending
-			pane.sortColumn = column
-			ui.drawPane(pane, account, env)
-		}))
+		key := pane.tableHeader.Children()[column+1].Self.(*unison.Button)
+		if key.Text == nil || key.Text.String() != name {
+			key.SetTitle(name)
+		}
 	}
-	children := []*unison.Panel{header}
+	children := []*unison.Panel{pane.tableHeader}
 	if len(pane.entries) == 0 {
 		children = append(children, label("此目录为空").AsPanel())
 	}
 	pane.drawEntries(false, children, func(entry fileInfo, selected, striped bool) *unison.Panel {
 		line := designRow(directoryColumns, 31)
-		if selected {
-			surface(line, selectionColor, 5)
-		} else if striped {
-			surface(line, unison.RGB(248, 250, 253), 4)
-		}
+		paintFileRow(line, selected, striped)
 		box := designCheck()
 		box.SetEnabled(!entry.Unsupported)
 		if selected {

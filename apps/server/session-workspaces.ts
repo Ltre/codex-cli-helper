@@ -1,4 +1,4 @@
-import { mkdir, readdir, realpath } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { requireValue } from './common.js';
 import { FileGuard, parts } from './guard.js';
@@ -25,16 +25,28 @@ export function resolveSessionWorkspace(home: string, value: unknown) {
   }));
 }
 
+export function workspaceDirectory(workspace: string, value: unknown) {
+  return [base, ...parts(workspace), ...parts(value, true)].join('/');
+}
+
 export function browseSessionWorkspace(home: string, workspace: string, value: unknown) {
-  const relative = parts(value, true);
-  const directory = [base, ...parts(workspace), ...relative].join('/');
-  return root(home, guard => guard.directory(directory, async folder => ({
-    workspace,
-    files: (await readdir(folder, { withFileTypes: true }))
-      .filter(entry => entry.isFile() || entry.isDirectory())
-      .map(entry => ({ name: entry.name, directory: entry.isDirectory() }))
-      .sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name, 'zh-CN')),
-  })));
+  const directory = workspaceDirectory(workspace, value);
+  return root(home, guard => guard.directory(directory, async folder => {
+    const names = (await readdir(folder, { withFileTypes: true })).filter(entry => entry.isFile() || entry.isDirectory());
+    const files: { name: string; directory: boolean; size: number; modified: string }[] = [];
+    for (let i = 0; i < names.length; i += 64) {
+      const batch = await Promise.all(names.slice(i, i + 64).map(async ({ name }) => {
+        const stat = await lstat(path.join(folder, name)).catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+        if (!stat || !(stat.isFile() || stat.isDirectory())) return;
+        return { name, directory: stat.isDirectory(), size: stat.size, modified: stat.mtime.toISOString() };
+      }));
+      for (const entry of batch) if (entry) files.push(entry);
+    }
+    files.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name, 'zh-CN'));
+    return { workspace, files };
+  }));
 }
 
 export function listSessionWorkspaces(home: string, value: unknown) {

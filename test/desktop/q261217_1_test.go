@@ -11,6 +11,31 @@ import (
 	"time"
 )
 
+func TestDesktopProfileDataPaths(t *testing.T) {
+	root := t.TempDir()
+	old := desktopStateDirectory
+	defer func() { desktopStateDirectory = old }()
+	for _, profile := range []string{"SG_PROD", "SG_TEST", "SG_TX", "CUSTOM"} {
+		desktopStateDirectory = "codexch_" + profile
+		dir, err := desktopDataPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Base(dir) != ".codexch_"+profile {
+			t.Fatal("unexpected data directory", dir)
+		}
+		if err := writeWorkspacePreference(filepath.Join(root, filepath.Base(dir)), "last-workspace.json", []byte(profile)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, profile := range []string{"SG_PROD", "SG_TEST", "SG_TX", "CUSTOM"} {
+		data, err := os.ReadFile(filepath.Join(root, ".codexch_"+profile, "last-workspace.json"))
+		if err != nil || string(data) != profile {
+			t.Fatalf("%s: %v", profile, err)
+		}
+	}
+}
+
 func TestWorkspacePreferenceRestartAndLateAccount(t *testing.T) {
 	root := t.TempDir()
 	newUI := func() *desktopUI {
@@ -37,8 +62,7 @@ func TestWorkspacePreferenceRestartAndLateAccount(t *testing.T) {
 		t.Fatal("legacy location was lost")
 	}
 	ui.current = ui.accounts[0]
-	ui.current.selected = ui.current.environments()[1]
-	ui.saveSelection()
+	ui.chooseEnvironment(ui.current, ui.current.environments()[1])
 	ui.restoreAccount(client(3))
 	if ui.current.client.account.ID != 1 || ui.current.selected.ID != "second" {
 		t.Fatal("late account replaced manual selection")
@@ -75,6 +99,21 @@ func TestWorkspacePreferenceRestartAndLateAccount(t *testing.T) {
 	restarted.restoreAccount(removed)
 	if restarted.current.selected.ID != "first" {
 		t.Fatal("missing environment did not fall back")
+	}
+	restarted.checking = false
+	restarted.saveWorkspaceLocation()
+	if saved := newUI().lastWorkspace.Environments[removed.key().scope()]; saved != "second" {
+		t.Fatalf("temporary fallback overwrote the saved environment: %q", saved)
+	}
+	restarted.current.latestEnvironments = client(1).account.Environments
+	restarted.selectSavedEnvironment(restarted.current)
+	if restarted.current.selected.ID != "second" {
+		t.Fatal("the saved environment did not return with the complete list")
+	}
+	restarted.chooseEnvironment(restarted.current, restarted.current.environments()[0])
+	restarted.restoreAccount(removed)
+	if restarted.current.selected.ID != "first" || len(restarted.current.environments()) != 2 {
+		t.Fatal("late duplicate session overwrote the current selection or environment list")
 	}
 }
 

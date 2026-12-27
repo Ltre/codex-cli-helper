@@ -8,6 +8,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { Codex, checkWorkerMounts, quotaView } from '../apps/server/codex.js';
 import { Conversations } from '../apps/server/conversations.js';
+import { FileGuard } from '../apps/server/guard.js';
+import { DirectoryChanges } from '../apps/server/directory-changes.js';
 import { Rollouts } from '../apps/server/rollouts.js';
 import { AppError } from '../apps/server/common.js';
 
@@ -149,8 +151,33 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     await assert.rejects(c.workspaceFiles(id, ''), /未指定/);
     assert.deepEqual(await c.setWorkspace(id, '项目'), { path: '项目' });
     assert.equal((await c.list())[0].workspace, '项目');
-    assert.deepEqual((await c.workspaceFiles(id, '')).files, [{ name: '子目录', directory: true }]);
-    assert.deepEqual((await c.workspaceFiles(id, '子目录')).files, [{ name: '说明.txt', directory: false }]);
+    const rootFiles = (await c.workspaceFiles(id, '')).files;
+    assert.deepEqual(rootFiles.map(({ name, directory }) => ({ name, directory })), [{ name: '子目录', directory: true }]);
+    const childFiles = (await c.workspaceFiles(id, '子目录')).files;
+    assert.deepEqual(childFiles.map(({ name, directory, size }) => ({ name, directory, size })), [{ name: '说明.txt', directory: false, size: 7 }]);
+    assert.ok(Date.parse(childFiles[0]!.modified));
+    await writeFile(path.join(workspace, '子目录', '说明.txt'), 'updated fixture');
+    assert.equal((await c.workspaceFiles(id, '子目录')).files[0]!.size, 15);
+    const guard = await new FileGuard(home).init();
+    const changes = new DirectoryChanges(guard, 500);
+    const controller = new AbortController();
+    const watch = (after: string) => c.workspaceFiles(id, '子目录', { changes, after, signal: controller.signal });
+    try {
+      const first = await watch('');
+      assert.ok('revision' in first && typeof first.revision === 'string');
+      const waiting = watch(first.revision);
+      await writeFile(path.join(workspace, '子目录', 'new.txt'), 'new file');
+      const next = await waiting;
+      assert.ok('revision' in next && next.revision !== first.revision);
+      assert.equal(next.files.length, 2);
+      const idle = await watch(next.revision!);
+      assert.ok('unchanged' in idle && idle.unchanged);
+      await assert.rejects(c.workspaceFiles(id, '../', { changes, after: first.revision, signal: controller.signal }), /路径越界/);
+    } finally {
+      controller.abort();
+      changes.close();
+      await guard.close();
+    }
     await assert.rejects(c.workspaceFiles(id, '../'), /路径越界/);
     await assert.rejects(c.workspaceFiles(id, '外部链接'), /目录身份已变化/);
     const beforeRename = calls.length;

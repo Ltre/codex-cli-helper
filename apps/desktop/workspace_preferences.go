@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"time"
@@ -25,48 +24,9 @@ func (key accountKey) scope() string {
 	return key.origin + "|" + strconv.Itoa(key.id)
 }
 
-// Downloaded EXEs may run from a different directory. Only mirror non-secret UI
-// preferences, scoped to the Windows user and build profile. Sessions stay portable.
-func (ui *desktopUI) preferenceDirectory() string {
-	if runtime.GOOS != "windows" || filepath.Base(ui.dataDir) != desktopStateDirectory {
-		return ""
-	}
-	base, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(base, "CodexCH", desktopStateDirectory)
-}
-
-func (ui *desktopUI) readPreference(name string) ([]byte, error) {
-	local := filepath.Join(ui.dataDir, name)
-	if profile := ui.preferenceDirectory(); profile != "" {
-		shared := filepath.Join(profile, name)
-		current, err := os.Stat(local)
-		if recent, statErr := os.Stat(shared); statErr == nil && (err != nil || recent.ModTime().After(current.ModTime())) {
-			if data, readErr := os.ReadFile(shared); readErr == nil && json.Valid(data) {
-				return data, nil
-			}
-		}
-	}
-	return os.ReadFile(local)
-}
-
-func (ui *desktopUI) writePreference(name string, data []byte) error {
-	err := writeWorkspacePreference(ui.dataDir, name, data)
-	if profile := ui.preferenceDirectory(); profile != "" {
-		if sharedErr := writeWorkspacePreference(profile, name, data); sharedErr == nil {
-			return nil
-		} else if err == nil {
-			return sharedErr
-		}
-	}
-	return err
-}
-
 func (ui *desktopUI) loadWorkspaceLocation() {
 	ui.lastWorkspace = workspacePreferences{make(map[string]int), make(map[string]string)}
-	data, err := ui.readPreference("last-workspace.json")
+	data, err := os.ReadFile(filepath.Join(ui.dataDir, "last-workspace.json"))
 	if err != nil {
 		return
 	}
@@ -88,28 +48,46 @@ func (ui *desktopUI) loadWorkspaceLocation() {
 }
 
 func (ui *desktopUI) selectSavedEnvironment(account *accountView) {
-	account.selected = environment{}
 	envs := account.environments()
 	if len(envs) == 0 {
+		account.selected = environment{}
 		return
 	}
-	account.selected = envs[0]
 	want := ui.lastWorkspace.Environments[account.client.key().scope()]
+	fallback := envs[0]
 	for _, env := range envs {
 		if env.ID == want {
 			account.selected = env
 			return
 		}
+		if env.ID == account.selected.ID {
+			fallback = env
+		}
 	}
+	account.selected = fallback
 }
 
 func (ui *desktopUI) restoreAccount(client *webClient) {
+	key := client.key()
+	for _, existing := range ui.accounts {
+		if existing.client.key() == key {
+			return
+		}
+	}
 	previous := ui.current
 	ui.addAccount(client)
-	key := client.key()
 	if ui.manualSelection || previous != nil && ui.lastWorkspace.Accounts[key.origin] != key.id {
 		ui.current = previous
 	}
+}
+
+func (ui *desktopUI) chooseEnvironment(account *accountView, selected environment) {
+	if account != ui.current || !slices.Contains(account.environments(), selected) {
+		return
+	}
+	account.selected = selected
+	ui.lastWorkspace.Environments[account.client.key().scope()] = selected.ID
+	ui.saveSelection()
 }
 
 func (ui *desktopUI) saveSelection() {
@@ -123,12 +101,14 @@ func (ui *desktopUI) saveWorkspaceLocation() {
 	}
 	key := ui.current.client.key()
 	ui.lastWorkspace.Accounts[key.origin] = key.id
-	if ui.current.selected.ID != "" {
+	// A partial /api/me result can temporarily hide the saved environment.
+	// Only an explicit choice may replace it before the list is complete.
+	if ui.current.selected.ID != "" && ui.lastWorkspace.Environments[key.scope()] == "" {
 		ui.lastWorkspace.Environments[key.scope()] = ui.current.selected.ID
 	}
 	data, err := json.Marshal(ui.lastWorkspace)
 	if err == nil {
-		err = ui.writePreference("last-workspace.json", data)
+		err = writeWorkspacePreference(ui.dataDir, "last-workspace.json", data)
 	}
 	if err != nil && ui.notice != nil {
 		ui.notice.SetTitle("账号及运行环境保存失败：" + err.Error())
@@ -166,13 +146,7 @@ func (ui *desktopUI) refreshEnvironments() {
 				return
 			}
 			account.latestEnvironments = append([]environment{}, response.Account.Environments...)
-			found := slices.IndexFunc(account.latestEnvironments, func(env environment) bool { return env.ID == account.selected.ID })
-			switch {
-			case found >= 0:
-				account.selected = account.latestEnvironments[found]
-			default:
-				ui.selectSavedEnvironment(account)
-			}
+			ui.selectSavedEnvironment(account)
 			ui.display()
 		})
 	}()
@@ -181,7 +155,7 @@ func (ui *desktopUI) refreshEnvironments() {
 func (ui *desktopUI) loadLocalFolders() {
 	ui.localFolders = make(map[string]string)
 	var saved map[string]string
-	data, err := ui.readPreference("local-folders.json")
+	data, err := os.ReadFile(filepath.Join(ui.dataDir, "local-folders.json"))
 	if err == nil && json.Unmarshal(data, &saved) == nil && saved != nil {
 		ui.localFolders = saved
 	}
@@ -226,7 +200,7 @@ func (ui *desktopUI) writeLocalFolders() error {
 	if err != nil {
 		return err
 	}
-	return ui.writePreference("local-folders.json", data)
+	return writeWorkspacePreference(ui.dataDir, "local-folders.json", data)
 }
 
 func writeWorkspacePreference(directory, name string, data []byte) error {

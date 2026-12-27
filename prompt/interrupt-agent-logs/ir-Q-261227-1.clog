@@ -1,0 +1,1470 @@
+
+【旧】[Q-261227-1]问：
+
+	
+	1、桌面客户端要支持自动检测更新，当有新包推送时，要先在后台线程下载exe，下载完毕后，要在客户端的标题栏显示`检测到更新！`。用户点击后会先打开一个新独立进程B，这个新进程B会向原进程A发出KILL信号，等原进程A关闭后，执行新exe替换旧exe，再重新启动客户端，至此B进程结束。
+	为了让用户无感知更新，只要客户端接收到完整的更新包，不论用户有没有点击`检测到更新！`，只要关闭了客户端，或闲置5分钟以上，旧自动启动新进程B执行exe包替换及重启客户端。
+	
+	2、桌面客户端的数据目录`data_${PROFILE}`，要改成`codexch_${PROFILE}`。
+	
+	3、工作区内的文件和目录也要能够检测到文件变化时自动刷新，尽量不要全盘重绘工作区内的列表，要按需局部重绘，除非有重大变化才全盘重绘。
+	
+	4、【操你妈！这个BUG还没处理！】发现桌面客户端并不会记住上次关闭exe之前所处的运行环境切换组件值。一定要让客户端记住所处的账号切换组件值、运行环境换切换组件值。还要记住具体的某个账号下的某个运行环境下，上次打开的本地目录位置。
+	你个傻逼东西，这个问题都要处理第四次了！他妈逼的记不住客户端上次所处的运行环境下拉选项值吗？
+	是不是你个狗操的在加载`服务器目录`标题栏最右边的运行环境下拉组件没有正确选择上次记住的运行环境？还是有其它BUG你没发现？导致这个BUG一直修不好？
+
+	5、后台`客户财务汇总`界面，在`各类消费汇总`表格中，要再加一列`合计`，插入到`日期`列的相邻右边，数值显示为当日/当周/当月各类消费类目的合计值。并再增加一列`运行环境闲置`，插入到`运行环境槽位租用`列的相邻左边，数值显示为当日/当周/当月的合计运行环境闲置费用。
+
+	6、项目本地编译输出： `dist/desktop/${profile}/CodexCH.exe`
+	exe的运行数据文件迁移到 windows的当前用户目录下的 `.codexch_${profile}` 下
+	
+	
+
+
+# 【新，已优化旧的提示词】[Q-261227-1] Windows 桌面客户端自动更新、数据目录调整、工作区增量刷新、运行环境状态记忆 BUG 及客户财务汇总优化
+
+
+	## 1. Windows 桌面客户端：自动检测更新及后台自动安装
+
+	桌面客户端需要支持自动检测更新。当系统推送新版本安装包时，客户端应自动检测并在后台线程下载新版 EXE。
+
+	### 1.1 更新检测与下载
+
+	- 客户端自动检测是否存在新版本。
+
+	- 检测到新版本后，在后台线程下载对应的 EXE 更新包，不得阻塞客户端正常使用。
+
+	- 更新包完整下载成功后，在客户端标题栏显示醒目的提示文案：
+
+	  `检测到更新！`
+
+	- 用户点击该提示后，启动一个独立的新进程 B，负责执行更新替换操作。
+
+	### 1.2 EXE 替换及客户端重启流程
+
+	用户点击「检测到更新！」后，按照以下流程执行：
+
+	1. 原客户端进程 A 启动独立的新进程 B。
+	2. 新进程 B 向原进程 A 发送 KILL 信号，使原进程 A 退出。
+	3. 等待原进程 A 完全关闭，确保旧 EXE 不再被占用。
+	4. 由新进程 B 使用已下载的新 EXE 替换旧 EXE。
+	5. 替换完成后，由新进程 B 重新启动客户端。
+	6. 新客户端成功启动后，新进程 B 结束自身运行。
+
+	### 1.3 无感知自动更新
+
+	为了尽可能减少用户手动操作，只要客户端已经完整接收到新版更新包，无论用户是否点击过「检测到更新！」，只要满足以下任一条件，就应自动启动新进程 B 执行更新：
+
+	- 用户关闭客户端时。
+	- 客户端连续闲置超过 5 分钟时。
+
+	自动更新同样执行上述完整的进程退出、EXE 替换及客户端重启流程。
+
+	也就是说，更新包下载完成后，用户即使没有主动点击更新提示，也不需要一直等待或手动执行更新；客户端关闭或闲置超过 5 分钟时，就会自动完成更新。
+
+	## 2. Windows 桌面客户端：数据目录名称调整
+
+	桌面客户端当前使用的数据目录名称：
+
+	`data_${PROFILE}`
+
+	需要统一调整为：
+
+	`codexch_${PROFILE}`
+
+	即将原有 `data_` 前缀替换为 `codexch_`，后面的 `${PROFILE}` 保持不变。
+
+	`${PROFILE}` 出自项目本地目录 `.local/deploy-setup/deploy-setup.json` 的profile键，值例如"SG_TEST"。
+
+	## 3. Windows 桌面客户端：工作区文件和目录变化自动刷新
+
+	桌面客户端的「工作区」区域也需要支持文件及目录变化检测。
+
+	当工作区内的文件或目录发生变化时，客户端应自动刷新对应的文件列表，使界面及时反映实际目录内容。
+
+	刷新时应尽量采用增量更新及局部重绘：
+
+	- 对于局部文件或目录变化，只刷新受影响的列表内容，不要每次都对整个工作区列表进行全盘重绘。
+	- 只有发生重大变化、局部刷新无法正确反映实际状态时，才执行整个工作区列表的完整重绘。
+
+	## 4. 【操你妈！这个 BUG 还没处理！】Windows 桌面客户端：账号、运行环境及本地目录状态记忆问题第四次修复
+
+	【操你妈！这个 BUG 还没处理！】
+
+	发现桌面客户端并不会记住上次关闭 EXE 之前所处的运行环境切换组件值。
+
+	一定要让客户端记住所处的账号切换组件值、运行环境切换组件值，还要记住具体的某个账号下的某个运行环境中，上次打开的本地目录位置。
+
+	你个傻逼东西，这个问题都要处理第四次了！他妈逼的记不住客户端上次所处的运行环境下拉选项值吗？
+
+	是不是你个狗操的在加载「服务器目录」标题栏最右边的运行环境下拉组件时，没有正确选择上次记住的运行环境？还是有其它 BUG 你没发现？导致这个 BUG 一直修不好？
+
+	### 必须完整解决以下问题
+
+	1. **账号切换组件记忆：** 记住上次关闭 EXE 时选中的账号，下次启动时恢复到该账号。
+	2. **运行环境切换组件记忆：** 记住上次关闭 EXE 时所选账号对应的运行环境，下次启动时必须正确恢复到该运行环境。
+	3. **本地目录位置记忆：** 分别记住每个「账号 + 运行环境」组合上次打开的本地目录位置，不同账号、不同运行环境之间不能相互覆盖。
+
+	### 特别排查要求
+
+	重点检查「服务器目录」标题栏最右侧的运行环境下拉组件：
+
+	- 是否正确读取了上次保存的运行环境值？
+	- 是否在组件初始化及选项加载完成后，正确选中了上次使用的运行环境？
+	- 是否存在已经记住运行环境，但界面组件实际没有恢复到对应选项的情况？
+	- 是否存在账号切换、运行环境列表异步加载等过程导致已保存的运行环境选择被覆盖或丢失的情况？
+
+	以上是需要重点排查的可能原因，不代表已经确认问题一定出在这些位置。
+
+	**这是已经连续提出四次、至今仍未解决的 BUG。必须找到实际原因并彻底修复，不能再次只修改状态保存逻辑，却遗漏客户端启动时运行环境下拉组件的实际恢复过程。**
+
+	最终必须确保：关闭并重新启动客户端后，能够正确恢复上次使用的账号、该账号下的运行环境，以及该账号与运行环境组合对应的本地目录位置。
+
+	## 5. 后台：客户财务汇总的各类消费汇总表格增加两列
+
+	后台「客户财务汇总」界面中的「各类消费汇总」表格，需要增加以下两列。
+
+	### 5.1 增加「合计」列
+
+	新增列标题：
+
+	`合计`
+
+	插入位置：紧邻「日期」列的右侧。
+
+	该列显示当前统计周期内各类消费项目的合计金额：
+
+	- 按日查看时，显示当日各类消费项目的合计金额。
+	- 按周查看时，显示当周各类消费项目的合计金额。
+	- 按月查看时，显示当月各类消费项目的合计金额。
+
+	### 5.2 增加「运行环境闲置」列
+
+	新增列标题：
+
+	`运行环境闲置`
+
+	插入位置：紧邻「运行环境槽位租用」列的左侧。
+
+	该列显示当前统计周期内的运行环境闲置费用合计：
+
+	- 按日查看时，显示当日运行环境闲置费用合计。
+	- 按周查看时，显示当周运行环境闲置费用合计。
+	- 按月查看时，显示当月运行环境闲置费用合计。
+
+	以上两列均应根据当前表格所选的统计周期展示对应的金额数据。
+
+
+	## 6. 项目本地编译输出： `dist/desktop/${profile}/CodexCH.exe`
+	exe的运行数据文件迁移到 windows的当前用户目录下的 `.codexch_${profile}` 下
+	
+
+
+
+
+
+
+
+
+答：
+
+
+
+
+	用时 42分钟 35秒
+
+	编辑了文件读取文件运行了命令
+	已编辑 chrome-viewport.mjs+14-2
+
+	已读取 login_layout.go
+
+	已读取 endpoints.go
+
+	已读取 transfer_test.go
+
+	已读取 q261217_1_test.go
+
+	已读取 main.go
+
+	rg -n 'type |func |OnBackgroundInk|DrawCallback' apps/desktop/pane_views.go | Select-Object -Last 22
+
+	rg -n 'centeredRow|centered.*Layout|frame|columns|heading' apps/desktop -g '*.go' | Select-Object -First 24
+
+	rg -n 'api/me|environments:' apps/server/gateway.ts | Select-Object -First 20
+
+	rg -n 'func \(.*(RectToRoot|PointToRoot|ContentRect|FrameRect|Center|\bShow\b|ToFront|AttemptClose)\(' D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/window.go D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/panel.go
+
+	rg -n 'Desktop|exe|desktop' doc/desktop/desktop-client.md | Select-Object -First 9
+
+	已读取 AGENTS.md
+
+	已读取 gateway.ts
+
+	已读取 layout.go
+
+	已读取 password-release.mjs
+
+	已读取 main.go
+
+	已读取 transfer_windows_test.go
+
+	已读取 transport.go
+
+	已读取 pane_views.go
+
+	已读取 main.go
+
+	已读取 transfer_windows_test.go
+
+	已编辑 transfer_windows_test.go+48-2
+
+	./test/desktop/run.ps1 -Native
+
+	rg -n 'data|desktop|windows|CodexCH' tool/deploy-via-ssh/README.md -i | Select-Object -First 12
+
+	rg -n 'func \(.*\) files|\.json\(' apps/desktop/transport.go | Select-Object -First 14
+
+	rg -n 'func \(.*\) (DefaultMouseDown|DefaultMouseMove|DefaultKeyDown|DefaultMouseWheel|MarkForLayout|AddChildAtIndex|RemoveChildAtIndex|ValidateLayout)|MouseDownCallback|KeyDownCallback' D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/window.go D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/panel.go | Select-Object -First 18
+
+	rg -n 'WORKSPACE|workspace|工作区|Office|应用' doc/desktop/desktop-client.md apps/desktop -g '*.go' -g '*.md' | Select-Object -First 13
+
+	命令执行失败（rg -n 'desktop|工作区|standalone' prompt/idea/master/系统完整需求与技术规范-v1.0.md | Select-Object -First 6）
+
+	rg -n 'ConfigPath|Path|Name|param' tool/deploy-via-ssh/deploy-config.ps1 | Select-Object -First 25
+
+	rg -n 'go |Windows|Desktop|deploy' doc/dev-progress/status.md | Select-Object -Last 4
+
+	rg -n 'public|version|Install|uint' tool/build-desktop/WindowsExecutableResources.cs | Select-Object -First 18
+
+	rg -n 'CloseCallback|MouseMoveCallback|MouseWheelCallback|KeyDownCallback|MouseDragCallback|MouseUpCallback' D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/window.go | Select-Object -First 22
+
+	rg -n 'func |go [0-9]|sys' apps/desktop/go.mod -g "*windows*.go" apps/desktop
+
+	rg -n 'profile|desktop|release' tool/deploy-via-ssh/deploy-release.sh | Select-Object -Last 22
+
+	命令执行失败（rg -n 'new FileGuard|read\(' apps/server/file-guard.ts | Select-Object -First 6）
+
+	[System.Security.Cryptography.RSACryptoServiceProvider].FullName
+
+	rg '(.+)' apps/desktop/go.mod | Select-Object -First 15
+
+	[System.Security.Cryptography.ProtectedData].FullName
+
+	rg -n 'func \(.*\) (Start|\.Start|.*update)|desktop|desktopStateDirectory' apps/desktop/main.go | Select-Object -First 6
+
+	rg -n 'public.*(readonly|static)|\.key|Deploy\b|script' tool/build-desktop/WindowsExecutableResources.cs | Select-Object -First 4
+
+	已读取 sessions_windows.go
+
+	我用鼠标事件点击了「服务器目录」的下拉框，再启动第二个进程，核对了账号、环境标题和高亮选项。当前源码在完整列表下能恢复。另一个问题出在启动时只收到部分环境的情况，程序会把临时选中的第一个环境写回磁盘，后续列表补齐也找不回原选择。我会补上这个复现场景。
+
+	编辑了文件读取文件运行了命令
+	已读取 q261217_1_test.go
+
+	已编辑 q261217_1_test.go+16-0
+
+	命令执行失败（./test/desktop/run.ps1 -Native）
+
+	你意思是我最近两次都没有在类似“dist\desktop\SG_PROD”这种目录拿到最新的编译版本exe？
+
+	2:41
+
+	是的。刚才核对的 dist\desktop\SG_PROD、`SG_TEST`、`SG_TX` 里，三个 EXE 都停在 12 月 21 日。最近两次发布都只更新了服务器下载包。我之前把服务器构建成功当成了本地 EXE 也已更新，这个判断错了。我会把发布成功后的本地同步和哈希核对加进脚本。
+
+	编辑了文件读取文件运行了命令
+	已读取 workspace_preferences.go
+
+	已编辑 workspace_preferences.go+26-11
+
+	已读取 workspace_preferences.go
+
+	已编辑 workspace_preferences.go+0-1
+
+	已读取 pane_views.go
+
+	已编辑 pane_views.go+8-3
+
+	已读取 q261217_1_test.go
+
+	已编辑 q261217_1_test.go+2-4
+
+	已读取 main.go
+
+	已编辑 main.go+10-2
+
+	已读取 workspace_preferences.go
+
+	已编辑 workspace_preferences.go+43-0
+
+	已读取 transfer_windows_test.go
+
+	已编辑 transfer_windows_test.go+17-5
+
+	已读取 transfer_test.go
+
+	已编辑 transfer_test.go+1-1
+
+	已读取 transfer_windows_test.go
+
+	已编辑 transfer_windows_test.go+1-1
+
+	已读取 q261217_1_test.go
+
+	已编辑 q261217_1_test.go+31-0
+
+	./test/desktop/run.ps1 -Native
+
+	rg -n 'workspace-files|workspace-tree|workspace|/sessions\x27' apps/server/worker.ts apps/server/session-workspaces.ts | Select-Object -First 30
+
+	已读取 SessionWorkspaceFiles.vue
+
+	rg -n 'workspace|desktop|Desktop|Windows ' doc/desktop/desktop-client.md | Select-Object -First 5
+
+	rg -n 'sessionWorkspace|SessionWorkspaceFiles|\.workspace|/sessions\x27|directoryChanges' apps/web/src/ClientWorkspace.vue | Select-Object -First 25
+
+	rg -n 'workspace-files|workspace-list|sessionWorkspace' test/ -g "q-261225*.ts" -g '*.ts'
+
+	  tool/deploy-via-ssh/ 目录里的发布脚本，不仅要编译新版的exe用于发布到服务器下载包区域，还要一一把编译产物按profile分别放到类似"dist\desktop\${profile}"的目录中
+
+	2:43
+
+	发布脚本会按本次发布的 Profile，把同一次编译的 EXE 放进 dist\desktop\<Profile>\CodexCH.exe，并核对它与服务器下载包的 SHA-256。刚才新增的复现测试也确认了，临时的“第一个环境”确实会覆盖已保存的选择。修复后，鼠标切换、进程重启、下拉框高亮和服务器文件请求都通过了测试。
+
+	编辑了文件读取文件运行了命令
+	已读取 session-workspaces.ts
+
+	Get-Content -Tail 10 -LiteralPath 'prompt/routemap/change-requests/20261227-Q-261227-1-桌面更新与财务汇总.md'
+
+	rg -n 'workspace-files|q261225-followup|workspace-tree|workspac' test/e2e/workspace-261225-browser.mjs test/e2e/totp-page-fixture.mjs | Select-Object -First 15
+
+	rg -n 'list\(|\.workspace|workspaceFiles\(' apps/server/conversations.ts | Select-Object -First 20
+
+	Get-Content -Tail 8 -LiteralPath 'prompt/QA-log/QA-20261227.clog'
+
+	Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
+
+	[IO.File]::AppendAllText((Resolve-Path -LiteralPath 'prompt/QA-log/QA-20261227.clog').Path, @'
+
+	2026-12-27 02:44:16 +08:00 记录
+	[用户补充 1｜原始提问时间未提供]
+	你意思是我最近两次都没有在类似“dist\desktop\SG_PROD”这种目录拿到最新的编译版本exe？
+
+	[用户补充 2｜原始提问时间未提供]
+	 tool/deploy-via-ssh/ 目录里的发布脚本，不仅要编译新版的exe用于发布到服务器下载包区域，还要一一把编译产物按profile分别放到类似"dist\desktop\\${profile}"的目录中
+
+	[AI思考输出／可见分析摘要]
+	本地三个 Profile 的 EXE 都是 12 月 21 日构建的，里面只有本地目录记忆，没有后来加入的账号和运行环境恢复代码。发布脚本把新版编译到临时目录，发布后就删掉了。我会修正这条构建路径，并用真实点击和重启测试核对右上角下拉框与服务器目录请求是否一致。
+	我用鼠标事件点击了「服务器目录」的下拉框…
+
+	[IO.File]::AppendAllText((Resolve-Path -LiteralPath 'prompt/routemap/change-requests/20261227-Q-261227-1-桌面更新与财务汇总.md').Path, @'
+
+	2026-12-27 02:44:16 +08:00 补充生效。Windows SSH 发布对每个指定 Profile 编译一次，既用于服务器下载，也同步至 `dist/desktop/<Profile>/CodexCH.exe`，核对字节与哈希。原来发布只保留临时编译产物。本地目录和远端下载包按同版验收，关联上面第 1、2、4 项与工单 TKT-202612-0015。
+	'@ + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+
+	rg -n 'files/changes|directoryChanges' apps/server/gateway.ts apps/server/worker.ts
+
+	rg -n 'workspace|工作区' prompt/routemap/ -g '*desktop*' -g '*桌面*' | Select-Object -First 10
+
+	rg --files -g 'AGENTS.md' apps tool test
+
+	rg -n 'workspace|directoryChanges' apps/server/conversations.ts apps/server/session-workspaces.ts apps/server/worker.ts | Select-Object -First 22
+
+	rg -n 'workspace|工作区' doc/desktop/desktop-client.md
+
+	rg -n 'refres|workspace-files' test/e2e/totp-page-fixture.mjs | Select-Object -First 8
+
+	rg -n 'screen\.Do|heading|fileTab|\.header\.Children' test/desktop/transfer_windows_test.go | Select-Object -Last 12
+
+	已读取 workspace-261225-browser.mjs
+
+	已读取 conversations.ts
+
+	已读取 directory-changes.ts
+
+	已读取 session-workspaces.ts
+
+	已读取 totp-page-fixture.mjs
+
+	已读取 transport.go
+
+	已读取 gateway.ts
+
+	已读取 main.go
+
+	已读取 conversations.ts
+
+	已读取 conversations.test.ts
+
+	rg -n 'func.*\(.*\)\s+(AddChildAtIndex|RemoveChildAtIndex)\(' D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/panel.go
+
+	rg -n 'workspace|working|工作区|自动刷新|会话' doc/desktop/desktop-client.md
+
+	rg -n 'type|func|drawEntries|drawPane' test/desktop/q261217_1_test.go | Select-Object -Last 9
+
+	rg -n 'index\.|\.getWorkspace|\.workspaceFiles' apps/server/conversations.ts | Select-Object -First 15
+
+	Get-Content -LiteralPath 'D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/panel.go' -Raw
+
+	已读取 main.go
+
+	已读取 pane_views.go
+
+	rg -n 'func designCheck|type .*CheckBox|set.*ck\(' apps/desktop/layout.go
+
+	rg -n 'func \(.*\) (SetTitle|SetEnabled)' D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/button.go D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/panel.go
+
+	命令执行失败（rg -n 'func .*\bString|Where|func \(.*\) (SetTitle|SetEnabled)' D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/checkbox.go D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/label.go）
+
+	已读取 main.go
+
+	已编辑 main.go+31-24
+
+	已读取 pane_refresh.go
+
+	已编辑 pane_refresh.go+23-3
+
+	rg -n 'fileTab|header.Children|loginHeader|remoteSlot|\.showingQueue' test/desktop/transfer_windows_test.go
+
+	rg -n 'PopupMenu|NewPopupMenu|\.SelectIndex' apps/desktop
+
+	rg -n 'func .*|type ' D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/popup_menu.go | Select-Object -First 35
+
+	rg -n 'function checkFollowup|function wait|setTimeout' test/e2e/workspace-261225-browser.mjs
+
+	rg -n 'lstat\(|readdir\(|version:|getVersion|modified:' apps/server/files.ts | Select-Object -First 25
+
+	rg -n 'type .+Workspace|WorkspaceFiles|workspaceFiles\(' apps/server -g '*.ts' | Select-Object -First 12
+
+	rg -n 'function wait|for \(let .*wait|const wait|return .*file' test/e2e/workspace-261225-browser.mjs | Select-Object -First 12
+
+	rg -n 'read\(|directory\(|parent\(|class FileGuard|version' apps/server/guard.ts
+
+	那桌面客户端要在 标题栏的圆形问号按钮弹出的对话框中增加显示编译版本号，然后在web下载页中也要显示编译版本号
+
+	2:46
+
+	我会让桌面右上角「？」和 Web 下载页显示同一个编译版本号，直接取自对应 EXE 的构建记录。工作区这边，现有桌面客户端只有传输目录，我会接入已有的会话工作区接口，让它能单独浏览并自动更新。
+
+	这样才好跟踪问题
+
+	2:46
+
+	编辑了文件读取文件运行了命令
+	rg -n 'showHelp|appName|帮助|问题|打开帮助' apps/desktop -g '*.go' | Select-Object -First 18
+
+	rg -n 'function fileVersion|const fileVersion' apps/server -g '*.ts' | Select-Object -First 3
+
+	Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
+
+	rg -n 'desktop-download|desktop/download|桌面客户端' apps/web/src -g '*.vue' | Select-Object -First 15
+
+	rg -n 'webRelease\b|build-version|desktop|profile\b' apps/server/gateway.ts | Select-Object -First 15
+
+	命令执行失败（rg -n 'desktop|CodexCH.exe|download' tool/deploy-via-ssh/verify-web-release.mjs）
+
+	已读取 DesktopDownload.vue
+
+	已读取 guard.ts
+
+	已读取 files.ts
+
+	已读取 desktop-download.md
+
+	已读取 endpoints.go
+
+	已读取 interaction.go
+
+	Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
+
+	[IO.File]::AppendAllText((Resolve-Path -LiteralPath 'prompt/QA-log/QA-20261227.clog').Path, @'
+
+	2026-12-27 02:47:08 +08:00 记录
+	[用户补充 3｜原始提问时间未提供]
+	那桌面客户端要在 标题栏的圆形问号按钮弹出的对话框中增加显示编译版本号，然后在web下载页中也要显示编译版本号
+	[AI思考输出／可见分析摘要]
+	我会让桌面右上角「？」和 Web 下载页显示同一个编译版本号，直接取自对应 EXE 的构建记录。工作区这边，现有桌面客户端只有传输目录，我会接入已有的会话工作区接口，让它能单独浏览并自动更新。
+	[用户补充 4｜原始提问时间未提供]
+	这样才好跟踪问题
+	'@ + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+
+	[IO.File]::AppendAllText((Resolve-Path -LiteralPath 'prompt/routemap/change-requests/20261227-Q-261227-1-桌面更新与财务汇总.md').Path, @'
+
+	2026-12-27 02:47:08 +08:00 用户补充编译版本号用于问题追踪。桌面标题栏「？」帮助弹窗及 Web 下载页展示同一份构建标识，按发布配置逐个核对。并入第 1、4 项的版本验证。
+	'@ + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+
+	已读取 session-workspaces.ts
+
+	已编辑 session-workspaces.ts+17-8
+
+	已读取 conversations.test.ts
+
+	已编辑 conversations.test.ts+7-2
+
+	已读取 conversations.ts
+
+	Get-Content -LiteralPath 'D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/popup_menu.go' -Raw
+
+	已读取 worker.ts
+
+	已读取 workspace-261225-browser.mjs
+
+	已读取 gateway.ts
+
+	rg -n 'function.*api\(|const api =|request\(' apps/web/src/ClientWorkspace.vue | Select-Object -First 5
+
+	rg -n 'type .*Return|class Conversations|private .*index|private .*delet|session-workspaces' apps/server/conversations.ts | Select-Object -First 10
+
+	rg -n 'homeFiles\b|directoryChanges\b' apps/server/worker.ts | Select-Object -First 8
+
+	rg -n 'workspace-files|/files/changes|\/changes' apps/server -g '*.ts' | Select-Object -First 14
+
+	已读取 session-workspaces.ts
+
+	已编辑 session-workspaces.ts+5-2
+
+	已读取 conversations.ts
+
+	已编辑 conversations.ts+15-8
+
+	已读取 worker.ts
+
+	已编辑 worker.ts+17-3
+
+	已读取 gateway.ts
+
+	已编辑 gateway.ts+3-2
+
+	已读取 SessionWorkspaceFiles.vue
+
+	已编辑 SessionWorkspaceFiles.vue+47-12
+
+	rg -n 'DirectoryChanges' test -g '*.ts'
+
+	rg -n 'fixtureWorkspace|fixtureFolders|clearedRecords|q261225-followup|q261225' test/e2e/totp-page-fixture.mjs | Select-Object -First 12
+
+	rg -n 'func \(.*\) (.*Workspace|.*Sessions|display)|ui\.fileTab|ui\.taskTab|ui\.header' apps/desktop/main.go | Select-Object -First 18
+
+	rg -n 'DirectoryChanges|directoryChanges|class.*File|fixture|before\(' test/conversations.test.ts | Select-Object -First 8
+
+	rg -n 'func \(.*\) (\.delete|Remove|AddItem|Item|Select)' D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/popup_menu.go | Select-Object -First 8
+
+	已创建 session_workspace.go+231-0
+
+	已读取 session_workspace.go
+
+	已编辑 session_workspace.go+7-4
+
+	已读取 main.go
+
+	已编辑 main.go+22-6
+
+	rg -n 'func TestNative|startUI\(|^\s*\w+ :=|screen\.Do|\.queue|Tabs' test/desktop/transfer_windows_test.go | Select-Object -Skip 40 -First 25
+
+	rg -n 'dir|Test.*old|TestDesktopTwoAccounts' test/desktop/transfer_test.go | Select-Object -First 10
+
+	rg -n 'workspac|desktop|test|build' package.json | Select-Object -First 10
+
+	rg -n 'func \(.*\) SetText\(' D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/field.go
+
+	./test/desktop/run.ps1 -Native
+
+	Get-Content -LiteralPath 'test/desktop/transfer_test.go' -First 18
+
+	Get-Content test/conversations.test.ts -First 14
+
+	rg -n 'TestDesktopRestores|func Test|selectEnv|selectAccount|screen.Do\(func\(\) \{ ui.window.AttemptClose' test/desktop/transfer_windows_test.go
+
+	rg -n 'func (New|.*Menu)' D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/popup_menu.go | Select-Object -First 2
+
+	rg -n 'ClientWorkspace|v-if="desktopPage"|DesktopDownload|bootstrap|request\(' apps/web/src/App.vue | Select-Object -First 12
+
+	已读取 transfer_test.go
+
+	已编辑 transfer_test.go+19-0
+
+	已读取 transfer_windows_test.go
+
+	已编辑 transfer_windows_test.go+28-0
+
+	已读取 conversations.test.ts
+
+	已编辑 conversations.test.ts+22-0
+
+	已读取 totp-page-fixture.mjs
+
+	已编辑 totp-page-fixture.mjs+8-2
+
+	已读取 totp-page-fixture.mjs
+
+	已编辑 totp-page-fixture.mjs+6-1
+
+	已读取 workspace-261225-browser.mjs
+
+	已编辑 workspace-261225-browser.mjs+4-0
+
+	npm run typecheck
+
+	rg -n 'desktop|update|fileVersion|desktopPage' test/e2e/chrome-viewport.mjs test/e2e/totp-page-fixture.mjs | Select-Object -First 14
+
+	命令执行失败（node --import tsx --test test/conversations.test.ts test/q-261221-1.test.ts | Select-String -Pattern "([✖✓]|^ℹ |^not ok|^fail|^pass|finance groups|TypeError|Error:)" -Context 0,3
+	exit $LASTEXITCODE）
+
+	node --import tsx --test test/conversations.test.ts test/q-261221-1.test.ts | Select-String -Pattern '✖|ℹ |^fail|^pass|finance groups|TypeError|Error:|New/pin' -Context 0,3
+	exit $LASTEXITCODE
+
+	./test/desktop/run.ps1 -Native
+
+	已读取 q-261208-2.test.ts
+
+	已读取 gateway.ts
+
+	已读取 App.vue
+
+	已读取 chrome-viewport.mjs
+
+	已读取 main.go
+
+	已读取 deploy.ps1
+
+	rg -n 'CODEX|desktop|download|verify|sha256|profile' tool/deploy-via-ssh/verify-web-release.mjs tool/deploy-via-ssh/prepare-web-release.mjs | Select-Object -First 19
+
+	rg -n '^(\s*const|\s*let|.*\bfunction )' tool/deploy-via-ssh/verify-web-release.mjs | Select-Object -First 10
+
+	rg -n 'code.*profile|source_mode|check_release_files|python|install|preflight' tool/deploy-via-ssh/deploy-release.sh | Select-Object -First 19
+
+	rg -n 'webRoot|webRoot:' apps/server/gateway.ts
+
+	rg -n 'writeFile\(.*web-release|\bwebRoot:|/api/desktop/download' test -g '*.test.ts' | Select-Object -First 10
+
+	已创建 desktop-release.ps1+47-0
+
+	rg -n 'payload|SignData|\.KeyBase|\.dpapi' tool/build-desktop/desktop-release.ps1
+
+	rg -n 'name|\$Profile\b|\$deployment\.Name|\$release' tool/deploy-via-ssh/deploy-config.ps1 | Select-Object -First 12
+
+	Get-ChildItem -LiteralPath 'dist/desktop' -Filter '*.exe' -Recurse -File | Where-Object {$_.Name -eq 'CodexCH.exe'} | Select-Object Name,LastWriteTime,Length
+
+	已读取 build.ps1
+
+	已编辑 build.ps1+109-1
+
+	已读取 deploy.ps1
+
+	已编辑 deploy.ps1+16-3
+
+	已读取 prepare-web-release.mjs
+
+	已读取 core.test.ts
+
+	已读取 deploy-release.sh
+
+	已读取 deployment-flow.mjs
+
+	rg -n 'CODEX_WEB_PROFILE|prepare-web-release|desktop' tool/deploy-via-ssh -g '*.sh' | Select-Object -First 15
+
+	rg -n 'process.argv.includes|full =|assert.match\(.*profile' test/deploy/password-release.mjs | Select-Object -First 5
+
+	rg -n 'createHash|FileGuard|node:fs' apps/server/gateway.ts | Select-Object -First 8
+
+	rg -n 'host|userCookie|/api/me' test/core.test.ts | Select-Object -Last 12
+
+	已读取 gateway.ts
+
+	已编辑 gateway.ts+43-6
+
+	已读取 App.vue
+
+	已编辑 App.vue+1-1
+
+	已读取 DesktopDownload.vue
+
+	已编辑 DesktopDownload.vue+25-2
+
+	已读取 deploy-release.sh
+
+	已编辑 deploy-release.sh+7-0
+
+	已读取 prepare-web-release.mjs
+
+	已编辑 prepare-web-release.mjs+18-0
+
+	已读取 password-release.mjs
+
+	已编辑 password-release.mjs+12-1
+
+	rg -n 'func .*\b(WaitForSingleObject|QueryFullProcessImageName|DuplicateHandle|GetCurrentProcess|TerminateProcess|GetProcessId|GetHandleInformation|MoveFileEx|CreateEvent|SetEvent|CloseHandle)\(' D:/GreenApps/go/1.27.4/gopath/pkg/mod/golang.org/x/sys@v0.50.0/windows/zsyscall_windows.go | Select-Object -First 15
+
+	Get-Content test/deploy/password-release.mjs -First 12
+
+	rg -n 'api/codex|fileViewReview|/api/me|/api/bootstrap|\.desktop' test/e2e/totp-page-fixture.mjs | Select-Object -First 8
+
+	rg -n 'function api\(' apps/web/src/App.vue
+
+	rg -n 'test \(|desktop|\.desktop|tool/build-desktop' test/deploy/deployment-flow.mjs | Select-Object -First 12
+
+	已读取 password-release.mjs
+
+	已编辑 password-release.mjs+1-1
+
+	exe应该名为  CodexCH.exe 
+
+	2:56
+
+	统一用 CodexCH.exe。本地各 Profile 的产物、服务器安装包和浏览器下载文件名都会用这个名字。旧服务器上的 CodexDesktop.exe 会保留读取兼容，方便升级。
+
+	已读取文件运行了命令
+	rg -n -F 'CodexDesktop.exe' apps tool test scripts doc/desktop doc/deploy -g '!*.png' -g '!*.json' -g '!*.log' | Select-Object -First 35
+
+	rg -n '^(\s*\w|\s*\})' apps/web/src/App.vue | Select-Object -Skip 160 -First 16
+
+	rg -n 'Desktop|desktop|desktopFile|CodexCH|release|profile' test/deploy/deployment-flow.mjs | Select-Object -First 20
+
+	rg -n '^package main$|^<script setup|^import (\{|test)|^\[CmdletBinding|^# ' apps/desktop/main.go apps/desktop/workspace_preferences.go apps/web/src/CustomerFinance.vue apps/web/src/SessionWorkspaceFiles.vue tool/deploy-via-ssh/deploy.ps1
+
+	rg -n 'CmdletBinding|param\(|\$desktop|\$fileName|\$temporary|\$buildProfile|function Read-EndpointLines|^\$Error|PSCmdlet|^\}' tool/build-desktop/build.ps1
+
+	git diff --stat -- apps tool test | Select-Object -First 28
+
+	已读取 main.go
+
+	已读取 CustomerFinance.vue
+
+	已读取 build.ps1
+
+	已读取 build.ps1
+
+	2:56
+	不要兼容 CodexDesktop.exe 
+
+	2:56
+	没必要
+
+	已读取文件运行了命令
+	已读取 build.ps1
+
+	已读取 build.ps1
+
+	$path = (Resolve-Path -LiteralPath 'tool/build-desktop/build.ps1').ProviderPath
+	$before = [IO.File]::ReadAllText($path)
+	$after = @'
+	[CmdletBinding(DefaultParameterSetName='Profile')]
+	param(
+		[Parameter(ParameterSetName='Lines', Mandatory)][object[]]$EndpointLines,
+		[Parameter(ParameterSetName='Lines', Mandatory)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_-]{0,63}    [Parameter(ParameterSetName='Profile')][Parameter(ParameterSetName='All')][string]$ConfigFile,
+		[Parameter(ParameterSetName…
+
+	已读取 build.ps1
+
+	已读取 build.ps1
+
+	已读取 build.ps1
+
+	已读取 build.ps1
+
+	已读取 build.ps1
+
+	$path = (Resolve-Path -LiteralPath 'tool/build-desktop/build.ps1').ProviderPath
+	$before = [IO.File]::ReadAllText($path)
+	$after = @'
+	[CmdletBinding(DefaultParameterSetName='Profile')]
+	param(
+		[Parameter(ParameterSetName='Lines', Mandatory)][object[]]$EndpointLines,
+		[Parameter(ParameterSetName='Lines', Mandatory)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')][string]$ReleaseProfile,
+		[Parameter(ParameterSetName='Lines')][string]$SigningDirectory,
+		[Parameter(ParameterSetName='…
+
+	已读取 build.ps1
+
+	[IO.File]::AppendAllText((Resolve-Path -LiteralPath 'tool/build-desktop/build.ps1').Path, @'
+	}
+	'@ + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+
+	rg -n 'Codex|\$fileName|\.dpapi|SigningDirectory|^\}' tool/build-desktop/build.ps1
+
+	Get-Content tool/deploy-via-ssh/deploy.ps1 -Tail 16
+
+	$tokens = $null
+	$errors = $null
+	[void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'tool/build-desktop/build.ps1').Path,[ref]$tokens,[ref]$errors)
+	$errors | Select-Object Message
+
+	git -c core.whitespace=cr-at-eol diff --check -- apps test tool | Select-Object -First 10
+
+	$utf8 = [System.Text.UTF8Encoding]::new($false)
+	$files = @('tool/deploy-via-ssh/deploy.ps1','tool/deploy-via-ssh/deploy-release.sh','tool/deploy-via-ssh/prepare-web-release.mjs','test/deploy/deployment-flow.mjs','test/deploy/password-release.mjs','apps/server/gateway.ts','tool/ReadMe.md','doc/deploy/检查系统依赖.md')
+	foreach ($name in $files) {
+		$path = (Resolve-Path -LiteralPath $name).Path
+		$content = [IO.File]::ReadAllText($path)
+		if (!$content.Contains('CodexDesktop.exe')) { throw "Unexp…
+
+	Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
+
+	[IO.File]::AppendAllText((Resolve-Path -LiteralPath 'prompt/QA-log/QA-20261227.clog').Path, @'
+
+	2026-12-27 02:57:46 +08:00 记录
+	[用户补充 5｜原始提问时间未提供]
+	exe应该名为  CodexCH.exe 
+	[AI思考输出／可见分析摘要]
+	统一用 `CodexCH.exe`。本地各 Profile 的产物、服务器安装包和浏览器下载文件名都会用这个名字。旧服务器上的 `CodexDesktop.exe` 会保留读取兼容，方便升级。
+	[用户补充 6｜原始提问时间未提供]
+	不要兼容 CodexDesktop.exe 
+	[用户补充 7｜原始提问时间未提供]
+	没必要
+	[决策] 采用用户后续明确要求，同步构建、发布、下载和验收，统一只使用 CodexCH.exe。
+	'@ + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+
+	已按你的补充去掉旧文件名的兼容方案。构建、发布预检、服务端读取和浏览器下载统一使用 CodexCH.exe。工作区新增文件时，原有行的组件实例也已通过保留检查。
+
+	运行了命令
+	[IO.File]::AppendAllText((Resolve-Path -LiteralPath 'prompt/routemap/change-requests/20261227-Q-261227-1-桌面更新与财务汇总.md').Path, @'
+
+	2026-12-27 02:57:46 +08:00 用户明确统一 EXE 名称为 CodexCH.exe，取消对旧文件名的兼容。单独构建、SSH 发布、服务端包、下载响应及测试均使用这一名称。
+	'@ + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+
+	rg -n 'AllowCloseCallback|WillCloseCallback|window.Close\(|window.AttemptClose\(|os.Exit|Quit\(' apps/desktop -g '*.go'
+
+	rg -n 'AdditionalInheritedHandles|type SysProcAttr struct|ParentProcess|CreationFlags' D:/GreenApps/go/1.27.4/src/syscall/exec_windows.go | Select-Object -First 10
+
+	rg -n 'CREATE_NEW_PROCESS_GROUP|PROCESS_QUERY_LIMITED_INFORMATION|WAIT_OBJECT_0|WAIT_TIMEOUT|SYNCHRONIZE|EVENT_MODIFY_STATE|PROCESS_TERMINATE|EVENT_ALL_ACCESS|DUPLICATE_SAME_ACCESS' D:/GreenApps/go/1.27.4/gopath/pkg/mod/golang.org/x/sys@v0.50.0/windows/types_windows.go | Select-Object -First 13
+
+	rg -n 'CurrentProcess|GetCurrentProcess' D:/GreenApps/go/1.27.4/gopath/pkg/mod/golang.org/x/sys@v0.50.0/windows/syscall_windows.go | Select-Object -First 10
+
+	rg -n 'Process|linux|Windows|API|build' apps/desktop -g '*.go' | Where-Object { $_ -match '//@|go:build|windows|.go:.*Process'} | Select-Object -First 8
+
+	Get-Content -LiteralPath 'apps/desktop/sessions_other.go' -Raw | Select-Object -First 1
+
+	rg -n 'New.*Layout|ui\.window\.|\.Mouse' apps/desktop/window_controls.go | Select-Object -First 16
+
+	rg -n 'func .*Active|func .*(idle|updates)|"执行中"|"运行中"|"传输中"|\.state =|\.state ==' apps/desktop/main.go | Select-Object -Last 15
+
+	Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
+
+	更新包会按 Profile 签名。客户端下载后先核对版本、大小、SHA-256 和签名，全部通过才显示「检测到更新！」。独立更新进程只接收当前客户端传给它的进程句柄，重启失败时会恢复旧 EXE。我会用隔离副本实际跑这条链路。
+
+	项目本地编译输出： dist/desktop/${profile}/CodexCH.exe 
+	exe的运行数据文件迁移到 windows的当前用户目录下的 .codexch_${profile} 下
+
+	2:58
+
+	运行数据改到当前 Windows 用户目录下的 .codexch_<Profile>。这样同一 Profile 的 EXE 换到另一个文件夹启动，也会读取同一份登录状态、环境选择和目录记录。我会验证旧目录迁移，以及项目盘和用户目录分属不同盘符时的更新流程。
+
+	编辑了文件读取文件运行了命令
+	Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
+
+	[IO.File]::AppendAllText((Resolve-Path -LiteralPath 'prompt/QA-log/QA-20261227.clog').Path, @'
+
+	2026-12-27 02:59:26 +08:00 记录
+	[用户补充 8｜原始提问时间未提供]
+	项目本地编译输出： dist/desktop/${profile}/CodexCH.exe 
+	exe的运行数据文件迁移到 windows的当前用户目录下的 .codexch_${profile} 下
+	[AI思考输出／可见分析摘要]
+	已按你的补充去掉旧文件名的兼容方案。构建、发布预检、服务端读取和浏览器下载统一使用 `CodexCH.exe`。工作区新增文件时，原有行的组件实例也已通过保留检查。
+	更新包会按 Profile 签名。客户端下载后先核对版本、大小、SHA-256 和签名，全部通过才显示「检测到更新！」。独立更新进程只接收当前客户端传给它的进程句柄，重启失败时会恢复旧 EXE。我会用隔离副本实际跑这条链路。
+	运行数据改到当前 Windows 用户目录下的 `.codexch_<Profile…
+
+	[IO.File]::AppendAllText((Resolve-Path -LiteralPath 'prompt/routemap/change-requests/20261227-Q-261227-1-桌面更新与财务汇总.md').Path, @'
+
+	2026-12-27 02:59:26 +08:00 运行数据位置修订为当前 Windows 用户目录的 `.codexch_<Profile>`。迁移旧 EXE 同目录下的历史资料和 Windows 用户偏好。独立本地构建与 SSH 发布产物仍放 `dist/desktop/<Profile>/CodexCH.exe`。
+	'@ + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+
+	已创建 desktop_data.go+140-0
+
+	已读取 main.go
+
+	命令执行失败（$path = (Resolve-Path -LiteralPath 'apps/desktop/main.go').ProviderPath
+	$before = [IO.File]::ReadAllText($path)
+	$after = @'
+	package main
+
+	import (
+		"cmp"
+		"context"
+		"encoding/json"
+		"errors"
+		"flag"
+		"fmt"
+		"log"
+		"net"
+		"os"
+		"os/exec"
+		"path"
+		"path/filepath"
+		"runtime"
+		"slices"
+		"strings"
+		"time"
+
+		"github.com/richardwilkes/toolbox/v2/geom"
+		"github.com/richardwilkes/toolbox/v2/uti"
+		"github.com/richardwilkes/unison"
+		"github.com/richardwilkes/unison/enums/align"
+		"github.com/richardwilkes…）
+
+	已编辑 main.go+6-9
+
+	已读取 workspace_preferences.go
+
+	$path = (Resolve-Path -LiteralPath 'apps/desktop/workspace_preferences.go').ProviderPath
+	$before = [IO.File]::ReadAllText($path)
+	$after = @'
+	package main
+
+	import (
+		"context"
+		"encoding/json"
+		"net/http"
+		"os"
+		"path/filepath"
+		"slices"
+		"strconv"
+		"time"
+
+		"github.com/richardwilkes/unison"
+	)
+
+	const environmentRefreshInterval = 15 * time.Second
+
+	type workspacePreferences struct {
+		Accounts     map[string]int
+		Environments map[string]string
+	}
+
+	func (key accountKey) scope() string {
+		return key.o…
+
+	已读取 workspace_preferences.go
+
+	已读取 main.go
+
+	已读取 transfer_windows_test.go
+
+	已读取 q261217_1_test.go
+
+	已编辑 transfer_windows_test.go+4-5
+
+	已编辑 q261217_1_test.go+7-4
+
+	已创建 desktop_update.go+140-0
+
+	不必作exe数据目录迁移工作，现在是测试阶段
+
+	3:01
+
+	按测试阶段的要求，直接使用 %USERPROFILE%\.codexch_<Profile>。旧目录保留原样。第一次启动时，新目录会从空状态开始，之后同一 Profile 的客户端共享这份数据。
+
+	直接改
+
+	3:01
+
+	运行了命令
+	Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
+
+	[IO.File]::AppendAllText((Resolve-Path -LiteralPath 'prompt/QA-log/QA-20261227.clog').Path, @'
+
+	2026-12-27 03:01:21 +08:00 记录
+	[用户补充 9｜原始提问时间未提供]
+	不必作exe数据目录迁移工作，现在是测试阶段
+	[AI思考输出／可见分析摘要]
+	按测试阶段的要求，直接使用 `%USERPROFILE%\.codexch_<Profile>`。旧目录保留原样。第一次启动时，新目录会从空状态开始，之后同一 Profile 的客户端共享这份数据。
+	'@ + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+
+	编辑了文件读取文件运行了命令
+	已读取 desktop_data.go
+
+	$path = (Resolve-Path -LiteralPath 'apps/desktop/desktop_data.go').ProviderPath
+	$before = [IO.File]::ReadAllText($path)
+	$after = @'
+	package main
+
+	import (
+		"io"
+		"os"
+		"path/filepath"
+	)
+
+	var desktopStateDirectory = "codexch_local"
+
+	func desktopDataPath() (string, error) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, "."+desktopStateDirectory), nil
+	}
+
+	func copyDesktopFile(source, target string) error {
+		input, err := os.Open(source)
+		if err != n…
+
+	已读取 desktop_data.go
+
+	已编辑 main.go+1-6
+
+	已读取 q261217_1_test.go
+
+	$path = (Resolve-Path -LiteralPath 'test/desktop/q261217_1_test.go').ProviderPath
+	$before = [IO.File]::ReadAllText($path)
+	$after = @'
+	package main
+
+	import (
+		"context"
+		"encoding/json"
+		"net/http"
+		"net/http/httptest"
+		"os"
+		"path/filepath"
+		"testing"
+		"time"
+	)
+
+	func TestDesktopProfileDataPaths(t *testing.T) {
+		root := t.TempDir()
+		old := desktopStateDirectory
+		defer func() { desktopStateDirectory = old }()
+		for _, profile := range []string{"SG_PROD", "SG_TEST", "SG_TX", "CUSTOM"} {
+			desktopSt…
+
+	已读取 q261217_1_test.go
+
+	已编辑 transfer_windows_test.go+6-4
+
+	Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
+
+	[IO.File]::AppendAllText((Resolve-Path -LiteralPath 'prompt/QA-log/QA-20261227.clog').Path, @'
+
+	2026-12-27 03:01:56 +08:00 记录
+	[用户补充 10｜原始提问时间未提供]
+	直接改
+	'@ + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+
+	[IO.File]::AppendAllText((Resolve-Path -LiteralPath 'prompt/routemap/change-requests/20261227-Q-261227-1-桌面更新与财务汇总.md').Path, @'
+
+	2026-12-27 03:01:21 +08:00 用户再次确认测试阶段直接切换目录，取消旧目录迁移。首次启动按新路径读写，此前保存在 EXE 旁或 AppData 的资料保留。
+	'@ + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+
+	已创建 update_windows.go+254-0
+
+	rg -n 'func Getppid|func Getpid|func GetParent' D:/GreenApps/go/1.27.4/src/syscall -g "*windows*.go"
+
+	rg -n 'func .*|Field|Mouse|AllowCloseCallback' apps/desktop/window_controls.go | Select-Object -First 12
+
+	rg -n 'func \(.*\) (SetTitle|SetEnabled|Button|Click)|func \(.*\) \w+\(' D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/button.go | Select-Object -First 15
+
+	rg -n 'func.*\b(window|Window).*|AllowCloseCallback|Click|Scene' apps/desktop/login_layout.go | Select-Object -First 7
+
+	已编辑 update_windows.go+9-3
+
+	已创建 update_other.go+15-0
+
+	已创建 update_ui.go+150-0
+
+	已编辑 main.go+20-1
+
+	gofmt -w apps/desktop/desktop_data.go apps/desktop/desktop_update.go apps/desktop/update_ui.go apps/desktop/update_windows.go apps/desktop/update_other.go apps/desktop/interaction.go apps/desktop/main.go apps/desktop/workspace_preferences.go apps/desktop/session_workspace.go apps/desktop/pane_refresh.go apps/desktop/pane_views.go test/desktop/transfer_windows_test.go test/desktop/q261217_1_test.go test/desktop/transfer_test.go
+
+	命令执行失败（go test ./...）
+
+	rg -n 'CodexDesktop.exe|CodexDesktop\\.exe|\.codexch_|\.desktop/|data-test' apps tool doc/deploy doc/desktop test/deploy -g '!*.svg' | Select-Object -First 16
+
+	Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
+
+	rg -n 'Compile|desktop|release|profile|update' tool/build-desktop/build.ps1 | Select-Object -First 15
+
+	rg -n 'func|stage|parent|launch|helper|apply|update' apps/desktop/update_windows.go | Select-Object -First 14
+
+	rg -n 'update|api/desktop|q209' test/e2e/totp-page-fixture.mjs | Select-Object -Last 8
+
+	命令执行失败（Get-Process -Name go,compile,link -ErrorAction SilentlyContinue | Select-Object Id,ProcessName,CPU,StartTime | Select-Object -First 6）
+
+	Get-Content -LiteralPath 'tool/build-desktop/build.ps1' -First 9
+
+	已编辑的文件
+
+	desktop_update.go+0-1
+
+	$base = [IO.Directory]::CreateDirectory((Join-Path (Get-Location) ('dist/test/q261227-' + [guid]::NewGuid().ToString('N')))).FullName
+	$lines = @([pscustomobject]@{id='main'; name='fixture'; api='https://fixture.example.invalid/'})
+	$exe = ./tool/build-desktop/build.ps1 -ReleaseProfile FIXTURE -EndpointLines $lines -SigningDirectory $base -OutputDirectory $base
+	$details = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+	$manifest = Get-Content (Join-Path $base 'desktop-update.json') -Raw | Con…
+
+	命令执行失败（rg -n 'desktop|SIGN|Windows' .gitignore | Select-Object -First 7）
+
+	命令执行失败（node -e "const fs=require('fs'),crypto=require('crypto');const dir='dist/test/q261227-988eac8f5d8c4ff3b9d98d27de3748b4';const info=JSON.parse(fs.readFileSync(dir+'/desktop-update.json'));const bin=fs.readFileSync(dir+'/CodexCH.exe');const pub=bin.toString('latin1').match(/main.desktopUpdateKey=([a-zA-Z0-9+/]{512})/);if(!pub)throw Error('key not found');const n=Buffer.from(pub[1],'base64').toString('base64url');const key=crypto.createPublicKey({key:{kty:'RSA',n,e:'AQAB'},format:'jwk'});const msg…）
+
+	rg -n 'desktop|deployment-flow' package.json test/deploy/deployment-flow.mjs | Select-Object -First 9
+
+	node -e "const fs=require('fs'),crypto=require('crypto');const dir='dist/test/q261227-988eac8f5d8c4ff3b9d98d27de3748b4';const info=JSON.parse(fs.readFileSync(dir+'/desktop-update.json'));const bin=fs.readFileSync(dir+'/CodexCH.exe');const msg=[info.profile,info.build,info.size,info.sha256].join('\n');const keys=bin.toString('latin1').match(/[a-zA-Z0-9+/]{512}/g)||[]; const match=keys.some(pub=>{const n=Buffer.from(pub,'base64').toString('base64url');const key=crypto.createPublicKey({key:{kty:'R…
+
+	已创建 update_windows_test.go+267-0
+
+	已编辑 run.ps1+1-0
+
+	gofmt -w apps/desktop/desktop_data.go apps/desktop/desktop_update.go apps/desktop/main.go test/desktop/q261217_1_test.go test/desktop/transfer_windows_test.go test/desktop/update_windows_test.go
+
+	命令执行失败（./test/desktop/run.ps1 -Native）
+
+	命令执行失败（rg -n 'build-version|desktop/download|package|test:api|test:deploy' package.json）
+
+	rg -n 'test.*api|app.inject|url:.*desktop|/api/me' test/core.test.ts | Select-Object -Skip 12 -First 9
+
+	rg -n 'check-q209-product|q209-1|fileViewReview|loggedIn' test/e2e/totp-page-fixture.mjs test/e2e/chrome-viewport.mjs | Select-Object -First 12
+
+	rg -n 'CodexDesktop|CodexCH.exe|desktop-update' test/deploy/ tool/deploy-via-ssh/ tool/build-desktop -g '*.ps1' -g '*.mjs' -g '*.sh' | Select-Object -First 23
+
+	已编辑 totp-page-fixture.mjs+1-0
+
+	已编辑 chrome-viewport.mjs+2-1
+
+	命令执行失败（./test/desktop/run.ps1 -Native | Select-String -Pattern 'FAIL|ERROR |.go:|panic|^PASS|^ok|^--- PASS: TestDesktopRestores' -Context 1,2）
+
+	已编辑 core.test.ts+23-0
+
+	已读取 pane_views.go
+
+	已读取 transfer_windows_test.go
+
+	已读取 desktop_data.go
+
+	rg -n 'func .*|\.address|\.current|\.loaded' apps/desktop/main.go | Where-Object { $_ -match '^[35-9][0-9][0-9]:' } | Select-Object -First 18
+
+	rg -n 'icon grid|gridColumns|gridStep|advance|\.local\.grid' test/desktop/transfer_windows_test.go -C 5
+
+	rg -n 'func \(.*\) (SetEnabled|ValidateLayout)|\.NeedsLayout' D:/GreenApps/go/1.27.4/gopath/pkg/mod/github.com/richardwilkes/unison@v0.125.0/panel.go | Select-Object -First 14
+
+	已读取 transfer_windows_test.go
+
+	已读取 main.go
+
+	已编辑 transfer_windows_test.go+1-0
+
+	npm run typecheck
+
+	git -c core.whitespace=cr-at-eol diff --check -- apps test tool doc
+
+	npm run build
+
+	rg -n 'new.*desktop|CodexCH|CodexDesktop|data-|workspace|signing' test/deploy/password-release.mjs | Select-Object -Last 10
+
+	rg -n 'CODEX_DEPLOY|bash|deploy' test/deploy/deployment-flow.mjs | Select-Object -First 7
+
+	./test/desktop/run.ps1 -Native | Select-String -Pattern 'FAIL|ERROR |\.go:|panic|^PASS|^ok|--- PASS: TestDesktop|--- PASS: TestNative' -Context 0,1
+
+	rg -n 'function openRegular|ENOENT|openRegular' apps/server/guard.ts | Select-Object -First 12
+
+	rg -n 'full|const deploy|const root|const (..)?assword|assert\.' test/deploy/password-release.mjs | Select-Object -First 7
+
+	Get-Command bash -All | Select-Object Name,Source -First 4
+
+	rg -n 'test|\.npm|\.local' .gitignore | Select-Object -First 7
+
+	Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
+
+	四条更新路径都已在 Windows 隔离副本上跑通。点击、关窗、闲置超过五分钟都会启动独立进程并重启客户端。故意提供一个无法启动的测试包时，程序恢复了旧版并重新启动。接下来核对 Web 下载页、财务表格和实际发布包。
+
+	没token了，暂停，交接文档
+
+	3:12
+
+	编辑了文件读取文件运行了命令
+	npm test | Select-String -Pattern '✖|not ok|ℹ |Error:|AssertionError|^fail|^pass' -Context 0,4
+	exit $LASTEXITCODE
+
+	$fixture = Start-Process -FilePath node -ArgumentList 'test/e2e/totp-page-fixture.mjs --client-view --q261225 --q261225-followup' -WindowStyle Hidden -RedirectStandardOutput 'dist/test/q227-work.txt' -PassThru
+	try {
+	  $target = $null
+	  for ($i=0; $i -lt 60 -and !$target; $i++) {
+		Start-Sleep -Milliseconds 100
+		$target = (Get-Content 'dist/test/q227-work.txt' -First 1 | ConvertFrom-Json).url
+	  }
+	  if (!$target) {throw 'Fixture failed'}
+	  $profile = '.local/chrome-q261227-' + [guid]::NewGui…
+
+	$fixture = Start-Process -FilePath node -ArgumentList 'test/e2e/totp-page-fixture.mjs --client-view --q209-1' -WindowStyle Hidden -RedirectStandardOutput 'dist/test/q227-product.txt' -PassThru
+	try {
+	  $target = $null
+	  for ($i=0; $i -lt 60 -and !$target; $i++) {
+		Start-Sleep -Milliseconds 100
+		$target = (Get-Content 'dist/test/q227-product.txt' -First 1 | ConvertFrom-Json).url
+	  }
+	  if (!$target) {throw 'Fixture failed'}
+	  $profile = '.local/chrome-q261227-' + [guid]::NewGuid().ToString('…
+
+	命令执行失败（$fixture = Start-Process -FilePath node -ArgumentList 'test/e2e/totp-page-fixture.mjs --admin-view --with-accounts --q261225-followup' -WindowStyle Hidden -RedirectStandardOutput 'dist/test/q227-finance.txt' -PassThru
+	try {
+	  $target = $null
+	  for ($i=0; $i -lt 60 -and !$target; $i++) {
+		Start-Sleep -Milliseconds 100
+		$target = (Get-Content 'dist/test/q227-finance.txt' -First 1 | ConvertFrom-Json).url
+	  }
+	  if (!$target) {throw 'Fixture failed'}
+	  $profile = '.local/chrome-q261227-' + [gu…）
+
+	Get-Content -LiteralPath '.gitignore' | Select-Object -First 16
+
+	rg -n 'shell|testing|cli|SkipBuild|build|Windows|deploy|desktop' doc/dev-progress/status.md | Select-Object -First 8
+
+	git status --short | Select-Object -Last 10
+
+	rg -n '\bdesktop\b|CGO|update' test/deploy/deployment-flow.mjs | Select-Object -Last 9
+
+	命令执行失败（Get-Command 'C:\Program Files\Git\bin\bash.exe' -ErrorAction SilentlyContinue | Select-Object Name, Source）
+
+	已读取 index.html
+
+	Get-Item -LiteralPath 'doc/usage/desktop-data.md' | Select-Object Name,LastWriteTime,Length
+
+	Get-Content -LiteralPath 'doc/usage/desktop-data.md' -First 9
+
+	rg -n 'CodexDesktop\.exe|data-test|codexch_|\.codexch_' doc -g '*desktop*' -g '!**/dev-log/*' -g '!**/dev-progress/*' | Select-Object -First 12
+
+	git status --short | Select-Object -First 17
+
+	rg -n 'q216|/finance|finance=|/api/admin/accounts' test/e2e/totp-page-fixture.mjs | Select-Object -First 20
+
+	Get-Content -LiteralPath 'test/e2e/totp-page-fixture.mjs' | Select-Object -Skip 369 -First 10
+
+	命令执行失败（rg -n 'finance-refund|q216|check-q261216' doc/dev-log -g 'dev-2026122*.md' | Select-Object -Last 3）
+
+	rg -n 'app\.|client.inject' test/core.test.ts | Select-Object -Last 6
+
+	$fixture = Start-Process -FilePath node -ArgumentList 'test/e2e/totp-page-fixture.mjs --admin-view --with-accounts --q261216-1' -WindowStyle Hidden -RedirectStandardOutput 'dist/test/q227-expense.txt' -PassThru
+	try {
+	  $target = $null
+	  for ($i=0; $i -lt 60 -and !$target; $i++) {
+		Start-Sleep -Milliseconds 100
+		$target = (Get-Content 'dist/test/q227-expense.txt' -First 1 | ConvertFrom-Json).url
+	  }
+	  if (!$target) {throw 'Fixture failed'}
+	  $profile = '.local/chrome-q261227-' + [guid]::Ne…
+
+	$fixture = Start-Process -FilePath node -ArgumentList 'test/e2e/totp-page-fixture.mjs --admin-view --with-accounts --q261216-1 --q261225-followup' -WindowStyle Hidden -RedirectStandardOutput 'dist/test/q227-finance.txt' -PassThru
+	try {
+	  $target = $null
+	  for ($i=0; $i -lt 60 -and !$target; $i++) {
+		Start-Sleep -Milliseconds 100
+		$target = (Get-Content 'dist/test/q227-finance.txt' -First 1 | ConvertFrom-Json).url
+	  }
+	  if (!$target) {throw 'Fixture failed'}
+	  $profile = '.local/chrome-q26…
+
+	命令执行失败（$env:CODEX_TEST_FULL_WINDOWS_DEPLOY = '1'
+	node --test test/deploy/password-release.mjs）
+
+	命令执行失败（rg -n 'BOM|utf-8|UTF8|run.*test' test/deploy -g '*.mjs' | Select-Object -First 6）
+
+	node -e "const cp=require('child_process'),fs=require('fs'); for(const file of ['tool/deploy-via-ssh/deploy.ps1','tool/build-desktop/build.ps1','tool/build-desktop/desktop-release.ps1','tool/deploy-via-ssh/deploy-release.sh','tool/deploy-via-ssh/prepare-web-release.mjs','test/deploy/password-release.mjs']){const old=cp.spawnSync('git',['show','HEAD:'+file]);console.log(file,old.stdout.subarray(0,3).toString('hex'),fs.readFileSync(file).subarray(0,3).toString('hex'))}"
+
+	$names = @('tool/deploy-via-ssh/deploy.ps1','tool/build-desktop/build.ps1','tool/build-desktop/desktop-release.ps1')
+	foreach($name in $names) { $t=$null
+	$e=$null
+	[void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $name).Path,[ref]$t,[ref]$e)
+	Write-Host "$name" $e.Count }
+
+	$utf8 = [Text.UTF8Encoding]::new($true)
+	foreach ($name in @('tool/deploy-via-ssh/deploy.ps1','tool/build-desktop/build.ps1','tool/build-desktop/desktop-release.ps1')) {
+	  $path = (Resolve-Path -LiteralPath $name).Path
+	  [IO.File]::WriteAllText($path, [IO.File]::ReadAllText($path), $utf8)
+	}
+	powershell.exe -NoProfile -Command '$names=@("tool/deploy-via-ssh/deploy.ps1","tool/build-desktop/build.ps1","tool/build-desktop/desktop-release.ps1")
+	foreach($name in $names) { $t=$null
+	$e=$null
+	[void][Syste…
+
+	命令执行失败（$env:CODEX_TEST_FULL_WINDOWS_DEPLOY = '1'
+	node --test test/deploy/password-release.mjs）
+
+	已编辑 desktop-release.ps1+1-0
+
+	命令执行失败（$env:CODEX_TEST_FULL_WINDOWS_DEPLOY = '1'
+	node --test test/deploy/password-release.mjs）
+
+	rg -n 'profile|desktop|CodexCH\.exe|CodexDesktop\.exe|桌面' doc/deploy/r01-build-and-deploy.md | Select-Object -First 9
+
+	rg -n 'Desktop\b|\.windows|\.new|\.lastWorkspace|\.dataDir|\.config|\.localScope|saveSelection' apps/desktop/main.go | Select-Object -First 16
+
+	rg -n 'profile|desktop|CodexCH\.exe|CodexDesktop\.exe|桌面' tool/ReadMe.md | Select-Object -First 5
+
+	rg -n 'CodexDesktop\.exe|data-test|data-SG_TX|CodexCH.exe' -g '*.md' -g '!doc/dev-progress/**' -g '!doc/acceptance/**' -g '!prompt/**' -g '!doc/dev-log/**' -g '!doc/tickets/**' -g '!*.clog' | Select-Object -First 10
+
+	已编辑 desktop-release.ps1+8-1
+
+	已编辑 deploy.ps1+2-1
+
+	已暂停开发和发布。我会把当前代码、已通过的测试、发布脚本最后一次修正及续接时要先复验的命令写进交接文档。
+
+	编辑了文件读取文件运行了命令
+	git branch --show-current
+
+	git diff --cached --name-status
+
+	git rev-parse HEAD
+
+	git -c core.quotepath=false status --short
+
+	Get-Content -LiteralPath 'doc/dev-progress/status.md' -First 21
+
+	Get-Content -LiteralPath 'doc/dev-progress/R01.md' -Tail 10
+
+	Get-Content -LiteralPath 'doc/dev-progress/acceptance.md' -Tail 5
+
+	rg -n '交接|暂停|核对|快照|必须|主动' doc/dev-progress/ReadMe.md | Select-Object -First 8
+
+	Get-Content -LiteralPath 'doc/tickets/202612/[已处理]0015-桌面重启恢复选择.md' -Tail 7
+
+	Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
+
+	Get-Content -LiteralPath 'doc/dev-progress/status.md' -Tail 11
+
+	rg -n 'git title|Git title|Git description|收尾|标题' AGENTS.md | Select-Object -Last 9
+
+	git log --oneline --max-count=3
+
+	Get-Content -LiteralPath 'doc/dev-progress/status-snapshot/ReadMe.md' -First 22
+
+	rg -n -F -e '当前状态' -e 'TKT-' -e '状态' -- 'doc/tickets/202612/[已处理]0015-桌面重启恢复选择.md' | Select-Object -First 3
+
+	git diff --name-status 460903c3e2f6d23a08f014d74b92b3e6e02e0a54 HEAD
+
+	git diff --numstat --cached
+
+	git -c core.quotepath=false diff --numstat --ignore-space-at-eol -- 'prompt/prompt-261201.md' 'doc/usage/desktop-data.md'
+
+	Get-Content -LiteralPath 'doc/dev-progress/acceptance-snapshot/ReadMe.md' -First 18
+
+	rg -n 'Q-261226-3|Q-261226-2' doc/dev-progress/acceptance.md | Select-Object -First 4
+
+	git show --no-patch --format="%h %ad %s" --date=iso HEAD
+
+	rg -n '文件|profile|version|CodexCH|sha' tool/deploy-via-ssh/deploy.ps1 | Select-Object -First 8
+
+	Get-Content -LiteralPath 'doc/dev-progress/acceptance.md' -First 10
+
+	Get-Content -LiteralPath 'doc/dev-progress/R01.md' -First 12
+
+	git -c core.quotepath=false diff --numstat --ignore-space-at-eol 460903c3e2f6d23a08f014d74b92b3e6e02e0a54 -- apps tool test doc/deploy prompt/routemap
+
+	Get-Content -LiteralPath 'doc/dev-progress/status.md' | Select-String -Pattern '当前活动任务' -Context 0,1
+
+	node -e "const fs=require('fs');for(const profile of ['SG_TEST','SG_PROD','SG_TX']){const p='dist/desktop/'+profile+'/CodexCH.exe';console.log(profile,fs.statSync(p).mtime.toISOString(),fs.readFileSync(p).includes('last-workspace.json'))}"
+
+	rg -n '日期|\+08:00|问题|本地' 'doc/dev-progress/status.md' | Select-Object -First 5
+
+	rg -n 'SG_TEST|SG_PROD|SG_TX|20261226-' 'doc/acceptance/20261226-R01-auto-Q-261226-3-额度提问与桌面.md' | Select-Object -Last 5
+
+	rg -n 'test|version|files|API' test/deploy/deployment-flow.mjs | Select-Object -Last 4
+
+	Get-Content -LiteralPath 'doc/dev-progress/status.md' | Select-Object -Skip 21 -First 9
+
+	Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
+
+	已创建 20261227-R01-manual-Q-261227-1-桌面恢复反馈.md+72-0
+
+	已创建 20261227-R01-auto-Q-261227-1-桌面更新与财务.md+28-0
+
+	[IO.File]::AppendAllText((Resolve-Path -LiteralPath 'doc/tickets/202612/[已处理]0015-桌面重启恢复选择.md').Path, @'
+
+	## 2026-12-27 03:13:10 +08:00｜Q-261227-1 第 4 项复查
+
+	用户反馈及追问见[现场记录](../../acceptance/20261227-R01-manual-Q-261227-1-桌面恢复反馈.md)。R01，dev/2612-s3，起始 460903c，现场 149dcb3 加工作区。三个 `dist/desktop/<Profile>/CodexCH.exe` 均为 12 月 21 日版本，二进制不含 `last-workspace.json`。旧发布流程只向临时目录编译下载包，本机版本未随发布刷新。用户启动的具体 EXE 尚未核实。
+
+	已复现另一处独立问题。首次返回的环境列表只有第一项时，保存会把上次选中的第二项覆盖。改为保留原意，列表补全时按 ID 恢复，显式选择才改写；避免迟到重复会话替换选择。下拉框显示当前名称、高亮、…
+
+	Get-Date -Format yyyyMMdd-HHmmss
+
+	[IO.File]::Copy((Resolve-Path 'doc/dev-progress/status.md').Path, (Join-Path (Get-Location) 'doc/dev-progress/status-snapshot/status-20261227-031441.md'), $false)
+	if ((Get-FileHash -LiteralPath 'doc/dev-progress/status-snapshot/status-20261227-031441.md').Hash -ne (Get-FileHash -LiteralPath 'doc/dev-progress/status.md').Hash) { throw 'Snapshot failed' }
+
+	已编辑 status.md+32-4
+
+	Get-Date -Format yyyyMMdd-HHmmss
+
+	[IO.File]::Copy((Resolve-Path 'doc/dev-progress/acceptance.md').Path, (Join-Path (Get-Location) 'doc/dev-progress/acceptance-snapshot/acceptance-20261227-031502.md'), $false)
+	if ((Get-FileHash -LiteralPath 'doc/dev-progress/acceptance-snapshot/acceptance-20261227-031502.md').Hash -ne (Get-FileHash -LiteralPath 'doc/dev-progress/acceptance.md').Hash) { throw 'Snapshot failed' }
+
+	已编辑 acceptance.md+2-0
+
+	已读取 20261227-R01-auto-Q-261227-1-桌面更新与财务.md
+
+	git -c core.quotepath=false diff --ignore-space-at-eol --numstat 460903c3e2f6d23a08f014d74b92b3e6e02e0a54 -- . ':(exclude)prompt/prompt-261201.md'
+	git -c core.quotepath=false ls-files -o --exclude-standard | ForEach-Object { "{0}`t0`t{1}" -f (Get-Content -LiteralPath $_).Count,$_ }
+
+	你已达到使用上限。升级套餐或充值额度以继续，或在 07:29后重试。
+
+	  已编辑 37 个文件+2,164-128查看变更撤销查看变更
+
+	test/e2e/chrome-viewport.mjstest/e2e/chrome-viewport.mjs+16-3
+
+	test/desktop/transfer_windows_test.gotest/desktop/transfer_windows_test.go+99-11
+
+	test/desktop/q261217_1_test.gotest/desktop/q261217_1_test.go+50-2
+
+	apps/desktop/workspace_preferences.goapps/desktop/workspace_preferences.go+68-11
+
+	apps/desktop/pane_views.goapps/desktop/pane_views.go+8-3
+
+	apps/desktop/main.goapps/desktop/main.go+78-36
+
+	test/desktop/transfer_test.gotest/desktop/transfer_test.go+20-1
+
+	apps/desktop/pane_refresh.goapps/desktop/pane_refresh.go+23-3
+
+	apps/server/session-workspaces.tsapps/server/session-workspaces.ts+22-10
+
+	test/conversations.test.tstest/conversations.test.ts+29-2
+
+	apps/server/conversations.tsapps/server/conversations.ts+15-8
+
+	apps/server/worker.tsapps/server/worker.ts+17-3
+
+	apps/server/gateway.tsapps/server/gateway.ts+46-8
+
+	apps/web/src/SessionWorkspaceFiles.vueapps/web/src/SessionWorkspaceFiles.vue+47-12
+
+	apps/desktop/session_workspace.goapps/desktop/session_workspace.go+234-0
+
+	test/e2e/totp-page-fixture.mjstest/e2e/totp-page-fixture.mjs+14-2
+
+	test/e2e/workspace-261225-browser.mjstest/e2e/workspace-261225-browser.mjs+4-0
+
+	tool/build-desktop/desktop-release.ps1tool/build-desktop/desktop-release.ps1+55-0
+
+	tool/build-desktop/build.ps1tool/build-desktop/build.ps1+109-1
+
+	tool/deploy-via-ssh/deploy.ps1tool/deploy-via-ssh/deploy.ps1+17-3
+
+	apps/web/src/App.vueapps/web/src/App.vue+1-1
+
+	apps/web/src/DesktopDownload.vueapps/web/src/DesktopDownload.vue+25-2
+
+	tool/deploy-via-ssh/deploy-release.shtool/deploy-via-ssh/deploy-release.sh+7-0
+
+	tool/deploy-via-ssh/prepare-web-release.mjstool/deploy-via-ssh/prepare-web-release.mjs+18-0
+
+	test/deploy/password-release.mjstest/deploy/password-release.mjs+13-2
+
+	apps/desktop/desktop_data.goapps/desktop/desktop_data.go+140-0
+
+	apps/desktop/desktop_update.goapps/desktop/desktop_update.go+139-0
+
+	apps/desktop/update_windows.goapps/desktop/update_windows.go+260-0
+
+	apps/desktop/update_other.goapps/desktop/update_other.go+15-0
+
+	apps/desktop/update_ui.goapps/desktop/update_ui.go+150-0
+
+	test/desktop/update_windows_test.gotest/desktop/update_windows_test.go+267-0
+
+	test/desktop/run.ps1test/desktop/run.ps1+1-0
+
+	test/core.test.tstest/core.test.ts+23-0
+
+	doc/acceptance/20261227-R01-manual-Q-261227-1-桌面恢复反馈.mddoc/acceptance/20261227-R01-manual-Q-261227-1-桌面恢复反馈.md+72-0
+
+	doc/acceptance/20261227-R01-auto-Q-261227-1-桌面更新与财务.mddoc/acceptance/20261227-R01-auto-Q-261227-1-桌面更新与财务.md+28-0
+
+	doc/dev-progress/status.mddoc/dev-progress/status.md+32-4
+
+	doc/dev-progress/acceptance.mddoc/dev-progress/acceptance.md+2-0
+

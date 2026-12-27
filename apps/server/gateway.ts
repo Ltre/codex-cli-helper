@@ -1408,7 +1408,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (target === '/codex/skills/:name') route = `/codex/skills/${encodeURIComponent((request.params as { name: string }).name)}`;
     const qs = new URLSearchParams(); const query = request.query as any;
     for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail', 'imageHistory', 'line', 'session', 'file', 'child', 'names']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
-    if (target === '/files/changes' && query.after !== undefined) {
+    const watchingWorkspace = target === '/sessions/:id/workspace-files' && query.after !== undefined;
+    if ((target === '/files/changes' || watchingWorkspace) && query.after !== undefined) {
       requireValue(typeof query.after === 'string', '目录变更游标无效');
       qs.set('after', query.after);
     }
@@ -1479,7 +1480,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       ...(uploading ? { 'content-type': request.headers['content-type']!, ...(length ? { 'content-length': length } : {}) } : {}) };
     let response: Awaited<ReturnType<typeof upstream>>;
     let rented = false;
-    const longRequest = ['/desktop/directory-size', '/files/changes'].includes(target) ? new AbortController() : undefined;
+    const longRequest = watchingWorkspace || ['/desktop/directory-size', '/files/changes'].includes(target) ? new AbortController() : undefined;
     const abortLongRequest = () => longRequest?.abort();
     if (longRequest) reply.raw.once('close', abortLongRequest);
     try {
@@ -1744,17 +1745,54 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const firstHomeAlert = homeAlerts ? setTimeout(checkHomeAlerts, 60_000).unref() : undefined;
   const homeAlertTimer = homeAlerts ? setInterval(checkHomeAlerts, homeStorageAlertInterval).unref() : undefined;
   if (audience === 'client') addWebviewRoutes(app, { webviews, auth, clientEnvironment, registered, upstream, readUpstreamJson, web });
-  app.get('/api/desktop/download', async (request, reply) => {
-    auth(request);
-    requireValue(audience === 'client', '接口不存在', 404);
+  async function desktopPackage() {
     const root = path.join(path.dirname(webRoot), 'desktop');
     const guard = await new FileGuard(root).init().catch(() => { throw new AppError(404, '桌面客户端尚未发布'); });
     try {
-      const handle = await guard.read('CodexDesktop.exe').catch(() => { throw new AppError(404, '桌面客户端尚未发布'); });
-      return reply.header('Content-Disposition', 'attachment; filename="CodexDesktop.exe"')
-        .header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff')
-        .type('application/octet-stream').send(handle.createReadStream());
+      const handle = await guard.read('CodexCH.exe').catch(() => { throw new AppError(404, '桌面客户端尚未发布'); });
+      try {
+        const metadata = await guard.read('desktop-update.json').catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+        if (!metadata) return { handle, manifest: undefined };
+        const manifest = await (async () => {
+          try {
+            requireValue((await metadata.stat()).size < 4096, '桌面更新信息无效', 503);
+            return JSON.parse(await metadata.readFile('utf8'));
+          } finally { await metadata.close(); }
+        })();
+        const { profile, build, sha256, size, signature } = manifest;
+        const release = await webRelease();
+        requireValue(profile === release.profile && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(profile) &&
+          /^\d{8}\.\d{6}\.\d{3}$/.test(build) && /^[0-9a-f]{64}$/.test(sha256) &&
+          typeof signature === 'string' && /^[A-Za-z0-9+/]{512}$/.test(signature) &&
+          size > 0 && size === (await handle.stat()).size, '桌面更新包与发布信息不一致', 503);
+        return { handle, manifest: { profile, build, sha256, size, signature } };
+      } catch (error) {
+        await handle.close();
+        throw error;
+      }
     } finally { await guard.close(); }
+  }
+  app.get('/api/desktop/update', async request => {
+    auth(request);
+    const { handle, manifest } = await desktopPackage();
+    await handle.close();
+    requireValue(manifest, '当前安装包没有编译版本信息', 404);
+    return manifest;
+  });
+  app.get('/api/desktop/download', async (request, reply) => {
+    auth(request);
+    const { handle, manifest } = await desktopPackage();
+    const expected = (request.query as { sha256?: string }).sha256;
+    if (expected !== undefined && expected !== manifest?.sha256) {
+      await handle.close();
+      throw new AppError(409, '桌面客户端版本已更新，请重新下载');
+    }
+    if (manifest) reply.header('Content-Length', manifest.size).header('X-Desktop-Build', manifest.build);
+    return reply.header('Content-Disposition', 'attachment; filename="CodexCH.exe"')
+      .header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff')
+      .type('application/octet-stream').send(handle.createReadStream());
   });
   app.get('/*', async (request, reply) => {
     if (request.url.startsWith('/api/')) return reply.code(404).send({ error: '接口不存在' });

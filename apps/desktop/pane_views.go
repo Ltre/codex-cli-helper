@@ -145,17 +145,22 @@ func (ui *desktopUI) selectEnvironmentButton(account *accountView) *unison.Butto
 	control.HAlign = align.Start
 	control.CornerRadius = geom.NewUniformSize(7)
 	setDropdownTitle(control, shorten(account.selected.String(), 13))
+	control.Tooltip = unison.NewTooltipWithText(account.selected.String())
 	control.ClickCallback = func() {
 		ui.closeAccountPopup()
 		popup := row(1)
 		popup.SetBorder(unison.NewCompoundBorder(unison.NewLineBorder(desktopLine, geom.NewUniformSize(8), geom.NewUniformInsets(1), false), unison.NewEmptyBorder(geom.NewUniformInsets(5))))
 		surface(popup, desktopCard, 8)
 		for _, env := range account.environments() {
-			key := button(shorten(env.String(), 18), func() {
-				account.selected = env
-				ui.saveSelection()
+			title := shorten(env.String(), 15)
+			if env.ID == account.selected.ID {
+				title += "  ✓"
+			}
+			key := button(title, func() {
+				ui.chooseEnvironment(account, env)
 				ui.display()
 			})
+			key.Tooltip = unison.NewTooltipWithText(env.String())
 			key.HAlign = align.Start
 			if env.ID == account.selected.ID {
 				key.BackgroundInk, key.EdgeInk = selectionColor, selectionColor

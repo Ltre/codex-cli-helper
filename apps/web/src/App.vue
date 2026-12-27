@@ -555,7 +555,7 @@ onUnmounted(() => {
   </main>
   <AdminConsole v-else-if="account.admin" :request="api" />
   <main v-else-if="!account.enabled" class="login"><h1>账号无效</h1><p>{{ account.reason }}</p></main>
-  <DesktopDownload v-else-if="desktopPage" />
+  <DesktopDownload v-else-if="desktopPage" :request="api" />
   <FileReferencePage v-else-if="referencePage" :request="api" />
   <WebUpdate v-if="surface === 'client' && !separatePage" />
   <LoggedInDevices v-if="devicesOpen && account && !account.admin" :username="account.username" :totp-enabled="account.totpEnabled"

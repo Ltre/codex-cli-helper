@@ -66,7 +66,7 @@ check_build_outputs() {
         [ -f "$stage/$entry" ] && [ ! -L "$stage/$entry" ] && [ -s "$stage/$entry" ] || fail "发布包缺少有效文件：$entry"
     done
     [ ! -L "$stage/dist/desktop" ] || fail '发布包桌面目录为链接。'
-    desktop=dist/desktop/CodexDesktop.exe
+    desktop=dist/desktop/CodexCH.exe
     if [ ! -e "$stage/$desktop" ] && [ ! -L "$stage/$desktop" ]; then
         if [ ! -e "$project/$desktop" ] && [ ! -L "$project/$desktop" ] && [ -n "$source_mode" ]; then
             printf '%s\n' '本次源码发布未提供桌面客户端 EXE。'
@@ -77,9 +77,26 @@ check_build_outputs() {
             fail '缺少桌面客户端 EXE，且服务器没有可沿用的版本。请先运行 tool/build-desktop/build.ps1 再发布。'
         mkdir -p "$stage/dist/desktop"
         cp -- "$project/$desktop" "$stage/$desktop"
+        manifest=dist/desktop/desktop-update.json
+        if [ -e "$project/$manifest" ] || [ -L "$project/$manifest" ]; then
+            [ -f "$project/$manifest" ] && [ ! -L "$project/$manifest" ] && [ -s "$project/$manifest" ] ||
+                fail '原有桌面版本信息无效。'
+            cp -- "$project/$manifest" "$stage/$manifest"
+        fi
     fi
+    [ ! -L "$stage/dist/desktop/desktop-update.json" ] || fail '发布包桌面版本信息为链接。'
     [ ! -L "$stage/dist/desktop" ] && [ ! -L "$stage/$desktop" ] &&
         [ -f "$stage/$desktop" ] && [ -s "$stage/$desktop" ] || fail '发布包桌面客户端 EXE 无效。'
+}
+release_profile() {
+    if [ -n "${CODEX_WEB_PROFILE:-}" ]; then
+        printf '%s\n' "$CODEX_WEB_PROFILE"
+    elif [ -n "$source_mode" ] && [ -f "$project/dist/web/web-release.json" ]; then
+        # Source releases keep the server identity associated with the installed desktop package.
+        node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).profile || "local"' "$project/dist/web/web-release.json"
+    else
+        printf '%s\n' local
+    fi
 }
 umask 022
 check_root_helpers
@@ -118,7 +135,7 @@ printf '%s\n' '在暂存目录安装生产依赖；失败时尚未停止已运�
 phase_started=$(date +%s)
 "$project/runtime/bin/npm" ci --omit=dev --no-audit --no-fund
 printf '生产依赖安装完成（%s 秒）。\n' "$(( $(date +%s) - phase_started ))"
-profile=${CODEX_WEB_PROFILE:-local}
+profile=$(release_profile)
 "$project/runtime/bin/node" "$stage/prepare-web-release.mjs" "$stage/dist/web" "$project/dist/web" "$1" "$profile"
 check_service_setup() {
     # 仅读取本次源码中的固定模板作比较；不以root执行或安装上传的源码。

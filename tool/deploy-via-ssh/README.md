@@ -33,7 +33,9 @@ VPS 使用 `/opt/codex-web-monitor/runtime/bin/node`，版本范围与 Windows �
 
 构建和暂存依赖安装失败时继续运行现有版本。切换、prepare 或启动失败时保留阶段输出和 `.deploy-发布ID/previous`。双入口健康检查通过后给发布目录打标，保留最近两个成功发布形成的回退点。仅清理更早、通过归属和活动引用检查的已标记目录。数据库、客户 HOME 和 TOTP 状态由各自的运行目录保存。
 
-Windows SSH 发布会携带对应线路的桌面 EXE，客户端在前台 `/desktop-download` 下载。可单独用[桌面构建入口](../build-desktop/build.ps1)在 `dist/desktop/<Profile>/` 生成 `CodexCH.exe`。两种构建入口均把具体 Profile 写入 Windows 文件属性「详细信息」的「文件说明」。Linux 源码发布无需编译 EXE。
+Windows SSH 发布为所选 Profile 生成 `dist/desktop/<Profile>/CodexCH.exe` 及其签名清单。上传包使用同一次构建的 EXE，服务端先核对 SHA-256 再切换版本。用户从前台 `/desktop-download` 下载，可将页面编译号与桌面标题栏「？」核对。也可用[桌面构建入口](../build-desktop/build.ps1)单独编译。Linux 源码发布沿用已有的桌面包、清单和 Profile。
+
+每个 Profile 的更新签名密钥由 Windows 发布账号以 DPAPI 保护，存于本地部署配置旁的 `desktop-update-<Profile>.dpapi`。后续发布使用同一发布账号及密钥，客户端才能验证自动更新。密钥留在本地，服务器收到的是 EXE 和签名清单。迁移发布机或更换密钥时，用户需先安装新版 `CodexCH.exe`。
 
 升级前的历史目录使用 `prune-releases.py --legacy-preview` 核对候选和清单哈希，确认后以 `--legacy-apply <清单哈希>` 清理。操作使用同一发布锁，清单变化时重新核对。两套命令均由 Deploy 在服务器调用当前发布目录中随包提供的脚本。
 

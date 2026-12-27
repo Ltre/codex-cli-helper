@@ -91,6 +91,10 @@ export async function checkFollowup(send, url) {
   await wait("document.querySelector('.workspace-entries')?.getAttribute('aria-busy') === 'false'");
   if (!await evaluate("document.querySelector('.breadcrumb-path')?.textContent === '/工作区/新建文件夹' && document.querySelector('.workspace-entries')?.textContent.includes('b')"))
     throw Error('Double click entered a second directory');
+  await evaluate("window.existingWorkspaceRow = document.querySelector('.workspace-entries button'); fetch('/api/fixture-workspace-update')");
+  await wait("document.querySelector('.workspace-entries')?.textContent.includes('新增.txt')");
+  if (!await evaluate("document.querySelector('.workspace-entries button') === window.existingWorkspaceRow"))
+    throw Error('Workspace refresh rebuilt the existing row');
   await click('.breadcrumb-path button', '工作区');
   for (const name of ['a','b','c']) await click('.workspace-entries button', name);
   await wait("document.querySelector('.breadcrumb-path')?.textContent === '/工作区/a/b/c'");

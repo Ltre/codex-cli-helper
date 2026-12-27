@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -106,7 +106,7 @@ test('密码发布按主机密钥、登录、上传、远端发布的顺序运�
       const pathKey = Object.keys(env).find(key => key.toLowerCase() === 'path') ?? 'PATH';
       env[pathKey] = [dirname(process.execPath), env[pathKey]].filter(Boolean).join(delimiter);
       const command = spawn('powershell.exe', ['-NoProfile', '-File', deploy, '-ConfigFile', config,
-        '-Profile', 'profile_SG_PROD', '-KnownHostsFile', knownHosts, '-SkipBuild'], { env });
+        '-Profile', 'profile_SG_PROD', '-DesktopOutputRoot', join(directory, 'desktop'), '-KnownHostsFile', knownHosts, '-SkipBuild'], { env });
       let output = '';
       command.stdout.on('data', chunk => { output += chunk; });
       command.stderr.on('data', chunk => { output += chunk; });
@@ -119,12 +119,23 @@ test('密码发布按主机密钥、登录、上传、远端发布的顺序运�
       await writeFile(archive, bundle);
       const contents = spawnSync('tar.exe', ['-tzf', archive], { encoding: 'utf8' });
       assert.equal(contents.status, 0, contents.stderr);
-      assert.match(contents.stdout, /dist\/desktop\/CodexDesktop\.exe/);
+      assert.match(contents.stdout, /dist\/desktop\/CodexCH\.exe/);
       assert.match(contents.stdout, /scripts\/check-node-version\.mjs/);
       assert.doesNotMatch(contents.stdout, /\.local|fixture profiles|known_hosts/);
-      const executable = spawnSync('tar.exe', ['-xOzf', archive, 'dist/desktop/CodexDesktop.exe'], { maxBuffer: 40 * 1024 * 1024 });
+      const executable = spawnSync('tar.exe', ['-xOzf', archive, 'dist/desktop/CodexCH.exe'], { maxBuffer: 40 * 1024 * 1024 });
       assert.equal(executable.status, 0);
       assert.ok(executable.stdout.includes(Buffer.from(api)));
+      const local = join(directory, 'desktop', 'profile_SG_PROD');
+      const localExe = await readFile(join(local, 'CodexCH.exe'));
+      assert.equal(createHash('sha256').update(localExe).digest('hex'), createHash('sha256').update(executable.stdout).digest('hex'));
+      const update = JSON.parse(await readFile(join(local, 'desktop-update.json'), 'utf8'));
+      assert.equal(update.profile, 'profile_SG_PROD');
+      assert.equal(update.size, localExe.length);
+      assert.equal(update.sha256, createHash('sha256').update(localExe).digest('hex'));
+      assert.ok(localExe.includes(Buffer.from(update.build)));
+      assert.ok(localExe.includes(Buffer.from('codexch_profile_SG_PROD')));
+      assert.match(contents.stdout, /dist\/desktop\/desktop-update\.json/);
+      assert.doesNotMatch(contents.stdout, /\.dpapi|sessions-.*\.dat/);
     }
   } finally {
     for (const client of clients) client.end();

@@ -1,6 +1,6 @@
 # Codex CLI Web Monitor 开发进度总表
 
-> 2026-12-26 Q-261226-3，R01 PARTIAL，完成 0/3，主项 0/80。
+> 2026-12-27 Q-261227-2 完成上一轮复验和三台发布，R01 PARTIAL，完成 0/3，主项 0/80。
 
 ## 当前产品状态
 
@@ -8,10 +8,10 @@
 | --- | --- |
 | 有效定义 | [三轮计划](../../prompt/routemap/Codex-CLI-Web-Monitor-三轮开发计划-v1.0.md)、[覆盖80主项](../../prompt/routemap/Codex-CLI-Web-Monitor-验收与需求覆盖-v1.0.md)、[十项变更](../../prompt/routemap/change-requests/20261205-十项反馈修复与主体交互补齐.md) |
 | 轮次/预算 | 最多3轮、原每轮120分钟预算不重置；本次跨度包含等待/root操作/网络恢复，不宣称是净开发时或所有历史仍在预算内 |
-| 实现 | R01 PARTIAL。Q-261226-3 已发布三台，独立运维 Shell 均已启用。新机一体化入口已集成，第四台仍待从零试装。 |
-| 验收 | 主项 0/80。Node 156 通过、4 跳过，Windows 原生 11 通过，Chrome 三组及三台发布核验通过。[自动验收](../acceptance/20261226-R01-auto-Q-261226-3-额度提问与桌面.md) · [现场反馈](../acceptance/20261226-R01-manual-Q-261226-3-现场反馈.md) · [桌面工单](../tickets/202612/%5B已处理%5D0015-桌面重启恢复选择.md) |
-| 分支/HEAD | dev/2612-s3 / ec160c6de30af260880e75357353ba0ca0fce444，用户提交了原有的提示资料与 0013 工单，暂存区空。 |
-| 线上版本 | SG_TEST 20261226-ed7c9a92787340eda44cbabaa6aa7b58，SG_PROD 20261226-2124514c8ff0490ab3bfd084b7f1b023，SG_TX 20261226-1916c7a364104d4c9c0d434f8600a60c。 |
+| 实现 | R01 PARTIAL。Q-261227-2 已复验桌面自动更新、数据路径、工作区、恢复和财务表。完整发布脚本复验通过，三台已切换。 |
+| 验收 | 主项 0/80。Node 156 通过、4 跳过，Windows 原生及实际 EXE 15 通过，Chrome 四组通过。用户设备及登录后的公网场景待复验。[自动验收](../acceptance/20261227-R01-auto-Q-261227-2-桌面续作与发布.md) · [现场反馈](../acceptance/20261227-R01-manual-Q-261227-1-桌面恢复反馈.md) · [桌面工单](../tickets/202612/%5B已处理%5D0015-桌面重启恢复选择.md) |
+| 分支/HEAD | dev/2612-s3 / 149dcb35125d69bff8a8673138df310f2c11f571，中途有文档提交，暂存区空。 |
+| 线上版本 | SG_TEST 20261227-30074b6cd66445dd9f74b5878e1008b9，SG_PROD 20261227-5f59043682414d1aaa246d2a39ef60f2，SG_TX 20261227-c3690172b96f4fbca93f6034a0f272a6。 |
 | 关键入口 | [Q-261215-5 逐项验收](../acceptance/20261216-R01-auto-Q-261215-5-Web桌面与计费.md)、[历史会话列表时间复验](../acceptance/20261215-R01-auto-Q-261215-4-会话列表时间展示.md) |
 
 ## 轮次状态
@@ -25,6 +25,46 @@
 计数：DONE=0、PARTIAL=1、NOT_STARTED=2，其余0；0/3。主项PASS=0、FAIL=0、BLOCKED=0、NOT_RUN=80，SUP-01～15保留待完整验证。
 
 ## 当前活动任务与交接检查点
+
+### 2026-12-27 03:47:07 +08:00｜Q-261227-2 验收及发布完成
+
+接续 Q-261227-1，已对照 [中断记录](../../prompt/interrupt-agent-logs/ir-Q-261227-1.clog) 和工作区复验原始五项及版本追踪补充。dev/2612-s3 / 149dcb35125d69bff8a8673138df310f2c11f571，索引为空。Windows PowerShell 5.1 的完整发布夹具已通过。两份实际 EXE 跨盘更新、更新失败回滚、账号和下拉恢复、工作区增量、财务日/周/月及下载页复验通过。
+
+SG_TEST 20261227-30074b6cd66445dd9f74b5878e1008b9，SG_PROD 20261227-5f59043682414d1aaa246d2a39ef60f2，SG_TX 20261227-c3690172b96f4fbca93f6034a0f272a6。三台前后台、PWA、公网前台及鉴权通过，每份服务器 `CodexCH.exe` 与 `dist/desktop/<Profile>/CodexCH.exe` 哈希一致。最后一次确实成功的线上操作为复核 SG_TX 公网首页、构建 ID、入口资源和匿名 401。无在途任务或发布。保持用户管理 Nginx 的约定。原始提示与用户新增文件保留。
+
+后续若收到用户现场反馈，第一步用同一 Profile 的新 EXE 打开「？」核对编译号。首次使用 `%USERPROFILE%\.codexch_<Profile>` 时重新登录。再选择第二环境与本地目录，重启并核对下拉框和目录。用户实际设备、真实客户会话及完整 R01 主验收仍待对应复验条件。[本轮验收](../acceptance/20261227-R01-auto-Q-261227-2-桌面续作与发布.md) · [日志](../dev-log/dev-20261227.md) · [桌面工单](../tickets/202612/%5B已处理%5D0015-桌面重启恢复选择.md)。
+
+### 2026-12-27 03:29:19 +08:00｜Q-261227-2 恢复 Q-261227-1
+
+用户授权恢复上一轮及整体复验。仓库 `E:/Workspaces/github/Ltre/codex-cli-helper`，`dev/2612-s3 / 149dcb35125d69bff8a8673138df310f2c11f571`，索引为空，保留原工作区。根据[中断记录](../../prompt/interrupt-agent-logs/ir-Q-261227-1.clog)、[本轮变更](../../prompt/routemap/change-requests/20261227-Q-261227-1-桌面更新与财务汇总.md)、原交接及实际代码逐项复验。Windows PowerShell 完整模拟发布的末次哈希修正已重跑通过，实际发布尚未开始。下一步复验五项与编译号、逐 Profile 输出，核对三台实时任务和发布条件后按项目流程发布。Nginx 由用户管理。
+
+### 2026-12-27 03:13:10 +08:00｜Q-261227-1 暂停与接手
+
+**用户要求“没token了，暂停，交接文档”。等明确恢复指令后再继续。** R01 PARTIAL，完成 0/3，主验收 0/80。工作目录 `E:/Workspaces/github/Ltre/codex-cli-helper`，分支 `dev/2612-s3`，起始 HEAD `460903c3e2f6d23a08f014d74b92b3e6e02e0a54`，暂停时 `149dcb35125d69bff8a8673138df310f2c11f571`。中途有外部文档提交 149dcb3，差异仅提示词及本轮变更记录。索引空，保留全部未提交及未跟踪内容。原有 `prompt/prompt-261201.md` 及中途新增 `doc/usage/desktop-data.md` 是用户侧资料。无在途命令、服务、端口、上传或重启。本轮无 Git 写操作，Nginx 由用户管理。
+
+[变更及补充](../../prompt/routemap/change-requests/20261227-Q-261227-1-桌面更新与财务汇总.md) · [完整问答](../../prompt/QA-log/QA-20261227.clog) · [自动复验](../acceptance/20261227-R01-auto-Q-261227-1-桌面更新与财务.md) · [用户反馈](../acceptance/20261227-R01-manual-Q-261227-1-桌面恢复反馈.md) · [桌面工单](../tickets/202612/%5B已处理%5D0015-桌面重启恢复选择.md) · [日志](../dev-log/dev-20261227.md) · [R01](R01.md)。
+
+**当前结论**。五项代码均已落地，另有版本追踪、按 Profile 同步构建。用户后续明确统一 `CodexCH.exe`，取消旧 EXE 名兼容，项目输出 `dist/desktop/<Profile>/CodexCH.exe`，运行数据只用 `%USERPROFILE%\.codexch_<Profile>`，只切换路径，测试阶段无需迁移。桌面「？」与 Web 下载页显示相同编译号。登录后每分钟检查签名清单，完整下载并校验才显示提示，点击、关窗或连续闲置超五分钟启动 B，活动传输期间延后闲置触发。签名密钥由发布端 Windows 用户 DPAPI 保护，按 Profile 存于本地配置旁，服务器只接收 EXE 和清单。保留已生成的正式签名密钥，禁止输出凭据。现场旧客户端首次需要手动换用本轮新 EXE 并登录。
+
+**最近确实成功的验证**。Windows 原生 13 个主测试通过，包含 4 种独立进程场景、7 种下载拒绝、两账号四环境真实点击与换目录重启。Node 156 通过、4 跳过、0 失败。类型检查、构建、Chrome 工作区、下载页、两种财务视口均通过。测试构建仅 FIXTURE `20261227.030547.232`，签名验证通过。正式三个本地目录里的 EXE 还停在 12 月 21 日，不含 `last-workspace.json`。旧发布脚本将 EXE 编译到临时目录并在结束时删除。启动环境列表缺项时保存首项覆盖第二项的断言已复现并修复。用户实际使用的二进制待核实。
+
+**中断点**。使用 Windows PowerShell 5.1 跑完整模拟发布。修复 UTF-8 BOM、加载 System.Security 后，最后失败为 `Get-FileHash` 不可用。最后的实际操作是修改 `tool/build-desktop/desktop-release.ps1` 中的 `Get-DesktopDigest` 以及 `tool/deploy-via-ssh/deploy.ps1` 的调用，切到 .NET SHA-256，未再运行测试。**当前仍待复验和发布。** 线上沿用 Q-261226-3 记录，SG_TEST `20261226-ed7c9a92787340eda44cbabaa6aa7b58`，SG_PROD `20261226-2124514c8ff0490ab3bfd084b7f1b023`，SG_TX `20261226-1916c7a364104d4c9c0d434f8600a60c`。
+
+**恢复顺序**
+
+1. 先读 README、AGENTS、此检查点和验收，核对分支、HEAD、暂存区、工作区与新补充。第一条复验在项目根目录执行以下命令，目标为本机模拟 SSH。不要把测试打包当作正式发布。
+
+   ```powershell
+   $env:CODEX_TEST_FULL_WINDOWS_DEPLOY = '1'
+   node --test test/deploy/password-release.mjs
+   ```
+
+2. 处理真实失败，确保 PowerShell 5.1 与 7 可构建，原脚本 BOM 保留。核对 EXE 的 FileDescription、编译号、签名、大小与 SHA-256。夹具中 `-DesktopOutputRoot` 指向临时目录，正式发布省略此参数。检查 `test/deploy/deployment-flow.mjs` 的 Bash 前置条件，复查 `deploy-release.sh` 同名 EXE 预检和同版清单。补核对客户端启动后点击「？」显示的实际版本，继续检查活跃账号、配置切换与同名环境标题。检查发布脚本与操作手册中旧路径，更新 `doc/desktop/desktop-client.md`、`tool/deploy-via-ssh/README.md` 等使用说明。本轮代码已采用最新用户目录指令。
+3. 回归 `./test/desktop/run.ps1 -Native`、`npm run typecheck`、`npm test` 和 `npm run build`。上次构建的入口是 `index-DS-srAYg.js`、`index-DP5gmN1S.css`，重新构建后用实际文件名。复验 Chrome 的工作区、下载页及财务，详见自动验收。尤其注意正式构建与测试夹具的区别，当前仍需真实 EXE 启动、跨盘替换和真实客户使用复验。
+4. 用户恢复后按编号开发轮次授权，先核对三台的当前任务、排队和 Worker、受管 Socket 与发布前安全条件。读取受保护配置 `.local/deploy-setup/deploy-setup.json`，使用项目 SSH 流程和已登记的主机密钥。检查 `.local/task-snapshots/q261221-cli/remote-probe.mjs` 的只读探测及独立运维 Shell。活跃或无法确认时保留旧版。按 SG_TEST、SG_PROD、SG_TX 逐次执行 `./tool/deploy-via-ssh/deploy.ps1 -Profile SG_TEST -SkipBuild`，后两次替换 Profile。发布脚本自带本地逐 Profile 编译及上传，检查 `dist/desktop/<Profile>/CodexCH.exe` 是否被占用。只在已验证构建与当前源码一致时使用 SkipBuild。
+5. 每台发布后复核回环前后台、PWA、实际构建 ID、HTTPS、匿名 `/api/desktop/update` 与 `/api/desktop/download` 的 401、会话工作区权限及部署端的 `dist/desktop/CodexCH.exe`、`desktop-update.json` 与本地版本和 SHA-256。正式包通过后核对已登录下载页和客户端「？」。更新进度、验收、工单及日志，保留未验项。
+
+以下保留更早的检查点。
 
 ### 2026-12-26 21:27:59 +08:00｜Q-261226-3 发布及复验
 
@@ -550,3 +590,7 @@ DOC-20261206-GIT-LOG，文档维护／非开发轮次。现场分支 `dev/2612-s
 ### 2026-12-26 20:49:37 +08:00｜Q-261226-3 额度、代办、审计、账号池与桌面恢复
 
 R01 续作，dev/2612-s3 / 142d5388b00430d96a426ba2022fd5f79a0aa19b。起始仅 0013 工单与 prompt/prompt-261201.md 修改，暂存区空。[需求变更](../../prompt/routemap/change-requests/20261226-Q-261226-3-工作台与后台交互.md) · [QA](../../prompt/QA-log/QA-20261226.clog) · [日志](../dev-log/dev-20261226.md)。原 R01 计数沿用。已核对截图及入口，下一步按 11 项修改并复测，验证后按项目流程发布。禁止改动 Nginx 和 Git 历史。当前无挂起发布或测试。
+
+### 2026-12-27 02:32:18 +08:00｜Q-261227-1 桌面客户端、工作区刷新与财务
+
+R01，工作区 dev/2612-s3 / 460903c3e2f6d23a08f014d74b92b3e6e02e0a54，已有提示词文件修改，暂存区空。同期 [需求变更](../../prompt/routemap/change-requests/20261227-Q-261227-1-桌面更新与财务汇总.md) · [QA](../../prompt/QA-log/QA-20261227.clog) · [桌面工单](../tickets/202612/%5B已处理%5D0015-桌面重启恢复选择.md)。核对了上一轮三台版本和桌面保存路径。下一步检查实际下拉框、启动与目录刷新，实施 5 项、复验后按项目发布。本轮无在途进程。沿用主项统计和 Nginx 管理安排。

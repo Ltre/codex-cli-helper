@@ -99,7 +99,7 @@ const preflightCall = release.indexOf('\ncheck_root_helpers\ncheck_release_files
 assert.ok(releasePreflight.includes('check_release_files() {'));
 assert.ok(preflightCall > 0 && preflightCall < release.indexOf('\nif [ ! -e "$project/runtime" ]'));
 
-function preflightFixture({ omitHelper, sudoDenial, omitTool, desktop, badMode, shellStatus = 0, source = false }) {
+function preflightFixture({ omitHelper, sudoDenial, omitTool, desktop, badMode, shellStatus = 0, source = false, profile }) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-package-preflight-'));
     const write = (target, content = 'fixture\n') => {
         const file = path.join(directory, target);
@@ -114,8 +114,12 @@ function preflightFixture({ omitHelper, sudoDenial, omitTool, desktop, badMode, 
         if (omitHelper !== 'provision') fs.writeFileSync(path.join(directory, 'helpers/provision'), `#!/bin/sh\n[ "$1" = verify ] || exit 1\nexit ${shellStatus}\n`, { mode: 0o755 });
         for (const entry of ['manage-server.sh', 'upgrade-codex.sh', 'README.md'])
             if (entry !== omitTool) write('stage/tool/manage-service/' + entry);
-        if (desktop === 'bundled') write('stage/dist/desktop/CodexDesktop.exe', 'new-binary');
-        if (desktop === 'existing') write('project/dist/desktop/CodexDesktop.exe', 'previous-binary');
+        if (desktop === 'bundled') write('stage/dist/desktop/CodexCH.exe', 'new-binary');
+        if (desktop === 'existing') write('project/dist/desktop/CodexCH.exe', 'previous-binary');
+        if (profile) {
+            write('project/dist/desktop/desktop-update.json', JSON.stringify({ profile }));
+            write('project/dist/web/web-release.json', JSON.stringify({ profile }));
+        }
         // Exercise the actual shell functions with local fixtures and simulated root metadata and sudo policy.
         const script = `set -eu
 stage=$1/stage
@@ -145,12 +149,14 @@ ${releasePreflight}
 check_root_helpers
 check_release_files
 check_build_outputs
+release_profile
 `;
         const result = spawnSync(bash, ['--noprofile', '--norc', '-s', '--', directory.replaceAll('\\', '/')], {
-            input: script, encoding: 'utf8', env: { ...process.env, SUDO_DENIAL: sudoDenial || '', BAD_MODE: badMode || '' },
+            input: script, encoding: 'utf8', env: { ...process.env, CODEX_WEB_PROFILE: '', SUDO_DENIAL: sudoDenial || '', BAD_MODE: badMode || '' },
         });
-        const file = path.join(directory, 'stage/dist/desktop/CodexDesktop.exe');
-        return { ...result, executable: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined };
+        const file = path.join(directory, 'stage/dist/desktop/CodexCH.exe');
+        return { ...result, executable: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined,
+            manifest: fs.existsSync(path.join(path.dirname(file), 'desktop-update.json')) };
     } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 }
 
@@ -166,9 +172,11 @@ test('VPS 源码发布可空缺 EXE，已有 EXE 时仍支持下载', { skip: !b
     const fresh = preflightFixture({ source: true });
     assert.equal(fresh.status, 0, fresh.error || fresh.stderr);
     assert.equal(fresh.executable, undefined);
-    const existing = preflightFixture({ source: true, desktop: 'existing' });
+    const existing = preflightFixture({ source: true, desktop: 'existing', profile: 'SG_TEST' });
     assert.equal(existing.status, 0, existing.error || existing.stderr);
     assert.equal(existing.executable, 'previous-binary');
+    assert.ok(existing.manifest);
+    assert.equal(existing.stdout.trim(), 'SG_TEST');
 });
 
 test('发布预检提前报告辅助程序缺项、元数据错误及缺少受限授权', { skip: !bash }, () => {

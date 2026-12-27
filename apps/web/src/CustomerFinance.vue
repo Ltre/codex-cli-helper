@@ -48,14 +48,21 @@ const compositionTotal = computed(() => (data.value?.composition ?? [])
   .reduce((total: number, row: { net: number }) => total + Math.max(0, row.net), 0));
 const compositionHasRefund = computed(() => (data.value?.composition ?? []).some((row: { net: number }) => row.net < 0));
 const spendTable = computed(() => {
+  const idle = '闲置运行环境存储费', rental = '运行环境槽位租用';
   const purposes = new Set<string>(), periods = new Map<string, Record<string, number>>();
   for (const entry of (data.value?.spend ?? []) as { period: string; purpose: string; amount: number }[]) {
     purposes.add(entry.purpose);
     let amounts = periods.get(entry.period);
     if (!amounts) { amounts = Object.create(null) as Record<string, number>; periods.set(entry.period, amounts); }
-    amounts[entry.purpose] = entry.amount;
+    amounts[entry.purpose] = (amounts[entry.purpose] ?? 0) + entry.amount;
   }
-  return { purposes: [...purposes], rows: Array.from(periods, ([period, amounts]) => ({ period, amounts })) };
+  const columns = [...purposes].filter(item => item !== idle);
+  if (!purposes.has(rental)) columns.push(rental);
+  columns.splice(columns.indexOf(rental), 0, idle);
+  const rows = Array.from(periods, ([period, amounts]) => ({
+    period, amounts, total: Object.values(amounts).reduce((sum, amount) => sum + amount, 0),
+  }));
+  return { columns, rows, idle };
 });
 const ring = computed(() => {
   if (!compositionTotal.value) return '';
@@ -161,7 +168,11 @@ const balancePlot = computed(() => {
           </el-radio-group></div>
           <el-table :data="spendTable.rows" empty-text="该日期范围没有消费记录" max-height="420">
             <el-table-column :label="spendPeriod === '周' ? '周起始日（周一）' : spendPeriod === '月' ? '月份' : '日期'" prop="period" min-width="155" fixed />
-            <el-table-column v-for="item in spendTable.purposes" :key="item" :label="milkRecordLabel(item)" min-width="130">
+            <el-table-column label="合计" min-width="105">
+              <template #default="{ row }">{{ fmt(row.total) }}</template>
+            </el-table-column>
+            <el-table-column v-for="item in spendTable.columns" :key="item"
+              :label="item === spendTable.idle ? '运行环境闲置' : milkRecordLabel(item)" min-width="130">
               <template #default="{ row }">{{ fmt(row.amounts[item] ?? 0) }}</template>
             </el-table-column>
           </el-table>

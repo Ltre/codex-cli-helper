@@ -170,5 +170,14 @@ test('finance groups categories at Monday Singapore boundaries and counts only t
     const now = Date.parse('2026-12-21T02:00:00+08:00');
     assert.deepEqual(finance.view(account, { spendPeriod: '周' }, now).spend.map(row => [row.period, row.amount]), [['2026-12-21', 5], ['2026-12-14', 4]]);
     assert.equal(finance.todaySpend(now).get(account), 8);
+    insert.run(account, 'calendar-fixture', -2, 98, '闲置运行环境存储费', Date.parse('2026-12-20T23:59:59+08:00'));
+    insert.run(account, 'calendar-fixture', -7, 91, '闲置运行环境存储费', Date.parse('2026-12-21T00:00:00+08:00'));
+    for (const [spendPeriod, period, idle, total] of [
+      ['日', '2026-12-21', 7, 12], ['周', '2026-12-21', 7, 12], ['月', '2026-12', 9, 18],
+    ] as const) {
+      const rows = finance.view(account, { spendPeriod }, now).spend.filter(row => row.period === period);
+      assert.equal(rows.find(row => row.purpose === '闲置运行环境存储费')?.amount, idle);
+      assert.equal(rows.reduce((sum, row) => sum + Number(row.amount), 0), total);
+    }
   } finally { accounts.close(); }
 });

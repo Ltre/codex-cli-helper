@@ -76,14 +76,26 @@ type paneEntryView struct {
 	striped  bool
 }
 
+func paintFileRow(line *unison.Panel, selected, striped bool) {
+	line.DrawCallback = nil
+	if selected {
+		surface(line, selectionColor, 5)
+	} else if striped {
+		surface(line, unison.RGB(248, 250, 253), 4)
+	}
+}
+
 func (pane *filePane) drawEntries(grid bool, children []*unison.Panel, makeView func(fileInfo, bool, bool) *unison.Panel) {
 	next := make(map[string]paneEntryView, len(pane.entries))
 	for i, entry := range pane.entries {
 		view, found := pane.entryViews[entry.Path]
 		selected := pane.marked[entry.Path]
 		striped := !grid && !selected && i%2 != 0
-		if !found || pane.renderedGrid != grid || selected != view.selected || striped != view.striped || !samePaneEntry(view.entry, entry) {
+		if !found || pane.renderedGrid != grid || selected != view.selected || !samePaneEntry(view.entry, entry) {
 			view = paneEntryView{entry: entry, panel: makeView(entry, selected, striped), selected: selected, striped: striped}
+		} else if striped != view.striped {
+			paintFileRow(view.panel, selected, striped)
+			view.striped = striped
 		}
 		next[entry.Path] = view
 		children = append(children, view.panel)
@@ -115,6 +127,10 @@ func (ui *desktopUI) refreshVisiblePanes() {
 	if ui.current == nil || ui.signingIn || ui.showingQueue || ui.overlay != nil || ui.accountPopup != nil {
 		return
 	}
+	if ui.workspace != nil {
+		ui.workspace.refresh()
+		return
+	}
 	ui.refreshVisiblePane(ui.local, nil, environment{})
 	if env := ui.current.selected; env.ID != "" {
 		pane := ui.remotePane(ui.current)
@@ -135,6 +151,10 @@ func (ui *desktopUI) refreshVisiblePane(pane *filePane, account *accountView, en
 	}
 	pane.refreshing = true
 	directory, version := pane.directory, pane.navigationVersion
+	var client *webClient
+	if account != nil {
+		client = account.client
+	}
 	go func() {
 		var files []fileInfo
 		var err error
@@ -143,13 +163,13 @@ func (ui *desktopUI) refreshVisiblePane(pane *filePane, account *accountView, en
 		} else {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			files, err = account.client.files(ctx, env.ID, directory)
+			files, err = client.files(ctx, env.ID, directory)
 		}
 		unison.InvokeTask(func() {
 			pane.refreshing = false
 			if err != nil || !ui.window.IsValid() || ui.current == nil || ui.signingIn || ui.showingQueue ||
 				ui.overlay != nil || ui.accountPopup != nil || pane.navigationVersion != version || pane.loading ||
-				(account != nil && (ui.current != account || account.selected.ID != env.ID)) {
+				(account != nil && (ui.current != account || account.client != client || account.selected.ID != env.ID)) {
 				return
 			}
 			ui.clearDirectoryNetworkError(pane)

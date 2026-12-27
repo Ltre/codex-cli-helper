@@ -8,6 +8,24 @@ const [next, current, release, profile] = process.argv.slice(2);
 if (!/^[a-f0-9]{32}$/.test(release) || !/^[a-z0-9_.-]{1,64}$/i.test(profile)) {
   throw Error('Web 发布 ID 或 Profile 无效');
 }
+const desktop = join(dirname(next), 'desktop');
+const desktopUpdate = await readFile(join(desktop, 'desktop-update.json'), 'utf8').catch(error => {
+  if (error.code !== 'ENOENT') throw error;
+});
+if (desktopUpdate) {
+  const info = JSON.parse(desktopUpdate);
+  const hash = createHash('sha256');
+  let size = 0;
+  for await (const chunk of createReadStream(join(desktop, 'CodexCH.exe'))) {
+    hash.update(chunk);
+    size += chunk.length;
+  }
+  if (info.profile !== profile || !/^\d{8}\.\d{6}\.\d{3}$/.test(info.build) ||
+      !/^[A-Za-z0-9+/]{512}$/.test(info.signature) || info.sha256 !== hash.digest('hex') || info.size !== size) {
+    throw Error('桌面客户端发布信息与安装包不一致。');
+  }
+  console.log('桌面客户端编译版本号', info.build, 'SHA-256', info.sha256);
+}
 const web_build_id = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Singapore' }).format(new Date()).replaceAll('-', '') + '-' + release;
 const assetName = /^assets\/[\w.-]+-[\w-]{8}\.[\w]+$/;
 const manifest = JSON.parse(await readFile(join(next, '.vite/manifest.json'), 'utf8'));

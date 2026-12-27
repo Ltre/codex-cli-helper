@@ -51,6 +51,19 @@ func TestLogoutBeforeSavedAccountsFinishRestoring(t *testing.T) {
 	}
 }
 
+func clickDesktopButton(t *testing.T, screen *unison.HeadlessScreen, button *unison.Button) {
+	t.Helper()
+	screen.Sync()
+	var point geom.Point
+	screen.Do(func() {
+		bounds := button.RectToRoot(button.ContentRect(false))
+		origin := button.Window().ContentRect()
+		point = geom.NewPoint(origin.X+bounds.X+bounds.Width/2, origin.Y+bounds.Y+bounds.Height/2)
+	})
+	screen.Click(point)
+	screen.Sync()
+}
+
 func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 	configureRendering()
 	if url := os.Getenv("DESKTOP_RESTART_FIXTURE"); url != "" {
@@ -59,6 +72,7 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 		return
 	}
 	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
 	server := fakeDesktopAPI(t, true)
 	defer server.Close()
 	var clients []*webClient
@@ -71,13 +85,13 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 	}
 	root := t.TempDir()
 	old := desktopStateDirectory
-	desktopStateDirectory = filepath.Base(root)
+	desktopStateDirectory = "codexch_" + filepath.Base(root)
 	defer func() { desktopStateDirectory = old }()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := filepath.Join(filepath.Dir(executable), desktopStateDirectory)
+	data := filepath.Join(os.Getenv("USERPROFILE"), "."+desktopStateDirectory)
 	if err := saveSessions(endpointSessionFile(data, server.URL), clients); err != nil {
 		t.Fatal(err)
 	}
@@ -109,24 +123,62 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 		t.Fatalf("did not restore %s: %v", label, startup)
 	}
 	wait("two accounts", func() bool { return len(ui.accounts) == 2 })
+	var help *unison.Button
+	screen.Do(func() { help = ui.accountBar.Children()[2].Self.(*unison.Button) })
+	clickDesktopButton(t, screen, help)
+	screen.Do(func() {
+		if ui.dialog == nil {
+			t.Error("title bar help did not open")
+		} else {
+			found := false
+			for _, child := range ui.dialog.Children() {
+				if caption, ok := child.Self.(*unison.Label); ok && caption.Text.String() == "编译版本号 "+desktopBuild {
+					found = true
+				}
+			}
+			if !found {
+				t.Error("help dialog did not show the build number")
+			}
+			ui.closeDialog()
+		}
+		if ui.dataDir != data || ui.config != endpointSessionFile(data, server.URL) {
+			t.Error("unexpected profile data directory")
+		}
+	})
 	selectAccount := func(name string) {
+		var control, option *unison.Button
+		screen.Do(func() { control = ui.accountToggle })
+		clickDesktopButton(t, screen, control)
 		screen.Do(func() {
-			ui.accountToggle.ClickCallback()
 			for i, account := range ui.accounts {
-				if account.client.account.Username == name {
-					ui.accountPopup.Children()[i].Self.(*unison.Button).ClickCallback()
+				if account.client.account.Username == name && ui.accountPopup != nil {
+					option = ui.accountPopup.Children()[i].Self.(*unison.Button)
 					break
 				}
 			}
 		})
+		if option == nil {
+			t.Fatal("account menu did not open")
+		}
+		clickDesktopButton(t, screen, option)
 		wait(name, func() bool { return ui.current.client.account.Username == name })
 	}
 	selectEnv := func(index int) {
+		var control, option *unison.Button
 		screen.Do(func() {
 			heading := ui.remotePane(ui.current).heading.Children()
-			heading[len(heading)-1].Self.(*unison.Button).ClickCallback()
-			ui.accountPopup.Children()[index].Self.(*unison.Button).ClickCallback()
+			control = heading[len(heading)-1].Self.(*unison.Button)
 		})
+		clickDesktopButton(t, screen, control)
+		screen.Do(func() {
+			if ui.accountPopup != nil {
+				option = ui.accountPopup.Children()[index].Self.(*unison.Button)
+			}
+		})
+		if option == nil {
+			t.Fatal("click on the server directory selector did not open the menu")
+		}
+		clickDesktopButton(t, screen, option)
 		wait("environment", func() bool {
 			return ui.current.selected.ID == ui.current.environments()[index].ID && ui.remotePane(ui.current).loaded
 		})
@@ -144,17 +196,42 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 			wait(dir, func() bool { return ui.local.directory == dir })
 		}
 	}
+	var tab *unison.Button
+	screen.Do(func() { tab = ui.workspaceTab })
+	clickDesktopButton(t, screen, tab)
+	var stable *unison.Panel
+	wait("session workspace", func() bool {
+		if ui.workspace == nil || ui.workspace.revision != "first" {
+			return false
+		}
+		stable = ui.workspace.pane.entryViews["stable.txt"].panel
+		return stable != nil
+	})
+	wait("incremental workspace refresh", func() bool {
+		if ui.workspace.revision != "second" {
+			return false
+		}
+		views := ui.workspace.pane.entryViews
+		if views["stable.txt"].panel != stable || views["new.txt"].panel == nil {
+			t.Error("inserting a file rebuilt an unchanged row or omitted the new entry")
+		}
+		ui.workspace.browse("sub", false)
+		return true
+	})
+	wait("workspace child", func() bool { return ui.workspace.pane.entryViews["sub/child.txt"].panel != nil })
+	screen.Do(func() { tab = ui.fileTab })
+	clickDesktopButton(t, screen, tab)
+	wait("transfer pane after workspace", func() bool {
+		return ui.workspace == nil && ui.remotePane(ui.current).loaded && ui.local.directory == folders["second-bob"]
+	})
 	screen.Do(func() { ui.window.AttemptClose() })
-	// Simulate a new download. The adjacent directory contains only the DPAPI sessions.
+	// Simulate a newly downloaded executable in a different folder with no adjacent data.
 	next := filepath.Join(t.TempDir(), "CodexCH.exe")
 	binary, err := os.ReadFile(executable)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(next, binary, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := saveSessions(endpointSessionFile(filepath.Join(filepath.Dir(next), desktopStateDirectory), server.URL), clients); err != nil {
 		t.Fatal(err)
 	}
 	restart := exec.Command(next, "-test.run=^TestDesktopRestoresSelectedEnvironmentAndLocalDirectory$")
@@ -189,6 +266,32 @@ func checkRestartedUI(t *testing.T, url, directory string) {
 				ui.current.selected.ID == "second-bob" && ui.remotePane(ui.current).loaded && ui.local.loaded && ui.local.directory == directory
 		})
 		if ready {
+			var control *unison.Button
+			var title, account string
+			screen.Do(func() {
+				heading := ui.remoteSlot.Children()[0].Children()[0]
+				control = heading.Children()[2].Self.(*unison.Button)
+				title = strings.TrimSpace(control.Text.String())
+				account = strings.TrimSpace(ui.accountToggle.Text.String())
+				if entry := ui.remotePane(ui.current).entries[1]; entry.Version != "second-bob" {
+					t.Errorf("server file list was requested for %q", entry.Version)
+				}
+			})
+			if title != "second bob" || account != "bob" {
+				t.Fatalf("visible selectors: account=%q environment=%q", account, title)
+			}
+			clickDesktopButton(t, screen, control)
+			var selected bool
+			screen.Do(func() {
+				if ui.accountPopup != nil {
+					items := ui.accountPopup.Children()
+					selected = items[1].Self.(*unison.Button).BackgroundInk == selectionColor &&
+						items[0].Self.(*unison.Button).BackgroundInk != selectionColor
+				}
+			})
+			if !selected {
+				t.Fatal("environment menu did not highlight the second item")
+			}
 			return
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -199,6 +302,7 @@ func checkRestartedUI(t *testing.T, url, directory string) {
 func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 	configureRendering()
 	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
 	server := fakeDesktopAPI(t)
 	defer server.Close()
 	alice, err := loginWeb(context.Background(), server.URL, "alice", "fixture")
@@ -281,6 +385,7 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 		ui.addAccount(restored[1])
 		second := ui.remotePane(ui.current)
 		second.loaded = true
+		ui.restoreLocalFolder()
 		ui.local.loaded = true
 		ui.local.directory = `C:\Projects\my-app`
 		entries := func(dirs, files []string, prefix string) (result []fileInfo) {

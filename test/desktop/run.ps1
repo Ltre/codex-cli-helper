@@ -10,6 +10,8 @@ $replacement[(Join-Path $module 'transfer_behavior_test.go')] = (Join-Path $PSSc
 $replacement[(Join-Path $module 'q261217_1_test.go')] = (Join-Path $PSScriptRoot 'q261217_1_test.go')
 if ($Native) {
     $replacement[(Join-Path $module 'transfer_windows_test.go')] = (Join-Path $PSScriptRoot 'transfer_windows_test.go')
+    $replacement[(Join-Path $module 'update_windows_test.go')] = (Join-Path $PSScriptRoot 'update_windows_test.go')
+    $replacement[(Join-Path $module 'packaged_update_windows_test.go')] = (Join-Path $PSScriptRoot 'packaged_update_windows_test.go')
 }
 $settings = @{ Replace = $replacement } | ConvertTo-Json -Compress
 [IO.File]::WriteAllText($overlay, $settings, [Text.UTF8Encoding]::new($false))

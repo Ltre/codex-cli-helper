@@ -418,6 +418,7 @@ export async function worker(config: WorkerConfig) {
     return { files: await files.list(query.path || '', offset), limit: 2000, uploadRoot: config.uploadDir };
   });
   const directoryChanges = new DirectoryChanges(files.upload);
+  const workspaceChanges = new DirectoryChanges(homeFiles);
   app.get('/files/changes', async (request, reply) => {
     const query = request.query as { path?: string; after?: string };
     const controller = new AbortController();
@@ -426,7 +427,10 @@ export async function worker(config: WorkerConfig) {
     try { return await directoryChanges.wait(query.path ?? '', query.after, controller.signal); }
     finally { reply.raw.off('close', cancel); }
   });
-  app.addHook('preClose', async () => directoryChanges.close());
+  app.addHook('preClose', async () => {
+    workspaceChanges.close();
+    directoryChanges.close();
+  });
   app.get('/storage', async request => ({ bytes: await files.quota.usage(), limit: storageLimit(request) }));
   app.get('/rules', async request => {
     const query = request.query as { session?: string; file?: string };
@@ -627,8 +631,18 @@ export async function worker(config: WorkerConfig) {
   app.get('/sessions/workspace-tree', async request => listSessionWorkspaces(config.homeDir, (request.query as { path?: string }).path ?? ''));
   app.post('/sessions/workspace-tree', async request => createSessionWorkspace(config.homeDir, (request.body as { path?: unknown })?.path));
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace', async request => conversations.getWorkspace(request.params.id));
-  app.get<{ Params: { id: string }; Querystring: { path?: string } }>('/sessions/:id/workspace-files',
-    async request => conversations.workspaceFiles(request.params.id, request.query.path ?? ''));
+  app.get<{ Params: { id: string }; Querystring: { path?: string; after?: string } }>('/sessions/:id/workspace-files',
+    async (request, reply) => {
+      const { path = '', after } = request.query;
+      if (after === undefined) return conversations.workspaceFiles(request.params.id, path);
+      requireValue(typeof after === 'string', '目录变更游标无效');
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      reply.raw.once('close', cancel);
+      try {
+        return await conversations.workspaceFiles(request.params.id, path, { changes: workspaceChanges, after, signal: controller.signal });
+      } finally { reply.raw.off('close', cancel); }
+    });
   app.put<{ Params: { id: string } }>('/sessions/:id/workspace', async request => conversations.setWorkspace(request.params.id, (request.body as { path?: unknown })?.path));
   app.get('/sessions/:id/subagents', async request => {
     const { child, before, generation } = request.query as { child?: string; before?: string; generation?: string };

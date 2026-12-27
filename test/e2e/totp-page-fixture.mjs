@@ -26,7 +26,7 @@ const prompt = { id: 'question-item', blocking: false, questions: [
 const fixtureFolders = ['项目', '333', 'example-dir'];
 const poolEnv = { id: 'a'.repeat(32), uid: 1000, customer: 'alice', username: 'codex-user-fixture', label: '测试环境' };
 const poolRows = ['first', 'second'].map((name, index) => ({ id: String(index + 1).repeat(64), email: name + '@example.test', status: 'valid', checked: Date.now(), bindings: [] }));
-let fixtureIdentity = 'alice', fixtureWorkspace = null, clearedRecords = 0, logoutCalls = 0;
+let fixtureIdentity = 'alice', fixtureWorkspace = null, clearedRecords = 0, logoutCalls = 0, workspaceUpdated = false;
 let selectedCodex = 'plus', changingCodex = false;
 let plusReads = 0;
 let delayQuota = false;
@@ -182,11 +182,22 @@ const app = http.createServer(async (request, response) => {
       return json({ files: fixtureFolders.filter(path => path.split('/').slice(0, -1).join('/') === parent)
         .map(path => ({ path, name: path.split('/').at(-1), directory: true })) });
     }
+    if (url.pathname === '/api/fixture-workspace-update') {
+      workspaceUpdated = true;
+      return json({ ok: true });
+    }
     if (url.pathname === '/api/sessions/demo-session/workspace-files') {
       const path = url.searchParams.get('path');
       if (fixtureWorkspace === '333') {
         const names = { '': ['新建文件夹', 'a'], '新建文件夹': ['新建文件夹', 'b'], a: ['b'], 'a/b': ['c'] }[path] ?? [];
-        return json({ workspace: fixtureWorkspace, files: names.map(name => ({ name, directory: true })) });
+        const files = names.map(name => ({ name, directory: true }));
+        if (path === '新建文件夹' && workspaceUpdated) files.unshift({ name: '新增.txt', directory: false });
+        const revision = workspaceUpdated ? 'second' : 'first';
+        if (url.searchParams.get('after') === revision) {
+          await new Promise(resolve => setTimeout(resolve, 300));
+          return json({ workspace: fixtureWorkspace, revision, unchanged: true });
+        }
+        return json({ workspace: fixtureWorkspace, files, revision });
       }
       return json({ workspace: fixtureWorkspace, files: path ? [{ name: '文件.txt', directory: false }] : [{ name: '子目录', directory: true }] });
     }
@@ -403,8 +414,8 @@ const app = http.createServer(async (request, response) => {
       core: { net: 13900 }, composition: [{ purpose: '运行环境槽位租用', net: 11200 },
         { purpose: '客户额外运行环境月费', net: 2800 }, { purpose: '退款样本', net: -100 }],
       spend: Array.from({ length: followup ? 18 : 1 }, (_, i) => ({
-        period: url.searchParams.get('spendPeriod') === '周' ? '2026-12-21' : '2026-12-25',
-        purpose: i ? '消费分类 ' + i : '运行环境槽位租用', amount: 15,
+        period: url.searchParams.get('spendPeriod') === '周' ? '2026-12-21' : url.searchParams.get('spendPeriod') === '月' ? '2026-12' : '2026-12-25',
+        purpose: ['运行环境槽位租用', '闲置运行环境存储费'][i] ?? '消费分类 ' + i, amount: i === 2 ? -5 : 15,
       })),
       rental: { active: 2800, prepaid: 8400, periods: [{ starts: 1796054400000, end: 1798732800000, slots: 3, paid: 2800, status: '当月生效' },
         { starts: 1798732800000, end: 1801411200000, slots: 3, paid: 2800, status: '未来预付' }] },
@@ -518,6 +529,7 @@ const app = http.createServer(async (request, response) => {
     return json({ events: events.slice(cursor), cursor: events.length, generation: '1:1',
       ...(!cursor && { turns: [legacyTurn, ...[firstTurn, secondTurn].filter(turn => turn?.busy === false)] }) });
   }
+  if (fileViewReview && url.pathname === '/api/desktop/update') return json({ profile: 'SG_TEST', build: '20261227.120000.002', sha256: 'a'.repeat(64) });
   if (url.pathname === '/api/bootstrap') { if (bootstrapDelay) await new Promise(resolve => setTimeout(resolve, bootstrapDelay)); return json({ required: !bound, surface: clientView ? 'client' : 'admin', enrollmentAllowed: true }); }
   if (url.pathname === '/api/me') { if (loggedIn) return json({ account: account(), csrf: 'fixture-only' }); response.writeHead(401, { 'content-type': 'application/json' }); response.end('{"error":"fixture: not logged in"}'); return; }
   if (url.pathname === '/api/admin/totp/start') { loggedIn = true; return json({ account: account(), csrf: 'fixture-only', secret: key, uri: 'otpauth://totp/UI%20fixture?secret=' + key + '&issuer=UI%20fixture&digits=6&period=30' }); }
