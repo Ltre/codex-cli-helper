@@ -6,8 +6,9 @@ import { privateDirectory, requireValue } from './common.js';
 
 export type BoundCodexAccount = { id: string; type: 'chatgpt' | 'apiKey'; email?: string; name?: string; plan?: string };
 type State = { current: string | null; generation: string; activeGeneration: string; accounts: BoundCodexAccount[];
-  owner?: string; rollback?: true; removing?: string };
+  owner?: string; rollback?: true | 'unbound-file'; removing?: string };
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+const signedOut = (native: any) => native?.account == null && native?.requiresOpenaiAuth === true;
 
 async function readPrivate(file: string) {
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch((error: NodeJS.ErrnoException) => {
@@ -51,12 +52,14 @@ export function identity(native: any, bytes: Buffer): BoundCodexAccount {
 export class CodexCredentials {
   private active: string;
   private manifest: string;
+  private unboundRollback: string;
   private state: State = { current: null, generation: randomUUID(), activeGeneration: randomUUID(), accounts: [] };
   private mutating = false;
   private staging: string;
   constructor(home: string, private directory: string) {
     this.active = path.join(home, '.codex', 'auth.json');
     this.manifest = path.join(directory, 'accounts.json');
+    this.unboundRollback = path.join(directory, 'unbound-auth.rollback');
     this.staging = path.join(directory, 'staging');
   }
   async initialize() {
@@ -77,6 +80,7 @@ export class CodexCredentials {
         await this.finishRemoval(row.removing);
       }
     }
+    await rm(this.unboundRollback, { force: true });
     const staging = await lstat(this.staging).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; });
     if (staging) {
       requireValue(staging.isDirectory() && !staging.isSymbolicLink(), 'Codex 登录暂存目录异常', 409);
@@ -132,9 +136,6 @@ export class CodexCredentials {
     requireValue(/^[a-f0-9]{64}$/.test(id) && typeof data === 'string' && data.length < 690_000, '账号参数错误');
     const present = this.state.accounts.some(row => row.id === id);
     requireValue(present === !!expected, present ? '该账号已绑定' : '账号已解绑', 409);
-    if (!present && !this.state.current) {
-      requireValue(!await readPrivate(this.active), '请先核对现有 Codex 登录', 409);
-    }
     const bytes = Buffer.from(data, 'base64');
     const stage = await this.stage();
     try {
@@ -169,14 +170,21 @@ export class CodexCredentials {
       const bytes = await readPrivate(this.backup(this.state.current));
       requireValue(bytes, '缺少切换前的凭据，无法安全恢复 Codex 登录', 409);
       await replace(this.active, bytes);
+    } else if (this.state.rollback === 'unbound-file') {
+      const bytes = await readPrivate(this.unboundRollback);
+      requireValue(bytes, '缺少启用前的凭据，无法安全恢复 Codex 登录', 409);
+      await replace(this.active, bytes);
     } else await rm(this.active, { force: true });
     const { rollback, ...prior } = this.state;
     await this.commit(prior);
+    if (rollback === 'unbound-file') await rm(this.unboundRollback, { force: true }).catch(() => {});
   }
   async adopt(readIdentity: () => Promise<any>) {
     const bytes = await readPrivate(this.active);
     if (!this.state.current && bytes) {
-      const account = identity(await readIdentity(), bytes);
+      const native = await readIdentity();
+      if (signedOut(native)) return this.view();
+      const account = identity(native, bytes);
       await this.commit({ current: account.id, accounts: [...this.state.accounts.filter(row => row.id !== account.id), account],
         generation: randomUUID(), activeGeneration: this.state.activeGeneration });
     }
@@ -188,7 +196,7 @@ export class CodexCredentials {
     const account = identity(native, bytes);
     requireValue(!expected || account.id === expected, '重新登录的账号或工作区与目标不一致', 409);
     const next = { ...this.view(), accounts: [...this.state.accounts.filter(row => row.id !== account.id), account] };
-    if (account.id === this.state.current) return { account, bytes, next };
+    if (!this.state.current || account.id === this.state.current) return { account, bytes, next };
     await replace(this.backup(account.id), bytes);
     await this.commit({ ...this.state, ...next, generation: randomUUID() });
     return { account, bytes, next };
@@ -198,6 +206,7 @@ export class CodexCredentials {
     requireValue(account?.id === id, '账号未绑定', 404);
     const bytes = fresh?.bytes ?? await readPrivate(this.backup(id));
     requireValue(bytes, '账号没有可用的本地凭据，请重新登录', 409);
+    let rollback: State['rollback'] = true;
     if (this.state.current) {
       const old = await readPrivate(this.active);
       requireValue(old, '当前有效凭据缺失，请重新登录后重试', 409);
@@ -209,8 +218,17 @@ export class CodexCredentials {
       const latest = await readPrivate(this.active);
       requireValue(latest, '无法保存当前账号的最新凭据', 409);
       await replace(this.backup(this.state.current), latest);
+    } else {
+      const previous = await readPrivate(this.active);
+      if (previous) {
+        requireValue(signedOut(await readIdentity(false)), '请先核对现有 Codex 登录', 409);
+        const latest = await readPrivate(this.active);
+        requireValue(latest?.equals(previous), 'Codex 凭据已变化，请重试', 409);
+        await replace(this.unboundRollback, previous);
+        rollback = 'unbound-file';
+      }
     }
-    await this.commit({ ...this.state, rollback: true });
+    await this.commit({ ...this.state, rollback });
     try {
       await replace(this.active, bytes);
       const validated = identity(await readIdentity(true), await readPrivate(this.active) ?? bytes);
@@ -221,6 +239,7 @@ export class CodexCredentials {
       await this.recover();
       throw error;
     }
+    if (rollback === 'unbound-file') await rm(this.unboundRollback, { force: true }).catch(() => {});
     return this.view();
   }
   async remove(id: string, readIdentity: () => Promise<any>) {

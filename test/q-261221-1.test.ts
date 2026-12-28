@@ -80,7 +80,7 @@ test('active billing uses saved prices, and new holds and payments use updated r
 });
 
 test('the built-in rule is copied verbatim and the optional appendix remains tied to one prompt', async t => {
-  const home = await mkdtemp(path.join(tmpdir(), 'codex-rule-v2-'));
+  const home = await mkdtemp(path.join(tmpdir(), 'codex-output-rule-'));
   const rules = new Rules(home, process.getuid?.() ?? 0);
   t.after(async () => { await rules.close(); await rm(home, { recursive: true, force: true }); });
   const original = await readFile('doc/usage/web-codex-prompt/path-base-on-CODEX_UPLOAD/' + defaultOutputRule, 'utf8');
@@ -89,17 +89,18 @@ test('the built-in rule is copied verbatim and the optional appendix remains tie
   assert.equal(await readFile(path.join(rules.directory, defaultOutputRule), 'utf8'), original);
   const snapshot = await rules.snapshot('a'.repeat(64));
   assert.equal(snapshot.length, 1);
-  assert.equal(snapshot[0].content, original);
-  const prompt = composeRules(snapshot, [], '写 images/1.jpg', '写 images/1.jpg', '/upload/项目`1')!;
+  assert.equal(snapshot[0].content, undefined);
+  assert.equal(snapshot[0].rule.injectContent, false);
+  const prompt = composeRules(snapshot, [], '写 images/1.jpg', '写 images/1.jpg', '/upload/项目`1', home)!;
   assert.equal(prompt.originalPrompt, '写 images/1.jpg');
   assert.ok(prompt.composedPrompt.includes('"/upload/项目\\u00601"'));
-  assert.equal(prompt.composedPrompt.split('【本次任务的产物保存基准目录补充规则】').length, 2);
-  assert.doesNotMatch(composeRules(snapshot, prompt.appliedRules, '读取文件', '读取文件')!.composedPrompt, /【本次任务的产物保存基准目录补充规则】/);
+  assert.equal(prompt.composedPrompt.split('\n【本次任务的产物保存基准目录补充规则】\n').length, 2);
+  assert.doesNotMatch(composeRules(snapshot, prompt.appliedRules, '读取文件', '读取文件', undefined, home)!.composedPrompt, /\n【本次任务的产物保存基准目录补充规则】\n/);
   assert.equal(composeRules([], [], '默认保存', '默认保存'), undefined);
   const reset = composeRules([], [], '默认保存', '默认保存', null)!;
   assert.equal(reset.originalPrompt, '默认保存');
   assert.match(reset.composedPrompt, /【本次任务必须取消之前的产物保存基准目录补充规则】/);
-  assert.match(reset.composedPrompt, /相对保存路径从该默认根目录解析/);
+  assert.match(reset.composedPrompt, /交付的相对保存路径以 `~\/mydir\/codex\/upload` 为基准/);
   assert.doesNotMatch(reset.composedPrompt, /【本次任务的产物保存基准目录补充规则】/);
 });
 

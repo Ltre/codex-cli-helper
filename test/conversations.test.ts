@@ -290,7 +290,9 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     const db = new DatabaseSync(path.join(config.stateDir, 'conversations.sqlite'));
     try {
       // Old accepted rule metadata predates the structured directory flag.
-      db.prepare('UPDATE web_rule_messages SET output_directory_used=NULL WHERE output_directory_used=1').run();
+      db.prepare(`UPDATE web_rule_messages SET output_directory_used=NULL, metadata=replace(metadata, ?, ?)
+        WHERE output_directory_used=1`).run('本规则仅在本次任务中补充交付路径。',
+        '本规则是 `path-base-on-CODEX_UPLOAD v2.md` 的专项补充，仅在本次任务中生效，不替代或废止原有规则。');
     } finally { db.close(); }
     const renamed = await c.rename(id, 'My title');
     assert.equal(renamed.title, 'My title');

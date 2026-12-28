@@ -109,9 +109,9 @@ onUnmounted(() => clearInterval(timer));
     <div v-if="uid === undefined" class="pool-actions">
       <small v-if="target && selectedRows.length > available.length">已绑定 {{ selectedRows.length - available.length }} 个，自动跳过</small>
       <el-select v-model="target" filterable placeholder="选择运行环境" aria-label="选择运行环境" :disabled="busy">
-        <el-option v-for="env in environments" :key="env.id" :value="env.id" :label="envName(env)" :disabled="env.offline" />
+        <el-option v-for="env in environments" :key="env.id" :value="env.id" :label="envName(env)" />
       </el-select>
-      <el-button type="primary" :loading="busy" :disabled="loading || !destination || !available.length || destination.offline"
+      <el-button type="primary" :loading="busy" :disabled="loading || !destination || !available.length"
         @click="destination && change('bind', destination, available)">绑定所选账号（{{ available.length }}）</el-button>
     </div>
     <el-dialog v-if="focused" :model-value="true" append-to-body width="min(520px, 92vw)" class="pool-bindings"

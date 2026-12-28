@@ -74,7 +74,7 @@ func (r desktopRelease) writeVerified(source io.Reader, file *os.File) error {
 	return file.Sync()
 }
 
-func (client *webClient) downloadUpdate(ctx context.Context, dataDir string) (string, error) {
+func (client *webClient) downloadUpdate(ctx context.Context, dataDir, previousStage string) (string, error) {
 	var release desktopRelease
 	if err := client.json(ctx, http.MethodGet, "/api/desktop/update", nil, nil, &release); err != nil {
 		return "", err
@@ -84,6 +84,15 @@ func (client *webClient) downloadUpdate(ctx context.Context, dataDir string) (st
 	}
 	if err := release.verify(); err != nil {
 		return "", err
+	}
+	if previousStage != "" {
+		data, err := os.ReadFile(filepath.Join(previousStage, updateManifestFile))
+		var previous desktopRelease
+		if err == nil && json.Unmarshal(data, &previous) == nil && previous == release {
+			if file, err := os.Stat(filepath.Join(previousStage, updateExe)); err == nil && file.Size() == release.Size {
+				return "", nil
+			}
+		}
 	}
 	// A build that already failed to start should not keep replacing a working
 	// client. The next signed build has its own digest and can still update.
@@ -124,13 +133,6 @@ func (client *webClient) downloadUpdate(ctx context.Context, dataDir string) (st
 		return "", err
 	}
 	if err = os.WriteFile(filepath.Join(stage, updateManifestFile), manifest, 0600); err != nil {
-		return "", err
-	}
-	executable, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	if err = copyDesktopFile(executable, filepath.Join(stage, updateHelper)); err != nil {
 		return "", err
 	}
 	complete = true

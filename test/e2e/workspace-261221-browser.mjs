@@ -56,10 +56,13 @@ export async function checkQ261221(send) {
       const chooser = await wait(chooserButton, '基准目录入口缺失');
       const badge = () => chooser.querySelector('.composer-directory-check');
       if (badge()) throw Error('未指定时仍显示对勾');
-      chooser.click();
       const chooseItem = text => [...document.querySelectorAll('.el-dropdown-menu__item')].find(el => visible(el) && el.textContent.trim() === text);
-      (await wait(() => chooseItem('指定产物保存基准目录'), '指定菜单未打开')).click();
-      const tree = await wait(() => dialog('指定产物保存基准目录'), '目录选择器未打开');
+      async function openPicker() {
+        chooser.click();
+        (await wait(() => chooseItem('指定产物保存基准目录'), '指定菜单未打开')).click();
+        return wait(() => dialog('指定产物保存基准目录'), '目录选择器未打开');
+      }
+      let tree = await openPicker();
       const info = tree.querySelector('button[aria-label="指定基准目录使用说明"]');
       const note = tree.querySelector('.base-directory-note');
       if (!info || !note || info.getBoundingClientRect().right > note.getBoundingClientRect().left) {
@@ -74,10 +77,33 @@ export async function checkQ261221(send) {
         throw Error('基准目录说明面板未显示机制和注意事项');
       }
       info.click();
-      const child = await wait(() => [...tree.querySelectorAll('.batch-node')].find(row => row.textContent.trim().endsWith('src')), '目录选择器未列出子目录');
-      child.click();
+      const node = name => wait(() => [...tree.querySelectorAll('.batch-node')].find(row => visible(row) && row.textContent.trim().endsWith(name)), `目录树未显示${name}`);
+      async function createFolder(name, path) {
+        const form = await wait(() => tree.querySelector('.batch-inline'), '新建目录表单未打开');
+        const input = form.querySelector('input');
+        input.value = name;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        button('创建', form).click();
+        await wait(() => tree.querySelector('.batch-path').textContent.trim() === '/' + path &&
+          tree.querySelector('.batch-node.node-selected')?.textContent.trim().endsWith(name), '新建目录没有自动展开并选中');
+      }
+      (await node('src')).click();
+      button('在所选目录新建子目录', tree).click();
+      await createFolder('交付资料', 'src/交付资料');
+      if (chooser.title !== '未指定基准目录' || badge()) throw Error('创建目录时提前保存了基准目录');
+      button('取消', tree.querySelector('.el-dialog__footer')).click();
+      await wait(() => !dialog('指定产物保存基准目录'), '目录选择器未关闭');
+      tree = await openPicker();
+      (await node('src')).click();
+      const nested = await node('交付资料');
+      nested.closest('.el-tree-node__content').dispatchEvent(new MouseEvent('contextmenu', {
+        bubbles: true, cancelable: true, clientX: 600, clientY: 250,
+      }));
+      (await wait(() => button('新建子目录', tree), '目录行右键菜单未打开')).click();
+      const selectedPath = 'src/交付资料/第二层';
+      await createFolder('第二层', selectedPath);
       button('确认', tree).click();
-      await wait(() => chooser.title === '/src' && badge(), '指定值没有保存到当前会话或没有显示对勾');
+      await wait(() => chooser.title === '/' + selectedPath && badge(), '指定值没有保存到当前会话或没有显示对勾');
       const editor = document.querySelector('.composer-editor textarea');
       async function submit(text) {
         editor.value = text;
@@ -88,13 +114,13 @@ export async function checkQ261221(send) {
       await submit('第一次保存');
       await submit('第二次保存');
       const restoredChooser = await wait(chooserButton, '任务完成后未恢复基准目录按钮');
-      if (restoredChooser.title !== '/src' || !restoredChooser.querySelector('.composer-directory-check')) throw Error('发送后未保留目录或对勾');
+      if (restoredChooser.title !== '/' + selectedPath || !restoredChooser.querySelector('.composer-directory-check')) throw Error('发送后未保留目录或对勾');
       restoredChooser.click();
       (await wait(() => chooseItem('清除指定值'), '缺少清除入口')).click();
       await wait(() => restoredChooser.title === '未指定基准目录' && !restoredChooser.querySelector('.composer-directory-check'), '清除指定值后仍显示对勾');
       await submit('恢复默认保存');
       const dirs = await (await fetch('/api/fixture/q261221-1')).json();
-      if (JSON.stringify(dirs) !== JSON.stringify(['src', 'src', null])) throw Error('发送时未正确继承或清除基准目录');
+      if (JSON.stringify(dirs) !== JSON.stringify([selectedPath, selectedPath, null])) throw Error('发送时未正确继承或清除基准目录');
       const file = await wait(() => [...document.querySelectorAll('.files .file')].find(row => row.querySelector('.file-name')?.textContent.trim() === 'src'), '网盘目录不存在');
       file.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 1000, clientY: 200 }));
       (await wait(() => button('批量压缩到JPG', document.querySelector('.file-context-menu') ?? document), '缺少压图菜单项')).click();
@@ -103,7 +129,7 @@ export async function checkQ261221(send) {
       button('开始压缩', compression).click();
       (await wait(() => button('最小化'), '没有显示压图进度')).click();
       await wait(() => document.querySelector('.compression-jobs')?.textContent.includes('排队中'), '压图标签页没有显示任务');
-      return { sentHistory: true, baseDirectoryPicker: true, baseDirectoryHelp: true, rememberedBaseDirectory: true, clearBaseDirectory: true, compressionQueue: true };
+      return { sentHistory: true, baseDirectoryPicker: true, baseDirectoryHelp: true, createBaseDirectoryByButtonAndContextMenu: true, rememberedBaseDirectory: true, clearBaseDirectory: true, compressionQueue: true };
     }).toString() + ')()',
     awaitPromise: true, returnByValue: true,
   });

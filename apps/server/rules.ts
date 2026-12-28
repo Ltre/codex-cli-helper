@@ -7,7 +7,7 @@ import { ruleDirectoryGuide } from './rule-directory-guide.js';
 
 type Scope = 'user' | 'session';
 type Selection = { file: string; enabled: boolean; injectContent: boolean };
-type Configuration = { schemaVersion: 1; scope: Scope; sessionId?: string; enabled: boolean; rules: Selection[] };
+type Configuration = { schemaVersion: 1; scope: Scope; sessionId?: string; enabled: boolean; rules: Selection[]; outputRuleVersion?: 3 };
 export type AppliedRule = { filename: string; path: string; scope: Scope | 'both'; injectContent: boolean; contentHash: string };
 export type RuleSnapshot = { rule: AppliedRule; content?: string }[];
 export type RuleMessage = { messageId: string; originalPrompt: string; composedPrompt: string; appliedRules: AppliedRule[]; changed: boolean };
@@ -16,10 +16,13 @@ const maxPromptBytes = 384 * 1024;
 const sessionKey = /^[a-f0-9]{64}$/;
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const journalName = '.rules-operation.json';
-export const defaultOutputRule = 'path-base-on-CODEX_UPLOAD v2.md';
+const previousOutputRule = 'path-base-on-CODEX_UPLOAD v2.md';
+export const defaultOutputRule = 'path-base-on-CODEX_UPLOAD v3.md';
 const outputDirectoryHeading = '【本次任务的产物保存基准目录补充规则】';
-const outputDirectoryIntro = '本规则是 `path-base-on-CODEX_UPLOAD v2.md` 的专项补充，仅在本次任务中生效，不替代或废止原有规则。';
-export const legacyOutputDirectoryMarker = JSON.stringify(outputDirectoryHeading + '\n\n' + outputDirectoryIntro).slice(1, -1);
+// Match the serialized prompt of records written before output_directory_used existed.
+// Keep the original v2 wording here even when new prompts use a different rule.
+export const legacyOutputDirectoryMarker = JSON.stringify(outputDirectoryHeading + '\n\n' +
+  '本规则是 `path-base-on-CODEX_UPLOAD v2.md` 的专项补充，仅在本次任务中生效，不替代或废止原有规则。').slice(1, -1);
 
 function fileName(candidate: unknown) {
   const names = parts(candidate);
@@ -31,7 +34,7 @@ function fileName(candidate: unknown) {
 
 function configuration(input: any, scope: Scope, sessionId?: string): Configuration {
   requireValue(input?.schemaVersion === 1 && input.scope === scope && input.sessionId === sessionId &&
-    typeof input.enabled === 'boolean' && Array.isArray(input.rules) && input.rules.length <= 100, '规则配置格式或版本不兼容');
+    typeof input.enabled === 'boolean' && Array.isArray(input.rules) && input.rules.length <= 101, '规则配置格式或版本不兼容');
   const seen = new Set<string>();
   const rules = input.rules.map((item: any) => {
     const file = fileName(item?.file);
@@ -39,8 +42,12 @@ function configuration(input: any, scope: Scope, sessionId?: string): Configurat
     seen.add(file);
     return { file, enabled: item.enabled, injectContent: item.injectContent };
   });
-  requireValue(rules.filter((rule: Selection) => rule.enabled).length <= 24, '每个作用域最多启用 24 条规则');
-  return { schemaVersion: 1, scope, ...(sessionId ? { sessionId } : {}), enabled: input.enabled, rules };
+  // Adding the default output rule must not displace an existing selection.
+  const otherRules = rules.filter((rule: Selection) => rule.file !== defaultOutputRule);
+  requireValue(otherRules.length <= 100, '每个作用域最多配置 100 条自选规则');
+  requireValue(otherRules.filter((rule: Selection) => rule.enabled).length <= 24, '每个作用域最多启用 24 条自选规则');
+  return { schemaVersion: 1, scope, ...(sessionId ? { sessionId } : {}), enabled: input.enabled, rules,
+    ...(scope === 'user' && input.outputRuleVersion === 3 ? { outputRuleVersion: 3 } : {}) };
 }
 
 export class Rules {
@@ -53,12 +60,22 @@ export class Rules {
   async initializeGuide() { await this.init(); }
   installDefaultOutputRule(content: string) {
     return this.run(async () => {
-      const existing = await this.read(defaultOutputRule, true);
-      if (existing === undefined) await this.write(defaultOutputRule, content, true);
-      else requireValue(existing === content, '现有基准目录规则内容不同，已保留', 409);
       const config = (await this.config()).value;
-      if (config.rules.some(rule => rule.file === defaultOutputRule)) return;
-      config.rules.push({ file: defaultOutputRule, enabled: true, injectContent: true });
+      if (config.outputRuleVersion === 3) return;
+      if (await this.read(defaultOutputRule, true) === undefined) await this.write(defaultOutputRule, content, true);
+      for (const name of await this.files()) {
+        if (!/^session-[a-f0-9]{64}\.json$/.test(name)) continue;
+        const session = (await this.config(name.slice(8, -5))).value;
+        const legacy = session.rules.find(rule => rule.file === previousOutputRule && rule.enabled);
+        if (!legacy) continue;
+        legacy.enabled = false;
+        await this.write(name, JSON.stringify(session, null, 2));
+      }
+      const legacy = config.rules.find(rule => rule.file === previousOutputRule);
+      if (legacy) legacy.enabled = false;
+      if (!config.rules.some(rule => rule.file === defaultOutputRule))
+        config.rules.push({ file: defaultOutputRule, enabled: true, injectContent: false });
+      config.outputRuleVersion = 3;
       await this.write('user-rules.json', JSON.stringify(configuration(config, 'user'), null, 2));
     });
   }
@@ -192,6 +209,7 @@ export class Rules {
         const current = await this.config(id), next = configuration(body.config, body.scope, id);
         requireValue(body.version === current.version, '规则配置已被更新，请重新加载', 409);
         for (const rule of next.rules) if (rule.enabled) await this.read(rule.file);
+        next.outputRuleVersion = current.value.outputRuleVersion;
         await this.write(id ? 'session-' + id + '.json' : 'user-rules.json', JSON.stringify(next, null, 2));
       } else {
         const file = fileName(body?.file);
@@ -217,48 +235,50 @@ export class Rules {
   async close() { await this.pending; await this.guard?.close(); }
 }
 
-export function composeRules(snapshot: RuleSnapshot, previous: AppliedRule[], originalPrompt: string, messageText: string, baseDirectory?: string | null, supportFiles = false): RuleMessage | undefined {
+export function composeRules(snapshot: RuleSnapshot, previous: AppliedRule[], originalPrompt: string, messageText: string, baseDirectory?: string | null, cwd?: string): RuleMessage | undefined {
   const active = new Set(snapshot.map(item => item.rule.filename));
   const changed = previous.some(rule => !active.has(rule.filename));
-  if (!snapshot.length && !changed && baseDirectory === undefined && !supportFiles) return;
+  if (!snapshot.length && !changed && baseDirectory === undefined) return;
   const messageId = randomUUID();
   const explanation = changed ? '规则集合已变化。此前指定、但本次未列出的规则不再作为当前任务的额外约束。若无条目，则此前附加的规则已全部取消。' : '';
-  const rules = snapshot.map(({ rule, content }) => [
-    '规则路径 ' + JSON.stringify(rule.path) + ' · ' + rule.scope,
-    ...(content !== undefined ? ['【规则正文开始】', content, '【规则正文结束】'] : []),
-  ].join('\n')).join('\n\n');
+  const rules = snapshot.map(({ rule, content }) => {
+    const lines = ['规则路径 ' + JSON.stringify(rule.path) + ' · ' + rule.scope];
+    if (rule.filename === defaultOutputRule) {
+      requireValue(cwd && path.isAbsolute(cwd), '未能确定当前会话的工作区，无法应用产物路径规则', 409);
+      if (content === undefined) lines.push('该规则中的 `${WORKSPACE}` 使用当前会话实际工作目录 ' + JSON.stringify(cwd) + '。');
+      else content = content.replaceAll('${WORKSPACE}', () => cwd);
+    }
+    if (content !== undefined) lines.push('【规则正文开始】', content, '【规则正文结束】');
+    return lines.join('\n');
+  }).join('\n\n');
   const composedPrompt = [
     '【本系统附加规则】', '[WEB_RULE_MESSAGE:' + messageId + ']',
     '此列表是当前生效的规则集合。路径条目需读取，带正文条目直接使用正文。',
     explanation, rules, '只读取明确指定的规则。任何时候均不得写入 ~/mydir/codex/rules 内的任何条目。',
     '【用户原始请求】', messageText,
     baseDirectory === undefined ? '' : baseDirectory === null ? cancelOutputDirectorySupplement : outputDirectorySupplement(baseDirectory),
-    supportFiles ? supportFilesSupplement : '',
   ].filter(Boolean).join('\n');
   requireValue(Buffer.byteLength(composedPrompt) <= maxPromptBytes, '规则注入后消息超过 384 KiB，请减少全文注入规则', 413);
   return { messageId, originalPrompt, composedPrompt, appliedRules: snapshot.map(item => item.rule), changed };
 }
 
-const supportFilesSupplement = '\n【本次任务的库和依赖】\n优先复用已有的库和依赖。确需新增时，将它们安装到 ~/mydir/codex/lib 下。';
-
 const cancelOutputDirectorySupplement = [
   '\n【本次任务必须取消之前的产物保存基准目录补充规则】', '',
   '本次未指定产物保存基准目录。即使是继续之前的任务，也必须忽略历史消息、摘要和计划中的旧基准目录。',
-  '本次新产物默认保存到 `~/mydir/codex/upload`。相对保存路径从该默认根目录解析，并保留本次要求的子目录与文件名。',
-  '本次明确指定的绝对路径或 `~` 路径，以及读取和原位编辑，仍按 `path-base-on-CODEX_UPLOAD v2.md` 处理。',
+  '本次交付的相对保存路径以 `~/mydir/codex/upload` 为基准，保留用户要求的子目录与文件名。',
+  '本次明确指定的绝对路径或 `~` 路径、实际工作区以及读取和原位编辑，仍按当前规则处理。',
 ].join('\n');
 
 function outputDirectorySupplement(directory: string) {
   return [
-    '\n' + outputDirectoryHeading, '', outputDirectoryIntro, '',
+    '\n' + outputDirectoryHeading, '', '本规则仅在本次任务中补充交付路径。', '',
     '客户端已显式指定本次任务的产物保存基准目录为：', '',
     JSON.stringify(directory).replace(/[`\u2028\u2029]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0')), '',
-    '1. 仅在解析本次任务生成产物的相对保存路径及未指定保存位置的情形时，使用上述目录替代原有的默认基础目录。该保存基准优先于用户提示词中其他相对保存基准的约定。',
-    '2. 用户明确指定以 `/` 或 `~` 开头的保存路径时，仍严格按照原有 `path-base-on-CODEX_UPLOAD v2.md` 规则解析。',
+    '1. 本次交付使用相对保存路径或未指定保存位置时，以此目录为交付基准。该保存基准优先于用户提示词中其他相对保存基准的约定。',
+    '2. 用户明确指定以 `/` 或 `~` 开头的保存路径时，按用户指定的路径处理。',
     '3. 完整保留用户对产物子目录、目录层级、分类方式、拆分方式、文件命名规律、编号、格式及其他保存细节的要求。不得扁平化目录结构，不得重复拼接基准目录，不得擅自增加无关目录。',
-    '4. 原有 `path-base-on-CODEX_UPLOAD v2.md` 规则中关于读取、查找、查看、上传、提取、下载等操作的路径解析方式保持不变。本规则不改变 Codex 工作目录，不改变已有文件的原位编辑位置，也不影响项目内部资源引用关系。对于本次任务已生成的文件，后续操作应使用其实际保存路径。',
+    '4. 按当前基础路径规则使用工作区、读取及原位编辑。对于本次任务已生成的文件，后续操作应使用其实际保存路径。',
     '5. 对于相对保存路径，不得通过上级目录引用逃逸至指定基准目录之外。',
     '6. 任务结束前核实最终产物的实际保存位置，并按原有规则向用户展示解析后的完整路径。', '',
-    '除上述产物保存基准目录的局部覆盖外，原有 `path-base-on-CODEX_UPLOAD v2.md` 规则及用户任务中的其他要求继续有效。',
   ].join('\n');
 }

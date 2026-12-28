@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/richardwilkes/toolbox/v2/geom"
@@ -12,12 +13,16 @@ import (
 
 const updateIdleTime = 5 * time.Minute
 const updateCheckInterval = time.Minute
+const updatePromptGrace = 2 * time.Second
 
 type updateStatus struct {
 	address, stage       string
 	lastInput, nextCheck time.Time
+	readyAt              time.Time
 	cancel               context.CancelFunc
 	installing           bool
+	installRequested     bool
+	closing, failed      bool
 	prompt               *unison.Button
 	space                *unison.Panel
 }
@@ -50,6 +55,12 @@ func (ui *desktopUI) configureUpdates(address string) {
 		if u.stage == "" {
 			return true
 		}
+		if u.failed && !u.installing {
+			removeUpdate(u.stage)
+			u.stage = ""
+			return true
+		}
+		u.closing = true
 		ui.installUpdate()
 		return false
 	}
@@ -81,15 +92,12 @@ func (ui *desktopUI) pollUpdates() {
 
 func (ui *desktopUI) checkForUpdate(now time.Time) {
 	u := &ui.update
-	if u.stage != "" {
-		if now.Sub(u.lastInput) > updateIdleTime && !u.installing {
-			for _, task := range ui.tasks {
-				if task.state == "传输中" {
-					return
-				}
-			}
-			ui.installUpdate()
-		}
+	if u.installing {
+		return
+	}
+	if u.stage != "" && !u.failed && now.Sub(u.lastInput) > updateIdleTime && now.Sub(u.readyAt) >= updatePromptGrace &&
+		!slices.ContainsFunc(ui.tasks, func(task *queuedTask) bool { return task.state == "传输中" }) {
+		ui.installUpdate()
 		return
 	}
 	if ui.current == nil || u.cancel != nil || now.Before(u.nextCheck) {
@@ -97,27 +105,36 @@ func (ui *desktopUI) checkForUpdate(now time.Time) {
 	}
 	u.nextCheck = now.Add(updateCheckInterval)
 	client := ui.current.client
+	previousStage := u.stage
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	u.cancel = cancel
 	go func() {
 		defer cancel()
-		stage, err := client.downloadUpdate(ctx, ui.dataDir)
+		stage, err := client.downloadUpdate(ctx, ui.dataDir, previousStage)
 		if err == nil && stage != "" && ctx.Err() != nil {
 			removeUpdate(stage)
-			return
+			stage = ""
 		}
 		unison.InvokeTask(func() {
 			u.cancel = nil
+			if ui.window.IsValid() && u.installRequested {
+				u.installRequested = false
+				defer ui.installUpdate()
+			}
 			if err != nil || stage == "" {
 				return
 			}
-			if !ui.window.IsValid() {
+			if !ui.window.IsValid() || u.installing || u.stage != previousStage {
 				removeUpdate(stage)
 				return
 			}
 			u.stage = stage
+			u.failed = false
+			u.readyAt = time.Now()
 			ui.placeUpdatePrompt()
-			ui.checkForUpdate(time.Now())
+			if previousStage != "" {
+				removeUpdate(previousStage)
+			}
 		})
 	}()
 }
@@ -127,24 +144,38 @@ func (ui *desktopUI) installUpdate() {
 	if u.stage == "" || u.installing {
 		return
 	}
+	if u.cancel != nil {
+		// Finish cleaning up any partial download before the helper can stop this process.
+		u.installRequested = true
+		u.cancel()
+		return
+	}
 	u.installing = true
 	ui.saveWorkspaceLocation()
 	u.prompt.SetEnabled(false)
 	u.prompt.SetTitle("正在更新…")
+	stage := u.stage
 	go func() {
-		err := launchDesktopUpdate(u.stage, u.address)
+		err := launchDesktopUpdate(stage, u.address)
 		unison.InvokeTask(func() {
 			if !ui.window.IsValid() {
 				return
 			}
 			u.installing = false
+			u.failed = true
+			if u.closing {
+				ui.window.AttemptClose()
+				return
+			}
 			u.lastInput = time.Now()
+			u.nextCheck = u.lastInput
 			u.prompt.SetEnabled(true)
 			u.prompt.SetTitle("检测到更新！")
-			ui.openDialog("更新未完成", "请检查客户端目录的写入权限后重试。", nil, "关闭", nil)
+			message := "更新进程退出，客户端仍在运行。"
 			if err != nil {
-				ui.notice.SetTitle("更新失败：" + err.Error())
+				message = err.Error()
 			}
+			ui.openDialog("更新未完成", message, nil, "关闭", nil)
 		})
 	}()
 }

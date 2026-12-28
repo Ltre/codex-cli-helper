@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, lstat, realpath } from 'node:fs/promises';
+import { mkdir, lstat, realpath, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { Codex, CodexRpcError, cliError, quotaView, type ServerRequest } from './codex.js';
 import { AppError, requireValue, type WorkerConfig } from './common.js';
@@ -34,9 +34,12 @@ type MessageAttachment = { path: string; image: boolean };
 type QueuedMessage = { id: string; owner: string; body: { text: string; model?: string; effort?: string; policy?: string;
   messageText?: string; references?: string[]; fast?: boolean; operation?: string; baseOutputDir?: string; authGeneration?: string };
   images: string[]; rules?: RuleSnapshot };
+const workspaceClock = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit',
+  day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+
 export class Conversations {
   private db: DatabaseSync;
-  private jobs = new Map<string, { owner: string; policy: string; live: Live; cli: Codex; paid: boolean;
+  private jobs = new Map<string, { owner: string; policy: string; live: Live; cli: Codex; cwd: string; paid: boolean;
     selection: { model?: string; effort?: string; fast?: boolean }; metered: Set<string>; approvals: Approvals; questions: UserInputs;
     listeners: Set<() => void>; nextOrder: () => number; steers: Map<string, SteerReceipt> }>();
   activeClient() { return [...this.jobs.values()].find(job => job.live.busy && !job.cli.closed)?.cli; }
@@ -87,6 +90,7 @@ export class Conversations {
     if (!columns.some(column => column.name === 'pending_first_turn')) this.db.exec('ALTER TABLE web_threads ADD COLUMN pending_first_turn INTEGER');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_model_preferences(id TEXT PRIMARY KEY, model TEXT NOT NULL, effort TEXT)');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_session_workspaces(id TEXT PRIMARY KEY, directory TEXT NOT NULL)');
+    this.db.exec('CREATE TABLE IF NOT EXISTS web_session_default_workspaces(id TEXT PRIMARY KEY, directory TEXT NOT NULL UNIQUE)');
     if (!this.db.prepare('PRAGMA table_info(web_model_preferences)').all().some(column => column.name === 'fast'))
       this.db.exec('ALTER TABLE web_model_preferences ADD COLUMN fast INTEGER NOT NULL DEFAULT 0');
     if (!this.db.prepare('PRAGMA table_info(web_model_preferences)').all().some(column => column.name === 'policy'))
@@ -300,14 +304,14 @@ export class Conversations {
     const prior = this.db.prepare('SELECT metadata FROM web_rule_messages WHERE thread_id=? AND owner=? AND accepted=1 ORDER BY rowid DESC LIMIT 1').get(id, owner);
     return prior ? (JSON.parse(String(prior.metadata)) as RuleMessage).appliedRules : [];
   }
-  private compose(id: string, owner: string, body: any, snapshot?: RuleSnapshot, baseDirectory?: string) {
+  private compose(id: string, owner: string, body: any, cwd: string, snapshot?: RuleSnapshot, baseDirectory?: string) {
     // Check when the message actually reaches Codex, after any earlier queued message.
     const cancelDirectory = baseDirectory === undefined && this.db.prepare(`SELECT 1 FROM web_rule_messages
       WHERE thread_id=? AND owner=? AND accepted=1 AND (output_directory_used=1 OR
         (output_directory_used IS NULL AND instr(metadata, ?) > 0)) LIMIT 1`).get(id, owner, legacyOutputDirectoryMarker);
     if (!snapshot && baseDirectory === undefined && !cancelDirectory) return;
     return composeRules(snapshot ?? [], this.lastAppliedRules(id, owner),
-      typeof body.messageText === 'string' ? body.messageText : body.text, body.text, cancelDirectory ? null : baseDirectory, !!this.rules);
+      typeof body.messageText === 'string' ? body.messageText : body.text, body.text, cancelDirectory ? null : baseDirectory, cwd);
   }
   private saveRuleMessage(id: string, owner: string, metadata: RuleMessage | undefined, usedOutputDirectory: boolean, turnId?: string) {
     if (metadata) this.db.prepare('INSERT INTO web_rule_messages(id,thread_id,owner,turn_id,metadata,output_directory_used) VALUES(?,?,?,?,?,?)')
@@ -318,12 +322,40 @@ export class Conversations {
     if (accepted) this.db.prepare('UPDATE web_rule_messages SET turn_id=COALESCE(?,turn_id),accepted=1 WHERE id=?').run(turnId ?? null, metadata.messageId);
     else this.db.prepare('DELETE FROM web_rule_messages WHERE id=? AND accepted=0').run(metadata.messageId);
   }
+  private async allocateDefaultWorkspace(root: string) {
+    const reserved = this.db.prepare('SELECT 1 FROM web_session_default_workspaces WHERE directory=?');
+    for (let time = Date.now(); ; time += 1000) {
+      const fields = Object.fromEntries(workspaceClock.formatToParts(new Date(time)).map(part => [part.type, part.value]));
+      const name = `${fields.year}${fields.month}${fields.day}-${fields.hour}${fields.minute}${fields.second}`;
+      if (reserved.get(name)) continue;
+      try { await mkdir(path.join(root, name), { mode: 0o700 }); return name; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    }
+  }
   private async cwd(id?: string) {
     const selected = id ? this.db.prepare('SELECT directory FROM web_session_workspaces WHERE id=?').get(id) : undefined;
     if (selected?.directory) return resolveSessionWorkspace(this.config.homeDir, selected.directory);
     const dir = path.join(this.config.homeDir, 'mydir/codex/workspace'); await mkdir(dir, { recursive: true, mode: 0o700 });
     const s = await lstat(dir), real = await realpath(dir);
-    requireValue(s.isDirectory() && !s.isSymbolicLink() && real.startsWith(await realpath(this.config.homeDir) + path.sep), '客户工作目录越界', 403); return real;
+    requireValue(s.isDirectory() && !s.isSymbolicLink() && real.startsWith(await realpath(this.config.homeDir) + path.sep), '客户工作目录越界', 403);
+    if (!id) return real;
+
+    const lookup = this.db.prepare('SELECT directory FROM web_session_default_workspaces WHERE id=?');
+    let name = lookup.get(id)?.directory;
+    if (!name) {
+      const allocated = await this.allocateDefaultWorkspace(real);
+      try {
+        const stored = this.db.prepare('INSERT INTO web_session_default_workspaces VALUES(?,?) ON CONFLICT(id) DO NOTHING').run(id, allocated);
+        if (stored.changes) name = allocated;
+      } finally {
+        if (name !== allocated) await rmdir(path.join(real, allocated)).catch(() => {});
+      }
+      name ??= lookup.get(id)?.directory;
+    }
+    requireValue(typeof name === 'string' && /^\d{8}-\d{6}$/.test(name), '会话缺省工作区记录无效', 409);
+    const target = path.join(real, name), info = await lstat(target);
+    requireValue(info.isDirectory() && !info.isSymbolicLink() && await realpath(target) === target, '会话缺省工作区已变化', 409);
+    return target;
   }
   private scopeImage(step: Progress) {
     const candidate = step.image;
@@ -426,18 +458,31 @@ export class Conversations {
     return nativeId as string;
   }
   async create(preferences?: unknown) {
-    const cwd = await this.cwd(), cli = this.open(cwd);
+    const root = await this.cwd(), directory = await this.allocateDefaultWorkspace(root);
+    const cwd = path.join(root, directory);
+    let cli: Codex | undefined, registered = false;
     try {
+      cli = this.open(cwd);
       await cli.ready;
       const nativeId = await this.startThread(cli, cwd);
       const id = createHash('sha256').update('web:' + nativeId).digest('hex');
-      this.db.prepare('INSERT INTO web_threads(id,native_id,title,modified,pending_first_turn) VALUES(?,?,?,?,1)').run(id, nativeId, '新会话', new Date().toISOString());
-      if (preferences !== undefined) this.writePreferences(id, preferences);
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.db.prepare('INSERT INTO web_threads(id,native_id,title,modified,pending_first_turn) VALUES(?,?,?,?,1)').run(id, nativeId, '新会话', new Date().toISOString());
+        this.db.prepare('INSERT INTO web_session_default_workspaces VALUES(?,?)').run(id, directory);
+        if (preferences !== undefined) this.writePreferences(id, preferences);
+        this.db.exec('COMMIT');
+        registered = true;
+      } catch (error) { this.db.exec('ROLLBACK'); throw error; }
       return { id };
-    } catch (error) { throw cliError(error); } finally { cli.close(); }
+    } catch (error) { throw cliError(error); }
+    finally {
+      cli?.close();
+      if (!registered) await rmdir(cwd).catch(() => {});
+    }
   }
   private removeIndex(id: string) {
-    for (const table of ['web_threads', 'pins', 'web_model_preferences', 'web_thread_titles', 'web_title_migrated', 'web_session_workspaces']) this.db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
+    for (const table of ['web_threads', 'pins', 'web_model_preferences', 'web_thread_titles', 'web_title_migrated', 'web_session_workspaces', 'web_session_default_workspaces']) this.db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
     this.db.prepare('DELETE FROM web_turns WHERE thread_id=?').run(id);
     this.db.prepare('DELETE FROM web_rule_messages WHERE thread_id=?').run(id);
     this.jobs.delete(id);
@@ -701,7 +746,7 @@ export class Conversations {
       if (prepared?.length) await this.rules?.verify(prepared);
       requireValue(running.live.busy && running.live.turnId === body.expectedTurnId && !this.accountChanging, '当前回合已变化，请重新发送', 409);
       const turnId = running.live.turnId;
-      const metadata = this.compose(id, owner, body, prepared, baseDirectory);
+      const metadata = this.compose(id, owner, body, running.cwd, prepared, baseDirectory);
       const messageId = metadata?.messageId ?? randomUUID();
       const row: Followup = { id: messageId, text: userText, attachments: this.uploadAttachments(images, body.references),
         order: 0, awaitingNativeId: true, ...(metadata && { ruleMessage: metadata }) };
@@ -832,7 +877,7 @@ export class Conversations {
       } catch { live.error ??= '回复已处理，操作进度未能保存。'; }
       if (!error && drain) setImmediate(() => { void this.drain(id); });
     };
-    const job = { owner, policy, live, cli, paid: Boolean(paid), selection: { model: modelId, effort: effectiveEffort, fast },
+    const job = { owner, policy, live, cli, cwd, paid: Boolean(paid), selection: { model: modelId, effort: effectiveEffort, fast },
       metered: new Set(operation ? [operation] : []), approvals: new Approvals(), questions: new UserInputs(), listeners: new Set<() => void>(), nextOrder: () => ++order,
       steers: new Map<string, SteerReceipt>() };
     this.jobs.set(id, job);
@@ -956,7 +1001,7 @@ export class Conversations {
       }
       startStage = 'prepare';
       if (prepared?.length) await this.rules?.verify(prepared);
-      metadata = this.compose(id, owner, body, prepared, baseDirectory);
+      metadata = this.compose(id, owner, body, cwd, prepared, baseDirectory);
       this.saveRuleMessage(id, owner, metadata, baseDirectory !== undefined);
       startStage = 'turn/start';
       const result = await cli.request('turn/start', { threadId: nativeId, cwd, input: inputs(metadata), approvalPolicy: policy === 'request' ? 'on-request' : 'never',

@@ -15,6 +15,8 @@ const q261223 = process.argv.includes('--q261223');
 const q261225 = process.argv.includes('--q261225');
 const followup = process.argv.includes('--q261225-followup');
 const poolReview = process.argv.includes('--q261226-pool');
+const firstCodexReview = process.argv.includes('--codex-first-binding');
+let firstCodexPending = false, firstCodexAuthorized = false, firstCodexBound = false;
 const questionsReview = process.argv.includes('--q261226-questions');
 let answer;
 const prompt = { id: 'question-item', blocking: false, questions: [
@@ -24,7 +26,8 @@ const prompt = { id: 'question-item', blocking: false, questions: [
 ].map(([question, ...labels], index) => ({ question, id: String(index), header: '', isOther: true, isSecret: false,
   options: labels.map(label => ({ label, description: '' })) })) };
 const fixtureFolders = ['项目', '333', 'example-dir'];
-const poolEnv = { id: 'a'.repeat(32), uid: 1000, customer: 'alice', username: 'codex-user-fixture', label: '测试环境' };
+const poolEnv = { id: 'a'.repeat(32), uid: 1000, customer: 'alice', username: 'codex-user-fixture', label: '首次绑定环境', offline: true };
+let poolBindAttempts = 0;
 const poolRows = ['first', 'second'].map((name, index) => ({ id: String(index + 1).repeat(64), email: name + '@example.test', status: 'valid', checked: Date.now(), bindings: [] }));
 let fixtureIdentity = 'alice', fixtureWorkspace = null, clearedRecords = 0, logoutCalls = 0, workspaceUpdated = false;
 let selectedCodex = 'plus', changingCodex = false;
@@ -38,6 +41,7 @@ const expandedRound = process.argv.includes('--q208-2');
 const uploadBatchReview = process.argv.includes('--upload-batch-settlement');
 const fileViewReview = process.argv.includes('--q209-1');
 const settingsReview = process.argv.includes('--q209-2');
+const ruleChoiceReview = process.argv.includes('--rule-choice');
 const q210Review = process.argv.includes('--q210');
 const q215Review = process.argv.includes('--q261215');
 const q2155Review = process.argv.includes('--q261215-5');
@@ -112,6 +116,7 @@ const fixtureBatch = { id: '', frozen: 0, completed: [], rejected: [], endReques
 const fixtureRules = new Map();
 const preferences = new Map();
 const directorySubmissions = [];
+const createdOutputDirectories = new Set();
 let rewardSettings = { options: [4, 6, 8, 12], current: { hours: 8, amount: 15 }, next: null };
 let reminderRequested = false, reminderSnoozed = false, reminderLater = false, reminderShownAgain = false;
 let deleteAttempts = 0, quotaAttempts = 0, uploadShortages = 0, downloadShortages = 0, supportRedeemed = false;
@@ -267,7 +272,18 @@ const app = http.createServer(async (request, response) => {
     }
     return json({ jobs: compressionFixture ? [compressionFixture] : [], rate: 1 });
   }
-  if (q261221 && url.pathname === '/api/files' && url.searchParams.get('path') === 'src') return json({ uploadRoot, files: [] });
+  if (q261221 && url.pathname === '/api/files/folder' && request.method === 'POST') {
+    createdOutputDirectories.add((await read()).path);
+    return json({ ok: true });
+  }
+  if (q261221 && url.pathname === '/api/files' && url.searchParams.get('path')) {
+    const parent = url.searchParams.get('path');
+    const files = [...createdOutputDirectories].flatMap(path => {
+      const separator = path.lastIndexOf('/');
+      return path.slice(0, separator) === parent ? [{ name: path.slice(separator + 1), path, directory: true }] : [];
+    });
+    return json({ uploadRoot, files });
+  }
   if (q261221 && url.pathname === '/api/sessions/demo-session/messages' && request.method === 'POST') {
     directorySubmissions.push((await read()).baseOutputDir ?? null);
     return json({ accepted: true });
@@ -535,6 +551,33 @@ const app = http.createServer(async (request, response) => {
   if (url.pathname === '/api/admin/totp/start') { loggedIn = true; return json({ account: account(), csrf: 'fixture-only', secret: key, uri: 'otpauth://totp/UI%20fixture?secret=' + key + '&issuer=UI%20fixture&digits=6&period=30' }); }
   if (url.pathname === '/api/admin/totp/confirm') { bound = true; return json({ account: account(), csrf: 'fixture-only' }); }
   if (url.pathname === '/api/fixture-state') return json({ accountPosts, workbenchRequests, delayed, usedCards, slotSettlementRequests });
+  if (firstCodexReview && !alternate) {
+    const account = { id: 'first', type: 'chatgpt', email: 'first@example.test' };
+    if (url.pathname === '/api/codex/account') return json(firstCodexBound ? { status: 'ready', account } : { status: 'required' });
+    if (url.pathname === '/api/codex/binding') return json({ bound: firstCodexBound, generation: firstCodexBound ? 'active' : 'empty' });
+    if (url.pathname === '/api/codex/bindings') return json({
+      current: firstCodexBound ? account.id : null, generation: firstCodexBound ? 'active' : 'empty', accounts: firstCodexBound ? [account] : [],
+    });
+    if (url.pathname === '/api/fixture/authorize-first-codex' && request.method === 'POST') {
+      if (!firstCodexPending) throw Error('Demo authorization needs a pending login');
+      firstCodexAuthorized = true;
+      return json({ ok: true });
+    }
+    if (url.pathname === '/api/codex/bindings/login') {
+      if (request.method === 'POST') {
+        const body = await read();
+        if (url.searchParams.get('environment') !== environments[0].id || body.generation !== 'empty' || body.mode !== 'device')
+          throw Error('Invalid first bind request');
+        firstCodexPending = true;
+      }
+      if (firstCodexPending && firstCodexAuthorized) {
+        firstCodexPending = false;
+        firstCodexBound = true;
+        return json({ status: 'ready' });
+      }
+      return json({ status: 'pending', mode: 'device', code: 'FIXTURE-CODE', url: 'https://auth.openai.com/codex/device' });
+    }
+  }
   if (q210Review && url.pathname === '/api/codex/logout') { q210Codex = false; return json({ ok: true }); }
   if (q261225 && url.pathname === '/api/codex/bindings/switch' && request.method === 'POST') {
     const body = await read();
@@ -573,9 +616,11 @@ const app = http.createServer(async (request, response) => {
       if (body.action === 'configure') fixtureRules.set(body.scope === 'session' ? id : 'user', body.config);
       return json({ ok: true });
     }
-    const user = fixtureRules.get('user') ?? { schemaVersion: 1, scope: 'user', enabled: true, rules: [] };
+    const pathRules = ['path-base-on-CODEX_UPLOAD v2.md', 'path-base-on-CODEX_UPLOAD v3.md'];
+    const user = fixtureRules.get('user') ?? { schemaVersion: 1, scope: 'user', enabled: true,
+      rules: ruleChoiceReview ? pathRules.map((file, index) => ({ file, enabled: index === 1, injectContent: index === 0 })) : [] };
     const session = fixtureRules.get(id) ?? { schemaVersion: 1, scope: 'session', sessionId: id, enabled: true, rules: [] };
-    return json({ files: ['synthetic.md'], user: { version: 'fixture', value: user }, session: { version: 'fixture', value: session },
+    return json({ files: ruleChoiceReview ? ['synthetic.md', ...pathRules] : ['synthetic.md'], user: { version: 'fixture', value: user }, session: { version: 'fixture', value: session },
       changedRules: ['previous.md'], effective: user.rules.filter(rule => user.enabled && rule.enabled).map(rule => ({ filename: rule.file, scope: 'user', injectContent: rule.injectContent })) });
   }
   if (settingsReview && url.pathname.endsWith('/messages') && request.method === 'POST') {
@@ -666,9 +711,13 @@ const app = http.createServer(async (request, response) => {
   if (poolReview && url.pathname.startsWith('/api/admin/codex-pool/')) {
     const { environment, ids } = await read();
     if (environment !== poolEnv.id) throw Error('Unexpected environment');
+    const bind = url.pathname.endsWith('/bind');
+    if (bind && ++poolBindAttempts === 1) {
+      return json({ results: ids.map(id => ({ id, status: 'failed', error: '环境不可用，请刷新核对' })) });
+    }
+    if (bind) poolEnv.offline = false;
     return json({ results: ids.map(id => {
       const row = poolRows.find(item => item.id === id);
-      const bind = url.pathname.endsWith('/bind');
       if (bind && row.bindings.length) throw Error('Repeated binding');
       row.bindings = bind ? [{ ...poolEnv, current: id === poolRows[0].id }] : [];
       return { id, status: bind ? 'bound' : 'unbound' };

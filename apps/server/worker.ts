@@ -51,12 +51,16 @@ async function hasUidCodex(uid: number) {
   }
   return false;
 }
-export async function worker(config: WorkerConfig) {
+export async function worker(config: WorkerConfig, openCodex = (cwd: string, credentialHome?: string) =>
+  new Codex(config.homeDir, cwd, undefined, undefined, credentialHome)) {
   if (process.getuid) requireValue(process.getuid() === config.uid && config.uid >= 1000, 'Worker身份不匹配', 500);
   const app = server(), files = await Files.create(config), rollouts = new Rollouts(config.sessionsDir);
   const chunks = new ChunkUploads(files);
   const rules = new Rules(config.homeDir, config.uid);
   await rules.initializeGuide().catch(() => { app.log.warn('Rule directory could not be initialized'); });
+  const installOutputRule = async () =>
+    rules.installDefaultOutputRule(await readFile(new URL('./' + defaultOutputRule, import.meta.url), 'utf8'));
+  await installOutputRule().catch(error => { app.log.warn({ err: error }, 'Default output rule migration could not be completed'); });
   const loginDb = new DatabaseSync(path.join(config.stateDir, 'client-activity.sqlite'));
   const meter = new WorkMeter(loginDb);
   const compression = new ImageCompression(files, loginDb);
@@ -66,7 +70,7 @@ export async function worker(config: WorkerConfig) {
   const nativeClients = new Set<Codex>();
   function nativeClient(cwd: string, credentialHome?: string, identityRead = false) {
     requireValue(identityRead || !conversations.changingAccount, '正在切换 Codex 账号，请稍后重试', 409);
-    const cli = new Codex(config.homeDir, cwd, undefined, undefined, credentialHome);
+    const cli = openCodex(cwd, credentialHome);
     if (!credentialHome) {
       nativeClients.add(cli);
       cli.once('disconnect', () => void cli.waitForClose().finally(() => nativeClients.delete(cli)));
@@ -146,8 +150,7 @@ export async function worker(config: WorkerConfig) {
   app.addContentTypeParser('application/octet-stream', (_request, payload, done) => done(null, payload));
   app.get('/health', async () => ({ ok: true, uid: config.uid }));
   app.post('/internal/install-output-rule', async () => {
-    const content = await readFile(new URL('./' + defaultOutputRule, import.meta.url), 'utf8');
-    await rules.installDefaultOutputRule(content);
+    await installOutputRule();
     return { ok: true };
   });
   let scanningCompression = false;
@@ -321,10 +324,14 @@ export async function worker(config: WorkerConfig) {
       if (state.status !== 'ready') return state;
       const identity = await readIdentity(attempt.path);
       const fresh = await credentials.exclusive(requestOwner, () => credentials.store(attempt.path, identity, attempt.expected));
-      if (fresh.account.id === credentials.view().current) {
+      const current = credentials.view().current;
+      if (!current || fresh.account.id === current) {
         // Close the staging process before touching the active authentication file.
         await clearStaged();
-        await changeActive(() => credentials.exclusive(requestOwner, () => credentials.activate(fresh.account.id, refresh => readIdentity(undefined, refresh), fresh)));
+        await changeActive(() => credentials.exclusive(requestOwner, () => {
+          validateGeneration(fresh.next.generation);
+          return credentials.activate(fresh.account.id, refresh => readIdentity(undefined, refresh), fresh);
+        }));
       } else await clearStaged();
       activity.record(requestOwner, 'codex_login', requestOwner, undefined, undefined, attempt.ip);
       return { status: 'ready' as const };

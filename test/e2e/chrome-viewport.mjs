@@ -65,6 +65,37 @@ try {
     const { checkWebview } = await import('./webview-browser.mjs');
     featureChecks = await checkWebview(send, process.argv.includes('--check-webview-handoff'));
   }
+  if (process.argv.includes('--check-codex-first-binding')) {
+    const run = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      const until = async (find, message) => {
+        for (let attempt = 0; attempt < 120; attempt++) {
+          const value = find();
+          if (value) return value;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        throw Error(message);
+      };
+      const findButton = (text, root = document) => [...root.querySelectorAll('button')].find(button =>
+        button.getClientRects().length && !button.disabled && button.textContent.trim() === text);
+      const settings = document.querySelector('.settings-overlay');
+      await until(() => document.querySelector('main .codex-signin'), '工作台未进入待登录状态');
+      document.querySelector('button[aria-label="设置"]').click();
+      (await until(() => findButton('绑定新账号', settings), '没有账号时无法点击绑定')).click();
+      (await until(() => {
+        const dialog = [...document.querySelectorAll('.el-dialog')].find(el => el.querySelector('.el-dialog__title')?.textContent === '绑定 OpenAI 账号');
+        return dialog && findButton('获取设备码', dialog);
+      }, '首次绑定未打开设备码登录')).click();
+      await until(() => document.querySelector('.el-dialog .device-code')?.textContent === 'FIXTURE-CODE', '未显示设备码');
+      await fetch('/api/fixture/authorize-first-codex', { method: 'POST' });
+      await until(() => settings.querySelector('.codex-binding-current')?.textContent.includes('first@example.test'), '首次绑定后没有当前账号');
+      await until(() => settings.querySelectorAll('.quota-window progress').length === 2, '首次绑定后没有刷新额度');
+      findButton('返回工作台', settings).click();
+      await until(() => document.querySelector('.composer-editor textarea'), '绑定后未进入工作台输入状态');
+      return { settingsFirstCodexAccount: true, quotaRefreshed: true, workspaceReady: true };
+    })()` });
+    if (run.exceptionDetails) throw Error(run.exceptionDetails.exception.description);
+    featureChecks = run.result.value;
+  }
   if (process.argv.includes('--check-q261225')) {
     const evaluate = async expression => {
       const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
@@ -201,7 +232,14 @@ try {
         await new Promise(resolve => requestAnimationFrame(resolve));
       }
       document.querySelector('.pool .el-select__wrapper').click();
-      await click('.el-select-dropdown__item', '测试环境');
+      const target = await wait(() => [...document.querySelectorAll('.el-select-dropdown__item')].find(el =>
+        el.getClientRects().length && el.textContent.includes('首次绑定环境')));
+      if (target.classList.contains('is-disabled')) throw Error('First-bind environment was disabled after an unsuccessful scan');
+      target.click();
+      await click('.pool-actions button', '绑定所选账号（2）');
+      await click('.el-message-box__btns .el-button--primary', '绑定');
+      await wait(() => document.querySelector('.pool-result')?.textContent.includes('环境不可用，请刷新核对'));
+      await wait(() => !document.querySelector('.el-message-box'));
       await click('.pool-actions button', '绑定所选账号（2）');
       await click('.el-message-box__btns .el-button--primary', '绑定');
       await wait(() => document.querySelector('.pool-actions small')?.textContent.includes('已绑定 2 个'));
@@ -243,7 +281,7 @@ try {
       input.dispatchEvent(new Event('change', { bubbles: true }));
       if (!input.checkValidity()) throw Error(input.validationMessage);
       await wait(() => [...document.querySelectorAll('.el-dialog button')].some(el => el.innerText.includes('确认到账并办理') && !el.disabled));
-      return { pool: true, batch: true, duplicateSkipped: true, unbind: true, linuxUser: true, auditIP: true, rental: true, cents: true, hover: true };
+      return { pool: true, firstBindingAfterUnreachableScan: true, batch: true, duplicateSkipped: true, unbind: true, linuxUser: true, auditIP: true, rental: true, cents: true, hover: true };
     })()` });
     if (run.exceptionDetails) throw Error(run.exceptionDetails.exception.description);
     featureChecks = run.result.value;
@@ -559,6 +597,33 @@ try {
     featureChecks = { ...featureChecks, ...touch.result.value, nativePinchScoped: client ? Math.abs(after - before) < 0.01 : after > before + 0.1 };
     if (!touch.result.value || !Object.values(featureChecks).every(Boolean)) throw Error('Touch check: ' + JSON.stringify({ featureChecks, before, after }));
     if (!client) await send('Emulation.resetPageScaleFactor');
+  }
+  if (process.argv.includes('--check-rule-choice')) {
+    const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+      const q = selector => document.querySelector(selector);
+      const until = async (check, description) => {
+        for (let i = 0; i < 160; i++) {
+          const value = check();
+          if (value) return value;
+          await new Promise(resolve => setTimeout(resolve, 35));
+        }
+        throw Error(description);
+      };
+      (await until(() => q('button[aria-label=设置]'), 'settings button')).click();
+      (await until(() => [...document.querySelectorAll('.client-settings button')].find(node => node.textContent.trim() === '规则'), 'rule management')).click();
+      const rule = (version, option) => q('.rules-page input[aria-label="path-base-on-CODEX_UPLOAD ' + version + '.md 用户级' + option + '"]');
+      const saved = version => JSON.parse(q('.rules-page pre')?.textContent || '{}').user?.rules.find(row => row.file.endsWith(' ' + version + '.md'));
+      await until(() => rule('v2', '全文注入')?.checked && !rule('v2', '全文注入')?.disabled, 'inactive v2 saved injection can be cleared');
+      rule('v2', '全文注入').click();
+      await until(() => saved('v2')?.injectContent === false && !saved('v2')?.enabled && !rule('v2', '全文注入')?.disabled, 'clearing v2 injection keeps it inactive');
+      rule('v3', '全文注入').click();
+      await until(() => rule('v3', '全文注入')?.checked && !rule('v3', '全文注入')?.disabled && q('.rules-page ol')?.textContent.includes('v3.md · 用户级 · 全文注入'), 'v3 can use full injection');
+      rule('v3', '全文注入').click();
+      await until(() => rule('v3', '全文注入')?.checked === false && !rule('v3', '全文注入')?.disabled && q('.rules-page ol')?.textContent.includes('v3.md · 用户级 · 路径引用'), 'v3 can return to path reference');
+      return { v2EditableWhileDisabled: true, v3EditableInBothModes: true };
+    })()` });
+    if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+    featureChecks = result.result.value;
   }
   if (process.argv.includes('--check-q210')) {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {

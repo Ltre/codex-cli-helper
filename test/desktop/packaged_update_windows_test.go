@@ -23,6 +23,11 @@ func TestPackagedDesktopUpdate(t *testing.T) {
 	if old == "" || next == "" {
 		t.Skip("complete Windows EXE builds not supplied")
 	}
+	t.Run("downloaded", func(t *testing.T) { testPackagedDesktopUpdate(t, old, next, false) })
+	t.Run("publisher replaces running output", func(t *testing.T) { testPackagedDesktopUpdate(t, old, next, true) })
+}
+
+func testPackagedDesktopUpdate(t *testing.T, old, next string, publisher bool) {
 	readRelease := func(exe string) desktopRelease {
 		t.Helper()
 		data, err := os.ReadFile(filepath.Join(filepath.Dir(exe), updateManifestFile))
@@ -50,6 +55,10 @@ func TestPackagedDesktopUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	var identityReads atomic.Int32
+	releaseReady := make(chan struct{})
+	if !publisher {
+		close(releaseReady)
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if cookie, err := r.Cookie("session"); err != nil || cookie.Value != "update-fixture" {
 			http.Error(w, "login required", 401)
@@ -60,7 +69,11 @@ func TestPackagedDesktopUpdate(t *testing.T) {
 			identityReads.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"csrf": "fixture", "account": customer{ID: 1, Username: "fixture"}})
 		case "/api/desktop/update":
-			_ = json.NewEncoder(w).Encode(after)
+			select {
+			case <-r.Context().Done():
+			case <-releaseReady:
+				_ = json.NewEncoder(w).Encode(after)
+			}
 		case "/api/desktop/download":
 			if r.URL.Query().Get("sha256") != after.SHA256 {
 				w.WriteHeader(409)
@@ -98,13 +111,47 @@ func TestPackagedDesktopUpdate(t *testing.T) {
 			}
 		}
 	}
-	wait("verified update and updater", func() bool {
-		matches, _ := filepath.Glob(filepath.Join(profile, updateFolderPrefix+"*", updateHelper))
+	if publisher {
+		defer func() {
+			select {
+			case <-releaseReady:
+			default:
+				close(releaseReady)
+			}
+		}()
+		wait("running original executable", func() bool { return identityReads.Load() > 0 })
+		replacement := filepath.Join(install, "build.exe")
+		t.Cleanup(func() { _ = os.Remove(replacement) })
+		if err := copyDesktopFile(next, replacement); err != nil {
+			t.Fatal(err)
+		}
+		replace := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+			"$ErrorActionPreference='Stop'; [IO.File]::Replace($env:CODEXCH_TEST_BUILD_FILE, $env:CODEXCH_TEST_PUBLISH_OUTPUT, [NullString]::Value)")
+		replace.Env = append(os.Environ(), "CODEXCH_TEST_BUILD_FILE="+replacement, "CODEXCH_TEST_PUBLISH_OUTPUT="+target)
+		if output, err := replace.CombinedOutput(); err != nil {
+			t.Fatalf("republish the running executable: %v %s", err, output)
+		}
+		retired, _ := filepath.Glob(target + "~RF*.TMP")
+		if len(retired) != 1 {
+			t.Fatalf("Windows did not leave one mapped original: %v", retired)
+		}
+		originalHash, err := desktopFileHash(old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mappedHash, err := desktopFileHash(retired[0])
+		if err != nil || !slices.Equal(mappedHash, originalHash) {
+			t.Fatalf("temporary file is not the original mapped build: %v", err)
+		}
+		close(releaseReady)
+	}
+	wait("verified update", func() bool {
+		matches, _ := filepath.Glob(filepath.Join(profile, updateFolderPrefix+"*", updateManifestFile))
 		if len(matches) != 1 {
 			return false
 		}
-		info, err := os.Stat(matches[0])
-		return err == nil && info.Size() == before.Size
+		info, err := os.Stat(filepath.Join(filepath.Dir(matches[0]), updateExe))
+		return err == nil && info.Size() == after.Size
 	})
 	if message, err := desktopTestWindow(ctx, target, client.Process.Pid, "help", before.Build); err != nil {
 		t.Fatalf("original EXE build dialog: %v %s", err, message)

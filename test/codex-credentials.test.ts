@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +7,8 @@ import test from 'node:test';
 import { CodexCredentials } from '../apps/server/codex-credentials.js';
 import { CodexPool, type PoolEnvironment } from '../apps/server/codex-pool.js';
 import { AppError } from '../apps/server/common.js';
+import type { Codex } from '../apps/server/codex.js';
+import { worker } from '../apps/server/worker.js';
 
 const owner = 'a'.repeat(32);
 function file(account: string, refresh = account) {
@@ -16,15 +19,104 @@ function identity(account: string) {
     account: { type: 'chatgpt', email: account + '@example.test', planType: 'plus' } };
 }
 
+test('settings login can replace a signed-out credential file and keeps a subsequent account inactive', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'codex-first-login-'));
+  const codexHome = path.join(home, '.codex');
+  const active = path.join(codexHome, 'auth.json');
+  let attempt: NativeLogin | undefined;
+  let rejectActiveIdentity = true;
+  class NativeLogin extends EventEmitter {
+    ready = Promise.resolve();
+    closed = false;
+    constructor(readonly authHome: string) { super(); }
+    async request(method: string, params: { type?: string; refreshToken?: boolean }) {
+      if (method === 'account/login/start') {
+        assert.equal(params.type, 'chatgptDeviceCode');
+        assert.notEqual(this.authHome, codexHome);
+        attempt = this;
+        return { loginId: 'test-login', verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'FIXTURE-CODE' };
+      }
+      assert.equal(method, 'account/read');
+      const bytes = await readFile(path.join(this.authHome, 'auth.json'), 'utf8').catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (!bytes) return { requiresOpenaiAuth: true };
+      if (bytes === file('stale')) return { account: null, requiresOpenaiAuth: true };
+      if (this.authHome === codexHome && params.refreshToken && rejectActiveIdentity) return identity('unexpected');
+      return identity(JSON.parse(bytes).tokens.account_id.at(-1));
+    }
+    close() {
+      if (this.closed) return;
+      this.closed = true;
+      this.emit('disconnect');
+    }
+    async waitForClose() { this.close(); }
+  }
+  let app: Awaited<ReturnType<typeof worker>> | undefined;
+  try {
+    const running = app = await worker({
+      uid: process.getuid?.() ?? 1000, homeDir: home, socket: '', sessionsDir: path.join(home, 'sessions'),
+      uploadDir: path.join(home, 'upload'), trashDir: path.join(home, 'trash'), stateDir: path.join(home, 'state'),
+    }, (_cwd, credentialHome = codexHome) => new NativeLogin(credentialHome) as unknown as Codex);
+    const headers = { 'x-codex-environment': owner };
+    const bindings = async () => (await running.inject({ url: '/codex/bindings', headers })).json();
+    const signIn = async (account: string) => {
+      const { generation } = await bindings();
+      const pending = await running.inject({ method: 'POST', url: '/codex/bindings/login', headers, payload: { mode: 'device', generation } });
+      assert.equal(pending.statusCode, 200, pending.body);
+      assert.equal(pending.json().status, 'pending');
+      assert.ok(attempt);
+      await writeFile(path.join(attempt.authHome, 'auth.json'), file(account), { mode: 0o600 });
+      attempt.emit('notification', { method: 'account/login/completed', params: { loginId: 'test-login', success: true } });
+      return running.inject({ url: '/codex/bindings/login', headers });
+    };
+    assert.equal((await running.inject('/health')).statusCode, 200);
+    await writeFile(active, file('stale'), { mode: 0o600 });
+    const empty = await bindings();
+    assert.deepEqual(empty.accounts, []);
+    assert.equal(empty.unmanaged, undefined);
+    assert.equal((await running.inject({ url: '/codex/binding', headers })).json().bound, false);
+    const rejected = await signIn('a');
+    assert.equal(rejected.statusCode, 409);
+    assert.deepEqual((await bindings()).accounts, []);
+    assert.equal(await readFile(active, 'utf8'), file('stale'));
+    rejectActiveIdentity = false;
+    const first = await signIn('a');
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal(first.json().status, 'ready');
+    const primary = await bindings();
+    assert.equal(primary.current, primary.accounts[0]?.id);
+    assert.equal(primary.accounts[0]?.email, 'a@example.test');
+    assert.equal((await running.inject({ url: '/codex/binding', headers })).json().bound, true);
+    assert.equal(await readFile(active, 'utf8'), file('a'));
+    await assert.rejects(readFile(path.join(home, 'state', 'codex-accounts', 'unbound-auth.rollback')), { code: 'ENOENT' });
+    const second = await signIn('b');
+    assert.equal(second.statusCode, 200, second.body);
+    assert.equal(second.json().status, 'ready');
+    const both = await bindings();
+    assert.equal(both.current, primary.current);
+    assert.deepEqual(both.accounts.map((row: any) => row.email), ['a@example.test', 'b@example.test']);
+    assert.equal(await readFile(active, 'utf8'), file('a'));
+  } finally {
+    await app?.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test('pool keeps a private credential through unbind and restart, validates identity, and skips duplicate bindings', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'codex-pool-'));
   const environments = ['a', 'b'].map((name, index) => ({ id: name.repeat(32), uid: 1001 + index, customer: name, label: name, username: 'fixture-' + name }));
   const banks = new Map<string, CodexCredentials>();
   const secret = 'fixture-private-credential';
   let installations = 0;
+  let destinationReachable = true;
   const call = async (env: PoolEnvironment, route: string, data?: any) => {
+    if (env.id === environments[1].id && !destinationReachable) throw new AppError(503, 'fixture worker unavailable');
     const bank = banks.get(env.id)!;
-    if (!route) return bank.poolSnapshot();
+    if (!route) return bank.exclusive(env.id, async () => {
+      await bank.adopt(async () => ({ account: null, requiresOpenaiAuth: true }));
+      return bank.poolSnapshot();
+    });
     assert.equal(data.generation, bank.view().generation);
     if (route === '/export') return bank.poolExport(data.id, data.fingerprint);
     if (route === '/refresh') return bank.exclusive(env.id, () => bank.refreshActive(data.id, data.expected, async refresh => {
@@ -33,7 +125,10 @@ test('pool keeps a private credential through unbind and restart, validates iden
     }));
     assert.equal(route, '/install');
     installations++;
-    return bank.exclusive(env.id, () => bank.poolInstall(data.id, data.data, data.expected, async () => identity('a')));
+    return bank.exclusive(env.id, () => bank.poolInstall(data.id, data.data, data.expected, async stage => {
+      const auth = await readFile(path.join(stage ?? path.join(root, env.customer, '.codex'), 'auth.json'), 'utf8');
+      return auth === file('stale') ? { account: null, requiresOpenaiAuth: true } : identity('a');
+    }));
   };
   let revoked = false;
   const create = () => CodexPool.create(root, async () => environments, call, async (id, bytes) => {
@@ -68,7 +163,20 @@ test('pool keeps a private credential through unbind and restart, validates iden
     pool = undefined;
     assert.equal((await readFile(path.join(root, 'codex-pool', 'pool.sqlite'))).includes(secret), false);
     pool = await create();
+    const destination = banks.get(environments[1].id)!;
+    assert.deepEqual(destination.view().accounts, []);
+    assert.equal(destination.view().current, null);
+    await assert.rejects(readFile(path.join(root, 'b', '.codex', 'auth.json')), { code: 'ENOENT' });
+    destinationReachable = false;
+    await assert.rejects(pool.observe(environments[1]), /fixture worker unavailable/);
+    assert.equal((await pool.list()).environments[1].offline, true);
+    await assert.rejects(pool.bind(environments[1], id!), /fixture worker unavailable/);
+    assert.equal(installations, 0);
+    await writeFile(path.join(root, 'b', '.codex', 'auth.json'), file('stale'), { mode: 0o600 });
+    destinationReachable = true;
     assert.equal(await pool.bind(environments[1], id!), 'bound');
+    assert.equal(destination.view().current, id);
+    assert.equal((await pool.list()).environments[1].offline, false);
     assert.equal(await pool.bind(environments[1], id!), 'existing');
     assert.equal(installations, 1);
     assert.equal((await pool.list()).accounts[0].bindings[0].uid, 1002);
@@ -144,5 +252,25 @@ test('a restart finishes pending removal and rejects a native multi-account cred
     await restarted.initialize();
     assert.deepEqual(restarted.view().accounts, []);
     await assert.rejects(readFile(active), { code: 'ENOENT' });
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test('restart restores the signed-out file from an interrupted first activation', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'codex-credentials-first-recover-'));
+  const bank = path.join(home, 'account-bank'), active = path.join(home, '.codex', 'auth.json');
+  try {
+    const current = new CodexCredentials(home, bank);
+    await current.initialize();
+    await current.exclusive(owner, async () => {});
+    const manifest = path.join(bank, 'accounts.json');
+    const backup = path.join(bank, 'unbound-auth.rollback');
+    await writeFile(backup, file('stale'), { mode: 0o600 });
+    await writeFile(manifest, JSON.stringify({ ...JSON.parse(await readFile(manifest, 'utf8')), rollback: 'unbound-file' }));
+    await writeFile(active, file('a'), { mode: 0o600 });
+    const restarted = new CodexCredentials(home, bank);
+    await restarted.initialize();
+    assert.equal(restarted.view().current, null);
+    assert.equal(await readFile(active, 'utf8'), file('stale'));
+    await assert.rejects(readFile(backup), { code: 'ENOENT' });
   } finally { await rm(home, { recursive: true, force: true }); }
 });

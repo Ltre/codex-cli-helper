@@ -108,7 +108,7 @@ async function configure(scope: Scope, file?: string, property: 'enabled' | 'inj
       const [value] = config.rules.splice(index, 1);
       config.rules.splice(next, 0, value);
     } else if (index >= 0) config.rules[index][property] = !config.rules[index][property];
-    else config.rules.push({ file, enabled: true, injectContent: false });
+    else config.rules.push({ file, enabled: property === 'enabled', injectContent: property === 'injectContent' });
   }
   await change({ action: 'configure', scope, config, version: current.version });
 }
@@ -196,7 +196,7 @@ async function remove(file: string) {
                   <td><input type="checkbox" :aria-label="file + ' ' + labels[scope] + '启用'" :checked="row(scope, file)?.enabled"
                     :disabled="pending || !listing[scope]" @change="configure(scope, file)"></td>
                   <td><input type="checkbox" :aria-label="file + ' ' + labels[scope] + '全文注入'" :checked="row(scope, file)?.injectContent"
-                    :disabled="pending || !row(scope, file)?.enabled" @change="configure(scope, file, 'injectContent')"></td>
+                    :disabled="pending || !listing[scope]" @change="configure(scope, file, 'injectContent')"></td>
                 </template>
                 <td>
                   <el-button text @click="read(file, 'view')">查看</el-button><el-button text @click="read(file, 'edit')">编辑</el-button>

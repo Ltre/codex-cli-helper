@@ -4,6 +4,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +22,8 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+var replacedDesktopName = regexp.MustCompile(`(?i)^CodexCH\.exe~RF[0-9a-f]+\.TMP$`)
 
 func inheritedProcess(rights uint32) (windows.Handle, error) {
 	self := windows.CurrentProcess()
@@ -41,14 +45,27 @@ func updateCommand(exe, address string, handles ...windows.Handle) *exec.Cmd {
 }
 
 func launchDesktopUpdate(stage, address string) error {
+	image, err := processImage(windows.CurrentProcess())
+	if err != nil {
+		return fmt.Errorf("读取当前客户端映像：%w", err)
+	}
+	helper := filepath.Join(stage, updateHelper)
+	if err := copyDesktopFile(image, helper); err != nil {
+		return fmt.Errorf("准备更新进程：%w", err)
+	}
+	defer os.Remove(helper)
 	parent, err := inheritedProcess(windows.PROCESS_TERMINATE | windows.PROCESS_QUERY_LIMITED_INFORMATION | windows.SYNCHRONIZE)
 	if err != nil {
 		return err
 	}
 	defer windows.CloseHandle(parent)
-	cmd := updateCommand(filepath.Join(stage, updateHelper), address, parent)
+	cmd := updateCommand(helper, address, parent)
 	cmd.Args = append(cmd.Args, "-apply-update="+strconv.FormatUint(uint64(parent), 10))
-	return cmd.Run()
+	output, err := cmd.CombinedOutput()
+	if err != nil && len(output) > 0 {
+		return fmt.Errorf("%s", strings.TrimSpace(string(output)))
+	}
+	return err
 }
 
 // Only a process handle inherited from the launching client is accepted. The
@@ -58,9 +75,13 @@ func parentImage(parent windows.Handle) (string, error) {
 	if err != nil || int(id) != os.Getppid() {
 		return "", errors.New("更新进程来源无效")
 	}
+	return processImage(parent)
+}
+
+func processImage(process windows.Handle) (string, error) {
 	name := make([]uint16, 32768)
 	size := uint32(len(name))
-	if err := windows.QueryFullProcessImageName(parent, 0, &name[0], &size); err != nil {
+	if err := windows.QueryFullProcessImageName(process, 0, &name[0], &size); err != nil {
 		return "", err
 	}
 	return windows.UTF16ToString(name[:size]), nil
@@ -123,7 +144,7 @@ func stageDesktopImage(source, directory string, release *desktopRelease) (strin
 func applyDesktopUpdate(handle uint64, address string) error {
 	parent := windows.Handle(handle)
 	defer windows.CloseHandle(parent)
-	original, err := parentImage(parent)
+	image, err := parentImage(parent)
 	if err != nil {
 		return err
 	}
@@ -147,15 +168,27 @@ func applyDesktopUpdate(handle uint64, address string) error {
 	if err = release.verify(); err != nil {
 		return err
 	}
-	directory := filepath.Dir(original)
+	directory := filepath.Dir(image)
+	original := image
+	// The publisher can replace its local output while the previous image is
+	// mapped. Windows then reports the old map's temporary filename as the
+	// process image. Relaunch the canonical output only if it is this release.
+	published := replacedDesktopName.MatchString(filepath.Base(image))
+	if published {
+		original = filepath.Join(directory, "CodexCH.exe")
+		current, err := desktopFileHash(original)
+		if err != nil || hex.EncodeToString(current) != release.SHA256 {
+			return errors.New("发布目录的客户端与已下载版本不同，请等待检查新版后重试")
+		}
+	}
 	incoming, err := stageDesktopImage(filepath.Join(stage, updateExe), directory, &release)
 	if err != nil {
-		return err
+		return fmt.Errorf("校验并暂存新版：%w", err)
 	}
 	defer os.Remove(incoming)
-	backup, err := stageDesktopImage(original, directory, nil)
+	backup, err := stageDesktopImage(image, directory, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("备份正在运行的版本：%w", err)
 	}
 	defer func() {
 		if backup != "" {
@@ -170,13 +203,19 @@ func applyDesktopUpdate(handle uint64, address string) error {
 	if err != nil || !slices.Equal(actual, old) {
 		return errors.New("更新进程与原客户端不一致")
 	}
+	if current, err := parentImage(parent); err != nil || !strings.EqualFold(current, image) {
+		return errors.New("客户端文件在更新准备期间发生变化，请重试")
+	}
 	if err = windows.TerminateProcess(parent, 0); err != nil {
 		return err
 	}
 	if result, err := windows.WaitForSingleObject(parent, 20000); err != nil || result != windows.WAIT_OBJECT_0 {
 		return errors.New("原客户端未完全退出")
 	}
-	if err = replaceDesktopImage(incoming, original); err == nil {
+	if !published {
+		err = replaceDesktopImage(incoming, original)
+	}
+	if err == nil {
 		if err = startUpdatedDesktop(original, address); err == nil {
 			return nil
 		}

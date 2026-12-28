@@ -200,7 +200,7 @@ func main() {
 	flag.Parse()
 	if *parent != 0 {
 		if err := applyDesktopUpdate(*parent, *address); err != nil {
-			log.Print(err)
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
