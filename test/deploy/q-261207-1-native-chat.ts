@@ -1,21 +1,24 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { Rollouts } from '../../apps/server/rollouts.js';
 import { randomUUID } from 'node:crypto';
 import { composeRules, defaultOutputRule, Rules } from '../../apps/server/rules.js';
+import { Codex } from '../../apps/server/codex.js';
 
 // Real Codex with a loopback-only model response fixture. No customer authentication or workspace.
-const fixture = await mkdtemp(path.join(os.tmpdir(), 'codex-history-probe-'));
+const fixture = await mkdtemp(path.join(process.env.CODEX_FIXTURE_ROOT || os.tmpdir(), 'codex-history-probe-'));
 const switchFixtureAuth = process.argv.includes('--switch-fixture-auth');
 const clientMessageId = process.argv.includes('--client-message-id');
 const checkWorkspace = process.argv.includes('--workspace');
-const workspaces = checkWorkspace ? [path.join(fixture, 'mydir/codex/workspace'),
+const checkConfigReload = process.argv.includes('--reload-config');
+const firstLauncher = path.resolve(process.env.CODEX_FIXTURE_LAUNCHER || 'node_modules/@openai/codex/bin/codex.js');
+const resumeLauncher = path.resolve(process.env.CODEX_FIXTURE_RESUME_LAUNCHER || firstLauncher);
+const workspaces = checkWorkspace && !checkConfigReload ? [path.join(fixture, 'mydir/codex/workspace'),
   path.join(fixture, 'mydir/codex/workspace-list/项目 $&')] : [fixture, fixture];
 const sentPrompts: string[] = [];
 const requestedIds: string[] = [];
@@ -68,7 +71,8 @@ const http = createServer(async (request, reply) => {
 });
 http.listen(0, '127.0.0.1'); await once(http, 'listening');
 const address = http.address() as { port: number };
-await writeFile(path.join(fixture, 'config.toml'), `
+const configPath = path.join(fixture, 'config.toml');
+await writeFile(configPath, `
 model_provider = "fixture"
 model = "gpt-5.2"
 sandbox_mode = "read-only"
@@ -79,49 +83,33 @@ name = "Loopback test"
 base_url = "http://127.0.0.1:${address.port}/v1"
 wire_api = "responses"
 requires_openai_auth = ${switchFixtureAuth}
+${checkConfigReload ? '[permissions.fixture.filesystem]\n\"/tmp\" = \"read\"' : ''}
 `);
 const completedItems: any[] = [];
-function connect() {
-  const codex = spawn(process.execPath, [path.resolve('node_modules/@openai/codex/bin/codex.js'), 'app-server', '--listen', 'stdio://'], {
-    cwd: fixture, env: { HOME: fixture, CODEX_HOME: fixture, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, stdio: ['pipe', 'pipe', 'ignore'],
-  });
-  const exited = once(codex, 'close');
+const fixtureEnv = { HOME: fixture, CODEX_HOME: fixture, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' };
+function connect(launcher = firstLauncher) {
   const received: any[] = [];
-  const rows = createInterface({ input: codex.stdout });
-  rows.on('line', line => {
-    const row = JSON.parse(line);
+  const codex = new Codex(fixture, fixture, (args, env) => spawn(process.execPath, [launcher, ...args.slice(1)], {
+    cwd: fixture, env, stdio: ['pipe', 'pipe', 'pipe'],
+  }), async () => { /* fixture has no customer HOME or credentials */ }, fixture);
+  codex.on('notification', row => {
     received.push(row);
     if (row.method === 'item/completed') completedItems.push(row);
   });
-  let counter = 0;
   const wait = async (test: (event: any) => boolean) => {
     for (let i = 0; i < 200; i++) {
       if (workspaceFailure) throw workspaceFailure;
       const match = received.find(test);
       if (match) return match;
+      if (codex.closed) throw Error('App Server disconnected after ' + calls + ' loopback requests');
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     throw Error('Timed out with ' + calls + ' requests to the loopback provider');
   };
-  const rpc = async (method: string, params: object) => {
-    const id = ++counter;
-    codex.stdin.write(JSON.stringify({ id, method, params }) + '\n');
-    const response = await wait(row => row.id === id);
-    if (response.error) throw Error(response.error.message);
-    return response.result;
-  };
   return {
-    rpc, wait,
-    async initialize() {
-      await rpc('initialize', { clientInfo: { name: 'codex_fixture', version: '1' }, capabilities: {} });
-      codex.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n');
-    },
-    async close() {
-      codex.stdin.end();
-      const kill = setTimeout(() => codex.kill('SIGKILL'), 2000);
-      kill.unref();
-      try { await exited; } finally { clearTimeout(kill); }
-    },
+    rpc: codex.request.bind(codex), wait,
+    initialize: () => codex.ready,
+    close: () => codex.waitForClose(),
   };
 }
 const rollouts = new Rollouts(path.join(fixture, 'sessions'));
@@ -137,6 +125,7 @@ try {
     } finally { await rules.close(); }
   }
   await cli.initialize();
+  assert.ok(Array.isArray((await cli.rpc('model/list', { limit: 1, includeHidden: false })).data));
   if (switchFixtureAuth) {
     await cli.rpc('account/login/start', { type: 'apiKey', apiKey: 'fixture-account-key-one' });
     assert.equal((await cli.rpc('account/read', { refreshToken: false })).account?.type, 'apiKey');
@@ -144,7 +133,9 @@ try {
   }
   const { thread } = await cli.rpc('thread/start', { cwd: workspaces[0], modelProvider: 'fixture', model: 'gpt-5.2', sandbox: 'read-only', approvalPolicy: 'never' });
   for (const n of [1, 2]) {
-    if (n === 2) {
+    if (n === 2 && checkConfigReload) {
+      await appendFile(configPath, `\n[projects.${JSON.stringify(fixture)}]\ntrust_level = "trusted"\n`);
+    } else if (n === 2) {
       if (switchFixtureAuth) {
         await cli.rpc('account/logout', {});
         assert.equal((await cli.rpc('account/read', { refreshToken: false })).account, null);
@@ -152,13 +143,19 @@ try {
         assert.ok((await rollouts.list()).some(item => item.nativeId === thread.id));
       }
       await cli.close();
-      cli = connect();
+      cli = connect(resumeLauncher);
       await cli.initialize();
       if (switchFixtureAuth) {
         await cli.rpc('account/login/start', { type: 'apiKey', apiKey: 'fixture-account-key-two' });
         assert.equal((await cli.rpc('account/read', { refreshToken: false })).account?.type, 'apiKey');
       }
-      await cli.rpc('thread/resume', { threadId: thread.id, cwd: workspaces[n - 1], excludeTurns: true, sandbox: 'read-only', approvalPolicy: 'never' });
+      const saved = await cli.rpc('thread/read', { threadId: thread.id, includeTurns: false });
+      assert.equal(saved.thread.id, thread.id);
+      const list = await cli.rpc('thread/list', { includedThreadIds: [thread.id], limit: 100, currentAccountOnly: false, modelProviders: [] });
+      assert.deepEqual(list.data.map((item: { id: string }) => item.id), [thread.id]);
+      const resumed = await cli.rpc('thread/resume', { threadId: thread.id, cwd: workspaces[n - 1], excludeTurns: true,
+        sandbox: 'read-only', approvalPolicy: 'never' });
+      assert.equal(resumed.thread.id, thread.id);
     }
     const requestedId = randomUUID();
     requestedIds.push(requestedId);
@@ -190,8 +187,11 @@ try {
     assert.ok(requests[1]?.includes('协议样本问题 1') && requests[1]?.includes('本机协议答复 1'));
     console.log('PASS: native logout retained the session and its context, and resumed with a second isolated fixture API key');
   }
-  if (checkWorkspace) console.log('PASS: native pwd matches the injected rule in the default and resumed custom workspace');
-  console.log('PASS: actual Codex App Server v0.174.0, two local stub-backed turns, rollout/API item IDs and text agree');
+  if (checkWorkspace) console.log('PASS: native pwd matches the injected workspace rule');
+  if (checkConfigReload) console.log('PASS: second turn on the same App Server after test config change');
+  const versions = [...new Set([firstLauncher, resumeLauncher])].map(launcher =>
+    execFileSync(process.execPath, [launcher, '--version'], { env: fixtureEnv, encoding: 'utf8' }).trim());
+  console.log('PASS: ' + versions.join(' → ') + ', two local stub-backed turns, rollout/API item IDs and text agree');
 } finally {
   await cli.close();
   http.close();

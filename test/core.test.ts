@@ -14,8 +14,23 @@ import { worker } from '../apps/server/worker.js';
 import { encodeSecret, totpCode } from '../apps/server/totp.js';
 import { loopbackPeerUid } from '../apps/server/enrollment.js';
 import { createServer } from 'node:http';
+import { privateDirectory } from '../apps/server/common.js';
 
 async function temporary() { return mkdtemp(path.join(tmpdir(), 'codex-web-test-')); }
+test('concurrent startup accepts a shared directory created by another request without accepting links', async () => {
+  const dir = await temporary();
+  try {
+    const shared = path.join(dir, 'mydir', 'codex');
+    const roots = Array.from({ length: 8 }, (_, index) => path.join(shared, 'workspace-' + index));
+    await Promise.all(roots.map(root => privateDirectory(root)));
+    assert.deepEqual((await readdir(shared)).sort(), roots.map(root => path.basename(root)));
+    if (process.platform === 'linux') {
+      const link = path.join(shared, 'linked');
+      await symlink(roots[0], link);
+      await assert.rejects(privateDirectory(path.join(link, 'cannot-create')), /目录存在链接或类型冲突/);
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
 test('single internal admin identity, session revocation and customer binding uniqueness', async () => {
   const dir = await temporary(), a = new Accounts(path.join(dir, 'accounts.sqlite'));
   try {

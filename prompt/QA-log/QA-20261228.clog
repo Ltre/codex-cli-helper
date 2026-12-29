@@ -799,3 +799,202 @@ prompt/QA-log/QA-20261228.clog | +103/-0
 prompt/routemap/change-requests/20261228-按会话分配缺省工作区.md | +7/-0
 test/q-261228-1.test.ts | +66/-16
 ```
+
+----------------------------------------------------------------
+条目 ID：Q-261228-2
+类型：R01 上游 DEBUG 适配及 SG_TEST 发布复验
+原始提问时间：平台未提供
+首次记录时间：2026-12-28T13:38:31+08:00
+分支 / HEAD：dev/2612-s4-CODEX-174-TO-180 / febc23586f4f1b0554d2ae71f984747a7b8394a4
+关联：doc/dev-progress/status.md、doc/dev-log/dev-20261228.md、doc/acceptance/20261228-R01-auto-Q-261228-2-Codex升级DEBUG.md
+
+[用户问题原文]
+【旧】[Q-261228-2]问：
+
+本轮要进行codex从0.174.0更新到0.180.0之前的DEBUG适配，将在dev/2612-s4-CODEX-174-TO-180分支进行。要在SG_TEST服务器进行codex升级以及本系统DEBUG测试。如果失败，就要把服务器的codex降级回到 0.174.0，再由我人工切换回dev/2612-s3分支重新发布。
+不动SG_PROD和SG_TX服务器。
+
+1、prompt/idea/Codex官方更新预警汇总-261217/codex-cli-helper-upstream-alerts-20261215-20261218.md，看看是否需要做适配性准备，防止codex官方的一些release导致BUG
+
+2、查到 目前三台服务器用的codex版本：
+
+/opt/codex-web-monitor/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex --version
+codex-cli 0.174.0
+
+3、prompt/idea/Codex官方更新预警汇总-261228/codex-cli-helper-升级DEBUG清单-0.174.0至0.180.0.md。看看是否需要做适配性准备，防止codex官方的一些release导致BUG
+
+4、只在SG_TEST上测试，不动SG_PROD和SG_TX服务器。
+
+【新，已优化旧的提示词】[Q-261228-2]问
+
+本轮将在 dev/2612-s4-CODEX-174-TO-180 分支进行 Codex 从 0.174.0 升级至 0.180.0 前的 DEBUG 适配。
+
+请 Codex 结合以下两篇上游预警文档，对照当前分支的实际代码，逐项核查 P0、P1 风险，修复已确认会影响 codex-cli-helper 的问题，并完成相关回归测试。对于不适用或现有代码已兼容的事项，记录核查结果即可。
+
+### 1. 参考文档
+
+旧版预警汇总
+
+prompt/idea/Codex官方更新预警汇总-261217/codex-cli-helper-upstream-alerts-20261215-20261218.md
+
+本轮升级 DEBUG 清单
+
+prompt/idea/Codex官方更新预警汇总-261228/codex-cli-helper-升级DEBUG清单-0.174.0至0.180.0.md
+
+第二篇文档汇总了第一篇的相关预警，并覆盖 0.174.0 至 0.180.0 升级涉及的其他重大风险。以第二篇为主要 DEBUG 清单，结合第一篇补充核查。
+
+### 2. 服务端当前版本
+
+目前 SG_TEST、SG_PROD、SG_TX 三台服务器使用的 Codex 版本均为 0.174.0。
+
+查询命令
+
+/opt/codex-web-monitor/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex --version
+
+输出
+
+codex-cli 0.174.0
+
+### 3. DEBUG 适配
+
+- 根据汇总的 DEBUG 清单，检查当前代码是否受到上游变更影响。
+- 对确认存在的兼容性问题进行代码修复，补充必要的回归测试。
+- 验证升级至 0.180.0 后，现有登录、权限隔离、会话回显、历史恢复、子代理、额度显示及并行槽位等功能能否正常运行。
+- 汇总已修复、已兼容、不适用及需人工确认的事项，关联对应的 DEBUG 编号。
+
+### 4. 测试范围与失败处理
+
+本轮仅在 SG_TEST 上升级 Codex 至 0.180.0 并进行系统 DEBUG 测试，不操作 SG_PROD 和 SG_TX。
+
+若升级或 DEBUG 测试失败，需将 SG_TEST 上的 Codex 降级回 0.174.0，并确认降级结果。
+
+随后由我手动切换回 dev/2612-s3 分支重新发布。
+
+还是老规矩，不要操作分支，不要暂存，不要提交。
+
+不要破坏本系统现有的所有功能。
+
+[用户补充，按对话顺序；平台未提供发送时间]
+首先要确保跟官方codex依赖的接入点检查兼容性，根据情况适配，确保不要导致严重错误甚至停止程序；再者是不要出现功能性错误；之后才是其它适配性改动
+
+看到你没改动多少代码，确定真的没问题吗，发布后最好进行线上页面功能测试，覆盖文档中提到的风险点
+
+什么叫web测试账号的本地凭据文件路径？看不懂
+
+[AI 可公开摘要]
+先验证官方启动、JSON-RPC、权限和日志，再验证业务。实际升级只在 SG_TEST。线上两个测试环境已用既有 Codex 认证完成只读检查。网页登录后的操作需要可用的 Web 测试登录。
+
+[后续用户补充，按对话顺序]
+`.local/remote-test/sg-test-web.txt`   已经写入
+[两条一次性验证码输入已脱敏]
+傻逼东西，TOTP你自己临时绕过就行了，都他妈有服务器权限
+因为这是免费账号吧
+那你还得兼容以后pro账号的额度显示
+不要写死5小时和7天。要动态加载额度数据结构
+
+[操作与测试记录]
+启动与历史的官方版本对照、两次 SG_TEST 发布和真实登录后网页测试均见 doc/acceptance/20261228-R01-auto-Q-261228-2-Codex升级DEBUG.md。按正常 Web TOTP 登录。完整差异、命令与限制见 doc/dev-log/dev-20261228.md。两张浏览器标签实际并行并通过隔离复验，子代理回复被打开并核对。额度以接口窗口为准。
+
+AI 回复记录时间：2026-12-28T13:56:44+08:00
+
+[AI 正式回答原文]
+## SG_TEST 线上验证
+
+已升级到 **Codex 0.180.0**，当前构建为 `20261228-4ac95ec3964e428797306a7e910426d7`。真实网页验证通过了登录、任务执行中刷新、历史回显、双环境并行与隔离，以及子代理回复。SG_PROD 和 SG_TX 未发布。
+
+## 额度显示
+
+设置页和会话额度浮层直接展示 Codex 返回的周期、剩余比例和重置时间。免费测试账号实测显示 **30 天**，90 分钟和 14 天的模拟窗口也通过了浏览器验证。真实 Pro 账号尚未实测。
+
+已逐项核对 44 个风险点，另修复了并发目录初始化失败和原生多账号凭据可能被整份导出的问题。本地自动测试 161 项通过、4 项跳过，SG_TEST 隔离回归 35 项通过。 [验收明细](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261228-R01-auto-Q-261228-2-Codex升级DEBUG.md>)
+
+**Title**
+
+```text
+fix: 适配 Codex 0.180.0 并按实际窗口显示额度
+```
+
+**Description**
+
+```text
+锁定官方 Codex 0.180.0，修正多账号凭据隔离、并发目录初始化与额度窗口显示。
+仅发布 SG_TEST，完成原生协议、真实会话、并行隔离、子代理及网页额度回归。
+```
+
+[本次已修改文件与增删行数]
+基准为本轮开始的干净工作区及 HEAD febc23586f4f1b0554d2ae71f984747a7b8394a4。未暂存、提交、推送或切换分支。
+
+```text
+apps/server/codex-credentials.ts | +18/-3
+apps/server/codex.ts | +1/-1
+apps/server/common.ts | +9/-2
+apps/web/src/QuotaBadge.vue | +4/-4
+apps/web/src/QuotaWindows.vue | +12/-9
+doc/acceptance/20261228-R01-auto-Q-261228-2-Codex升级DEBUG.md | +87/-0
+doc/dev-log/dev-20261228.md | +58/-0
+doc/dev-progress/R01.md | +4/-0
+doc/dev-progress/acceptance-snapshot/acceptance-20261228-135548.md | +495/-0
+doc/dev-progress/acceptance.md | +4/-0
+doc/dev-progress/status-snapshot/status-20261228-133641.md | +664/-0
+doc/dev-progress/status-snapshot/status-20261228-135548.md | +671/-0
+doc/dev-progress/status.md | +10/-3
+package-lock.json | +28/-28
+package.json | +1/-1
+prompt/QA-log/QA-20261228.clog | +149/-0
+prompt/routemap/change-requests/20261228-Codex额度窗口按接口显示.md | +6/-0
+test/codex-credentials.test.ts | +17/-3
+test/conversations.test.ts | +10/-0
+test/core.test.ts | +15/-0
+test/deploy/q-261207-1-native-chat.ts | +38/-38
+test/q-261228-1.test.ts | +3/-0
+```
+
+----------------------------------------------------------------
+条目 ID：Q-261228-2 正式发布
+用户提问时间：平台未提供
+记录及答复时间：2026-12-28 14:58:16 +08:00
+关联：doc/dev-progress/status.md、doc/dev-log/dev-20261228.md、doc/acceptance/20261228-R01-auto-Q-261228-2-Codex升级DEBUG.md
+
+[用户问题原文]
+现在要发布到SG_TX和SG_PROD，不过也要更新codex版本
+
+[AI 可公开摘要]
+沿用并复核 SG_TEST 已通过验收的构建，逐台发布，每台验明实际官方二进制版本、原生协议和线上健康状态。
+
+[操作与测试记录]
+两台依次上线 Codex 0.180.0，生产正式发布记录与验收证据见 doc/acceptance/20261228-R01-auto-Q-261228-2-Codex升级DEBUG.md。未切换分支、暂存、提交或推送。
+
+[AI 正式回答原文]
+**SG_TX 和 SG_PROD 均已发布，两台服务器的 Codex 已从 0.174.0 升级到 0.180.0。**
+
+| 环境 | 线上 Web 构建 | Windows 客户端编译版本 |
+| --- | --- | --- |
+| SG_TX | `20261228-1e31ba445fe84a518f96e47f799b662e` | `20261228.145433.368` |
+| SG_PROD | `20261228-20f608aa533d4997b1f476f928674589` | `20261228.145609.263` |
+
+两台的前后台、公网主副线路、PWA 资源和 App Server 启动均通过复核。旧版 0.174.0 随发布备份保留，已确认可执行。本次生产验证使用隔离测试会话。 [发布验收](<E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261228-R01-auto-Q-261228-2-Codex升级DEBUG.md>)
+
+**Title**
+
+```text
+docs: 记录 SG_TX 和 SG_PROD 的 Codex 0.180.0 发布
+```
+
+**Description**
+
+```text
+记录两台生产服务器的升级版本、发布构建、回退包和健康检查结果。
+```
+
+[本次已修改文件与增删行数]
+
+```text
+doc/acceptance/20261228-R01-auto-Q-261228-2-Codex升级DEBUG.md | +14/-0
+doc/dev-log/dev-20261228.md | +26/-0
+doc/dev-progress/acceptance-snapshot/acceptance-20261228-145816.md | +499/-0
+doc/dev-progress/acceptance.md | +4/-0
+doc/dev-progress/R01.md | +4/-0
+doc/dev-progress/status-snapshot/status-20261228-145816.md | +671/-0
+doc/dev-progress/status.md | +8/-2
+prompt/QA-log/QA-20261228.clog | +51/-0
+```

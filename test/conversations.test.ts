@@ -60,6 +60,16 @@ test('Quota preserves 5h/week windows and never invents missing balances', () =>
   assert.deepEqual(quotaView(response).windows.map(w => w.remaining), [30, 1]);
   assert.deepEqual(quotaView({ rateLimitsByLimitId: { codex: pool(70, 100) } }).windows.map(w => w.remaining), [30, 0]);
   assert.deepEqual(quotaView({ rateLimits: { ...pool(10, 91), limitId: 'other' } }).windows, []);
+  assert.deepEqual(quotaView({ rateLimits: {
+    primary: { usedPercent: 25, windowDurationMins: 43200 }, secondary: { usedPercent: 0, windowDurationMins: 0 },
+  } }).windows, [{ key: 'primary', minutes: 43200, remaining: 75, resetsAt: null }]);
+  assert.deepEqual(quotaView({ rateLimitsByLimitId: { codex: {
+    primary: { usedPercent: 5, windowDurationMins: 1440, resetsAt: 1796500000 },
+    secondary: { usedPercent: 44, windowDurationMins: 20160, resetsAt: 1797710000 },
+  } } }).windows, [
+    { key: 'primary', minutes: 1440, remaining: 95, resetsAt: 1796500000 },
+    { key: 'secondary', minutes: 20160, remaining: 56, resetsAt: 1797710000 },
+  ]);
 });
 test('Quota rejects other workspaces and late responses from an earlier credential generation', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'quota-account-'));

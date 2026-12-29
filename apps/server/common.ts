@@ -18,8 +18,15 @@ export async function privateDirectory(directory: string) {
   let current = path.parse(absolute).root;
   for (const part of absolute.slice(current.length).split(path.sep).filter(Boolean)) {
     current = path.join(current, part);
-    try { const s = await lstat(current); requireValue(s.isDirectory() && !s.isSymbolicLink(), '目录存在链接或类型冲突'); }
-    catch (error: any) { if (error.code !== 'ENOENT') throw error; await mkdir(current, { mode: 0o700 }); }
+    const component = current;
+    const info = await lstat(component).catch(async (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      await mkdir(component, { mode: 0o700 }).catch((failure: NodeJS.ErrnoException) => {
+        if (failure.code !== 'EEXIST') throw failure;
+      });
+      return lstat(component);
+    });
+    requireValue(info.isDirectory() && !info.isSymbolicLink(), '目录存在链接或类型冲突');
   }
   const s = await lstat(absolute);
   if (process.getuid) requireValue(s.uid === process.getuid(), '业务目录属主不符');

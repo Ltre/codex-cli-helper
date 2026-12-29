@@ -154,7 +154,7 @@ export function quotaView(result: any) {
     (!fallback?.limitId || fallback.limitId === 'codex' ? fallback : undefined);
   const windows = ['primary', 'secondary'].flatMap(key => {
     const w = limit?.[key];
-    if (!Number.isFinite(w?.usedPercent) || w.usedPercent < 0 || !Number.isFinite(w?.windowDurationMins)) return [];
+    if (!Number.isFinite(w?.usedPercent) || w.usedPercent < 0 || !Number.isSafeInteger(w?.windowDurationMins) || w.windowDurationMins <= 0) return [];
     return [{ key, minutes: w.windowDurationMins, remaining: Math.max(0, Math.min(100, 100 - w.usedPercent)), resetsAt: Number.isFinite(w.resetsAt) ? w.resetsAt : null }];
   });
   const summary = result?.rateLimitResetCredits;

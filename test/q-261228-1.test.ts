@@ -143,12 +143,14 @@ test('native start, resume, steer and queue retry share the actual workspace of 
   const defaultTurn = last('turn/start');
   const defaultPath = defaultTurn.params.cwd;
   assert.equal(defaultPath, startedIn.get(defaultTurn.params.threadId));
+  assert.ok(typeof defaultPath === 'string');
   assert.match(check(defaultTurn, defaultPath), /原样保留 \$\{WORKSPACE\}/);
   await conversations.send(peer.id, { text: '同一秒创建的另一会话' }, [], owner);
   const peerTurn = last('turn/start');
   const peerPath = peerTurn.params.cwd;
   assert.notEqual(peerPath, defaultPath);
   assert.equal(peerPath, startedIn.get(peerTurn.params.threadId));
+  assert.ok(typeof peerPath === 'string');
   check(peerTurn, peerPath);
   await writeFile(path.join(defaultPath, '同名.txt'), 'first');
   await writeFile(path.join(peerPath, '同名.txt'), 'peer');
@@ -197,6 +199,7 @@ test('native start, resume, steer and queue retry share the actual workspace of 
   finish(last('turn/start'));
   await conversations.send(legacySession, { text: '既有会话首次进入独立目录' }, [], owner);
   const existing = last('turn/start');
+  assert.ok(existing.params.cwd);
   assert.equal(path.dirname(existing.params.cwd), defaultRoot);
   assert.match(path.basename(existing.params.cwd), /^\d{8}-\d{6}$/);
   assert.ok(!initialDirectories.includes(existing.params.cwd));

@@ -31,10 +31,18 @@ async function replace(file: string, value: Buffer | string) {
   } finally { await rm(temporary, { force: true }); }
 }
 
-export function identity(native: any, bytes: Buffer): BoundCodexAccount {
-  const account = native?.account;
+function singleAccountFile(bytes: Buffer) {
   let file: any;
   try { file = JSON.parse(bytes.toString()); } catch { requireValue(false, 'Codex 文件凭据格式不受支持', 409); }
+  requireValue(file && typeof file === 'object' && !Array.isArray(file) && !file.accounts &&
+    (file.other_sessions == null || Array.isArray(file.other_sessions) && !file.other_sessions.length),
+    '无法用官方身份确认独立文件凭据，保留现有登录', 409);
+  return file;
+}
+
+export function identity(native: any, bytes: Buffer): BoundCodexAccount {
+  const account = native?.account;
+  const file = singleAccountFile(bytes);
   if (account?.type === 'apiKey' && typeof file?.OPENAI_API_KEY === 'string' && file.OPENAI_API_KEY.length > 0 && !file.tokens) {
     return { type: 'apiKey', id: digest('key:' + file.OPENAI_API_KEY), name: 'API Key' };
   }
@@ -42,7 +50,7 @@ export function identity(native: any, bytes: Buffer): BoundCodexAccount {
   const workspace = native?.workspaceRouting?.chatgptAccountId ?? file?.tokens?.account_id;
   requireValue(!file?.tokens?.account_id || workspace === file.tokens.account_id, '凭据工作区与原生身份不符', 409);
   requireValue(account?.type === 'chatgpt' && typeof user === 'string' && !!user && typeof workspace === 'string' && !!workspace &&
-    typeof file?.tokens?.refresh_token === 'string' && !file.accounts, '无法用官方身份确认独立文件凭据，保留现有登录', 409);
+    typeof file?.tokens?.refresh_token === 'string', '无法用官方身份确认独立文件凭据，保留现有登录', 409);
   return { type: 'chatgpt', id: digest(JSON.stringify([user, workspace])),
     ...(typeof account.email === 'string' && { email: account.email.slice(0, 150) }),
     ...(typeof account.workspaceName === 'string' && { name: account.workspaceName.slice(0, 150) }),
@@ -112,6 +120,7 @@ export class CodexCredentials {
     const records = [];
     for (const account of this.state.accounts) {
       const bytes = await readPrivate(this.file(account.id));
+      if (bytes) singleAccountFile(bytes);
       records.push({ account, fingerprint: bytes && createHash('sha256').update(bytes).digest('hex') });
     }
     return { generation: this.state.generation, current: this.state.current, records };
@@ -119,6 +128,7 @@ export class CodexCredentials {
   async poolExport(id: string, fingerprint: string) {
     const bytes = await readPrivate(this.file(id));
     requireValue(bytes && createHash('sha256').update(bytes).digest('hex') === fingerprint, '凭据已变化，请重新核对', 409);
+    singleAccountFile(bytes);
     return { data: bytes.toString('base64') };
   }
   async refreshActive(id: string, expected: string, readIdentity: (refresh: boolean) => Promise<any>) {
@@ -146,6 +156,7 @@ export class CodexCredentials {
         const file = this.file(id);
         const before = await readPrivate(file);
         requireValue(before && createHash('sha256').update(before).digest('hex') === expected, '本地凭据已更新', 409);
+        singleAccountFile(before);
         await replace(file, bytes);
         if (id === this.state.current) await replace(this.backup(id), bytes);
       } else {
@@ -206,6 +217,7 @@ export class CodexCredentials {
     requireValue(account?.id === id, '账号未绑定', 404);
     const bytes = fresh?.bytes ?? await readPrivate(this.backup(id));
     requireValue(bytes, '账号没有可用的本地凭据，请重新登录', 409);
+    singleAccountFile(bytes);
     let rollback: State['rollback'] = true;
     if (this.state.current) {
       const old = await readPrivate(this.active);
@@ -217,10 +229,12 @@ export class CodexCredentials {
       }
       const latest = await readPrivate(this.active);
       requireValue(latest, '无法保存当前账号的最新凭据', 409);
+      singleAccountFile(latest);
       await replace(this.backup(this.state.current), latest);
     } else {
       const previous = await readPrivate(this.active);
       if (previous) {
+        singleAccountFile(previous);
         requireValue(signedOut(await readIdentity(false)), '请先核对现有 Codex 登录', 409);
         const latest = await readPrivate(this.active);
         requireValue(latest?.equals(previous), 'Codex 凭据已变化，请重试', 409);
@@ -246,6 +260,7 @@ export class CodexCredentials {
     requireValue(this.state.accounts.some(row => row.id === id), '账号未绑定', 404);
     if (this.state.current === id) {
       const bytes = await readPrivate(this.active);
+      if (bytes) singleAccountFile(bytes);
       const native = bytes && await readIdentity();
       if (bytes && native?.account) requireValue(identity(native, bytes).id === id, '当前 Codex 身份已在其他客户端改变', 409);
     }

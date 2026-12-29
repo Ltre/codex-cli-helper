@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -240,12 +241,25 @@ test('a restart finishes pending removal and rejects a native multi-account cred
   const bank = path.join(home, 'account-bank'), active = path.join(home, '.codex', 'auth.json');
   try {
     await mkdir(path.dirname(active), { mode: 0o700 });
-    await writeFile(active, JSON.stringify({ ...JSON.parse(file('a')), accounts: [] }), { mode: 0o600 });
     const previous = new CodexCredentials(home, bank);
     await previous.initialize();
-    await assert.rejects(previous.exclusive(owner, () => previous.adopt(async () => identity('a'))), /保留现有登录/);
-    await writeFile(active, file('a'));
+    const multi = JSON.stringify({ ...JSON.parse(file('a')), other_sessions: [JSON.parse(file('b'))] });
+    for (const bytes of [JSON.stringify({ ...JSON.parse(file('a')), accounts: [] }), multi]) {
+      await writeFile(active, bytes, { mode: 0o600 });
+      await assert.rejects(previous.exclusive(owner, () => previous.adopt(async () => identity('a'))), /保留现有登录/);
+      assert.equal(await readFile(active, 'utf8'), bytes);
+    }
+    const single = JSON.stringify({ ...JSON.parse(file('a')), other_sessions: [] });
+    await writeFile(active, single);
     const { current } = await previous.exclusive(owner, () => previous.adopt(async () => identity('a')));
+    const [{ fingerprint }] = (await previous.poolSnapshot()).records;
+    assert.equal((await previous.poolExport(current!, fingerprint!)).data, Buffer.from(single).toString('base64'));
+    await writeFile(active, multi);
+    await assert.rejects(previous.poolSnapshot(), /保留现有登录/);
+    await assert.rejects(previous.poolExport(current!, createHash('sha256').update(multi).digest('hex')), /保留现有登录/);
+    await assert.rejects(previous.exclusive(owner, () => previous.remove(current!, async () => ({ account: null, requiresOpenaiAuth: true }))), /保留现有登录/);
+    assert.equal(await readFile(active, 'utf8'), multi);
+    await writeFile(active, single);
     const manifest = path.join(bank, 'accounts.json');
     await writeFile(manifest, JSON.stringify({ ...JSON.parse(await readFile(manifest, 'utf8')), removing: current }));
     const restarted = new CodexCredentials(home, bank);
