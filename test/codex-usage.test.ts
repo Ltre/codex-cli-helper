@@ -123,3 +123,26 @@ test('late Rollout data replaces a notification fallback without counting it twi
     assert.equal(ledger.query(look).total.credits, '0.655000');
   } finally { accounts.close(); }
 });
+
+test('deleted sessions aggregate under one label without altering totals or exposing other environments', () => {
+  const accounts = new Accounts(':memory:');
+  try {
+    const ledger = new CodexUsageLedger(accounts.db), label = '~~~~被删除的会话~~~~';
+    const scope = { environment: envA, account: 1 };
+    ledger.importBatch(customer, 'SG_TEST', [
+      { cursor: 1, event: record() },
+      { cursor: 2, event: record({ key: 'call-b', thread: 'thread-b', turn: 'turn-b', rootTurn: 'turn-b' }) },
+      { cursor: 3, event: record({ key: 'call-c', thread: 'thread-c', turn: 'turn-c', rootTurn: 'turn-c' }) },
+    ]);
+    const previous = ledger.query(look, scope).total;
+    ledger.importBatch(customer, 'SG_TEST', [
+      { cursor: 4, event: record({ key: 'tombstone-a', kind: 'deleted', tokens: undefined }) },
+      { cursor: 5, event: record({ key: 'tombstone-b', kind: 'deleted', thread: 'thread-b', tokens: undefined }) },
+    ]);
+    assert.deepEqual(ledger.query(look, scope).total, previous);
+    assert.equal(ledger.query({ ...look, session: label }, scope).total.tokens, 22_000);
+    assert.equal(ledger.query({ ...look, session: 'thread-a' }, scope).total.tokens, null);
+    assert.equal(ledger.query({ ...look, group: 'session', detail: '1' }).rows.find(row => row.key === label)?.tokens, 22_000);
+    assert.equal(ledger.query({ ...look, session: label }, { environment: envB, account: 2 }).total.tokens, null);
+  } finally { accounts.close(); }
+});

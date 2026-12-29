@@ -4,7 +4,7 @@ import { userInfo } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { AppError, privateDirectory, requireValue } from './common.js';
-import { Codex } from './codex.js';
+import { Codex, quotaView } from './codex.js';
 import { identity, type BoundCodexAccount } from './codex-credentials.js';
 
 export type PoolEnvironment = { id: string; uid: number; username: string; customer: string; label: string };
@@ -29,7 +29,7 @@ async function verifyPoolIsolation(home: string) {
     info.uid === process.getuid?.() && !(info.mode & 0o077) && info.isDirectory(), '账号池校验环境隔离不完整', 503);
 }
 
-type Check = (id: string, bytes: Buffer, refresh: boolean) => Promise<{ account: BoundCodexAccount; bytes: Buffer }>;
+type Check = (id: string, bytes: Buffer, refresh: boolean) => Promise<{ account: BoundCodexAccount; bytes: Buffer; windows?: ReturnType<typeof quotaView>['windows'] }>;
 async function checkAccount(id: string, bytes: Buffer, refresh: boolean) {
   const home = await mkdtemp(path.join('/tmp', 'codex-pool-'));
   const file = path.join(home, 'auth.json');
@@ -53,7 +53,7 @@ async function checkAccount(id: string, bytes: Buffer, refresh: boolean) {
       requireValue(!quota.accountId || quota.accountId === workspace, '账号工作区不匹配', 409);
       const final = await readFile(file);
       requireValue(identity(result, final).id === id, '账号身份不匹配', 409);
-      return { account: checked, bytes: final };
+      return { account: checked, bytes: final, windows: quotaView(quota).windows };
     }
     const response = await fetch('https://api.openai.com/v1/models?limit=1', {
       headers: { Authorization: 'Bearer ' + JSON.parse(bytes.toString()).OPENAI_API_KEY },
@@ -274,6 +274,16 @@ export class CodexPool {
         return { id, type, name, email, plan, status: row.status, checked: row.checked, bindings };
       });
     return { accounts, environments: environments.map(env => ({ ...env, offline: this.offline.has(env.id) })) };
+  }
+  async quotaReading(id: string) {
+    const row = this.account(id);
+    requireValue(row?.sealed && !this.working.has(id), '账号池正在核验或缺少有效凭据', 409);
+    this.working.add(id);
+    try {
+      const { account, windows } = await this.check(id, this.open(row), false);
+      requireValue(account.id === id && windows, '无法核对账号的官方额度', 503);
+      return { plan: account.plan, windows };
+    } finally { this.working.delete(id); }
   }
   async bind(env: PoolEnvironment, id: string) {
     requireValue(accountId.test(id) && !this.working.has(id), '账号正在核验，请稍后重试', 409);

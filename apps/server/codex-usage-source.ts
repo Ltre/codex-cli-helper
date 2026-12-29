@@ -16,7 +16,7 @@ type Cursor = { thread?: string; parent?: string; rootTurn?: string; turn?: stri
   account?: string; workspace?: string; scoped?: boolean; cli?: string; total?: UsageTokens; skipping?: boolean };
 export type UsageEvent = { key: string; at: number; thread: string; parent: string; turn: string; rootTurn: string; owner: string;
   account: string; workspace: string; plan: string; model: string; requested: string; effort: string; speed: string;
-  source: string; kind: 'usage' | 'status' | 'quota'; status?: string; modelLabel?: string; accountLabel?: string; tokens?: UsageTokens; quota?: { pool: string; window: number; used: number; resets: number; balance?: string }[]; partial?: boolean };
+  source: string; kind: 'usage' | 'status' | 'quota' | 'deleted'; status?: string; modelLabel?: string; accountLabel?: string; tokens?: UsageTokens; quota?: { pool: string; window: number; used: number; resets: number; balance?: string }[]; partial?: boolean };
 
 export function usageIdentity(value: any): UsageIdentity {
   const account = value?.account ?? value;
@@ -196,6 +196,26 @@ export class WorkerCodexUsage {
       .map(row => ({ cursor: Number(row.cursor), event: JSON.parse(String(row.body)) as UsageEvent }));
   }
   async close() { this.stopped = true; await this.collecting; }
+  markDeleted(thread: string, owner: string) {
+    const key = hash('deleted-thread', thread.toLowerCase());
+    const event: UsageEvent = { key, kind: 'deleted', thread, owner, at: Date.now(), parent: '', turn: '', rootTurn: '',
+      account: '', workspace: '', plan: '', model: '', requested: '', effort: '', speed: '', source: 'web' };
+    this.db.prepare('INSERT OR IGNORE INTO codex_usage_source VALUES(?,?)').run(key, JSON.stringify(event));
+  }
+  async retainBeforeDelete(files: string[]) {
+    if (!files.length) return;
+    const capture = (this.collecting ?? Promise.resolve()).catch(() => {}).then(async () => {
+      const guard = await new FileGuard(this.roots[0]).init();
+      try {
+        for (const file of files) {
+          while (await this.file(guard, '0:' + file, file)) { /* Drain the selected file before its native deletion. */ }
+        }
+      } finally { await guard.close(); }
+    });
+    const pending = capture.finally(() => { if (this.collecting === pending) this.collecting = undefined; });
+    this.collecting = pending;
+    await pending;
+  }
   private async collect() {
     this.publishFallbacks();
     const budget = Date.now() + 6000;
@@ -291,6 +311,7 @@ export class WorkerCodexUsage {
         this.db.prepare('INSERT OR REPLACE INTO codex_usage_readers VALUES(?,?,?,?)').run(key, identity, offset + end, JSON.stringify(cursor));
         this.db.exec('COMMIT');
       } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      return true;
     } finally { await handle.close(); }
   }
 }

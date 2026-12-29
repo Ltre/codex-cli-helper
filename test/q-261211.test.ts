@@ -9,7 +9,8 @@ import { applyProgress, completedProgress, type Progress } from '../apps/server/
 import { UserInputs } from '../apps/server/user-input.js';
 import { localReferenceLink } from '../apps/web/src/conversation-content.js';
 
-test('remembered MFA proofs are revoked on password or TOTP changes while login sessions remain active', async () => {
+test('remembered MFA proofs are revoked on password or TOTP changes while login sessions remain active', async t => {
+  t.mock.method(Date, 'now', () => 1_798_499_040_000);
   const db = new Accounts(':memory:');
   try {
     const originalPassword = 'fixture original password';

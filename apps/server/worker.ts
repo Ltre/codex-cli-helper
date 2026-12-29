@@ -33,6 +33,7 @@ import { HomeStorage } from './home-storage.js';
 import { GeneratedImages } from './generated-images.js';
 import { WorkerBackupSources } from './backup-sources.js';
 import { addWorkerWebviewRoute } from './webview-routes.js';
+import { isDailyQuotaPlan } from './pro-quota.js';
 import { compressionSpec, ImageCompression } from './image-compression.js';
 import { generatedPreviewRoot, PreviewPairs } from './preview-pairs.js';
 import { WorkerCodexUsage } from './codex-usage-source.js';
@@ -134,6 +135,24 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
     requireValue(value === credentials.activeGeneration(), '当前 Codex 账号已变化，请刷新后重试', 409);
   }
   conversations.verifyAuthGeneration = validateActiveGeneration;
+  let planObservation: { generation: string; plan: string } | undefined;
+  function quotaIdentity() {
+    const state = credentials.view(), generation = credentials.activeGeneration();
+    const account = state.accounts.find(row => row.id === state.current && row.type === 'chatgpt');
+    return { account: account?.id, generation, plan: account &&
+      (planObservation?.generation === generation ? planObservation.plan : account.plan) };
+  }
+  function rememberQuotaPlan(plan: unknown) {
+    if (typeof plan === 'string') planObservation = { generation: credentials.activeGeneration(), plan };
+  }
+  conversations.deferQuotaQueue = () => isDailyQuotaPlan(quotaIdentity().plan);
+  conversations.authorizeQuota = (permit, officialPlan) => {
+    rememberQuotaPlan(officialPlan);
+    const current = quotaIdentity();
+    if (typeof permit === 'string') requireValue(permit === current.generation, '当前 Codex 账号已变化，请刷新后重试', 409);
+    requireValue(!isDailyQuotaPlan(current.plan ?? officialPlan) || typeof permit === 'string' && current.account,
+      '此 Codex 账号需要先核对官方周额度', 503);
+  };
   const desktop = new DesktopFiles(config);
   const homeFiles = await new FileGuard(config.homeDir).init();
   const previewRoot = generatedPreviewRoot(config);
@@ -147,6 +166,12 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
   const generatedImages = new GeneratedImages(loginDb, homeFiles, files.upload, config.uid,
     owner => conversations.deletedNativeThreads(owner), () => conversations.imageHistory());
   conversations.beforeNativeDelete = threads => generatedImages.rememberBeforeDelete(threads);
+  conversations.retainUsageBeforeDelete = async threads => codexUsage.retainBeforeDelete(await rollouts.filesForNative(threads));
+  conversations.onNativeDeleted = (thread, environment) => codexUsage.markDeleted(thread, environment);
+  for (const row of conversations.confirmedDeletions()) {
+    for (const thread of [String(row.native_id), ...JSON.parse(String(row.descendants))])
+      codexUsage.markDeleted(thread, String(row.owner));
+  }
   await app.register(multipart, { limits: { fileSize: webUploadLimit + 1, files: 1, fields: 0, parts: 1 }, throwFileSizeLimit: false });
   app.addContentTypeParser('application/octet-stream', (_request, payload, done) => done(null, payload));
   app.get('/health', async () => ({ ok: true, uid: config.uid }));
@@ -173,7 +198,7 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
   const contentBytes = (value: unknown) => typeof value === 'string' && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0;
   app.addHook('preHandler', async request => {
     const environment = owner(request);
-    if (environment && /^\/(?:codex|quota|models|sessions|internal\/paid-turns)(?:[/?]|$)/.test(request.url)) credentials.validateOwner(environment);
+    if (environment && /^\/(?:codex|quota|models|sessions|internal\/(?:paid-turns|codex-quota))(?:[/?]|$)/.test(request.url)) credentials.validateOwner(environment);
     if (conversations.changingAccount) {
       requireValue(!/^\/(?:codex|quota|models|terminal|sessions|internal\/paid-turns)(?:[/?]|$)/.test(request.url),
         '正在切换 Codex 账号，请稍后重试', 409);
@@ -248,6 +273,38 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
     return credentials.view();
   }
   app.get('/codex/bindings', request => bindings(owner(request)));
+  app.get('/internal/codex-quota', async request => {
+    const environment = owner(request);
+    requireValue(/^[a-f0-9]{32}$/.test(environment) && !conversations.changingAccount, '运行环境或账号正在变更', 409);
+    const current = quotaIdentity();
+    if (!current.account && planObservation?.generation === current.generation && isDailyQuotaPlan(planObservation.plan))
+      await bindings(environment);
+    return { ...quotaIdentity(), ...conversations.quotaWork(environment) };
+  });
+  app.post('/internal/codex-quota/sample', async request => {
+    const before = quotaIdentity(), body = request.body as any;
+    requireValue(before.account && before.account === body?.account && before.generation === body?.generation,
+      'Codex 账号已变化', 409);
+    const result = await conversations.quota(owner(request), before.generation);
+    validateActiveGeneration(before.generation);
+    requireValue(result.signedIn && !conversations.changingAccount, 'Codex 登录不可用或正在更换账号', 409);
+    rememberQuotaPlan(result.officialPlan);
+    return { ...quotaIdentity(), windows: result.windows };
+  });
+  app.post('/internal/codex-quota/finish', async request => {
+    const current = quotaIdentity(), body = request.body as any;
+    requireValue(current.account && current.account === body?.account && current.generation === body?.generation,
+      'Codex 账号已变化', 409);
+    await conversations.finishQuotaTurns(owner(request));
+    return { ok: true };
+  });
+  app.post('/internal/codex-quota/drain', async request => {
+    const body = request.body as any, environment = owner(request);
+    const current = quotaIdentity();
+    requireValue(current.account && current.account === body?.account && current.generation === body?.generation &&
+      conversations.quotaWork(environment).waiting.includes(body?.session), '排队消息或账号已变化', 409);
+    return conversations.controlQueue(body.session, 'retry', environment, undefined, undefined, current.generation);
+  });
   // Internal routes only. The Gateway never maps these to the public customer API.
   app.get('/internal/codex-pool', async request => {
     const environment = owner(request);
@@ -698,7 +755,7 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
   app.post('/sessions/:id/stop', async request => conversations.stop((request.params as any).id, owner(request)));
   app.post('/sessions/:id/queue', async request => {
     const body = request.body as any;
-    return conversations.controlQueue((request.params as any).id, body?.operation, owner(request), body?.entryId, body?.expectedTurnId);
+    return conversations.controlQueue((request.params as any).id, body?.operation, owner(request), body?.entryId, body?.expectedTurnId, request.headers['x-codex-quota-permit']);
   });
   async function sendMessage(id: string, b: any, environment: string, paid: boolean | 'rented' = false) {
     requireValue(b && (b.images === undefined || Array.isArray(b.images) && b.images.length <= 8 && b.images.every((i: unknown) => typeof i === 'string')), '图片附件无效');
@@ -722,7 +779,7 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
     const { authGeneration } = (request.body ?? {}) as Record<string, unknown>;
     if (authGeneration !== undefined) validateActiveGeneration(authGeneration);
     requireValue(operation === undefined || isPaidOperation(operation), '消息计费标识无效');
-    return sendMessage((request.params as any).id, { ...(request.body as any), operation }, owner(request),
+    return sendMessage((request.params as any).id, { ...(request.body as any), operation, quotaPermit: request.headers['x-codex-quota-permit'] }, owner(request),
       request.headers['x-codex-rented-task-slot'] === '1' ? 'rented' : false);
   });
   app.get('/internal/work-events', async request => {
@@ -749,7 +806,8 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
   app.post('/internal/paid-turns/:id', async request => {
     const id = (request.params as any).id, environment = owner(request);
     requireValue(isPaidOperation(id), '预约标识无效');
-    return paidTurns.start(environment, id, (session, body) => sendMessage(session, { ...body, mode: undefined, operation: paidMessageOperation(id) }, environment, true),
+    return paidTurns.start(environment, id, (session, body) => sendMessage(session, { ...body, mode: undefined, operation: paidMessageOperation(id),
+      quotaPermit: request.headers['x-codex-quota-permit'] }, environment, true),
       (session, turn) => conversations.paidTurnRunning(session, environment, turn));
   });
   app.get('/models', async request => conversations.models(owner(request)));
@@ -762,13 +820,19 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
       const result = await conversations.quota(owner(request), credentialGeneration, controller.signal);
       validateActiveGeneration(credentialGeneration);
       requireValue(!conversations.changingAccount, '正在切换 Codex 账号，请稍后重试', 409);
+      if (result.signedIn) rememberQuotaPlan(result.officialPlan);
+      const { account: quotaAccount } = quotaIdentity();
+      if (quotaAccount) reply.header('x-codex-quota-account', quotaAccount);
       reply.header('Cache-Control', 'private, no-store');
       return { ...result, credentialGeneration, bindingGeneration: codexAccount.observeBinding(result.signedIn) };
     } finally { reply.raw.off('close', cancel); }
   });
   app.post('/quota/reset-card', async (request, reply) => {
+    const before = quotaIdentity();
     const result = await conversations.consumeResetCard(request.body);
     if (result.outcome === 'reset') reply.header('X-Codex-Reset-Applied', '1');
+    if (result.outcome === 'reset' && before.account && before.generation === quotaIdentity().generation)
+      reply.header('x-codex-quota-account', before.account);
     return result;
   });
   app.addHook('onClose', async () => { terminal.close(); codexAccount.close(); await clearStaged(); await codexUsage.close(); conversations.close(); await compression.close(); loginDb.close(); await backupSources.close(); await rules.close(); await chunks.close(); await files.close(); await rollouts.close(); await desktop.close(); await homeFiles.close(); });

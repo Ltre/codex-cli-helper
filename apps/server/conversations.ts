@@ -17,6 +17,7 @@ import { checkModelPolicy, openModelPolicy, type ModelPolicy } from './model-pol
 import { usageIdentity, type ReadContext, type WorkerCodexUsage } from './codex-usage-source.js';
 import { browseSessionWorkspace, defaultWorkspaceBase, resolveSessionWorkspace, withWorkspaceMove, workspaceDirectory, workspaceMoveState } from './session-workspaces.js';
 import type { DirectoryChanges } from './directory-changes.js';
+import { proQuotaStopText } from './pro-quota.js';
 type Thread = { id: string; nativeId: string; title: string; modified: string; pinned: boolean; pendingFirstTurn?: number | null; rolloutId?: string; webOnly?: boolean };
 type Followup = { id: string; text: string; order: number; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage; awaitingNativeId?: true };
 type SteerReceipt = { text: string; images: string[]; row: Followup };
@@ -47,7 +48,7 @@ export class Conversations {
     selection: { model?: string; effort?: string; fast?: boolean }; metered: Set<string>; approvals: Approvals; questions: UserInputs;
     listeners: Set<() => void>; nextOrder: () => number; steers: Map<string, SteerReceipt>; lastProgress: number;
     steerAccepted: (previousProgress: number) => void; turnRequest: (method: string, params: unknown) => Promise<any>;
-    stop: () => Promise<void> }>();
+    stop: () => Promise<void>; quotaClose: () => Promise<void> }>();
   activeClient() { return [...this.jobs.values()].find(job => job.live.busy && !job.cli.closed)?.cli; }
   private index = new Map<string, Thread>();
   private childThreads: Awaited<ReturnType<Rollouts['list']>> = [];
@@ -57,6 +58,7 @@ export class Conversations {
   private agentReferences = new Map<string, Map<string, { name: string; state: string }>>();
   private queued = new Map<string, QueuedMessage[]>();
   private draining = new Set<string>();
+  private awaitingQuota = new Set<string>();
   private deleting = new Set<string>();
   private changingWorkspace = new Set<string>();
   private revision = 0;
@@ -67,8 +69,21 @@ export class Conversations {
   private compactions = new Map<string, { owner: string; percent?: number; cli?: Codex }>();
   private maintaining = false;
   beforeNativeDelete?: (threads: Set<string>) => Promise<void>;
+  retainUsageBeforeDelete?: (threads: Set<string>) => Promise<void>;
+  onNativeDeleted?: (thread: string, owner: string) => void;
   verifyAuthGeneration?: (generation: unknown) => void;
   usage?: WorkerCodexUsage;
+  authorizeQuota?: (permit: unknown, officialPlan?: unknown) => void;
+  deferQuotaQueue?: () => boolean;
+  quotaWork(owner: string) {
+    return {
+      active: [...this.jobs.values()].some(job => job.owner === owner && job.live.busy),
+      waiting: [...this.awaitingQuota].filter(id => this.queued.get(id)?.[0]?.owner === owner && !this.jobs.get(id)?.live.busy),
+    };
+  }
+  async finishQuotaTurns(owner: string) {
+    await Promise.all([...this.jobs.values()].filter(job => job.owner === owner).map(job => job.quotaClose()));
+  }
   historicalTurnOwner(turn: string) {
     const read = this.db.prepare('SELECT DISTINCT owner FROM web_turns WHERE turn_id=? LIMIT 2').all(turn);
     return read.length === 1 ? String(read[0].owner) : undefined;
@@ -76,6 +91,9 @@ export class Conversations {
   deletedNativeThreads(owner: string) {
     const rows = this.db.prepare("SELECT native_id,descendants FROM web_thread_cleanup WHERE owner=? AND phase='done'").all(owner);
     return new Set<string>(rows.flatMap(row => [String(row.native_id), ...JSON.parse(String(row.descendants))]).map(id => id.toLowerCase()));
+  }
+  confirmedDeletions() {
+    return this.db.prepare("SELECT native_id,descendants,owner FROM web_thread_cleanup WHERE phase IN ('native-deleted','done')").all();
   }
   *imageHistory() {
     for (const row of this.db.prepare('SELECT snapshot FROM web_turns').iterate()) yield String(row.snapshot);
@@ -593,6 +611,7 @@ export class Conversations {
     this.agentReferences.delete(id);
     this.index.delete(id);
     this.queued.delete(id);
+    this.awaitingQuota.delete(id);
   }
   async hide(id: string) {
     const t = await this.thread(id);
@@ -642,9 +661,11 @@ export class Conversations {
     let cli: Codex | undefined;
     try {
       if (saved?.phase !== 'native-deleted') {
+        const family = new Set([nativeId, ...descendants].map(id => id.toLowerCase()));
+        await this.retainUsageBeforeDelete?.(family);
         // Session deletion can proceed when image provenance could not be
         // recorded. Such files then remain ineligible for the image cleanup.
-        await this.beforeNativeDelete?.(new Set([nativeId, ...descendants].map(id => id.toLowerCase()))).catch(() => {});
+        await this.beforeNativeDelete?.(family).catch(() => {});
         cli = this.open(await this.cwd());
         await cli.ready;
         this.db.prepare("UPDATE web_thread_cleanup SET phase='calling' WHERE id=?").run(id);
@@ -662,6 +683,7 @@ export class Conversations {
         requireValue(!remaining.length, 'Codex 仍报告原生会话文件，清理尚未确认，可再次核对', 409);
         this.db.prepare("UPDATE web_thread_cleanup SET phase='native-deleted' WHERE id=?").run(id);
       }
+      for (const thread of [nativeId, ...descendants]) this.onNativeDeleted?.(thread, owner);
       const removedConfig = await this.rules?.deleteSession(id).then(() => true, () => false);
       if (removedConfig === false) throw new AppError(503, '原生会话已删除，规则配置清理未完成。可重试同一删除操作。', 'CLEANUP_PENDING');
       this.removeIndex(id);
@@ -749,7 +771,7 @@ export class Conversations {
         try { this.usage.snapshot(owner, usageIdentity(identity), result); }
         catch { /* Observation must not affect quota display. */ }
       }
-      return { ...quotaView(result), signedIn, account: nativeAccountView(identity) };
+      return { ...quotaView(result), signedIn, account: nativeAccountView(identity), officialPlan: identity.account?.planType as string | undefined };
     } catch (error) {
       if (disconnected.aborted) throw new AppError(499, '额度请求已取消');
       if (deadline.aborted) {
@@ -873,6 +895,7 @@ export class Conversations {
     if (operation && this.meter?.didSend(owner, operation)) return { accepted: true, state: this.live(id, owner) };
     if (operation && this.queued.get(id)?.some(entry => entry.body.operation === operation) && body.mode === 'queue')
       return { accepted: true, queued: true, state: this.live(id, owner) };
+    this.authorizeQuota?.(body.quotaPermit);
     const requested = Date.now();
     requireValue(!this.accountChanging, '当前运行环境正在切换 Codex 账号，请稍后重试', 409);
     const t = await this.thread(id); requireValue(t.nativeId, '此会话尚未识别原生ID，不能发送', 409);
@@ -919,6 +942,7 @@ export class Conversations {
       if (question) delete question.prompt;
       const previousProgress = running.lastProgress;
       try {
+        this.authorizeQuota?.(body.quotaPermit);
         const receipt = await running.turnRequest('turn/steer', { threadId: t.nativeId, expectedTurnId: turnId, input: inputs(metadata), clientUserMessageId: messageId });
         requireValue(receipt?.turnId === turnId, 'Codex 返回的插队回合与当前回合不一致，请核对发送结果', 409);
       } catch (error) {
@@ -1123,9 +1147,35 @@ export class Conversations {
         if (live.busy) throw cliError(error);
       }
     };
+    let quotaCloseState: 'sending' | 'sent' | undefined;
+    const quotaClose = async () => {
+      const turnId = live.turnId;
+      if (!live.busy || !turnId || stopping || quotaCloseState) return;
+      quotaCloseState = 'sending';
+      const requestId = randomUUID();
+      try {
+        turnCalls++;
+        const reply = await cli.request('turn/steer', { threadId: nativeId, expectedTurnId: turnId, clientUserMessageId: requestId,
+          input: [{ type: 'text', text: proQuotaStopText }] }, { timeoutMs: 10_000, keepOpenOnTimeout: true });
+        quotaCloseState = 'sent';
+        if (reply?.turnId !== turnId) console.warn('Codex quota finish did not confirm the expected native turn');
+      } catch (error) {
+        if (error instanceof CodexRpcError) {
+          // A definite rejection can be retried. A missing response could follow acceptance.
+          quotaCloseState = undefined;
+          console.warn('Codex quota finish rejected by App Server (%s)', error.code ?? 'unknown');
+        } else {
+          quotaCloseState = 'sent';
+          console.warn('Codex quota finish delivery could not be confirmed');
+        }
+      } finally {
+        turnCalls--;
+        releaseClient();
+      }
+    };
     const job = { owner, policy, live, cli, cwd, paid: Boolean(paid), selection: { model: modelId, effort: effectiveEffort, fast },
       metered: new Set(operation ? [operation] : []), approvals: new Approvals(), questions: new UserInputs(), listeners: new Set<() => void>(), nextOrder: () => ++order,
-      steers: new Map<string, SteerReceipt>(), lastProgress: Date.now(), turnRequest, stop,
+      steers: new Map<string, SteerReceipt>(), lastProgress: Date.now(), turnRequest, stop, quotaClose,
       steerAccepted: (previousProgress: number) => {
         if (!live.busy || stopping) return;
         steeredAt = Date.now();
@@ -1267,6 +1317,7 @@ export class Conversations {
       this.saveRuleMessage(id, owner, metadata, baseDirectory !== undefined);
       if (workspaceNotice && metadata) this.db.prepare('UPDATE web_workspace_moves SET notice_id=?,notice_at=? WHERE id=?')
         .run(metadata.messageId, Date.now(), id);
+      this.authorizeQuota?.(body.quotaPermit, identity.account?.planType);
       startStage = 'turn/start';
       const result = await cli.request('turn/start', { threadId: nativeId, cwd, input: inputs(metadata), approvalPolicy: policy === 'request' ? 'on-request' : 'never',
         sandboxPolicy: policy === 'readonly' ? { type: 'readOnly', networkAccess: false } : { type: 'externalSandbox', networkAccess: 'enabled' },
@@ -1327,12 +1378,14 @@ export class Conversations {
     const job = this.jobs.get(id);
     return job?.owner === owner && job.live.turnId === turn && job.live.busy;
   }
-  private async drain(id: string) {
+  private async drain(id: string, quotaPermit?: unknown) {
     const pending = this.queued.get(id), next = pending?.[0];
     if (!next || this.draining.has(id)) return;
+    if (quotaPermit === undefined && this.deferQuotaQueue?.()) { this.awaitingQuota.add(id); return; }
+    this.awaitingQuota.delete(id);
     this.draining.add(id);
     try {
-      await this.send(id, next.body, next.images, next.owner, next.rules);
+      await this.send(id, { ...next.body, quotaPermit }, next.images, next.owner, next.rules);
       pending!.shift();
       if (!pending!.length) this.queued.delete(id);
       const job = this.jobs.get(id);
@@ -1342,7 +1395,7 @@ export class Conversations {
       if (job && !job.live.busy) { job.live.error ??= error instanceof AppError ? error.message : '队列暂未发送，请核对会话。'; this.update(job); }
     } finally { this.draining.delete(id); }
   }
-  async controlQueue(id: string, operation: unknown, owner: string, entryId?: unknown, expectedTurnId?: unknown) {
+  async controlQueue(id: string, operation: unknown, owner: string, entryId?: unknown, expectedTurnId?: unknown, quotaPermit?: unknown) {
     const job = this.jobs.get(id);
     requireValue(job?.owner === owner, '没有可操作的排队消息', 404);
     requireValue(!this.draining.has(id), '队列正提交下一条，请稍后操作', 409);
@@ -1352,10 +1405,12 @@ export class Conversations {
         if (key) this.meter?.record(owner, id, '', key, 'release', key + ':release');
       }
       this.queued.delete(id);
+      this.awaitingQuota.delete(id);
       this.update(job);
     } else if (operation === 'retry') {
       requireValue(!job.live.busy, '当前回合仍在执行', 409);
-      await this.drain(id);
+      this.authorizeQuota?.(quotaPermit);
+      await this.drain(id, quotaPermit);
     } else if (operation === 'withdraw') {
       const pending = this.queued.get(id);
       const entry = pending?.find(item => item.owner === owner && item.id === entryId);
@@ -1373,7 +1428,7 @@ export class Conversations {
       requireValue(entry && job.live.busy && job.live.turnId && job.live.turnId === expectedTurnId, '排队消息或当前回合已变化', 409);
       this.draining.add(id);
       try {
-        await this.send(id, { ...entry.body, mode: 'steer', expectedTurnId }, entry.images, owner, entry.rules);
+        await this.send(id, { ...entry.body, mode: 'steer', expectedTurnId, quotaPermit }, entry.images, owner, entry.rules);
         const index = pending!.indexOf(entry);
         if (index >= 0) pending!.splice(index, 1);
         if (!pending!.length) this.queued.delete(id);

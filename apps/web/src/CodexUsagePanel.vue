@@ -47,6 +47,7 @@ const tokens = [
 const levels = ['customer', 'environment', 'session', 'task'];
 const statusLabels: Record<string,string> = { started: '已开始', completed: '已完成', failed: '失败', interrupted: '已中断', unknown: '状态缺失' };
 const displayKey = (kind: string, key: string) => key ? kind === 'status' ? statusLabels[key] || key : key : '待核对';
+const deletedSession = '~~~~被删除的会话~~~~';
 function selectWindow(days: number, today = false) {
   const now = Date.now();
   from.value = dateInput(today ? Math.floor((now + offset) / day) * day - offset : now - days * day);
@@ -167,6 +168,7 @@ onBeforeUnmount(() => { gen++; abort?.abort(); sessionsRequest?.abort(); clearIn
         <el-select id="codex-usage-session" v-model="session" aria-label="选择会话" filterable @change="page=1; fetchReport()">
           <el-option label="全部会话" :value="allSessions" />
           <el-option v-for="item in sessionChoices" :key="item.nativeId" :label="item.title" :value="item.nativeId" />
+          <el-option :label="deletedSession" :value="deletedSession" />
         </el-select>
       </div>
       <div v-if="section !== 'rates'" class="usage-toolbar">
@@ -227,7 +229,7 @@ onBeforeUnmount(() => { gen++; abort?.abort(); sessionsRequest?.abort(); clearIn
             <table>
               <thead><tr><th>时间</th><th>任务 / 回合</th><th>模型 / 请求模型</th><th>推理 / 速度</th><th>输入 / 缓存 / 输出 / 推理</th><th>Credits / 美元</th><th>费率版本</th><th>来源 / 状态</th></tr></thead>
               <tbody><tr v-for="(row,index) in report.detail" :key="index">
-                <td>{{ displayTime(row.at) }}</td><td>{{ row.task }}<br>{{ row.turn }}<br><small v-if="row.parent">子代理 · {{ row.parent }}</small></td>
+                <td>{{ displayTime(row.at) }}</td><td>{{ row.task }}<br>{{ row.turn }}<br><small v-if="row.session === deletedSession">{{ deletedSession }}</small><small v-else-if="row.parent">子代理 · {{ row.parent }}</small></td>
                 <td>{{ row.model_label || row.model || '待核对' }} / {{ row.requested || '—' }}</td><td>{{ row.effort || '—' }} / {{ row.speed || '待核对' }}</td>
                 <td>{{ [row.input,row.cached,row.output,row.reasoning].map(fmt).join(' / ') }}</td>
                 <td>{{ fmt(row.credits) }} / {{ fmt(row.usd) }}<small v-if="row.credits_reference != null || row.usd_reference != null"><br>参考 {{ fmt(row.credits_reference) }} / {{ fmt(row.usd_reference) }}</small></td><td>{{ row.credits_rate ?? '—' }} / {{ row.usd_rate ?? '—' }}</td>

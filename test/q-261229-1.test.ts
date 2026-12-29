@@ -15,7 +15,7 @@ import { withWorkspaceMove } from '../apps/server/session-workspaces.js';
 const owner = 'a'.repeat(32), native = 'fixture-native';
 const noticeHeading = '【本次会话工作区迁移说明】';
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, distinctThreads = false) {
   const home = await realpath(await mkdtemp(path.join(os.tmpdir(), 'codex-261229-')));
   const sessionsDir = path.join(home, 'sessions'), stateDir = path.join(home, 'state');
   const workspaceList = path.join(home, 'mydir/codex/workspace-list');
@@ -25,18 +25,22 @@ async function fixture(t: TestContext) {
   const rollout = path.join(sessionsDir, 'rollout.jsonl');
   const record = (type: string, payload: object) => appendFile(rollout, JSON.stringify({ type, payload }) + '\n');
   const opened: Client[] = [], calls: { client: Client; method: string; params: any }[] = [];
-  let seq = 0;
+  let seq = 0, threadSequence = 0;
   const controls: { rejectStart?: boolean; wrongSteer?: boolean; fastStart?: boolean; hangQuota?: boolean } = {};
   class Client extends EventEmitter {
     closed = false;
+    threadId = native;
     ready = Promise.resolve();
     constructor(readonly cwd: string) { super(); opened.push(this); }
     close() { if (!this.closed) { this.closed = true; this.emit('disconnect', new Error('CLI disconnected')); } }
-    notify(method: string, params: object) { this.emit('notification', { method, params: { threadId: native, ...params } }); }
+    notify(method: string, params: object) { this.emit('notification', { method, params: { threadId: this.threadId, ...params } }); }
     async request(method: string, params: any) {
       assert.equal(this.closed, false);
       calls.push({ client: this, method, params });
-      if (['thread/start', 'thread/resume', 'thread/read'].includes(method)) return { thread: { id: native, status: { type: 'active' } } };
+      if (['thread/start', 'thread/resume', 'thread/read'].includes(method)) {
+        if (distinctThreads) this.threadId = method === 'thread/start' ? native + '-' + ++threadSequence : params.threadId;
+        return { thread: { id: this.threadId, status: { type: 'active' } } };
+      }
       if (method === 'model/list') return { data: [] };
       if (method === 'account/read') return { account: { type: 'chatgpt', email: 'fixture@example.test' }, workspaceRouting: { chatgptAccountId: 'fixture' } };
       if (method === 'account/rateLimits/read') {
@@ -73,6 +77,31 @@ async function fixture(t: TestContext) {
   const last = (method: string) => calls.findLast(call => call.method === method)!;
   return { conversations, restart, home, stateDir, workspaceList, rules, record, controls, opened, calls, last };
 }
+
+test('quota closure steers each active turn once, then waits for fresh admission before draining its queue', async t => {
+  const { conversations, calls } = await fixture(t, true);
+  conversations.setSlotLimit(3);
+  const first = await conversations.create(), second = await conversations.create(), unrelated = await conversations.create();
+  const stranger = 'b'.repeat(32);
+  await conversations.send(first.id, { text: 'first' }, [], owner);
+  await conversations.send(second.id, { text: 'second' }, [], owner);
+  await conversations.send(unrelated.id, { text: 'unrelated' }, [], stranger);
+  const starts = () => calls.filter(call => call.method === 'turn/start');
+  assert.equal(starts().length, 3);
+  await conversations.send(first.id, { text: 'queued', mode: 'queue' }, [], owner);
+  await Promise.all([conversations.finishQuotaTurns(owner), conversations.finishQuotaTurns(owner)]);
+  const steers = calls.filter(call => call.method === 'turn/steer');
+  assert.deepEqual(steers.map(call => call.params.expectedTurnId).sort(), ['turn-1', 'turn-2']);
+  assert.ok(steers.every(call => call.params.input[0].text.includes('已触及用户设定的每日额度使用上限')));
+  assert.ok(conversations.live(first.id, owner).busy && conversations.live(second.id, owner).busy);
+  conversations.deferQuotaQueue = () => true;
+  starts()[0].client.notify('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+  await delay(50);
+  assert.deepEqual(conversations.quotaWork(owner).waiting, [first.id]);
+  assert.equal(starts().length, 3);
+  await conversations.controlQueue(first.id, 'retry', owner, undefined, undefined, 'fresh generation');
+  assert.equal(starts().length, 4);
+});
 
 test('workspace selection previews a recorded default and rechecks the empty target before moving', async t => {
   const { conversations, workspaceList, last } = await fixture(t);

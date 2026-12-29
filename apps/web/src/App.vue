@@ -560,7 +560,7 @@ onUnmounted(() => {
   <WebUpdate v-if="surface === 'client' && !separatePage" />
   <LoggedInDevices v-if="devicesOpen && account && !account.admin" :username="account.username" :totp-enabled="account.totpEnabled"
     :request="api" @close="devicesOpen = false" @current-ended="devicesOpen = false; clearAccount()" />
-  <ClientSettings v-if="!separatePage && account && !account.admin && account.enabled" v-show="settings" v-model:theme="clientTheme" ref="settingsPanel" :key="account.id + ':' + activeEnvironment" :active="settings" :request="api" :environment="availableEnvironment ? activeEnvironment : ''" :totp-enabled="account.totpEnabled"
+  <ClientSettings v-if="!separatePage && account && !account.admin && account.enabled" v-show="settings" v-model:theme="clientTheme" ref="settingsPanel" :key="account.id + ':' + activeEnvironment" :active="settings" :request="api" :environment="availableEnvironment ? activeEnvironment : ''" :totp-enabled="account.totpEnabled" :totp-count="account.totpCount"
     @close="settings = false" @identity="acceptIdentity" @codex-logout="codexLoggedOut" @environments="run(refreshEnvironments)" @wallet="applyWallet" />
   <main v-if="!separatePage && account && !account.admin && account.enabled && !settings && !availableEnvironment" class="login">
     <h1>{{ activeEnvironment ? '指定的运行环境不可用' : '环境尚未绑定' }}</h1>

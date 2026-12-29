@@ -89,6 +89,12 @@ export class Rollouts {
     this.listing ??= this.scan().finally(() => { this.listing = undefined; });
     return this.listing;
   }
+  async filesForNative(ids: ReadonlySet<string>) {
+    return (await this.list()).flatMap(row => {
+      const relative = this.files.get(row.id);
+      return relative && row.nativeId && ids.has(row.nativeId.toLowerCase()) ? [relative] : [];
+    });
+  }
   private async scan() {
     try { await this.ready(); } catch (error: any) { if (error.code === 'ENOENT') return []; throw error; }
     const found: { id: string; file: string; modified: string; size: number; generation: string }[] = [];

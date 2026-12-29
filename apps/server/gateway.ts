@@ -35,6 +35,7 @@ import { addWebviewRoutes } from './webview-routes.js';
 import { HomeStorageAlerts, homeStorageAlertInterval } from './home-storage-alerts.js';
 import { CodexUsageLedger } from './codex-usage-ledger.js';
 import { CodexPool, type PoolEnvironment } from './codex-pool.js';
+import { isDailyQuotaPlan, ProQuota } from './pro-quota.js';
 
 // A tunnel preserves a literal loopback Host. Reverse proxies must not qualify for enrollment.
 export function directLoopback(request: any) {
@@ -82,6 +83,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   const recharge = new RechargeTickets(accounts.db, runtimeSlots, milkBilling, taskSlots);
   const generalTickets = new GeneralTickets(accounts.db);
   const usageLedger = new CodexUsageLedger(accounts.db);
+  const dailyQuota = new ProQuota(accounts.db);
   const support = new SupportLinks(accounts);
   const webviews = new Webviews();
   const previewCleanup = audience === 'client' ? setInterval(() => webviews.expire(), 60_000) : undefined;
@@ -118,8 +120,21 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   }
   const paidSlots = new PaidSlots(accounts.db, milkBilling, async (slot, start) => {
     const worker = await registered(slot.uid);
+    const headers = { 'x-codex-environment': slot.environment, 'x-codex-model-policy': JSON.stringify(accounts.modelPolicy(slot.account_id)) };
+    if (start) {
+      try {
+        const permit = await admitDailyQuota(worker.socket, slot.environment);
+        if (permit) Object.assign(headers, { 'x-codex-quota-permit': permit });
+      } catch (error) {
+        if (error instanceof AppError && error.code === 'PRO_QUOTA_LIMIT') {
+          const saved = await jsonUpstream(worker.socket, 'GET', '/internal/paid-turns/' + slot.id, undefined, headers);
+          return saved.state === 'ready' ? { state: 'failed', failure: error.message } : saved;
+        }
+        throw error;
+      }
+    }
     return jsonUpstream(worker.socket, start ? 'POST' : 'GET', '/internal/paid-turns/' + slot.id,
-      start ? {} : undefined, { 'x-codex-environment': slot.environment, 'x-codex-model-policy': JSON.stringify(accounts.modelPolicy(slot.account_id)) });
+      start ? {} : undefined, headers);
   }, slot => {
     const account = accounts.get(slot.account_id);
     return !!account && !unavailableReason(account) && usableEnvironments(slot.account_id)
@@ -154,6 +169,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const reason = a.admin ? '' : unavailableReason(a);
     return { id: a.id, username: a.admin ? '管理员' : a.username, admin: !!a.admin, enabled: !reason, reason,
       ...(reason || a.admin ? {} : { milk: a.milk, totpEnabled: !!a.totp_secret }),
+      ...(!reason && !a.admin && a.totp_secret ? { totpCount: accounts.totpCount(a) } : {}),
       environments: a.admin || reason ? [] : usableEnvironments(a.id).map((item, index) => ({ id: item.id, label: item.label || `运行环境 ${index + 1}` })),
       totpSetupRequired: !!a.admin && !a.totp_secret };
   };
@@ -713,6 +729,84 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     return jsonUpstream(worker.socket, data ? 'POST' : 'GET', '/internal/codex-pool' + route, data, { 'x-codex-environment': env.id }, 75_000);
   }
   const pool = await CodexPool.create(config.stateDir, poolEnvironments, poolWorker);
+  type QuotaContext = { account?: string; generation?: string; plan?: string; active?: boolean; waiting?: string[] };
+  async function quotaWorker(socket: string, environment: string, action = '', body?: object) {
+    return jsonUpstream(socket, body ? 'POST' : 'GET', '/internal/codex-quota' + action,
+      body, { 'x-codex-environment': environment }, action ? 29_000 : 5000);
+  }
+  const quotaChecks = new Map<string, Promise<void>>();
+  function checkDailyQuota(id: string, read: () => Promise<{ plan?: string; windows: any[] }>) {
+    const existing = quotaChecks.get(id);
+    if (existing) return existing;
+    const started = Date.now();
+    const result = (async () => {
+      try {
+        const before = dailyQuota.view(id);
+        const after = dailyQuota.sample(id, await read(), started);
+        if (!before?.limited && after?.limited) void pollDailyQuota(true);
+      }
+      catch { dailyQuota.fail(id, started); }
+    })().finally(() => quotaChecks.delete(id));
+    quotaChecks.set(id, result);
+    return result;
+  }
+  function sampleWorker(socket: string, environment: string, current: QuotaContext) {
+    return checkDailyQuota(current.account!, async () => {
+      const sample = await quotaWorker(socket, environment, '/sample', { account: current.account, generation: current.generation });
+      requireValue(sample.account === current.account && sample.generation === current.generation && Array.isArray(sample.windows),
+        'Codex 额度账号已变化', 409);
+      return sample;
+    });
+  }
+  async function admitDailyQuota(socket: string, environment: string) {
+    const current: QuotaContext = await quotaWorker(socket, environment).catch(error => {
+      if (error instanceof AppError && error.statusCode === 404) return {};
+      throw error;
+    });
+    if (!current.account || !isDailyQuotaPlan(current.plan) && !dailyQuota.lastAttempt(current.account)) return;
+    await sampleWorker(socket, environment, current);
+    dailyQuota.requireSend(current.account);
+    return current.generation;
+  }
+  let quotaPoll: Promise<void> | undefined;
+  async function monitorDailyQuota(reconcileOnly = false) {
+    const { accounts: catalog } = await pool.list();
+    const candidates = catalog.filter(row => isDailyQuotaPlan(row.plan) || dailyQuota.lastAttempt(row.id));
+    for (let index = 0; index < candidates.length && !closing; index += 4) {
+      await Promise.allSettled(candidates.slice(index, index + 4).map(async row => {
+        const links = (await Promise.allSettled(row.bindings.map(async env => {
+          const worker = await registered(env.uid), context: QuotaContext = await quotaWorker(worker.socket, env.id);
+          return { socket: worker.socket, environment: env.id, ...context };
+        }))).flatMap(entry => entry.status === 'fulfilled' && entry.value.account === row.id ? [entry.value] : []);
+        const now = Date.now();
+        const active = links.some(link => link.active);
+        if (!reconcileOnly && dailyQuota.due(row.id, now, active)) {
+          if (links.length) {
+            const link = links[0];
+            await sampleWorker(link.socket, link.environment, link);
+          } else await checkDailyQuota(row.id, () => pool.quotaReading(row.id));
+        }
+        if (dailyQuota.view(row.id)?.limited) {
+          await Promise.allSettled(links.filter(link => link.active).map(link => quotaWorker(link.socket, link.environment, '/finish',
+            { account: row.id, generation: link.generation })));
+          return;
+        }
+        if (reconcileOnly) return;
+        for (const link of links) {
+          for (const session of link.waiting ?? []) {
+            await sampleWorker(link.socket, link.environment, link);
+            try { dailyQuota.requireSend(row.id); } catch { return; }
+            await quotaWorker(link.socket, link.environment, '/drain', { account: row.id, generation: link.generation, session }).catch(() => {});
+          }
+        }
+      }));
+    }
+  }
+  function pollDailyQuota(reconcileOnly = false) {
+    if (!closing) quotaPoll ??= monitorDailyQuota(reconcileOnly).catch(() => {}).finally(() => { quotaPoll = undefined; });
+    return quotaPoll;
+  }
+  const quotaTimer = audience === 'client' ? setInterval(pollDailyQuota, 5000).unref() : undefined;
   if (audience === 'admin') app.addHook('onReady', async () => { pool.start(); });
   async function observeBinding(environment: { id: string; uid: number }) {
     const env = (await poolEnvironments()).find(item => item.id === environment.id && item.uid === environment.uid);
@@ -720,7 +814,17 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   }
   app.get('/api/admin/codex-pool', async request => {
     auth(request, true);
-    return pool.list();
+    const data = await pool.list();
+    return { ...data, dailyLimit: dailyQuota.limit(), accounts: data.accounts.map(row => ({
+      ...row, quota: isDailyQuotaPlan(row.plan) || dailyQuota.lastAttempt(row.id) ? dailyQuota.view(row.id) : undefined,
+    })) };
+  });
+  app.put('/api/admin/codex-pool/daily-limit', async request => {
+    const actor = auth(request, true);
+    const limit = await audit.start(actor.id, 'Codex 账号池', {}, request.ip).run('修改每日周额度上限', async () =>
+      dailyQuota.setLimit((request.body as any)?.limit));
+    void pollDailyQuota(true);
+    return { limit };
   });
   app.get('/api/admin/linux-users/:uid/codex-accounts', async request => {
     auth(request, true);
@@ -775,6 +879,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     requireValue(isPaidOperation(body?.id) && ['reserve', 'immediate'].includes(body.kind) && body.message &&
       typeof body.message.text === 'string' && (body.message.text.trim() || body.message.images?.length), '预约参数无效');
     const worker = await registered(environment.uid);
+    await admitDailyQuota(worker.socket, environment.id);
     await jsonUpstream(worker.socket, 'PUT', '/internal/paid-turns/' + body.id, { session, message: body.message },
       { 'x-codex-environment': environment.id });
     auth(request);
@@ -813,11 +918,12 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.post('/api/account/totp/start', async request => {
     const a = auth(request);
-    return accounts.beginTotp(a.id, request.cookies[cookieName]!, true);
+    return accounts.beginTotp(a.id, request.cookies[cookieName]!, true, (request.body as any)?.additional === true);
   });
   app.post('/api/account/totp/confirm', async request => {
     const a = auth(request);
-    accounts.confirmTotp(a.id, request.cookies[cookieName]!, (request.body as any)?.totp, true);
+    const body = request.body as any;
+    accounts.confirmTotp(a.id, request.cookies[cookieName]!, body?.totp, true, body?.additional === true, body?.existingTotp);
     return { account: publicAccount(accounts.get(a.id)!), csrf: a.csrf };
   });
   app.post('/api/account/totp/unbind', async (request, reply) => {
@@ -1464,6 +1570,13 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       if (binaryUpload) meteredUpload = (request.body as Readable).pipe(transfers.stream(transfer, part));
     }
     const submission = method === 'POST' && target === '/sessions/:id/messages';
+    const queueSubmission = method === 'POST' && target === '/sessions/:id/queue' && ['retry', 'steer'].includes((request.body as any)?.operation);
+    const quotaPermit = submission || queueSubmission
+      ? await admitDailyQuota(w.socket, environment.id) : undefined;
+    if (quotaPermit) {
+      requireValue(auth(request).id === a.id && clientEnvironment(a.id, environment.id)?.uid === environment.uid &&
+        !changingCodex.has(environment.id), '运行环境或 Codex 账号正在变更', 409);
+    }
     const key = (request.body as any)?.operationId;
     requireValue(!submission || key === undefined || isPaidOperation(key), '消息标识无效');
     const operation = submission ? key ?? randomUUID() : undefined;
@@ -1476,9 +1589,11 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       'x-codex-client-ip': request.ip,
       'x-codex-storage-quota': String(a.storage_quota),
       'x-codex-model-policy': JSON.stringify(accounts.modelPolicy(a.id)),
+      ...(quotaPermit ? { 'x-codex-quota-permit': quotaPermit } : {}),
       ...(operation ? { 'x-codex-billing-operation': operation } : {}),
       ...(uploading ? { 'content-type': request.headers['content-type']!, ...(length ? { 'content-length': length } : {}) } : {}) };
     let response: Awaited<ReturnType<typeof upstream>>;
+    const quotaReadStarted = Date.now();
     let rented = false;
     const accountRead = method === 'GET' && ['/quota', '/codex/binding', '/codex/account', '/codex/bindings'].includes(target);
     const longRequest = accountRead || watchingWorkspace || ['/desktop/directory-size', '/files/changes'].includes(target) ? new AbortController() : undefined;
@@ -1560,6 +1675,25 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         }
         catch { request.log.error('Customer activity record failed'); }
       });
+    }
+    const quotaAccount = response.headers['x-codex-quota-account'];
+    if (response.statusCode === 200 && typeof quotaAccount === 'string' && /^[a-f0-9]{64}$/.test(quotaAccount)) {
+      if (target === '/quota') {
+        const data = await readUpstreamJson(response);
+        if (data.signedIn && (isDailyQuotaPlan(data.officialPlan) || dailyQuota.lastAttempt(quotaAccount))) {
+          const before = dailyQuota.view(quotaAccount);
+          dailyQuota.sample(quotaAccount, { plan: data.officialPlan, windows: data.windows }, quotaReadStarted);
+          if (!before?.limited && dailyQuota.view(quotaAccount)?.limited) void pollDailyQuota(true);
+        }
+        reply.header('Cache-Control', 'private, no-store');
+        return { ...data, dailyQuota: dailyQuota.lastAttempt(quotaAccount) ? dailyQuota.view(quotaAccount) : undefined };
+      }
+      if (target === '/quota/reset-card' && response.headers['x-codex-reset-applied'] === '1') {
+        dailyQuota.noteReset(quotaAccount, Date.now());
+        void quotaWorker(w.socket, environment.id).then((current: QuotaContext) => {
+          if (current.account === quotaAccount) return sampleWorker(w.socket, environment.id, current);
+        }).catch(() => {});
+      }
     }
     if (target === '/codex/account' && response.statusCode === 200 && Date.now() - (loginImports.get(environment.id) ?? 0) > 15_000) {
       loginImports.set(environment.id, Date.now());
@@ -1824,6 +1958,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   });
   app.addHook('preClose', async () => { closing = true; io.engine.close(); });
   app.addHook('onClose', async () => {
+    clearInterval(quotaTimer);
     clearInterval(uploadCleanup); clearInterval(expireTerminals); clearInterval(paidTimer); clearInterval(transferTimer);
     clearInterval(compressionTimer); clearInterval(runtimeBilling); clearInterval(ticketNotify); clearInterval(previewCleanup);
     clearTimeout(firstHomeAlert); clearInterval(homeAlertTimer);
@@ -1831,7 +1966,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     usageAbort.abort();
     io.removeAllListeners();
     await usageCollection; await Promise.all(usageInFlight.values());
-    await pool.close();
+    await quotaPoll; await Promise.allSettled(quotaChecks.values()); await pool.close();
     await homeAlerts?.close(); await compression.close(); await generalTickets.close();
     await backupManager?.then(manager => manager.close(), () => {});
     accounts.close(); await web?.close();

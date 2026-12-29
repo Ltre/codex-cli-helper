@@ -45,7 +45,8 @@ const standardAPI: Record<string, [Triplet, Triplet]> = {
   'gpt-5.6-luna': [[0.20,0.02,1.20],[0.40,0.04,1.80]],
 };
 const aliases: Record<string, string> = { 'gpt-6.2-sol-work': 'gpt-6.2-sol' };
-const dimensions = { customer: 'customer', environment: 'environment', account: 'account', session: 'session', task: 'task', model: 'model',
+const deletedSession = '~~~~被删除的会话~~~~';
+const dimensions = { customer: 'customer', environment: 'environment', account: 'account', session: 'visible_session', task: 'task', model: 'model',
   effort: 'effort', speed: 'speed', status: 'status', workspace: 'workspace', plan: 'plan', profile: 'profile', source: 'source' } as const;
 type Dimension = keyof typeof dimensions;
 type Binding = { environment: string; uid: number; customer: number; username: string; since: number };
@@ -85,6 +86,7 @@ export class CodexUsageLedger {
   constructor(private db: DatabaseSync) {
     db.exec(`CREATE TABLE IF NOT EXISTS codex_usage_imports(environment TEXT PRIMARY KEY,cursor INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS codex_usage_seen(uid INTEGER NOT NULL,event TEXT NOT NULL,PRIMARY KEY(uid,event));
+      CREATE TABLE IF NOT EXISTS codex_usage_deleted(uid INTEGER NOT NULL,session TEXT NOT NULL,environment TEXT NOT NULL,PRIMARY KEY(uid,session));
       CREATE TABLE IF NOT EXISTS codex_usage_rates(
         id INTEGER PRIMARY KEY,currency TEXT NOT NULL,model TEXT NOT NULL,speed TEXT NOT NULL,plans TEXT NOT NULL,
         effective INTEGER NOT NULL,source TEXT NOT NULL,context TEXT NOT NULL,input INTEGER NOT NULL,
@@ -165,6 +167,11 @@ export class CodexUsageLedger {
   }
   private ingest(binding: Binding, profile: string, event: UsageEvent) {
     if (!event || typeof event.key !== 'string' || !Number.isSafeInteger(event.at)) return;
+    if (event.kind === 'deleted') {
+      if (/^[\w-]{1,128}$/.test(event.thread)) this.db.prepare('INSERT OR IGNORE INTO codex_usage_deleted VALUES(?,?,?)')
+        .run(binding.uid, event.thread.toLowerCase(), binding.environment);
+      return;
+    }
     const historical = this.db.prepare(`SELECT environment,customer,username FROM codex_usage_owners
       WHERE uid=? AND (bound_at IS NULL OR bound_at<=?) AND (unbound_at IS NULL OR unbound_at>=?)
       AND ((?<>'' AND environment=?) OR (?='' AND bound_at IS NOT NULL))
@@ -271,7 +278,9 @@ export class CodexUsageLedger {
       SELECT t.environment,NULL,t.at,t.customer,t.username,t.account,t.workspace,t.plan,t.session,t.task,t.task,
         '','','','','',t.profile,t.source,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'',t.status
       FROM codex_usage_tasks t WHERE NOT EXISTS(SELECT 1 FROM codex_usage_events e WHERE e.environment=t.environment AND e.task=t.task)
-    ), dated AS (SELECT * FROM logs WHERE at>=? AND at<?${scoped}),
+    ), dated AS (SELECT *, CASE WHEN EXISTS(SELECT 1 FROM codex_usage_deleted d
+      WHERE d.session=lower(logs.session) AND (d.environment=logs.environment OR d.uid=(SELECT uid FROM codex_usage_owners WHERE environment=logs.environment)))
+      THEN '${deletedSession}' ELSE session END AS visible_session FROM logs WHERE at>=? AND at<?${scoped}),
       selected AS (SELECT *${client ? '' : ', ' + referenceCost('credits') + ', ' + referenceCost('usd')} FROM dated ${predicates.length ? 'WHERE ' + predicates.join(' AND ') : ''}) `;
     const sums = tokenSummary + (client ? '' : moneySummary);
     const all = (query: string, ...rest: (string | number)[]) => {
@@ -293,7 +302,7 @@ export class CodexUsageLedger {
       ${group === 'customer' ? 'max(username)' : group === 'model' ? historicalModels ? "coalesce(nullif(model_label,''),model)" : 'model' : "''"} AS label,${sums}
       FROM selected GROUP BY ${column}${modelGrouping} ORDER BY ${metric === 'tokens' ? metric : `coalesce(${metric},${metric}_reference)`} DESC,key,label LIMIT 31 OFFSET ?`, (page - 1) * 30);
     if (client) return { from, to, bucket, total, trend, rows: rows.slice(0,30), more: rows.length > 30 };
-    const detailed = raw.detail === '1' ? all(`SELECT environment,event,at,customer,username,account,workspace,plan,session,task,turn,parent,model,
+    const detailed = raw.detail === '1' ? all(`SELECT environment,event,at,customer,username,account,workspace,plan,visible_session AS session,task,turn,parent,model,
       model_label,requested,effort,speed,profile,source,status,partial,input,cached,output,reasoning,cache_write,credits,usd,credits_rate,usd_rate,credits_reference,usd_reference
       FROM selected ORDER BY at DESC,environment,event LIMIT 31 OFFSET ?`, (page - 1) * 30) : [];
     return { from, to, bucket, total, trend, rows: rows.slice(0,30), more: rows.length > 30, detail: detailed.slice(0,30),

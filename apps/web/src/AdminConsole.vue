@@ -97,7 +97,7 @@ function auditTarget(target: { username?: string; accountId?: number; linuxUser?
 }
 const fieldErrors = reactive({ name: '', password: '', linuxName: '', linuxPassword: '', forAccount: '' });
 const scan = ref<any>(), scanOpen = ref(false), confirmation = ref('');
-const customerTotp = ref<{ id: number; username: string; info?: { enabled: boolean; boundAt: number | null }; error?: string }>();
+const customerTotp = ref<{ id: number; username: string; info?: { enabled: boolean; boundAt: number | null; keys?: { boundAt: number | null }[] }; error?: string }>();
 async function openCustomerTotp(account: { id: number; username: string }) {
   customerTotp.value = { id: account.id, username: account.username };
   const view = customerTotp.value;
@@ -107,7 +107,7 @@ async function openCustomerTotp(account: { id: number; username: string }) {
 async function removeCustomerTotp() {
   const view = customerTotp.value;
   if (!view?.info?.enabled) return;
-  try { await ElMessageBox.confirm(`解绑 ${view.username} 的 TOTP？此客户的登录及免验凭据会失效。`, '解绑客户 TOTP', { type: 'warning' }); }
+  try { await ElMessageBox.confirm(`解绑 ${view.username} 的全部 TOTP 密钥？此客户已记住设备的免验凭据会失效。`, '解绑客户 TOTP', { type: 'warning' }); }
   catch { return; }
   await action('customer-totp', async () => {
     const info = await props.request(`/admin/accounts/${view.id}/totp/unbind`, 'POST', {});
@@ -838,11 +838,21 @@ onUnmounted(() => {
       <el-button text @click="copySupportLink">复制路径</el-button>
     </el-dialog>
     <el-dialog :model-value="!!customerTotp" :title="(customerTotp?.username || '') + ' · 管理 TOTP 密钥'" width="min(420px, 94vw)" @close="customerTotp = undefined">
-      <p v-if="customerTotp?.info">{{ customerTotp.info.enabled ? '已绑定 TOTP' : '还没有绑定TOTP密钥' }}</p>
-      <p v-if="customerTotp?.info?.enabled">绑定时间 {{ customerTotp.info.boundAt ? formatTime(customerTotp.info.boundAt) : '早期绑定，时间未记录' }}</p>
+      <template v-if="customerTotp?.info?.enabled">
+        <p>已绑定 {{ customerTotp.info.keys?.length ?? 1 }} 把 TOTP 密钥</p>
+        <ul class="customer-totp-keys">
+          <li v-for="(key, index) in customerTotp.info.keys ?? [{ boundAt: customerTotp.info.boundAt }]" :key="index">
+            <strong>密钥 {{ index + 1 }}</strong>
+            <span>{{ key.boundAt ? '绑定于 ' + formatTime(key.boundAt) : '早期绑定，时间未记录' }}</span>
+          </li>
+        </ul>
+      </template>
+      <p v-else-if="customerTotp?.info">还没有绑定 TOTP 密钥</p>
       <p v-if="customerTotp && !customerTotp.info && !customerTotp.error">正在读取…</p>
       <el-alert v-if="customerTotp?.error || notices['customer-totp']?.text" type="error" :title="customerTotp?.error || notices['customer-totp']?.text" />
-      <el-button v-if="customerTotp?.info?.enabled" type="danger" :loading="pending['customer-totp']" @click="removeCustomerTotp">解绑TOTP</el-button>
+      <el-button v-if="customerTotp?.info?.enabled" type="danger" :loading="pending['customer-totp']" @click="removeCustomerTotp">
+        {{ (customerTotp.info.keys?.length ?? 1) > 1 ? '解绑全部 TOTP 密钥' : '解绑 TOTP' }}
+      </el-button>
     </el-dialog>
     <el-dialog v-model="milkOpen" :title="(adjustingAccount?.username || '') + ' · 调整奶粉'" width="min(480px, 94vw)">
       <el-form label-position="top" @submit.prevent="saveMilk">
@@ -881,6 +891,9 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.customer-totp-keys { list-style: none; padding: 0; margin: 12px 0 16px; }
+.customer-totp-keys li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--el-border-color-lighter); }
+.customer-totp-keys span { color: var(--el-text-color-secondary); }
 .customer-details { width: 100%; min-width: 0; }
 .customer-details .page-heading { flex-wrap: wrap; overflow-wrap: anywhere; }
 .customer-details-actions, .customer-details-nav { display: flex; flex-wrap: wrap; gap: 8px; }

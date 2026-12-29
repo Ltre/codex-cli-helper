@@ -21,7 +21,7 @@ import DOMPurify from 'dompurify';
 import { clientThemes, type ClientTheme } from './theme/client-themes';
 import ruleDocument from '../../../doc/biz/奶粉罐 · 计费规则.md?raw';
 
-const props = defineProps<{ request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any>; environment: string; totpEnabled?: boolean; active: boolean }>();
+const props = defineProps<{ request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any>; environment: string; totpEnabled?: boolean; totpCount?: number; active: boolean }>();
 const emit = defineEmits<{ close: []; identity: [result: any]; codexLogout: [environment: string]; environments: [];
   wallet: [value: { balance: number; available: number }] }>();
 const theme = defineModel<ClientTheme>('theme', { required: true });
@@ -476,6 +476,9 @@ async function submitPassword() {
         <el-alert v-if="quotaError" :title="quotaError" type="error" :closable="false" show-icon />
         <QuotaWindows v-if="signedIn && (quota || !quotaError)" :windows="quota?.windows" />
       </template>
+      <p v-if="!loading && !bindingBusy && quota?.dailyQuota" class="daily-quota">
+        本系统今日可用阈值：{{ quota.dailyQuota.verified ? `${quota.dailyQuota.available} %` : '暂无法核对' }}
+      </p>
       <CodexUsagePanel v-if="environment" :environment="environment" :active="active" :request="request" />
     </section>
     <section v-if="signedIn" class="settings-card">
@@ -536,7 +539,7 @@ async function submitPassword() {
     </section>
     <section ref="totpCard" class="settings-card">
       <h2>登录验证</h2>
-      <ClientTotp ref="totpForm" :request="request" :enabled="totpEnabled" @bound="emit('identity', $event)" />
+      <ClientTotp ref="totpForm" :request="request" :enabled="totpEnabled" :count="totpCount" @bound="emit('identity', $event)" />
     </section>
     <section id="storage-management" ref="storageCard" class="settings-card billing-card">
       <ComposerGlow :active="highlightedCard === 'storage'" :cycle="1150" />
@@ -599,6 +602,7 @@ async function submitPassword() {
 </template>
 
 <style scoped>
+.daily-quota { margin: 14px 0; font-weight: 600; }
 .quota-loading {
   min-height: 148px;
   display: grid;
