@@ -15,7 +15,7 @@ export const proQuotaStopText = [
   '本指令优先于当前任务原有的继续执行要求。',
 ].join('\n');
 
-type Reading = { plan?: string; windows: { minutes: number; remaining: number; resetsAt: number | null }[] };
+export type QuotaReading = { plan?: string; windows: { minutes: number; remaining: number; resetsAt: number | null }[] };
 type Day = { account: string; day: number; midnight: number | null; baseline: number; remaining: number;
   boundary: number; reset: number | null; sampled: number };
 const validAccount = /^[a-f0-9]{64}$/;
@@ -24,17 +24,29 @@ const unavailable = () => new AppError(503, '暂时无法核对该 Codex 账号�
 
 export class ProQuota {
   constructor(private db: DatabaseSync) {
-    db.exec(`CREATE TABLE IF NOT EXISTS pro_quota_config(id INTEGER PRIMARY KEY CHECK(id=1),limit_points REAL NOT NULL);
+    db.exec(`CREATE TABLE IF NOT EXISTS pro_quota_account_limits(account TEXT PRIMARY KEY,limit_points REAL NOT NULL,
+      initial_day INTEGER,initial_remaining REAL);
       CREATE TABLE IF NOT EXISTS pro_quota_days(account TEXT,day INTEGER,midnight REAL,baseline REAL NOT NULL,
         remaining REAL NOT NULL,boundary INTEGER NOT NULL,reset INTEGER,sampled INTEGER NOT NULL,PRIMARY KEY(account,day));
       CREATE TABLE IF NOT EXISTS pro_quota_observation(account TEXT PRIMARY KEY,sampled INTEGER NOT NULL,kind TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS pro_quota_resets(account TEXT PRIMARY KEY,at INTEGER NOT NULL);`);
   }
-  limit() { return Number(this.db.prepare('SELECT limit_points FROM pro_quota_config WHERE id=1').get()?.limit_points ?? 16); }
-  setLimit(limit: unknown) {
+  private setting(account: string) {
+    return this.db.prepare('SELECT limit_points,initial_day,initial_remaining FROM pro_quota_account_limits WHERE account=?')
+      .get(account) as { limit_points: number; initial_day: number | null; initial_remaining: number | null } | undefined;
+  }
+  configured(account: string) { return this.setting(account) !== undefined; }
+  setLimits(accounts: string[], limit: unknown) {
     requireValue(typeof limit === 'number' && Number.isFinite(limit) && limit >= 0 && limit <= 100, '每日额度上限须在 0～100% 之间');
+    requireValue(accounts.length > 0 && accounts.every(account => validAccount.test(account)), '请选择要设置的 Codex 账号');
     const value = points(limit);
-    this.db.prepare('INSERT OR REPLACE INTO pro_quota_config VALUES(1,?)').run(value);
+    const save = this.db.prepare(`INSERT INTO pro_quota_account_limits(account,limit_points) VALUES(?,?)
+      ON CONFLICT(account) DO UPDATE SET limit_points=excluded.limit_points`);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const account of accounts) save.run(account, value);
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     return value;
   }
   noteReset(account: string, at: number) {
@@ -60,14 +72,20 @@ export class ProQuota {
       sampled=excluded.sampled,kind=excluded.kind WHERE excluded.sampled>=pro_quota_observation.sampled`).run(account, at, kind);
   }
   view(account: string, now = Date.now()) {
-    const row = this.latest(account), last = this.db.prepare('SELECT kind FROM pro_quota_observation WHERE account=?').get(account)?.kind;
+    const row = this.latest(account), setting = this.setting(account);
+    const last = this.db.prepare('SELECT kind FROM pro_quota_observation WHERE account=?').get(account)?.kind;
     if (last === 'exempt') return undefined;
-    if (!row || row.day !== quotaDay(now)) return { verified: false, limited: false, remaining: null, midnight: null, available: null, resetAt: null };
-    const limit = this.limit(), consumed = points(row.baseline - row.remaining);
-    return { verified: last === 'eligible', limited: consumed >= limit, remaining: row.remaining,
-      midnight: row.midnight, available: Math.max(0, points(limit - consumed)), resetAt: row.reset };
+    const limit = setting?.limit_points ?? null, day = quotaDay(now);
+    if (!row || row.day !== day) return { limit, verified: false, limited: false, remaining: null, midnight: null,
+      firstSettingBaseline: false, available: null, resetAt: null };
+    const firstSettingBaseline = row.midnight === null && setting?.initial_day === day;
+    const consumed = points(row.baseline - row.remaining);
+    const initialized = limit !== null && setting?.initial_day != null;
+    return { limit, verified: last === 'eligible', limited: initialized && consumed >= limit, remaining: row.remaining,
+      midnight: firstSettingBaseline ? setting!.initial_remaining : row.midnight, firstSettingBaseline,
+      available: initialized ? Math.max(0, points(limit - consumed)) : null, resetAt: row.reset };
   }
-  sample(account: string, reading: Reading, started: number, now = Date.now()) {
+  sample(account: string, reading: QuotaReading, started: number, now = Date.now()) {
     requireValue(validAccount.test(account), '缺少可核对的 OpenAI 账号标识', 503);
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -76,8 +94,8 @@ export class ProQuota {
       return result;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
-  private saveSample(account: string, reading: Reading, started: number, now: number) {
-    const previous = this.latest(account);
+  private saveSample(account: string, reading: QuotaReading, started: number, now: number) {
+    const previous = this.latest(account), setting = this.setting(account);
     if (started < this.lastAttempt(account) || previous && started < previous.sampled) return this.view(account, now);
     const weekly = reading.windows.filter(window => window.minutes === 10080);
     if (reading.plan?.toLowerCase() === 'free' || !previous && isDailyQuotaPlan(reading.plan) &&
@@ -85,9 +103,10 @@ export class ProQuota {
       this.observation(account, started, 'exempt');
       return;
     }
-    const remaining = weekly[0]?.remaining, boundary = (weekly[0]?.resetsAt ?? 0) * 1000;
+    const remaining = weekly[0]?.remaining, reportedReset = weekly[0]?.resetsAt;
+    const boundary = reportedReset == null ? previous?.boundary ?? 0 : reportedReset * 1000;
     if (!isDailyQuotaPlan(reading.plan) || weekly.length !== 1 || !Number.isFinite(remaining) || remaining < 0 || remaining > 100 ||
-      !Number.isSafeInteger(boundary) || boundary <= now || quotaDay(started) !== quotaDay(now)) {
+      !Number.isSafeInteger(boundary) || (reportedReset != null && boundary <= now) || quotaDay(started) !== quotaDay(now)) {
       this.fail(account, started);
       return this.view(account, now);
     }
@@ -96,24 +115,28 @@ export class ProQuota {
     const appliedCredit = Number(this.db.prepare('SELECT at FROM pro_quota_resets WHERE account=?').get(account)?.at ?? 0);
     const credit = appliedCredit > (previous?.reset ?? previous?.sampled ?? 0) && appliedCredit <= started &&
       (previous ? remaining > previous.remaining || boundary > previous.boundary : remaining === 100) ? appliedCredit : 0;
-    const scheduled = previous && boundary > previous.boundary && previous.boundary <= started ? previous.boundary : 0;
+    const scheduled = previous && previous.boundary > 0 && boundary > previous.boundary && previous.boundary <= started ? previous.boundary : 0;
     const reset = credit || scheduled;
-    if (previous && !reset && (remaining > previous.remaining || boundary < previous.boundary)) {
+    if (setting?.initial_day != null && previous && !reset && (remaining > previous.remaining || boundary < previous.boundary)) {
       this.fail(account, started);
       return this.view(account, now);
     }
     const initial = sameDay ? previous!.midnight : started - midnight < 60_000 ? remaining : null;
-    const baseline = reset >= midnight ? 100 : sameDay ? previous!.baseline :
+    const first = setting && setting.initial_day === null;
+    const baseline = first ? remaining : reset >= midnight ? 100 : sameDay ? previous!.baseline :
       !previous || initial !== null || reset ? remaining : Math.max(previous.remaining, remaining);
     this.db.prepare('INSERT OR REPLACE INTO pro_quota_days VALUES(?,?,?,?,?,?,?,?)')
       .run(account, day, initial, baseline, remaining, boundary, reset >= midnight ? reset : sameDay ? previous!.reset : null, started);
+    if (first) this.db.prepare('UPDATE pro_quota_account_limits SET initial_day=?,initial_remaining=? WHERE account=?')
+      .run(day, remaining, account);
     if (credit) this.db.prepare('DELETE FROM pro_quota_resets WHERE account=? AND at=?').run(account, credit);
     this.observation(account, started, 'eligible');
     return this.view(account, now);
   }
   requireSend(account: string) {
+    if (!this.configured(account)) return;
     const state = this.view(account);
     if (state?.limited) throw new AppError(403, '该 Codex 账号已达到本系统今日额度上限', 'PRO_QUOTA_LIMIT');
-    if (state && !state.verified) throw unavailable();
+    if (state && (!state.verified || state.available === null)) throw unavailable();
   }
 }

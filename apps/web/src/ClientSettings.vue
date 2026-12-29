@@ -476,8 +476,8 @@ async function submitPassword() {
         <el-alert v-if="quotaError" :title="quotaError" type="error" :closable="false" show-icon />
         <QuotaWindows v-if="signedIn && (quota || !quotaError)" :windows="quota?.windows" />
       </template>
-      <p v-if="!loading && !bindingBusy && quota?.dailyQuota" class="daily-quota">
-        本系统今日可用阈值：{{ quota.dailyQuota.verified ? `${quota.dailyQuota.available} %` : '暂无法核对' }}
+      <p v-if="!loading && !bindingBusy && typeof quota?.dailyQuota?.limit === 'number'" class="daily-quota">
+        此Codex号今日可用阈值：{{ quota.dailyQuota.verified && quota.dailyQuota.available !== null ? `${quota.dailyQuota.available} %` : '暂无法核对' }}
       </p>
       <CodexUsagePanel v-if="environment" :environment="environment" :active="active" :request="request" />
     </section>

@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, lstat, realpath, rmdir } from 'node:fs/promises';
 import path from 'node:path';
-import { Codex, CodexRpcError, cliError, nativeAccountView, quotaView, type ServerRequest } from './codex.js';
+import { Codex, CodexRpcError, cliError, nativeAccountView, quotaPlan, quotaView, type ServerRequest } from './codex.js';
 import { AppError, requireValue, type WorkerConfig } from './common.js';
 import { assistantMarker, contextUsagePercent, Rollouts } from './rollouts.js';
 import { Approvals } from './approvals.js';
@@ -771,7 +771,7 @@ export class Conversations {
         try { this.usage.snapshot(owner, usageIdentity(identity), result); }
         catch { /* Observation must not affect quota display. */ }
       }
-      return { ...quotaView(result), signedIn, account: nativeAccountView(identity), officialPlan: identity.account?.planType as string | undefined };
+      return { ...quotaView(result), signedIn, account: nativeAccountView(identity), officialPlan: quotaPlan(result, identity.account?.planType) };
     } catch (error) {
       if (disconnected.aborted) throw new AppError(499, '额度请求已取消');
       if (deadline.aborted) {

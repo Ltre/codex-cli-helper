@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import { displayTime } from './display-time';
 import { cancelled } from './browser-state';
@@ -10,13 +10,16 @@ interface Environment {
 interface Account {
   id: string; email?: string; name?: string; plan?: string; status: string; checked: number;
   bindings: Environment[]; current?: boolean;
-  quota?: { verified: boolean; limited: boolean; remaining: number | null; midnight: number | null; available: number | null; resetAt: number | null };
+  quota?: { limit: number | null; verified: boolean; limited: boolean; remaining: number | null; midnight: number | null;
+    firstSettingBaseline: boolean; available: number | null; resetAt: number | null };
 }
 const props = defineProps<{ request: (url: string, method?: string, body?: unknown) => Promise<any>; uid?: number }>();
 const accounts = ref<Account[]>([]), environments = ref<Environment[]>([]);
 const selected = ref<string[]>([]), target = ref(''), focus = ref('');
 const busy = ref(false), loading = ref(false), error = ref(''), result = ref('');
-const savedLimit = ref<number>(), enteredLimit = ref<number>(), savingLimit = ref(false);
+const enteredLimits = reactive<Record<string, number | undefined>>({});
+const quotaMessage = ref<{ row: string; text: string; error?: boolean }>();
+const savingLimit = ref(false);
 const quotaNumber = (value: number | null) => value === null ? '未采集' : `${value}%`;
 const resetClock = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Singapore', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -39,10 +42,6 @@ async function load() {
   loading.value = true;
   try {
     const data = await props.request(props.uid === undefined ? '/admin/codex-pool' : '/admin/linux-users/' + props.uid + '/codex-accounts');
-    if (typeof data.dailyLimit === 'number' && !savingLimit.value) {
-      if (enteredLimit.value === savedLimit.value) enteredLimit.value = data.dailyLimit;
-      savedLimit.value = data.dailyLimit;
-    }
     accounts.value = data.accounts;
     environments.value = data.environments ?? [];
     selected.value = selected.value.filter(id => accounts.value.some(row => row.id === id));
@@ -53,16 +52,30 @@ async function load() {
   } catch (reason: any) { if (!cancelled(reason)) error.value = reason.message; }
   finally { loading.value = false; }
 }
-async function saveLimit() {
-  const limit = enteredLimit.value;
+function openQuota(row: Account) {
+  enteredLimits[row.id] = row.quota?.limit ?? 16;
+  if (quotaMessage.value?.row !== row.id) quotaMessage.value = undefined;
+}
+async function saveLimit(row: Account, batch: boolean) {
+  const limit = enteredLimits[row.id], rows = batch ? selectedRows.value : [row];
   if (limit === undefined || !Number.isFinite(limit) || limit < 0 || limit > 100 || savingLimit.value) return;
+  if (!rows.length || rows.some(item => !item.quota)) {
+    quotaMessage.value = { row: row.id, text: '勾选项中有账号不适用周额度限制。', error: true };
+    return;
+  }
   savingLimit.value = true;
+  quotaMessage.value = undefined;
   try {
-    const response = await props.request('/admin/codex-pool/daily-limit', 'PUT', { limit });
-    savedLimit.value = enteredLimit.value = response.limit;
-    result.value = '每日额度上限已更新。';
-    await load();
-  } catch (reason: any) { if (!cancelled(reason)) error.value = reason.message; }
+    const response = await props.request('/admin/codex-pool/daily-limit', 'PUT', { ids: rows.map(item => item.id), limit });
+    const updated = new Map<string, Account['quota']>(response.accounts.map((item: Account) => [item.id, item.quota]));
+    accounts.value = accounts.value.map(item => updated.has(item.id) ? { ...item, quota: updated.get(item.id) } : item);
+    const pending = rows.filter(item => {
+      const quota = updated.get(item.id);
+      return !quota?.verified || quota.available === null;
+    });
+    quotaMessage.value = { row: row.id, text: pending.length
+      ? `已保存，等待官方周额度：${pending.map(accountName).join('、')}` : '每日消耗上限已保存。' };
+  } catch (reason: any) { if (!cancelled(reason)) quotaMessage.value = { row: row.id, text: reason.message, error: true }; }
   finally { savingLimit.value = false; }
 }
 async function change(action: 'bind' | 'unbind', env: Environment, rows: Account[]) {
@@ -86,7 +99,7 @@ async function change(action: 'bind' | 'unbind', env: Environment, rows: Account
 }
 onMounted(() => {
   void load();
-  if (props.uid === undefined) timer = setInterval(() => { if (!busy.value && !document.hidden) void load(); }, 30_000);
+  if (props.uid === undefined) timer = setInterval(() => { if (!busy.value && !savingLimit.value && !document.hidden) void load(); }, 30_000);
 });
 onUnmounted(() => clearInterval(timer));
 </script>
@@ -96,15 +109,10 @@ onUnmounted(() => clearInterval(timer));
     <div class="table-heading">
       <strong v-if="uid === undefined">Codex 账号池</strong>
       <span v-else>已绑定 {{ accounts.length }} 个账号</span>
-      <el-button text :loading="loading" :disabled="busy" @click="load">刷新</el-button>
+      <el-button text :loading="loading" :disabled="busy || savingLimit" @click="load">刷新</el-button>
     </div>
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
     <p v-if="result" class="pool-result" role="status">{{ result }}</p>
-    <form v-if="uid === undefined && savedLimit !== undefined" class="quota-limit" @submit.prevent="saveLimit">
-      <label for="daily-pool-limit">每日消耗上限（周额度百分点）</label>
-      <el-input-number id="daily-pool-limit" v-model="enteredLimit" :min="0" :max="100" :disabled="savingLimit" />
-      <el-button native-type="submit" :loading="savingLimit" :disabled="loading || enteredLimit === undefined || enteredLimit === savedLimit">保存</el-button>
-    </form>
     <el-table :data="accounts" row-key="id" :empty-text="loading ? '正在读取…' : '暂无账号'" :class="{ 'selectable-pool': uid === undefined }" @row-click="toggle">
       <el-table-column v-if="uid === undefined" width="54">
         <template #default="{ row }">
@@ -125,18 +133,31 @@ onUnmounted(() => clearInterval(timer));
       </el-table-column>
       <el-table-column v-if="uid === undefined" label="额度" min-width="220">
         <template #default="{ row }">
-          <el-popover v-if="row.quota" placement="bottom" trigger="click" :width="250">
+          <el-popover v-if="row.quota" placement="bottom" trigger="click" width="min(340px, 90vw)" @before-enter="openQuota(row)">
             <template #reference>
               <button type="button" class="quota-link" @click.stop>
-                {{ row.quota.verified ? `剩余 ${row.quota.remaining}%，今日阈值剩余 ${row.quota.available}%` : '额度暂无法核对' }}
+                {{ row.quota.limit === null ? '未设置每日上限' : row.quota.verified && row.quota.available !== null
+                  ? `剩余 ${row.quota.remaining}%，今日阈值剩余 ${row.quota.available}%` : '额度暂无法核对' }}
               </button>
             </template>
             <dl class="quota-detail">
               <dt>当前剩余</dt><dd>{{ row.quota.verified ? quotaNumber(row.quota.remaining) : '待核对' }}</dd>
               <dt>今日零时剩余额度</dt><dd>{{ quotaNumber(row.quota.midnight) }}</dd>
-              <dt>今日阈值剩余</dt><dd>{{ row.quota.verified ? quotaNumber(row.quota.available) : '待核对' }}</dd>
+              <dt>今日阈值剩余</dt><dd>{{ row.quota.limit === null ? '未设置' : row.quota.verified && row.quota.available !== null ? quotaNumber(row.quota.available) : '待核对' }}</dd>
             </dl>
+            <small v-if="row.quota.firstSettingBaseline">当天基准取自首次设置时的官方余量。</small>
             <small v-if="row.quota.resetAt">已于{{ resetClock.format(row.quota.resetAt) }}重置额度</small>
+            <form class="quota-limit" @submit.prevent="saveLimit(row, false)">
+              <label :for="'daily-pool-limit-' + row.id">每日消耗上限（周额度百分点）</label>
+              <el-input-number :id="'daily-pool-limit-' + row.id" v-model="enteredLimits[row.id]" :min="0" :max="100" :disabled="savingLimit" />
+              <div class="quota-actions">
+                <el-button native-type="submit" :loading="savingLimit" :disabled="loading || enteredLimits[row.id] === undefined">保存此账号</el-button>
+                <el-button v-if="selectedRows.length" :disabled="savingLimit || loading || enteredLimits[row.id] === undefined"
+                  @click="saveLimit(row, true)">应用到已勾选（{{ selectedRows.length }}）</el-button>
+              </div>
+              <small v-if="selectedRows.length">已勾选 {{ selectedRows.map(accountName).join('、') }}</small>
+              <el-alert v-if="quotaMessage && quotaMessage.row === row.id" :type="quotaMessage.error ? 'error' : 'info'" :title="quotaMessage.text" :closable="false" />
+            </form>
           </el-popover>
           <span v-else>—</span>
         </template>
@@ -183,7 +204,9 @@ onUnmounted(() => clearInterval(timer));
 .pool-bindings { overflow-wrap: anywhere; }
 .pool-row { border-top: 1px solid var(--el-border-color-lighter); padding-top: 10px; justify-content: space-between; }
 .expired { color: var(--el-color-danger); }
-.quota-limit { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 12px 0; }
+.quota-limit { display: grid; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter); overflow-wrap: anywhere; }
+.quota-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.quota-actions .el-button { margin: 0; }
 .quota-link { border: 0; padding: 2px 0; background: none; color: var(--el-color-primary); font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
 .quota-detail { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; margin: 4px 0; }
 .quota-detail dd { margin: 0; font-variant-numeric: tabular-nums; }

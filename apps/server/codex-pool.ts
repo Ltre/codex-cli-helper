@@ -4,7 +4,7 @@ import { userInfo } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { AppError, privateDirectory, requireValue } from './common.js';
-import { Codex, quotaView } from './codex.js';
+import { Codex, quotaPlan, quotaView } from './codex.js';
 import { identity, type BoundCodexAccount } from './codex-credentials.js';
 
 export type PoolEnvironment = { id: string; uid: number; username: string; customer: string; label: string };
@@ -53,7 +53,7 @@ async function checkAccount(id: string, bytes: Buffer, refresh: boolean) {
       requireValue(!quota.accountId || quota.accountId === workspace, '账号工作区不匹配', 409);
       const final = await readFile(file);
       requireValue(identity(result, final).id === id, '账号身份不匹配', 409);
-      return { account: checked, bytes: final, windows: quotaView(quota).windows };
+      return { account: { ...checked, plan: quotaPlan(quota, checked.plan) }, bytes: final, windows: quotaView(quota).windows };
     }
     const response = await fetch('https://api.openai.com/v1/models?limit=1', {
       headers: { Authorization: 'Bearer ' + JSON.parse(bytes.toString()).OPENAI_API_KEY },

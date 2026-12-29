@@ -255,11 +255,11 @@ func startUI(address string) (*desktopUI, error) {
 	if icon := brandImage(); icon != nil {
 		window.SetTitleIcons([]*unison.Image{icon})
 	}
-	ui.contents, ui.header, ui.body = row(1), row(7), row(1)
+	ui.contents, ui.header, ui.body = row(1), row(8), row(1)
 	ui.contents.SetBorder(unison.NewEmptyBorder(geom.NewUniformInsets(16)))
 	surface(ui.contents, desktopBackground, 0)
 	ui.header.SetBorder(unison.NewEmptyBorder(geom.Insets{Left: 29, Right: 7}))
-	ui.header.SetLayout(&unison.FlexLayout{Columns: 7, HSpacing: 16, VAlign: align.Middle})
+	ui.header.SetLayout(workspaceTitleLayout{})
 	fill(ui.header, false)
 	fill(ui.body, true)
 	ui.loginHeader = row(6)
@@ -518,15 +518,16 @@ func (ui *desktopUI) display() {
 		ui.enableTitleDrag(spacer)
 		ui.update.space = spacer
 		ui.header.AddChild(spacer)
-		ui.accountBar = row(4)
+		ui.accountBar = row(3)
+		ui.accountBar.SetLayout(titleAccountLayout{})
 		ui.accountToggle = button("账号", ui.openAccountPopup)
 		ui.accountToggle.Drawable = graphic(iconUser, "#111827", 17)
 		ui.accountToggle.CornerRadius = geom.NewUniformSize(9)
 		ui.accountBar.AddChild(ui.accountToggle)
 		ui.accountBar.AddChild(flatButton("", iconGear, ui.showSettings))
 		ui.accountBar.AddChild(ui.helpButton())
-		ui.accountBar.AddChild(ui.windowControls())
 		ui.header.AddChild(ui.accountBar)
+		ui.header.AddChild(ui.windowControls())
 	}
 	if ui.current != nil {
 		surface(ui.header, chromeColor, 0)

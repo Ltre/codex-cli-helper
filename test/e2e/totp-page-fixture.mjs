@@ -16,6 +16,8 @@ const q261225 = process.argv.includes('--q261225');
 const followup = process.argv.includes('--q261225-followup');
 const workspaceMigration = process.argv.includes('--q261229-workspace-migration');
 const poolReview = process.argv.includes('--q261226-pool');
+const quotaLimitReview = process.argv.includes('--q261229-limit');
+const quotaLimitClient = process.argv.includes('--q261229-limit-configured');
 const firstCodexReview = process.argv.includes('--codex-first-binding');
 let firstCodexPending = false, firstCodexAuthorized = false, firstCodexBound = false;
 const questionsReview = process.argv.includes('--q261226-questions');
@@ -30,6 +32,10 @@ const fixtureFolders = ['项目', '333', 'example-dir'];
 const poolEnv = { id: 'a'.repeat(32), uid: 1000, customer: 'alice', username: 'codex-user-fixture', label: '首次绑定环境', offline: true };
 let poolBindAttempts = 0;
 const poolRows = ['first', 'second'].map((name, index) => ({ id: String(index + 1).repeat(64), email: name + '@example.test', status: 'valid', checked: Date.now(), bindings: [] }));
+const quotaFixture = (limit, remaining) => ({ limit, verified: true, limited: false, remaining, midnight: limit === null ? null : remaining,
+  firstSettingBaseline: limit !== null, available: limit, resetAt: null });
+const quotaRows = ['first', 'second', 'third'].map((name, index) => ({ id: String(index + 1).repeat(64),
+  email: name + '@example.test', plan: 'plus', status: 'valid', checked: Date.now(), bindings: [], quota: quotaFixture(null, 75 - index * 10) }));
 let fixtureIdentity = 'alice', fixtureWorkspace = null, clearedRecords = 0, logoutCalls = 0, workspaceUpdated = false;
 let selectedCodex = 'plus', changingCodex = false;
 let plusReads = 0;
@@ -714,6 +720,13 @@ const app = http.createServer(async (request, response) => {
   if (poolReview && url.pathname === '/api/admin/recharge-tickets/rent/runtime-quote')
     return json({ currentSlots: 10, slots: 11, minimum: 10, maximum: 11, total: 10000, yuan: 100, milkPerYuan: 100,
       details: [{ month: 1, starts: Date.now(), before: 10, slots: 11, amount: 800 }, { month: 2, starts: Date.now() + 2678400000, before: 0, slots: 11, amount: 9200 }] });
+  if (quotaLimitReview && url.pathname === '/api/admin/codex-pool') return json({ accounts: quotaRows, environments: [] });
+  if (quotaLimitReview && url.pathname === '/api/admin/codex-pool/daily-limit' && request.method === 'PUT') {
+    const { ids, limit } = await read();
+    const accounts = quotaRows.filter(row => ids.includes(row.id));
+    for (const row of accounts) row.quota = quotaFixture(limit, row.quota.remaining);
+    return json({ accounts, limit });
+  }
   if (poolReview && url.pathname === '/api/admin/codex-pool') return json({ accounts: poolRows, environments: [poolEnv] });
   if (poolReview && url.pathname === '/api/admin/linux-users/1000/codex-accounts') return json({
     environment: poolEnv, accounts: poolRows.filter(row => row.bindings.length).map(row => ({ ...row, current: row.bindings[0].current })),
@@ -806,6 +819,7 @@ const app = http.createServer(async (request, response) => {
   if (url.pathname === '/api/quota') return json({ available:true, signedIn: firstCodexReview ? firstCodexBound : !q210Review || q210Codex,
     bindingGeneration: q210Review ? q210Codex ? 'bound' : 'unbound' : 'fixture', account: { email: 'demo@example.test', type: 'chatgpt' },
     windows:[{minutes:300,remaining:68,resetsAt:1796500000},{minutes:10080,remaining:81,resetsAt:1796800000}],
+    ...(quotaLimitClient && { dailyQuota: quotaFixture(16, 81) }),
     resetCredits: expandedRound ? { count: usedCards ? 0 : 1, cards: usedCards ? [] : [{ id: 'fixture-card', title: '测试卡', expiresAt: 1797000000 }] } : undefined });
   if (chatRegression && url.pathname.endsWith('/messages') && request.method === 'POST') {
     const { text } = await read(), number = turns.length + 1;

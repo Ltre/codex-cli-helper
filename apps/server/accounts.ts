@@ -265,8 +265,9 @@ export class Accounts {
     const a = this.get(id);
     requireValue(a && !a.admin, '客户账号不存在', 404);
     return { enabled: !!a.totp_secret, boundAt: a.totp_bound_at,
-      ...(a.totp_secret ? { keys: this.totpKeys(a).map(key => ({ boundAt: key.bound_at })) } : {}) };
+      ...(a.totp_secret ? { keys: this.totpKeys(a).map(key => ({ id: this.totpKeyId(a.id, key.secret), boundAt: key.bound_at })) } : {}) };
   }
+  private totpKeyId(id: number, key: string) { return digest('client-totp-key:' + id + ':' + key); }
   verifyCodexUnbind(id: number, code: unknown) {
     return this.verifyClientTotp(id, code, '请先绑定两步验证密钥，再解绑 Codex 账号');
   }
@@ -292,20 +293,19 @@ export class Accounts {
     const next = updated ?? this.db.prepare('SELECT next_at FROM client_totp_reminders WHERE account_id=?').get(id);
     return { due: !choice && !!updated, nextAt: Number(next?.next_at ?? nextAt) };
   }
-  unbindTotp(id: number, code?: unknown, administrator = false) {
+  unbindTotp(id: number, code?: unknown, administrator = false, keyId?: string) {
     this.totpTransaction(() => {
       const a = this.get(id);
       requireValue(a && !a.admin && a.totp_secret, '客户账号未绑定 TOTP', 409);
-      if (administrator) {
+      if (administrator && keyId === undefined) {
         this.db.prepare('DELETE FROM additional_totp_keys WHERE account_id=?').run(id);
         this.db.prepare('UPDATE accounts SET totp_secret=NULL,totp_last_step=-1,totp_bound_at=NULL WHERE id=?').run(id);
       } else {
-        const matches = this.totpMatches(a, code);
-        requireValue(matches.length <= 1, '此动态码匹配到多把密钥，请等待下一组动态码再解绑', 422);
-        const [removing] = matches;
-        requireValue(removing && removing.step > removing.last_step, 'TOTP无效、已使用或已过期', 422);
+        const keys = this.totpKeys(a);
+        const removing = administrator ? keys.find(key => this.totpKeyId(id, key.secret) === keyId) : this.keyToUnbind(a, code);
+        requireValue(removing, '此 TOTP 密钥已解绑或不属于该客户，请刷新', 409);
         if (removing.secret === a.totp_secret) {
-          const replacement = this.totpKeys(a)[1];
+          const replacement = keys[1];
           this.db.prepare('UPDATE accounts SET totp_secret=?,totp_last_step=?,totp_bound_at=? WHERE id=?')
             .run(replacement?.secret ?? null, replacement?.last_step ?? -1, replacement?.bound_at ?? null, id);
           if (replacement) this.db.prepare('DELETE FROM additional_totp_keys WHERE account_id=? AND secret=?').run(id, replacement.secret);
@@ -314,6 +314,13 @@ export class Accounts {
       this.db.prepare('UPDATE accounts SET totp_pending=NULL,totp_pending_session=NULL,totp_pending_expires=NULL WHERE id=?').run(id);
       this.revokeClientDevices(id);
     });
+  }
+  private keyToUnbind(account: Account, code: unknown) {
+    const matches = this.totpMatches(account, code);
+    requireValue(matches.length <= 1, '此动态码匹配到多把密钥，请等待下一组动态码再解绑', 422);
+    const [key] = matches;
+    requireValue(key && key.step > key.last_step, 'TOTP无效、已使用或已过期', 422);
+    return key;
   }
   private revokeClientDevices(id: number) {
     this.db.prepare('DELETE FROM client_totp_devices WHERE account_id=?').run(id);

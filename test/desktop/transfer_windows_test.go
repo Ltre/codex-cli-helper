@@ -123,6 +123,30 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 		t.Fatalf("did not restore %s: %v", label, startup)
 	}
 	wait("two accounts", func() bool { return len(ui.accounts) == 2 })
+	closeControl := func() *unison.Button {
+		t.Helper()
+		var button *unison.Button
+		screen.Sync()
+		screen.Do(func() {
+			header := ui.header
+			if ui.loginHeader.Parent() != nil {
+				header = ui.loginHeader
+			}
+			children := header.Children()
+			controls := children[len(children)-1].Children()
+			button = controls[len(controls)-1].Self.(*unison.Button)
+			rect := button.RectToRoot(button.ContentRect(false))
+			if !button.Enabled() || rect.Width <= 0 || rect.Height <= 0 || rect.X < 0 ||
+				rect.Right() > ui.window.ContentRect().Width || rect.Bottom() > header.FrameRect().Bottom() {
+				t.Errorf("close button clipped in native title bar: %v", rect)
+			}
+		})
+		return button
+	}
+	closeControl()
+	screen.Do(func() { ui.signingIn = true; ui.display() })
+	closeControl()
+	screen.Do(func() { ui.signingIn = false; ui.display() })
 	var help *unison.Button
 	screen.Do(func() { help = ui.accountBar.Children()[2].Self.(*unison.Button) })
 	clickDesktopButton(t, screen, help)
@@ -162,6 +186,7 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 		}
 		clickDesktopButton(t, screen, option)
 		wait(name, func() bool { return ui.current.client.account.Username == name })
+		closeControl()
 	}
 	selectEnv := func(index int) {
 		var control, option *unison.Button
@@ -207,6 +232,7 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 		stable = ui.workspace.pane.entryViews["stable.txt"].panel
 		return stable != nil
 	})
+	closeControl()
 	wait("incremental workspace refresh", func() bool {
 		if ui.workspace.revision != "second" {
 			return false
@@ -224,7 +250,15 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 	wait("transfer pane after workspace", func() bool {
 		return ui.workspace == nil && ui.remotePane(ui.current).loaded && ui.local.directory == folders["second-bob"]
 	})
-	screen.Do(func() { ui.window.AttemptClose() })
+	screen.Do(func() { tab = ui.taskTab })
+	clickDesktopButton(t, screen, tab)
+	wait("queue", func() bool { return ui.showingQueue })
+	clickDesktopButton(t, screen, closeControl())
+	screen.Do(func() {
+		if ui.window.IsValid() {
+			t.Error("clicking the close button did not close the native window")
+		}
+	})
 	// Simulate a newly downloaded executable in a different folder with no adjacent data.
 	next := filepath.Join(t.TempDir(), "CodexCH.exe")
 	binary, err := os.ReadFile(executable)

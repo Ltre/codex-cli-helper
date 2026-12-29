@@ -1,14 +1,88 @@
 package main
 
 import (
+	"runtime"
+
 	"github.com/richardwilkes/toolbox/v2/geom"
 	"github.com/richardwilkes/unison"
 	"github.com/richardwilkes/unison/enums/align"
 	"github.com/richardwilkes/unison/enums/mod"
-	"runtime"
 )
 
 var minimumWindow = geom.NewSize(1236, 696)
+
+const workspaceTitleGap float32 = 16
+
+type workspaceTitleLayout struct{}
+
+func (workspaceTitleLayout) LayoutSizes(_ *unison.Panel, hint geom.Size) (geom.Size, geom.Size, geom.Size) {
+	return geom.Size{}, hint, unison.MaxSize(hint)
+}
+
+func placeTitleItem(child *unison.Panel, area geom.Rect, x, width float32) {
+	_, preferred, _ := child.Sizes(geom.Size{})
+	height := min(preferred.Height, area.Height)
+	child.SetFrameRect(geom.NewRect(x, area.Y+(area.Height-height)/2, max(0, width), height))
+}
+
+func (workspaceTitleLayout) PerformLayout(panel *unison.Panel) {
+	children := panel.Children()
+	if len(children) != 8 {
+		return
+	}
+	area := panel.ContentRect(false)
+	windowControls := children[7]
+	_, controlsSize, _ := windowControls.Sizes(geom.Size{})
+	right := area.Right() - controlsSize.Width
+	placeTitleItem(windowControls, area, right, controlsSize.Width)
+	right -= workspaceTitleGap
+	left := area.X
+	accountBar, spacer := children[6], children[5]
+	for _, child := range children[:5] {
+		_, size, _ := child.Sizes(geom.Size{})
+		width := max(0, min(size.Width, right-left))
+		placeTitleItem(child, area, left, width)
+		left += width + workspaceTitleGap
+	}
+	_, accountSize, _ := accountBar.Sizes(geom.Size{})
+	_, spacerSize, _ := spacer.Sizes(geom.Size{})
+	accountWidth := max(0, min(accountSize.Width, right-left-spacerSize.Width))
+	accountX := right - accountWidth
+	placeTitleItem(accountBar, area, accountX, accountWidth)
+	spacer.SetFrameRect(geom.NewRect(left, area.Y, max(0, accountX-left-workspaceTitleGap), area.Height))
+}
+
+type titleAccountLayout struct{}
+
+func (titleAccountLayout) LayoutSizes(panel *unison.Panel, _ geom.Size) (geom.Size, geom.Size, geom.Size) {
+	size := geom.Size{}
+	for index, child := range panel.Children() {
+		_, preferred, _ := child.Sizes(geom.Size{})
+		size.Width += preferred.Width
+		if index > 0 {
+			size.Width += 8
+		}
+		size.Height = max(size.Height, preferred.Height)
+	}
+	return geom.Size{}, size, unison.MaxSize(size)
+}
+
+func (titleAccountLayout) PerformLayout(panel *unison.Panel) {
+	area := panel.ContentRect(false)
+	children := panel.Children()
+	if len(children) != 3 {
+		return
+	}
+	right := area.Right()
+	for index := len(children) - 1; index > 0; index-- {
+		_, preferred, _ := children[index].Sizes(geom.Size{})
+		width := max(0, min(preferred.Width, right-area.X))
+		right -= width
+		placeTitleItem(children[index], area, right, width)
+		right -= 8
+	}
+	placeTitleItem(children[0], area, area.X, right-area.X)
+}
 
 func (ui *desktopUI) toggleMaximize() {
 	if previous := ui.restoreFrame; previous != nil {

@@ -321,6 +321,11 @@ try {
     const { checkQ261223Usage } = await import('./codex-usage-browser.mjs');
     featureChecks = await checkQ261223Usage(send, process.argv.includes('--check-usage-admin'));
   }
+  if (process.argv.some(arg => arg.startsWith('--check-daily-quota-'))) {
+    const { checkDailyQuota } = await import('./daily-quota-browser.mjs');
+    featureChecks = await checkDailyQuota(send, process.argv.includes('--check-daily-quota-admin'),
+      process.argv.includes('--check-daily-quota-configured'));
+  }
   if (process.argv.includes('--check-q261220-2')) {
     const { checkWorkspaceShortcuts } = await import('./workspace-shortcuts-browser.mjs');
     featureChecks = await checkWorkspaceShortcuts(send);

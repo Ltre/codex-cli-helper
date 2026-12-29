@@ -17,33 +17,34 @@ test('account quota uses the weekly window, shares limits, and preserves midnigh
     { minutes: 300, remaining: 0, resetsAt: (midnight + 18_000_000) / 1000 },
     { minutes: 10080, remaining, resetsAt: resetsAt / 1000 },
   ] });
+  quota.setLimits([account], 16);
   assert.equal(quota.sample(account, reading(90), now)?.midnight, 90);
   assert.equal(quota.sample(free, reading(84, boundary, 'free'), now), undefined);
-  assert.equal(quota.sample(other, reading(57), now)?.available, 16);
+  assert.equal(quota.sample(other, reading(57), now)?.available, null);
   now += 120_000;
   assert.equal(concurrent.sample(account, reading(74), now)?.limited, true);
   assert.throws(() => quota.requireSend(account), { code: 'PRO_QUOTA_LIMIT' });
   quota.requireSend(other);
-  quota.setLimit(20);
+  quota.setLimits([account], 20);
   assert.equal(concurrent.view(account)?.available, 4);
-  quota.setLimit(16);
+  quota.setLimits([account], 16);
   assert.equal(quota.sample(account, reading(89), now + 1, now + 1)?.verified, false);
   assert.throws(() => concurrent.requireSend(account), { code: 'PRO_QUOTA_LIMIT' });
   assert.equal(quota.sample(account, reading(72), now - 1)?.verified, false);
   now = boundary + 1000;
   const nextWeek = boundary + 604_800_000;
   assert.deepEqual(quota.sample(account, reading(99, nextWeek), now), {
-    verified: true, limited: false, remaining: 99, midnight: 90, available: 15, resetAt: boundary,
+    limit: 16, verified: true, limited: false, remaining: 99, midnight: 90, firstSettingBaseline: false, available: 15, resetAt: boundary,
   });
-  quota.setLimit(0);
+  quota.setLimits([account], 0);
   assert.throws(() => quota.requireSend(account), { code: 'PRO_QUOTA_LIMIT' });
   quota.requireSend(free);
-  quota.setLimit(100);
+  quota.setLimits([account], 100);
   now = midnight + 86_400_000;
   assert.equal(quota.due(account, now, false), true);
   assert.equal(quota.sample(account, reading(80, nextWeek), now)?.midnight, 80);
   assert.equal(quota.view(account)?.resetAt, null);
-  assert.throws(() => quota.setLimit(101));
+  assert.throws(() => quota.setLimits([account], 101));
 });
 
 test('both TOTP secrets work, and removing the first preserves the second and its replay counter', async t => {
@@ -68,7 +69,7 @@ test('both TOTP secrets work, and removing the first preserves the second and it
   assert.throws(() => store.verifyClientTotp(id, code(first)), /已使用/);
   next();
   const [original, kept] = store.totpInfo(id).keys!;
-  assert.deepEqual([Object.keys(original), Object.keys(kept)], [['boundAt'], ['boundAt']]);
+  assert.deepEqual([Object.keys(original), Object.keys(kept)], [['id', 'boundAt'], ['id', 'boundAt']]);
   const logIn = async (value: string) => {
     const result = await store.login('multi-key-fixture', password, true);
     assert.ok('challenge' in result);
@@ -101,6 +102,14 @@ test('both TOTP secrets work, and removing the first preserves the second and it
   next();
   const fifth = store.beginTotp(id, session.token, true, true).secret;
   store.confirmTotp(id, session.token, code(fifth), true, true, code(fourth));
+  const [firstAdminTarget, retained] = store.totpInfo(id).keys!;
+  assert.throws(() => store.unbindTotp(id, undefined, true, original.id), /已解绑/);
+  store.unbindTotp(id, undefined, true, firstAdminTarget.id);
+  assert.deepEqual(store.totpInfo(id).keys, [retained]);
+  assert.throws(() => store.verifyClientTotp(id, code(fifth)), /已使用/);
+  next();
+  await logIn(code(fifth));
+  assert.throws(() => store.verifyClientTotp(id, code(fourth)), /TOTP无效/);
   store.unbindTotp(id, undefined, true);
   assert.equal(store.totpInfo(id).enabled, false);
   assert.equal(store.session(oldSession.token)?.csrf, oldSession.csrf);

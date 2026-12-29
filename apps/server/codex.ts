@@ -162,10 +162,19 @@ export function nativeAccountView(result: any) {
     return { type: 'chatgpt', ...(email !== undefined && { email }), ...(workspaceName !== undefined && { name: workspaceName, workspaceName }) };
 }
 
-export function quotaView(result: any) {
+function primaryQuotaBucket(result: any) {
   const fallback = result?.rateLimits;
-  const limit = result?.rateLimitsByLimitId?.codex ??
+  return result?.rateLimitsByLimitId?.codex ??
     (!fallback?.limitId || fallback.limitId === 'codex' ? fallback : undefined);
+}
+
+export function quotaPlan(result: any, accountPlan: unknown) {
+  const plan = primaryQuotaBucket(result)?.planType;
+  return typeof plan === 'string' && plan && plan !== 'unknown' ? plan : typeof accountPlan === 'string' ? accountPlan : undefined;
+}
+
+export function quotaView(result: any) {
+  const limit = primaryQuotaBucket(result);
   const windows = ['primary', 'secondary'].flatMap(key => {
     const w = limit?.[key];
     if (!Number.isFinite(w?.usedPercent) || w.usedPercent < 0 || !Number.isSafeInteger(w?.windowDurationMins) || w.windowDurationMins <= 0) return [];
