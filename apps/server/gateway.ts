@@ -1480,11 +1480,12 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       ...(uploading ? { 'content-type': request.headers['content-type']!, ...(length ? { 'content-length': length } : {}) } : {}) };
     let response: Awaited<ReturnType<typeof upstream>>;
     let rented = false;
-    const longRequest = watchingWorkspace || ['/desktop/directory-size', '/files/changes'].includes(target) ? new AbortController() : undefined;
+    const accountRead = method === 'GET' && ['/quota', '/codex/binding', '/codex/account', '/codex/bindings'].includes(target);
+    const longRequest = accountRead || watchingWorkspace || ['/desktop/directory-size', '/files/changes'].includes(target) ? new AbortController() : undefined;
     const abortLongRequest = () => longRequest?.abort();
     if (longRequest) reply.raw.once('close', abortLongRequest);
     try {
-      response = await upstream(w.socket, method, route, uploading ? undefined : request.body, headers, meteredUpload, undefined, longRequest?.signal);
+      response = await upstream(w.socket, method, route, uploading ? undefined : request.body, headers, meteredUpload, accountRead ? 28_000 : undefined, longRequest?.signal);
       if (operation && response.statusCode === 429 && taskSlots.claim(a.id, environment.id, operation)) {
         response.resume();
         rented = true;

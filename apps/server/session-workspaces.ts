@@ -1,9 +1,29 @@
-import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, rename } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { requireValue } from './common.js';
+import { AppError, requireValue } from './common.js';
 import { FileGuard, parts } from './guard.js';
 
 const base = 'mydir/codex/workspace-list';
+export const defaultWorkspaceBase = 'mydir/codex/workspace';
+
+function defaultDirectory(name: string) {
+  requireValue(/^\d{8}-\d{6}$/.test(name), '会话缺省工作区记录无效', 409);
+  return defaultWorkspaceBase + '/' + name;
+}
+
+function directoryStat(file: string) {
+  return lstat(file, { bigint: true }).then(info => {
+    requireValue(info.isDirectory() && !info.isSymbolicLink(), '工作区目录已变化，请重新选择', 409);
+    return info;
+  });
+}
+const directoryId = (info: Awaited<ReturnType<typeof directoryStat>>) => `${info.dev}:${info.ino}`;
+
+type WorkspaceMigration = {
+  from: string; to: string; entries: { name: string; directory: boolean }[]; token: string;
+};
+type WorkspaceMove = { plan: WorkspaceMigration; identity: string; move: () => Promise<void> };
 
 async function root<T>(home: string, action: (guard: FileGuard) => Promise<T>) {
   const guard = await new FileGuard(home).init();
@@ -23,6 +43,57 @@ export function resolveSessionWorkspace(home: string, value: unknown) {
     requireValue(await realpath(anchored) === expected, '工作区目录已变化，请重新选择', 409);
     return expected;
   }));
+}
+
+// Atomically replace the empty target directory with the whole source tree. A
+// symlink in that tree is moved as an entry and is never followed.
+export function withWorkspaceMove<T>(home: string, name: string, destination: string,
+  action: (move: WorkspaceMove | undefined) => Promise<T>) {
+  const source = defaultDirectory(name), target = workspaceDirectory(destination, '');
+  return root(home, guard => guard.parent(target, async to => {
+    const targetInfo = await guard.directory(target, async folder =>
+      (await readdir(folder)).length ? undefined : directoryStat(folder));
+    if (!targetInfo) return action(undefined);
+    const snapshot = await guard.directory(source, async folder => ({
+      info: await directoryStat(folder), entries: (await readdir(folder, { withFileTypes: true }))
+        .map(entry => ({ name: entry.name, directory: entry.isDirectory() })),
+    })).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (!snapshot?.entries.length) return action(undefined);
+    return guard.parent(source, async from => {
+      const { info: sourceInfo, entries } = snapshot;
+      entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+      const identity = directoryId(sourceInfo);
+      const plan = {
+        from: '~/' + source, to: '~/' + target, entries,
+        token: createHash('sha256').update(JSON.stringify([source, target, identity, directoryId(targetInfo), String(sourceInfo.ctimeNs), entries])).digest('hex'),
+      };
+      return action({ plan, identity, async move() {
+        // Linux rename refuses a nonempty destination even if it changes after the check.
+        const latest = await directoryStat(from);
+        requireValue(directoryId(await directoryStat(to)) === directoryId(targetInfo) && directoryId(latest) === identity &&
+          latest.ctimeNs === sourceInfo.ctimeNs, '工作区目录已变化，请重新选择', 409);
+        try { await rename(from, to); }
+        catch (error: any) {
+          if (error.code === 'EXDEV') throw new AppError(409, '新旧工作区在不同文件系统，无法安全迁移。请选择同一文件系统的空目录。');
+          if (['EEXIST', 'ENOTEMPTY', 'ENOENT', 'ENOTDIR'].includes(error.code))
+            throw new AppError(409, '工作区内容已变化，请重新选择并确认。');
+          throw error;
+        }
+      } });
+    });
+  }));
+}
+
+export function workspaceMoveState(home: string, name: string, destination: string, identity: string) {
+  return root(home, async guard => {
+    const isOriginal = (relative: string) => guard.directory(relative, async file => directoryId(await directoryStat(file)) === identity)
+      .catch(error => { if (error.code === 'ENOENT') return false; throw error; });
+    if (await isOriginal(workspaceDirectory(destination, ''))) return 'moved';
+    if (await isOriginal(defaultDirectory(name))) return 'unmoved';
+    return 'unknown';
+  });
 }
 
 export function workspaceDirectory(workspace: string, value: unknown) {

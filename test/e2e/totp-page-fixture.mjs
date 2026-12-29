@@ -14,6 +14,7 @@ const chatRegression = process.argv.includes('--chat-regression');
 const q261223 = process.argv.includes('--q261223');
 const q261225 = process.argv.includes('--q261225');
 const followup = process.argv.includes('--q261225-followup');
+const workspaceMigration = process.argv.includes('--q261229-workspace-migration');
 const poolReview = process.argv.includes('--q261226-pool');
 const firstCodexReview = process.argv.includes('--codex-first-binding');
 let firstCodexPending = false, firstCodexAuthorized = false, firstCodexBound = false;
@@ -33,6 +34,7 @@ let fixtureIdentity = 'alice', fixtureWorkspace = null, clearedRecords = 0, logo
 let selectedCodex = 'plus', changingCodex = false;
 let plusReads = 0;
 let delayQuota = false;
+let stalledQuota = false, quotaClosed = 0, stallAccount = false;
 const codexBindings = () => ({ current: selectedCodex, generation: selectedCodex, accounts: [
   { id: 'plus', email: 'plus@example.test', plan: 'plus' }, { id: 'free', email: 'free@example.test', plan: 'free' },
 ] });
@@ -174,7 +176,14 @@ const app = http.createServer(async (request, response) => {
       { id: 'demo-older', title: '其他会话' },
     ] });
     if (url.pathname === '/api/sessions/demo-session/workspace') {
-      if (request.method === 'PUT') fixtureWorkspace = (await read()).path;
+      if (request.method === 'PUT') {
+        const { path, confirmation } = await read();
+        if (workspaceMigration && !fixtureWorkspace && path === '项目' && confirmation !== 'fixture-confirmation')
+          return json({ migration: { token: 'fixture-confirmation', from: '~/mydir/codex/workspace/20261229-084121', to: '~/mydir/codex/workspace-list/项目',
+            entries: [{ directory: true, name: '工程目录' }, { directory: false, name: '.config' }] } });
+        fixtureWorkspace = path;
+        return json({ path, migrated: confirmation === 'fixture-confirmation' });
+      }
       return json({ path: fixtureWorkspace });
     }
     if (url.pathname === '/api/sessions/workspace-tree') {
@@ -587,6 +596,7 @@ const app = http.createServer(async (request, response) => {
     return json(codexBindings());
   }
   if (q261225 && ['/api/codex/bindings','/api/codex/binding','/api/codex/account'].includes(url.pathname)) {
+    if (stallAccount && url.pathname.endsWith('/account')) return;
     if (changingCodex) {
       response.writeHead(409, { 'content-type': 'application/json' });
       return response.end(JSON.stringify({ error: '正在切换 Codex 账号，请稍后重试' }));
@@ -768,21 +778,34 @@ const app = http.createServer(async (request, response) => {
   }
   if (q261225 && url.pathname === '/api/quota') {
     const generation = selectedCodex;
+    if (stalledQuota) {
+      stalledQuota = false;
+      response.once('close', () => { quotaClosed++; });
+      return;
+    }
     if (delayQuota && generation === 'plus') {
       delayQuota = false;
       await new Promise(resolve => setTimeout(resolve, 1350));
     }
     const firstRead = generation === 'plus' && ++plusReads <= 2 && process.argv.includes('--quota-first-read');
     const remaining = generation === 'plus' && !firstRead ? [30, process.argv.includes('--quota-first-read') ? 0 : 1] : [90, 9];
-    return json({ available: true, credentialGeneration: generation, windows: [
+    return json({ available: true, signedIn: true, credentialGeneration: generation, bindingGeneration: generation,
+      account: { email: generation + '@example.test', type: 'chatgpt' }, windows: [
       { minutes: 300, remaining: remaining[0] }, { minutes: 10080, remaining: remaining[1] },
     ] });
   }
   if (q261225 && url.pathname === '/api/fixture-delay-quota') {
-    delayQuota = true;
-    return json({ ok: true });
+    stalledQuota = url.searchParams.has('stall');
+    delayQuota = !stalledQuota;
+    return json({ ok: true, quotaClosed });
   }
-  if (url.pathname === '/api/quota') return json({ available:true, windows:[{minutes:300,remaining:68,resetsAt:1796500000},{minutes:10080,remaining:81,resetsAt:1796800000}],
+  if (q261225 && url.pathname === '/api/fixture-quota-state') {
+    if (url.searchParams.has('stallAccount')) stallAccount = true;
+    return json({ quotaClosed });
+  }
+  if (url.pathname === '/api/quota') return json({ available:true, signedIn: firstCodexReview ? firstCodexBound : !q210Review || q210Codex,
+    bindingGeneration: q210Review ? q210Codex ? 'bound' : 'unbound' : 'fixture', account: { email: 'demo@example.test', type: 'chatgpt' },
+    windows:[{minutes:300,remaining:68,resetsAt:1796500000},{minutes:10080,remaining:81,resetsAt:1796800000}],
     resetCredits: expandedRound ? { count: usedCards ? 0 : 1, cards: usedCards ? [] : [{ id: 'fixture-card', title: '测试卡', expiresAt: 1797000000 }] } : undefined });
   if (chatRegression && url.pathname.endsWith('/messages') && request.method === 'POST') {
     const { text } = await read(), number = turns.length + 1;

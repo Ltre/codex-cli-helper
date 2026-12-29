@@ -103,6 +103,7 @@ test('native start, resume, steer and queue retry share the actual workspace of 
         if (params.input[0].text.includes('排队后重试') && retryCount++ === 0) throw new AppError(409, 'fixture retry');
         return { turn: { id: `turn-${++turns}` } };
       }
+      if (method === 'turn/steer') return { turnId: params.expectedTurnId };
       return {};
     }
   }

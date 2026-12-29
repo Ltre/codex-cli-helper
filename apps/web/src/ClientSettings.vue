@@ -21,7 +21,7 @@ import DOMPurify from 'dompurify';
 import { clientThemes, type ClientTheme } from './theme/client-themes';
 import ruleDocument from '../../../doc/biz/奶粉罐 · 计费规则.md?raw';
 
-const props = defineProps<{ request: (url: string, method?: string, body?: any) => Promise<any>; environment: string; totpEnabled?: boolean; active: boolean }>();
+const props = defineProps<{ request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any>; environment: string; totpEnabled?: boolean; active: boolean }>();
 const emit = defineEmits<{ close: []; identity: [result: any]; codexLogout: [environment: string]; environments: [];
   wallet: [value: { balance: number; available: number }] }>();
 const theme = defineModel<ClientTheme>('theme', { required: true });
@@ -32,7 +32,7 @@ const capacity = ref<{ used: number; total: number }>();
 const formatMB = (bytes: number) => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(bytes / mebibyte) + ' MB';
 const signedIn = ref(false), quota = ref<any>();
 const sessions = ref<{ id: string; title: string }[]>([]);
-const loading = ref(false), using = ref(false), quotaError = ref(''), quotaResult = ref('');
+const loading = ref(false), using = ref(false), quotaError = ref(''), quotaResult = ref(''), resetError = ref('');
 const saving = ref(false), passwordError = ref(''), passwordResult = ref('');
 const oldPassword = ref(''), password = ref(''), repeat = ref('');
 const closeButton = ref<{ ref?: HTMLElement }>();
@@ -159,15 +159,24 @@ async function expandStorage(option: { bytes: number; amount: number }) {
   } finally { expanding.value = false; }
 }
 let epoch = 0;
-let binding: { generation: string; credentialGeneration?: string } | undefined;
-let nextQuotaRead = 0;
+let quotaRead: AbortController | undefined;
+let bindingListRead: AbortController | undefined;
+const quotaReadTimeout = 27_000;
+function invalidateAccountReads() {
+  epoch++;
+  quotaRead?.abort(); quotaRead = undefined;
+  bindingListRead?.abort(); bindingListRead = undefined;
+  loading.value = false;
+}
+let binding: { generation?: string; credentialGeneration?: string } | undefined;
+let nextQuotaRead = 0, quotaRetryAfter = 0;
 function clearQuota() {
   binding = undefined;
   identity.value = undefined;
   quota.value = undefined;
   cards.value = undefined;
-  quotaResult.value = '';
-  nextQuotaRead = 0;
+  quotaResult.value = resetError.value = '';
+  nextQuotaRead = quotaRetryAfter = 0;
 }
 type CodexBinding = { id: string; type: string; email?: string; name?: string; plan?: string };
 const boundCodex = ref<{ current: string | null; generation: string; accounts: CodexBinding[]; unmanaged?: boolean }>();
@@ -177,12 +186,16 @@ const bindingBusy = computed(() => switching.value?.environment === props.enviro
 const currentBinding = computed(() => boundCodex.value?.accounts.find(account => account.id === boundCodex.value?.current));
 async function listBindings() {
   const environment = props.environment;
-  const operation = epoch;
-  if (!environment || !props.active || bindingBusy.value) return;
+  if (!environment || !props.active || bindingBusy.value || bindingListRead) return;
+  const controller = bindingListRead = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(quotaReadTimeout)]);
   try {
-    const response = await props.request(scoped('/codex/bindings', environment));
-    if (epoch === operation && props.active) boundCodex.value = response;
-  } catch (error: any) { if (epoch === operation && !cancelled(error)) logoutError.value = error.message; }
+    const response = await props.request(scoped('/codex/bindings', environment), 'GET', undefined, signal);
+    if (bindingListRead === controller && props.active && !signal.aborted) boundCodex.value = response;
+  } catch (error: any) {
+    if (bindingListRead === controller && !controller.signal.aborted && (signal.aborted || !cancelled(error)))
+      logoutError.value = signal.aborted ? '读取 Codex 账号列表超时，请重试。' : error.message;
+  } finally { if (bindingListRead === controller) bindingListRead = undefined; }
 }
 function startBinding(expected?: string) {
   if (boundCodex.value && !boundCodex.value.unmanaged)
@@ -197,7 +210,7 @@ async function stagedRequest(url: string, method?: string, body?: any) {
 }
 async function bindingChanged() {
   const environment = props.environment;
-  epoch++;
+  invalidateAccountReads();
   bindingDialog.value = undefined;
   logoutError.value = ''; quotaError.value = '';
   clearQuota();
@@ -212,8 +225,9 @@ async function closeBinding() {
 async function switchBinding(account: CodexBinding) {
   const environment = props.environment, generation = boundCodex.value?.generation;
   if (!generation || switching.value || logoutBusy.value || using.value) return;
-  switching.value = { environment, id: account.id }; epoch++;
-  logoutError.value = ''; quotaError.value = ''; loading.value = false;
+  switching.value = { environment, id: account.id };
+  invalidateAccountReads();
+  logoutError.value = ''; quotaError.value = '';
   try {
     const updated = await props.request(scoped('/codex/bindings/switch', environment), 'POST', { id: account.id, generation });
     if (environment === props.environment) {
@@ -224,71 +238,71 @@ async function switchBinding(account: CodexBinding) {
   } catch (error: any) { if (environment === props.environment && !cancelled(error)) logoutError.value = error.message; }
   finally { switching.value = undefined; }
 }
-let bindingInFlight: number | undefined;
 const attempts = new Map<string, string>();
 
 function scoped(url: string, environment: string) {
   return url + (url.includes('?') ? '&' : '?') + new URLSearchParams({ environment });
 }
 const ruleRequest = (url: string, method?: string, body?: any) => props.request(scoped(url, props.environment), method, body);
-async function loadCards(refreshQuota = true) {
+async function loadCards(refreshQuota = true, replace = false) {
   const environment = props.environment, operation = epoch;
-  if (!environment || bindingInFlight === operation || bindingBusy.value || !props.active) return;
-  bindingInFlight = operation;
+  if (!environment || bindingBusy.value || !props.active || (quotaRead && !replace) ||
+      (!refreshQuota && quotaRetryAfter && (!binding || Date.now() < quotaRetryAfter))) return;
+  quotaRead?.abort();
+  const controller = quotaRead = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(quotaReadTimeout)]);
+  const current = () => quotaRead === controller && epoch === operation && props.active && props.environment === environment;
+  const read = async (url: string) => {
+    const data = await props.request(scoped(url, environment), 'GET', undefined, signal);
+    signal.throwIfAborted();
+    return data;
+  };
   if (refreshQuota) { loading.value = true; quotaError.value = ''; }
   try {
-    const state = await props.request(scoped('/codex/binding', environment));
-    if (epoch !== operation) return;
-    signedIn.value = state.bound === true;
-    if (!signedIn.value) {
-      if (binding) emit('codexLogout', environment);
-      clearQuota();
-      return;
+    if (!refreshQuota && binding && (quotaRetryAfter || Date.now() < nextQuotaRead)) {
+      const state = await read('/codex/binding');
+      if (!current()) return;
+      if (state.bound === signedIn.value && state.generation === binding.generation && state.credentialGeneration === binding.credentialGeneration) {
+        if (quotaRetryAfter) quotaRetryAfter = Date.now() + 60_000;
+        return;
+      }
     }
-    const changed = !binding || binding.generation !== state.generation || binding.credentialGeneration !== state.credentialGeneration;
-    if (changed) {
-      clearQuota();
-      const account = await props.request(scoped('/codex/account', environment));
-      if (epoch !== operation || !signedIn.value) return;
-      if (account.status !== 'ready') { signedIn.value = false; return; }
-      identity.value = account.account;
-      binding = { generation: state.generation, credentialGeneration: state.credentialGeneration };
-    }
-    if (!refreshQuota && !changed && Date.now() < nextQuotaRead) return;
     loading.value = true;
-    const result = await props.request(scoped('/quota', environment));
-    if (epoch !== operation || !signedIn.value) return;
-    if (state.credentialGeneration && result.credentialGeneration && state.credentialGeneration !== result.credentialGeneration) {
-      clearQuota();
-      quotaError.value = 'Codex 账号已变化，正在重新核对额度。';
-      return;
-    }
-    quota.value = result;
+    const result = await read('/quota');
+    if (!current()) return;
+    const signedInNow = result.signedIn === true;
+    const changed = binding?.generation !== result.bindingGeneration || binding?.credentialGeneration !== result.credentialGeneration;
+    if (signedIn.value && !signedInNow) emit('codexLogout', environment);
+    if (changed || !signedInNow) clearQuota();
+    signedIn.value = signedInNow;
+    binding = { generation: result.bindingGeneration, credentialGeneration: result.credentialGeneration };
+    identity.value = result.account;
+    quota.value = signedInNow ? result : undefined;
     cards.value = result.resetCredits ?? undefined;
-    quotaError.value = '';
+    quotaError.value = ''; quotaRetryAfter = 0;
     // Recheck a newly bound account once promptly, then refresh only while settings is visible.
-    nextQuotaRead = Date.now() + (changed ? 8_000 : 60_000);
+    nextQuotaRead = Date.now() + (signedInNow && changed ? 8_000 : 60_000);
   } catch (error: any) {
-    if (epoch === operation && !cancelled(error)) {
+    if (current() && (signal.aborted || !cancelled(error))) {
       if (error.status === 409) clearQuota();
-      quotaError.value = error.message;
+      quotaError.value = signal.aborted ? 'Codex 额度刷新超时，请重试。' : error.message;
+      quotaRetryAfter = Date.now() + 60_000;
     }
   }
   finally {
-    if (bindingInFlight === operation) bindingInFlight = undefined;
-    if (epoch === operation) loading.value = false;
+    if (quotaRead === controller) { quotaRead = undefined; loading.value = false; }
   }
 }
 watch(() => props.environment, () => {
-  epoch++;
+  invalidateAccountReads();
   void closeBinding(); boundCodex.value = undefined;
   skillListOpen.value = false; skillList.value = undefined; skillListError.value = '';
   clearQuota();
   signedIn.value = false; sessions.value = []; capacity.value = undefined;
-  quotaResult.value = skill.value = skillResult.value = skillError.value = logoutError.value = logoutResult.value = '';
+  quotaError.value = skill.value = skillResult.value = skillError.value = logoutError.value = logoutResult.value = '';
 });
 watch([() => props.active, () => props.environment], ([active, environment]) => {
-  if (!active) { epoch++; loading.value = false; clearQuota(); return; }
+  if (!active) { invalidateAccountReads(); clearQuota(); return; }
   void nextTick(() => closeButton.value?.ref?.focus());
   void loadCards(); void loadWallet();
   void listBindings();
@@ -314,7 +328,7 @@ async function rulesOpening() {
   } catch { /* Rules for the environment are still available. */ }
 }
 onBeforeUnmount(() => {
-  epoch++;
+  invalidateAccountReads();
   clearInterval(bindingTimer);
   document.removeEventListener('visibilitychange', refreshVisibleBinding);
   window.removeEventListener('online', refreshVisibleBinding);
@@ -375,7 +389,7 @@ async function signOutCodex(account?: CodexBinding) {
     clearQuota();
     emit('codexLogout', environment);
     if (environment === props.environment) {
-      ++epoch; loading.value = false; signedIn.value = false;
+      invalidateAccountReads(); signedIn.value = false;
       logoutResult.value = '已解绑 Codex。返回工作台后可登录另一个 OpenAI 账号。';
     }
   } catch (error: any) { if (environment === props.environment && !cancelled(error)) logoutError.value = error.message; }
@@ -384,7 +398,7 @@ async function signOutCodex(account?: CodexBinding) {
 async function consume(card: Card) {
   if (!card.id || using.value || loading.value) return;
   const environment = props.environment, operation = epoch;
-  using.value = true; quotaError.value = ''; quotaResult.value = '';
+  using.value = true; resetError.value = ''; quotaResult.value = '';
   try {
     try {
       await ElMessageBox.confirm('是否使用「' + (card.title || '额度重置卡') + '」重置当前运行环境的额度？', '确认使用重置卡', { confirmButtonText: '继续', cancelButtonText: '取消' });
@@ -403,7 +417,7 @@ async function consume(card: Card) {
       reset: '重置成功，额度已刷新。', alreadyRedeemed: '此前的使用请求已成功，额度已刷新。',
       nothingToReset: '当前没有可重置的额度。', noCredit: '该账号没有可使用的重置卡。',
     } as Record<string, string>)[result.outcome] ?? '未能确认结果，请刷新核对。';
-  } catch (error: any) { if (operation === epoch && !cancelled(error)) quotaError.value = error.message; }
+  } catch (error: any) { if (operation === epoch && !cancelled(error)) resetError.value = error.message; }
   finally { using.value = false; }
 }
 async function submitPassword() {
@@ -426,7 +440,6 @@ async function submitPassword() {
   <section class="client-settings">
     <header class="panel-heading"><h1>设置</h1><el-button ref="closeButton" @click="emit('close')">返回工作台</el-button></header>
     <el-alert v-if="logoutResult" :title="logoutResult" type="success" :closable="false" />
-    <el-alert v-if="quotaError && !signedIn" :title="quotaError" type="error" show-icon />
     <section class="settings-card">
       <h2 id="client-theme-heading">主题风格</h2>
       <el-radio-group v-model="theme" aria-labelledby="client-theme-heading">
@@ -454,12 +467,15 @@ async function submitPassword() {
     <section v-if="signedIn || environment" class="settings-card">
       <div class="panel-heading">
         <h2>Codex 额度</h2>
-        <el-button v-if="environment" text :loading="loading" :disabled="bindingBusy || using" @click="loadCards()">刷新额度</el-button>
+        <el-button v-if="environment" text :aria-busy="loading" :disabled="bindingBusy || using" @click="loadCards(true, true)">刷新额度</el-button>
       </div>
-      <div v-if="loading" class="quota-loading" role="status">
+      <div v-if="loading || bindingBusy" class="quota-loading" role="status">
         <span aria-hidden="true"></span>正在刷新 Codex 额度…
       </div>
-      <QuotaWindows v-else-if="signedIn" :windows="quota?.windows" />
+      <template v-else>
+        <el-alert v-if="quotaError" :title="quotaError" type="error" :closable="false" show-icon />
+        <QuotaWindows v-if="signedIn && (quota || !quotaError)" :windows="quota?.windows" />
+      </template>
       <CodexUsagePanel v-if="environment" :environment="environment" :active="active" :request="request" />
     </section>
     <section v-if="signedIn" class="settings-card">
@@ -472,7 +488,7 @@ async function submitPassword() {
         <el-button :disabled="!card.id || using || loading" @click="consume(card)">使用</el-button>
       </div>
       <p v-if="cards && cards.count > (cards.cards?.length || 0)">OpenAI 仅返回了部分卡片明细。</p>
-      <el-alert v-if="quotaError || quotaResult" :title="quotaError || quotaResult" :type="quotaError ? 'error' : 'info'" :closable="false" show-icon />
+      <el-alert v-if="resetError || quotaResult" :title="resetError || quotaResult" :type="resetError ? 'error' : 'info'" :closable="false" show-icon />
     </section>
     <section class="settings-card">
       <h2>提示词与规则</h2>

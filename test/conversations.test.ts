@@ -136,6 +136,7 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
         await startConfirmed;
         return { turn: { id: 'turn-test' } };
       }
+      if (method === 'turn/steer') return { turnId: params.expectedTurnId };
       return {};
     }
     resolveServerRequest(id: number, result: unknown) { calls.push({ method: 'server-response', id, result }); }

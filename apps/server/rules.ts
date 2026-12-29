@@ -235,10 +235,11 @@ export class Rules {
   async close() { await this.pending; await this.guard?.close(); }
 }
 
-export function composeRules(snapshot: RuleSnapshot, previous: AppliedRule[], originalPrompt: string, messageText: string, baseDirectory?: string | null, cwd?: string): RuleMessage | undefined {
+export function composeRules(snapshot: RuleSnapshot, previous: AppliedRule[], originalPrompt: string, messageText: string, baseDirectory?: string | null, cwd?: string,
+  workspaceMigration?: { from: string; to: string }): RuleMessage | undefined {
   const active = new Set(snapshot.map(item => item.rule.filename));
   const changed = previous.some(rule => !active.has(rule.filename));
-  if (!snapshot.length && !changed && baseDirectory === undefined) return;
+  if (!snapshot.length && !changed && baseDirectory === undefined && !workspaceMigration) return;
   const messageId = randomUUID();
   const explanation = changed ? '规则集合已变化。此前指定、但本次未列出的规则不再作为当前任务的额外约束。若无条目，则此前附加的规则已全部取消。' : '';
   const rules = snapshot.map(({ rule, content }) => {
@@ -255,6 +256,7 @@ export function composeRules(snapshot: RuleSnapshot, previous: AppliedRule[], or
     '【本系统附加规则】', '[WEB_RULE_MESSAGE:' + messageId + ']',
     '此列表是当前生效的规则集合。路径条目需读取，带正文条目直接使用正文。',
     explanation, rules, '只读取明确指定的规则。任何时候均不得写入 ~/mydir/codex/rules 内的任何条目。',
+    workspaceMigration ? `【本次会话工作区迁移说明】旧工作区 ${JSON.stringify(workspaceMigration.from)} 内的所有层级子目录和文件已迁移到 ${JSON.stringify(workspaceMigration.to)}。请在迁移后的目录查找旧工程和中间文件。` : '',
     '【用户原始请求】', messageText,
     baseDirectory === undefined ? '' : baseDirectory === null ? cancelOutputDirectorySupplement : outputDirectorySupplement(baseDirectory),
   ].filter(Boolean).join('\n');

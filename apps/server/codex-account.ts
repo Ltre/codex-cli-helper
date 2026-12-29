@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Codex, cliError } from './codex.js';
+import { Codex, cliError, nativeAccountView } from './codex.js';
 import { AppError, requireValue } from './common.js';
 
 type Mode = 'device' | 'browser' | 'apiKey';
@@ -64,6 +64,10 @@ export class CodexAccount {
   private setBinding(bound: boolean) {
     if (this.bound !== bound) { this.bound = bound; this.bindingGeneration = randomUUID(); }
   }
+  observeBinding(bound: boolean) {
+    if (!this.attempt && !this.signingOut) this.setBinding(bound);
+    return this.bindingGeneration;
+  }
 
   private getClient() {
     if (!this.client || this.client.closed) this.client = this.open();
@@ -81,27 +85,27 @@ export class CodexAccount {
     if (this.attempt) return this.attempt.owner === owner ? this.attempt.view : { status: 'required' };
     if (this.signingOut) return { status: 'required' };
     const cli = this.open(), generation = this.bindingGeneration;
+    const signal = AbortSignal.timeout(24_000), cancel = () => cli.close();
+    signal.addEventListener('abort', cancel, { once: true });
     try {
       await this.ready(cli);
+      signal.throwIfAborted();
       const result = await cli.request('account/read', { refreshToken: false });
+      signal.throwIfAborted();
       const attempt = this.attempt as Attempt | undefined;
       if (attempt) return attempt.owner === owner ? attempt.view : { status: 'required' };
       if (this.signingOut || generation !== this.bindingGeneration && this.bound === false) return { status: 'required' };
       const bound = !!result.account || result.requiresOpenaiAuth === false;
       this.setBinding(bound);
       if (bound) {
-        const account = result.account;
-        return { status: 'ready', ...(account && (account.type === 'apiKey' || typeof account.email === 'string' || typeof account.workspaceName === 'string') && {
-          account: {
-            type: account.type,
-            ...(account.type === 'chatgpt' && typeof account.email === 'string' && { email: account.email }),
-            ...(account.type === 'chatgpt' && typeof account.workspaceName === 'string' && { name: account.workspaceName, workspaceName: account.workspaceName }),
-          },
-        }) };
+        const account = nativeAccountView(result);
+        return { status: 'ready', ...(account && { account }) };
       }
       return this.failure ?? { status: 'required' };
-    } catch (error) { throw cliError(error); }
-    finally { cli.close(); }
+    } catch (error) {
+      if (signal.aborted) throw new AppError(504, 'Codex 账号状态读取超时，请重试');
+      throw cliError(error);
+    } finally { signal.removeEventListener('abort', cancel); cli.close(); }
   }
 
   async start(mode: unknown, apiKey: unknown, owner = '', ip?: string): Promise<LoginView> {

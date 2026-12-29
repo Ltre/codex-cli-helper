@@ -127,13 +127,17 @@ export class Codex extends EventEmitter {
   private write(message: unknown) { if (!this.closed) this.child?.stdin.write(JSON.stringify(message) + '\n'); }
   resolveServerRequest(id: ServerRequest['id'], result: unknown) { this.write({ id, result }); }
   rejectServerRequest(id: ServerRequest['id']) { this.write({ id, error: { code: -32601, message: 'Unsupported Web request' } }); }
-  request(method: string, params?: unknown): Promise<any> {
+  request(method: string, params?: unknown, options?: { timeoutMs: number; keepOpenOnTimeout?: boolean }): Promise<any> {
     if (this.authOnly && !['initialize', 'account/read', 'account/rateLimits/read'].includes(method))
       return Promise.reject(new AppError(403, '账号校验仅允许身份与额度查询'));
     if (this.closed) return Promise.reject(new Error('CLI disconnected'));
     const id = ++this.id;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('CLI timeout')); this.close(); }, 30_000);
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error('CLI timeout'));
+        if (!options?.keepOpenOnTimeout) this.close();
+      }, options?.timeoutMs ?? 30_000);
       this.pending.set(id, { resolve, reject, timer }); this.write({ id, method, ...(params === undefined ? {} : { params }) });
     });
   }
@@ -148,6 +152,16 @@ export class Codex extends EventEmitter {
     await this.processClosed;
   }
 }
+export function nativeAccountView(result: any) {
+  const account = result?.account;
+  if (account?.type === 'apiKey') return { type: 'apiKey' };
+  if (account?.type !== 'chatgpt') return;
+  const email = typeof account.email === 'string' ? account.email : undefined;
+  const workspaceName = typeof account.workspaceName === 'string' ? account.workspaceName : undefined;
+  if (email !== undefined || workspaceName !== undefined)
+    return { type: 'chatgpt', ...(email !== undefined && { email }), ...(workspaceName !== undefined && { name: workspaceName, workspaceName }) };
+}
+
 export function quotaView(result: any) {
   const fallback = result?.rateLimits;
   const limit = result?.rateLimitsByLimitId?.codex ??

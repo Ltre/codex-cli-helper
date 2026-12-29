@@ -47,6 +47,14 @@ export async function checkFollowup(send, url) {
     throw Error('Workspace root still selectable');
   await click('.batch-tree .batch-node', '项目');
   await click('.batch-dialog button', '确认');
+  if (process.argv.includes('--q261229-workspace-migration')) {
+    await wait("document.querySelector('.el-message-box')?.innerText.includes('.config') && document.querySelector('.el-message-box')?.innerText.includes('工程目录（含全部子项）')");
+    await click('.el-message-box__btns button', '取消');
+    await wait("!document.querySelector('.el-message-box') && document.querySelector('.batch-dialog .el-button--primary')?.disabled === false");
+    if (await evaluate("fetch('/api/sessions/demo-session/workspace').then(res=>res.json()).then(data=>data.path)")) throw Error('Cancellation changed the workspace');
+    await click('.batch-dialog button', '确认');
+    await click('.el-message-box__btns button', '确认迁移');
+  }
   await wait("!document.querySelector('.batch-dialog')");
   await switchPanel('files');
   await click('.file-main-tabs button', '工作区');

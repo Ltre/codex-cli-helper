@@ -125,7 +125,6 @@ try {
       return rects.length===3 && rects.every(rect=>rect.top===rects[0].top && rect.right<=innerWidth) && Math.abs(rects[1].left-rects[0].right-(rects[2].left-rects[1].right))<1;
     })()`);
     await evaluate(`fetch('/api/fixture-delay-quota').then(() => [...document.querySelectorAll('.settings-card button')].find(button=>button.textContent.trim()==='刷新额度').click())`);
-    await until(`document.querySelector('.settings-card button.is-loading') !== null`);
     await until(`document.querySelector('.quota-loading')?.getBoundingClientRect().height >= 140`);
     await wait(100);
     await evaluate(`[...document.querySelectorAll('.codex-binding-actions button')].find(button=>button.textContent.trim()==='切换使用').click()`);
@@ -140,10 +139,34 @@ try {
     await until(`document.querySelector('.codex-binding-current')?.textContent.includes('当前使用：plus@example.test')`);
     await until(`[...document.querySelectorAll('.settings-card .quota-window progress')].map(p=>p.value).join(',')==='${expectedPlus}'`);
     const settled = await evaluate(`!document.querySelector('.codex-binding-row .composer-glow.tracing') && !document.querySelector('.codex-binding-current').parentElement.innerText.includes('正在切换 Codex')`);
+    let quotaLifecycle = true;
+    if (process.argv.includes('--q261229-quota-deadline')) {
+      const refresh = `[...document.querySelectorAll('.settings-card button')].find(button=>button.textContent.trim()==='刷新额度')`;
+      const returned = `!document.querySelector('.quota-loading') && [...document.querySelectorAll('.settings-card .quota-window progress')].map(p=>p.value).join(',')==='${expectedPlus}'`;
+      await evaluate(`(() => { const timeout = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = ms => timeout(ms === 27000 ? 550 : ms); })()`);
+      await evaluate(`fetch('/api/fixture-quota-state?stallAccount').then(()=>fetch('/api/fixture-delay-quota?stall')).then(()=>${refresh}.click())`);
+      await until(`!!document.querySelector('.quota-loading')`);
+      await until(`!document.querySelector('.quota-loading') && document.querySelector('.settings-card .el-alert')?.textContent.includes('刷新超时')`);
+      const cancelled = await until(`fetch('/api/fixture-quota-state').then(res=>res.json()).then(state=>state.quotaClosed===1)`);
+      await evaluate(`${refresh}.click()`);
+      await until(returned);
+      await evaluate(`fetch('/api/fixture-delay-quota?stall').then(()=>${refresh}.click())`);
+      await until(`!!document.querySelector('.quota-loading')`);
+      await evaluate(`${refresh}.click()`);
+      await until(returned);
+      await until(`fetch('/api/fixture-quota-state').then(res=>res.json()).then(state=>state.quotaClosed===2)`);
+      await evaluate(`fetch('/api/fixture-delay-quota?stall').then(()=>${refresh}.click())`);
+      await until(`!!document.querySelector('.quota-loading')`);
+      await evaluate(`[...document.querySelectorAll('.client-settings button')].find(button=>button.textContent.trim()==='返回工作台').click()`);
+      await until(`fetch('/api/fixture-quota-state').then(res=>res.json()).then(state=>state.quotaClosed===3)`);
+      await evaluate(`document.querySelector('[aria-label="设置"]').click()`);
+      await until(returned);
+      quotaLifecycle = cancelled;
+    }
     await evaluate(`(() => { history.replaceState(history.state,'',location.pathname+location.search+'#[env='+'a'.repeat(32)+']');
       [...document.querySelectorAll('header button')].find(button=>button.textContent.trim()==='退出').click(); })()`);
     await until(`!location.hash`);
-    featureChecks = { aligned, firstTap: true, glow: true, settled, logoutClearsBinding: true, liveQuotaSwitch: true };
+    featureChecks = { aligned, firstTap: true, glow: true, settled, logoutClearsBinding: true, liveQuotaSwitch: true, quotaLifecycle };
     if (!Object.values(featureChecks).every(Boolean)) throw Error(JSON.stringify(featureChecks));
   }
   if (process.argv.includes('--check-q261225-followup')) {
@@ -1095,13 +1118,39 @@ try {
     featureChecks = result.result.value;
     if (!featureChecks?.group || !featureChecks?.steps || !featureChecks?.status) throw Error('Business audit UI regression: ' + JSON.stringify(featureChecks || result.exceptionDetails?.text));
   }
-  if (process.argv.includes('--check-client-runtime') || process.argv.includes('--check-codex-signin')) {
+  if (process.argv.some(arg => ['--check-client-runtime', '--check-codex-signin', '--check-q261229-prompts'].includes(arg))) {
     await send('Page.bringToFront');
     await send('Emulation.setFocusEmulationEnabled', { enabled: true });
     await send('Browser.grantPermissions', { origin: new URL(url).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
     const waitFor = `const until=async(fn)=>{for(let i=0;i<80;i++){const value=fn();if(value)return value;await new Promise(r=>setTimeout(r,70));}throw Error('fixture element did not become ready');};
       const textButton=(selector,text)=>[...document.querySelectorAll(selector)].find(el=>el.getClientRects().length&&el.textContent.trim()===text);
       const set=(el,value)=>{el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));};`;
+    const prompts = `
+      if (innerWidth < 640) document.querySelector('[data-tab=conversation]')?.click();
+      const promptTrigger=await until(()=>textButton('.composer-attachments-tools button','提示词') ||
+        [...document.querySelectorAll('.composer-library-toggle')].find(button=>button.getClientRects().length));
+      promptTrigger.click();
+      if(promptTrigger.classList.contains('composer-library-toggle')) (await until(()=>textButton('.composer-library-popup [role=menuitem]','提示词'))).click();
+      (await until(()=>document.querySelector('.snippet-row button[aria-label="复制提示词"]'))).click();
+      const copyWorks=await until(()=>document.querySelector('.el-dialog .row-result')?.textContent==='已复制');
+      const clipboard=(await navigator.clipboard.readText()).includes('codex/upload');
+      (await until(()=>document.querySelector('button[aria-label="新增提示词"]'))).click();
+      const input=await until(()=>document.querySelector('textarea[aria-label="常用提示词内容"]'));
+      set(input,'浏览器常用提示词'+'X'.repeat(7800));
+      (await until(()=>{const button=textButton('.snippet-editor button','保存');return button&&!button.disabled&&button;})).click();
+      const row=await until(()=>[...document.querySelectorAll('.snippet-row')].find(el=>el.textContent.includes('浏览器常用提示词')));
+      const editable=!!row.querySelector('button[aria-label="编辑提示词"]');
+      const list=row.closest('.snippet-list'), preview=row.querySelector('.snippet-preview');
+      const listEdge=list.getBoundingClientRect().right;
+      const fits=list.scrollWidth<=list.clientWidth+1 && preview.scrollWidth>preview.clientWidth &&
+        [...row.querySelectorAll('button')].every(button=>button.getBoundingClientRect().right<=listEdge);
+      row.querySelector('button[aria-label="删除提示词"]').click();
+      (await until(()=>textButton('.el-message-box__btns button','取消'))).click();
+      const kept=await until(()=>row.isConnected && !document.querySelector('.el-message-box') && !row.querySelector('button[aria-label="删除提示词"]').disabled);
+      row.querySelector('button[aria-label="删除提示词"]').click();
+      (await until(()=>textButton('.el-message-box__btns button','删除'))).click();
+      const deleted=await until(()=>![...document.querySelectorAll('.snippet-row')].some(el=>el.textContent.includes('浏览器常用提示词')));
+    `;
     const interactive = `
       const compose=await until(()=>document.querySelector('.composer textarea'));
       set(compose,'开发环境草稿');
@@ -1120,19 +1169,8 @@ try {
       const path=await until(()=>document.querySelector('.breadcrumb button[aria-current]')?.textContent==='src');
       const [root,slash]=document.querySelector('.breadcrumb').children;
       const compactPath=path&&slash.getBoundingClientRect().left-root.getBoundingClientRect().right<=6;
-      (await until(()=>textButton('.composer-attachments-tools button','提示词'))).click();
-      (await until(()=>document.querySelector('.snippet-row button[aria-label="复制提示词"]'))).click();
-      const copyWorks=await until(()=>document.querySelector('.el-dialog .row-result')?.textContent==='已复制');
-      const clipboard=(await navigator.clipboard.readText()).includes('codex/upload');
-      (await until(()=>document.querySelector('button[aria-label="新增提示词"]'))).click();
-      const input=await until(()=>document.querySelector('textarea[aria-label="常用提示词内容"]'));
-      set(input,'浏览器常用提示词');
-      textButton('.snippet-editor button','保存').click();
-      const row=await until(()=>[...document.querySelectorAll('.snippet-row')].find(el=>el.textContent.includes('浏览器常用提示词')));
-      const editable=!!row.querySelector('button[aria-label="编辑提示词"]');
-      row.querySelector('button[aria-label="删除提示词"]').click();
-      const deleted=await until(()=>![...document.querySelectorAll('.snippet-row')].some(el=>el.textContent.includes('浏览器常用提示词')));
-      return {isolatedDraft,isolatedFiles,restoredDraft,compactPath,copyWorks,clipboard,editable,deleted};
+      ${prompts}
+      return {isolatedDraft,isolatedFiles,restoredDraft,compactPath,copyWorks,clipboard,editable,deleted,fits,kept};
     `;
     const auth = `
       const buttons=await until(()=>document.querySelector('.codex-signin input[type=radio]')&&[...document.querySelectorAll('.codex-signin label')]);
@@ -1149,10 +1187,13 @@ try {
       const noWorkbenchRequests=(await fetch('/api/fixture-state').then(res=>res.json())).workbenchRequests===0;
       return {options,notice,code,verificationLink,canceled:!!canceled,loginOnly,pendingLoginOnly,noWorkbenchRequests};
     `;
+    const workflow = process.argv.includes('--check-q261229-prompts') ? prompts + 'return {copyWorks,clipboard,editable,deleted,fits,kept};' :
+      process.argv.includes('--check-client-runtime') ? interactive : auth;
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true,
-      expression: '(async()=>{' + waitFor + (process.argv.includes('--check-client-runtime') ? interactive : auth) + '})()' });
+      expression: '(async()=>{' + waitFor + workflow + '})()' });
     featureChecks = result.result.value;
-    if (!featureChecks || !Object.values(featureChecks).every(Boolean)) throw Error('Client workflow regression: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
+    if (result.exceptionDetails || !Object.keys(featureChecks ?? {}).length || !Object.values(featureChecks).every(Boolean))
+      throw Error('Client workflow regression: ' + (result.exceptionDetails?.exception?.description || JSON.stringify(featureChecks)));
   }
   if (process.argv.includes('--check-admin-terminal')) {
     const result = await send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async()=>{

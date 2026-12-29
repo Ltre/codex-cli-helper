@@ -185,6 +185,32 @@ export class Rollouts {
     const { log: _log, ...page } = await this.read(id, cursor, expectedGeneration, false, includeOperations);
     return page;
   }
+  async turnOutcome(nativeId: string, turnId: string, rolloutId?: string) {
+    const known = rolloutId && this.metadata.get(rolloutId)?.nativeId === nativeId ? rolloutId :
+      [...this.metadata].find(([, meta]) => meta.nativeId === nativeId)?.[0];
+    const id = known ?? (await this.list()).find(row => row.nativeId === nativeId)?.id;
+    const relative = id && this.files.get(id);
+    if (!relative) return;
+    const handle = await (await this.ready()).read(relative);
+    try {
+      const { size, dev, ino, birthtimeMs } = await handle.stat();
+      if (this.metadata.get(id)?.generation !== `${dev}:${ino}:${birthtimeMs}`) return;
+      const tail = Buffer.alloc(Math.min(128 * 1024, size));
+      const offset = size - tail.length;
+      const { bytesRead } = await handle.read(tail, 0, tail.length, offset);
+      const lines = tail.subarray(0, bytesRead).toString('utf8').split('\n');
+      // Skip a partial line at either end of the snapshot.
+      for (let i = lines.length - 2; i >= (offset ? 1 : 0); i--) {
+        if (!lines[i].includes(turnId) || !/"(?:task_complete|turn_aborted)"/.test(lines[i])) continue;
+        try {
+          const row = JSON.parse(lines[i]);
+          if (row.type !== 'event_msg' || row.payload?.turn_id !== turnId) continue;
+          if (row.payload.type === 'task_complete') return 'completed';
+          if (row.payload.type === 'turn_aborted') return 'interrupted';
+        } catch { /* A damaged line does not establish a terminal state. */ }
+      }
+    } finally { await handle.close(); }
+  }
   async recent(id: string, count: number, before?: number, expectedGeneration?: string, includeOperations = false, stopAtOperation = false) {
     requireValue(/^[a-f0-9]{64}$/.test(id) && Number.isInteger(count) && count >= 1 && count <= 25 &&
       (before === undefined || Number.isSafeInteger(before) && before >= 0), '历史分页位置无效');

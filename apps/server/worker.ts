@@ -91,6 +91,7 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
     }
   });
   const codexUsage = new WorkerCodexUsage(config, loginDb, turn => conversations.historicalTurnOwner(turn));
+  await conversations.recoverWorkspaceMoves();
   conversations.usage = codexUsage;
   const paidTurns = new PaidTurns(loginDb);
   const activity = new ClientActivity(loginDb);
@@ -650,7 +651,8 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
         return await conversations.workspaceFiles(request.params.id, path, { changes: workspaceChanges, after, signal: controller.signal });
       } finally { reply.raw.off('close', cancel); }
     });
-  app.put<{ Params: { id: string } }>('/sessions/:id/workspace', async request => conversations.setWorkspace(request.params.id, (request.body as { path?: unknown })?.path));
+  app.put<{ Params: { id: string }; Body: { path?: unknown; confirmation?: unknown } }>('/sessions/:id/workspace', async request =>
+    conversations.setWorkspace(request.params.id, request.body?.path, request.body?.confirmation));
   app.get('/sessions/:id/subagents', async request => {
     const { child, before, generation } = request.query as { child?: string; before?: string; generation?: string };
     requireValue(child === undefined || typeof child === 'string' && /^[a-f0-9]{64}$/.test(child), '子代理标识无效');
@@ -753,9 +755,16 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
   app.get('/models', async request => conversations.models(owner(request)));
   app.get('/quota', async (request, reply) => {
     const credentialGeneration = credentials.activeGeneration();
-    const result = await conversations.quota(owner(request), credentialGeneration);
-    reply.header('Cache-Control', 'private, no-store');
-    return { ...result, credentialGeneration };
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once('close', cancel);
+    try {
+      const result = await conversations.quota(owner(request), credentialGeneration, controller.signal);
+      validateActiveGeneration(credentialGeneration);
+      requireValue(!conversations.changingAccount, '正在切换 Codex 账号，请稍后重试', 409);
+      reply.header('Cache-Control', 'private, no-store');
+      return { ...result, credentialGeneration, bindingGeneration: codexAccount.observeBinding(result.signedIn) };
+    } finally { reply.raw.off('close', cancel); }
   });
   app.post('/quota/reset-card', async (request, reply) => {
     const result = await conversations.consumeResetCard(request.body);

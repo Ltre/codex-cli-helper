@@ -3,7 +3,8 @@ import { nextTick, onBeforeUnmount, ref } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import type { LoadFunction } from 'element-plus';
 type FileEntry = { path: string; name: string; directory: boolean; unsupported?: boolean; version: string };
-const props = defineProps<{ items: FileEntry[]; operation: 'copy' | 'move' | 'trash' | 'select' | 'workspace'; initialFolder?: string; request: (url: string, method?: string, body?: any) => Promise<any> }>();
+const props = defineProps<{ items: FileEntry[]; operation: 'copy' | 'move' | 'trash' | 'select' | 'workspace'; initialFolder?: string;
+  request: (url: string, method?: string, body?: any) => Promise<any>; selectWorkspace?: (path: string) => Promise<void> }>();
 const emit = defineEmits<{ close: []; done: [paths: string[]]; select: [path: string] }>();
 const folder = ref(props.initialFolder ?? ''), treeVersion = ref(0), pending = ref(false), issues = ref<string[]>([]);
 const operation = ref(props.operation);
@@ -91,10 +92,12 @@ async function multiLevel() {
   finally { pending.value = false; }
 }
 async function apply() {
-  if (selecting) { if (!pending.value && (!workspace || folder.value)) emit('select', folder.value); return; }
-  if (pending.value || !remaining.value.length) return;
+  if (pending.value) return;
+  if (props.operation === 'select') { emit('select', folder.value); return; }
+  if (workspace ? !folder.value : !remaining.value.length) return;
   pending.value = true; issues.value = [];
   try {
+    if (workspace) { await props.selectWorkspace?.(folder.value); return; }
     const response = await props.request('/files/batch', 'POST', { operation: operation.value, target: folder.value,
       items: remaining.value.map(({ path, version }) => ({ path, version })) });
     const success = new Set<string>(response.results.filter((item: any) => item.ok).map((item: any) => item.path));

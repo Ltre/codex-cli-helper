@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, useId, watch } from 'vue';
+import { computed, defineAsyncComponent, h, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, useId, watch } from 'vue';
 import { isApprovalPolicy, type ApprovalPolicy } from '../../../packages/approval-policy';
 import MarkdownIt from 'markdown-it';
 import DOMPurify from 'dompurify';
@@ -225,7 +225,6 @@ async function newSession() {
 async function pinSession(s: any) { await run(async () => { await api('/sessions/' + s.id + '/pin', 'PUT', { pinned: !s.pinned }); await refreshSessions(); sessionNotice.value = s.pinned ? '已取消置顶。' : '会话已置顶。'; }); }
 const workspacePicker = ref<{ id: string; path: string }>();
 let workspacePickerVersion = 0;
-let workspaceSaving = false;
 function openSessionWorkspace(id: string) {
   const version = ++workspacePickerVersion;
   void run(async () => {
@@ -238,17 +237,30 @@ function workspaceTree(url: string, method?: string, body?: unknown) {
 }
 async function chooseWorkspace(path: string) {
   const picker = workspacePicker.value;
-  if (!picker || workspaceSaving) return;
-  workspaceSaving = true;
-  try {
-    await run(async () => {
-      const result = await api('/sessions/' + picker.id + '/workspace', 'PUT', { path });
-      const row = sessions.value.find(session => session.id === picker.id);
-      if (row) row.workspace = result.path;
-      if (workspacePicker.value === picker) workspacePicker.value = undefined;
-      sessionNotice.value = '已设置工作区目录。';
-    });
-  } finally { workspaceSaving = false; }
+  if (!picker || !isActive.value) return;
+  const endpoint = '/sessions/' + picker.id + '/workspace';
+  let result = await api(endpoint, 'PUT', { path });
+  if (result.migration && workspacePicker.value === picker && isActive.value) {
+    const { from, to, entries, token } = result.migration;
+    const message = h('div', { style: { minWidth: '0', overflowWrap: 'anywhere' } }, [
+      h('p', ['将 ', h('code', from), ' 中的以下项目迁移到 ', h('code', to), '。']),
+      h('ul', { style: { maxHeight: 'min(240px, 35vh)', overflowY: 'auto', paddingInlineStart: '1.5em' } },
+        entries.map((entry: { name: string; directory: boolean }) => h('li', { key: entry.name }, entry.name + (entry.directory ? '（含全部子项）' : '')))),
+    ]);
+    try {
+      await whileActive(ElMessageBox.confirm(message, '确认迁移工作区', { type: 'warning', confirmButtonText: '确认迁移', cancelButtonText: '取消' }));
+    } catch (error) {
+      if (error === 'cancel' || error === 'close' || cancelled(error)) return;
+      throw error;
+    }
+    if (workspacePicker.value !== picker || !isActive.value) return;
+    result = await api(endpoint, 'PUT', { path, confirmation: token });
+  }
+  if (typeof result.path !== 'string' || workspacePicker.value !== picker || !isActive.value) return;
+  const row = sessions.value.find(session => session.id === picker.id);
+  if (row) row.workspace = result.path;
+  workspacePicker.value = undefined;
+  sessionNotice.value = result.migrated ? '已迁移文件并设置工作区目录。' : '已设置工作区目录。';
 }
 async function deleteSession(s: any) {
   if (deletingSessions.has(s.id)) return;
@@ -2078,7 +2090,7 @@ onUnmounted(() => {
   </nav>
   <BatchFileDialog v-if="batchFile" v-bind="batchFile" :request="api" @close="batchFile = undefined" @done="batchFinished" />
   <BatchFileDialog v-if="workspacePicker" operation="workspace" :items="[]" :initial-folder="workspacePicker.path" :request="workspaceTree"
-    @close="workspacePicker = undefined" @select="chooseWorkspace" />
+    :select-workspace="chooseWorkspace" @close="workspacePicker = undefined" />
   <el-dialog :model-value="!!fullCode" title="代码全文" append-to-body align-center width="55vw"
     :fullscreen="narrow" class="full-code-dialog" @close="fullCode = undefined">
     <template v-if="fullCode">
