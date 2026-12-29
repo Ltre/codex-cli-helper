@@ -27,18 +27,19 @@ func placeTitleItem(child *unison.Panel, area geom.Rect, x, width float32) {
 
 func (workspaceTitleLayout) PerformLayout(panel *unison.Panel) {
 	children := panel.Children()
-	if len(children) != 8 {
+	if len(children) < 4 {
 		return
 	}
 	area := panel.ContentRect(false)
-	windowControls := children[7]
+	tail := len(children) - 3
+	windowControls := children[tail+2]
 	_, controlsSize, _ := windowControls.Sizes(geom.Size{})
 	right := area.Right() - controlsSize.Width
 	placeTitleItem(windowControls, area, right, controlsSize.Width)
 	right -= workspaceTitleGap
 	left := area.X
-	accountBar, spacer := children[6], children[5]
-	for _, child := range children[:5] {
+	accountBar, spacer := children[tail+1], children[tail]
+	for _, child := range children[:tail] {
 		_, size, _ := child.Sizes(geom.Size{})
 		width := max(0, min(size.Width, right-left))
 		placeTitleItem(child, area, left, width)

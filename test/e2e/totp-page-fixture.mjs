@@ -18,6 +18,14 @@ const workspaceMigration = process.argv.includes('--q261229-workspace-migration'
 const poolReview = process.argv.includes('--q261226-pool');
 const quotaLimitReview = process.argv.includes('--q261229-limit');
 const quotaLimitClient = process.argv.includes('--q261229-limit-configured');
+const quotaLimitUnknown = process.argv.includes('--q261230-limit-unverified');
+const workflowReview = process.argv.includes('--q261230-workflow');
+const workflowDefaults = {
+  sessionCount: 1, images: 1, quality: 90, background: '#ffffff', retentionDays: 5, slot: 'own', zip: false,
+  messages: [{ text: '生成一张测试图片', gate: { mode: 'manual', timeoutMinutes: 0, rejected: 'stop', expired: 'stop' } }, { text: '继续正式生成' }],
+  steps: [{ id: 'deliver', inputs: ['images'], trigger: 'each', action: 'deliver' }],
+};
+let workflowFixture, workflowApproval = false;
 const firstCodexReview = process.argv.includes('--codex-first-binding');
 let firstCodexPending = false, firstCodexAuthorized = false, firstCodexBound = false;
 const questionsReview = process.argv.includes('--q261226-questions');
@@ -133,6 +141,25 @@ const app = http.createServer(async (request, response) => {
   const alternate = url.searchParams.get('environment') === environments[1].id;
   const read = async () => { let text = ''; for await (const chunk of request) text += chunk; return JSON.parse(text || '{}'); };
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
+  if (workflowReview && url.pathname.startsWith('/workflow/api/')) {
+    const endpoint = url.pathname.slice('/workflow/api'.length);
+    if (endpoint === '/configuration') return json({ enabled: true, defaults: workflowDefaults,
+      overrides: Object.keys(workflowDefaults), environments });
+    if (endpoint === '/quote') return json({ allowed: true, reserveOk: true, cost: 40, remaining: 0, bytes: 1200000, wallet: { balance: 900 },
+      billing: { messages: 32, slots: 0, zip: 3, transfer: 8 }, storage: { remaining: 90000000 },
+      slots: { base: 2, rentals: [], now: Date.now() }, publicSlots: { capacity: 2, occupied: 1, waiting: 0 }, slotPrices: { immediate: 80 } });
+    if (endpoint === '/instances' && request.method === 'POST') {
+      const body = await read();
+      workflowFixture = { ...body, directory: '生图-20261230-120000', created: Date.now(), phase: 'running', rootReady: true };
+      return json(workflowFixture);
+    }
+    if (endpoint === '/instances') return json({ instances: workflowFixture ? [workflowFixture] : [] });
+    if (endpoint.endsWith('/actions')) { workflowApproval = true; return json({ ok: true }); }
+    if (endpoint.startsWith('/instances/')) return json({ instance: workflowFixture, artifacts: [], tasks: [{
+      id: 'workflow-task', session: 'demo-session', phase: workflowApproval ? 'running' : 'approve',
+      title: '生图-20261230-120000-会话-1', number: 1, message: 1, directory: '生图-20261230-120000/会话-1', approvals: [],
+    }] });
+  }
   if (questionsReview) {
     const turnId = 'question-turn';
     const question = { id: prompt.id, prompt, text: '三组问题', phase: 'final_answer', done: true, order: 1 };
@@ -820,6 +847,7 @@ const app = http.createServer(async (request, response) => {
     bindingGeneration: q210Review ? q210Codex ? 'bound' : 'unbound' : 'fixture', account: { email: 'demo@example.test', type: 'chatgpt' },
     windows:[{minutes:300,remaining:68,resetsAt:1796500000},{minutes:10080,remaining:81,resetsAt:1796800000}],
     ...(quotaLimitClient && { dailyQuota: quotaFixture(16, 81) }),
+    ...(quotaLimitUnknown && { dailyQuota: { ...quotaFixture(16, 81), verified: false, available: null } }),
     resetCredits: expandedRound ? { count: usedCards ? 0 : 1, cards: usedCards ? [] : [{ id: 'fixture-card', title: '测试卡', expiresAt: 1797000000 }] } : undefined });
   if (chatRegression && url.pathname.endsWith('/messages') && request.method === 'POST') {
     const { text } = await read(), number = turns.length + 1;
@@ -916,7 +944,7 @@ const app = http.createServer(async (request, response) => {
   });
   if (clientWorkspace && url.pathname.includes('/events')) return json({ events: Number(url.searchParams.get('cursor')) ? [] : [{ id: 'message-1', role: 'user', text: '请检查项目结构，并优化页面在手机上的使用体验。', time: '10:30' }, { id: 'message-2', role: 'assistant', text: '已检查项目结构。接下来会统一表单间距，保留清晰的操作入口。\n\n```ts\nconst ready = await initialize();\n```', time: '10:31' }], cursor: 2, generation: '1:1' });
   if (url.pathname.startsWith('/api/')) { response.writeHead(404); response.end(); return; }
-  const file = path.resolve(web, '.' + (url.pathname === '/' || q216Support && url.pathname === '/support/' || fileViewReview && url.pathname === '/desktop-download' ? '/index.html' : url.pathname));
+  const file = path.resolve(web, '.' + (url.pathname === '/' || workflowReview && url.pathname === '/workflow' || q216Support && url.pathname === '/support/' || fileViewReview && url.pathname === '/desktop-download' ? '/index.html' : url.pathname));
   if (!file.startsWith(web + path.sep)) { response.writeHead(403); response.end(); return; }
   try {
     let body = await readFile(file); const ext = path.extname(file);

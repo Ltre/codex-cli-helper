@@ -1,0 +1,123 @@
+import { Readable } from 'node:stream';
+import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
+import { join } from 'node:path';
+import { posix } from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import { type GatewayExtension, viewer } from '../../packages/gateway-extension.js';
+import { CoreHttp, CoreResponseError } from './core-http.js';
+import { enabledFor, need, settings, WorkflowError, type Settings, type Template } from './config.js';
+import { WorkflowEngine } from './engine.js';
+import { WorkflowStore } from './store.js';
+
+const environmentPattern = /^[0-9a-f]{32}$/;
+const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+function clientRoutes(app: FastifyInstance, engine: WorkflowEngine) {
+  const { store } = engine;
+  app.get('/configuration', async request => {
+    const account = viewer(request).id, config = store.settings();
+    return {
+      module: engine.images.definition, enabled: enabledFor(config, account), defaults: config.defaults,
+      overrides: config.overrides, environments: await engine.environments(account),
+    };
+  });
+  app.get('/instances', request => ({ instances: store.batches(viewer(request).id) }));
+  app.post<{ Body: { environment: string; config: Partial<Template> } }>('/quote', request => {
+    const { environment, config } = request.body ?? {};
+    need(typeof environment === 'string' && environmentPattern.test(environment) && config && typeof config === 'object', '请指定运行环境和工作流参数');
+    return engine.quote(viewer(request).id, environment, config);
+  });
+  app.post<{ Body: { id: string; environment: string; config: Partial<Template> } }>('/instances', request => {
+    const { id, environment, config } = request.body ?? {};
+    need(typeof id === 'string' && uuidPattern.test(id) && typeof environment === 'string' && environmentPattern.test(environment) &&
+      config && typeof config === 'object', '工作流实例参数无效');
+    return engine.create(viewer(request).id, id, environment, config);
+  });
+  app.get<{ Params: { id: string } }>('/instances/:id', request => {
+    const instance = store.batch(viewer(request).id, request.params.id);
+    need(instance, '工作流不存在', 404);
+    return { instance, tasks: store.tasks(instance.id), artifacts: store.artifacts(instance.id) };
+  });
+  app.post<{ Params: { id: string }; Body: { action: string; task?: string; value?: string } }>('/instances/:id/actions', request => {
+    const { action, task, value } = request.body ?? {};
+    const account = viewer(request).id;
+    if (action === 'resume') return engine.resume(account, request.params.id);
+    need(task && action, '请选择会话和操作');
+    return engine.taskAction(account, request.params.id, task, action, value);
+  });
+  app.get<{ Querystring: { after?: string; wait?: string } }>('/deliveries', async (request, reply) => {
+    const account = viewer(request).id;
+    const after = Number(request.query.after ?? 0);
+    need(Number.isSafeInteger(after) && after >= 0, '交付游标无效');
+    if (request.query.wait === '1' && !store.deliveries(account, after).length) {
+      await new Promise<void>(resolve => {
+        const deadline = Date.now() + 10_000;
+        const timer = setInterval(() => {
+          if (Date.now() >= deadline || store.deliveries(account, after).length) done();
+        }, 500).unref();
+        const done = () => { clearInterval(timer); reply.raw.off('close', done); resolve(); };
+        reply.raw.once('close', done);
+      });
+    }
+    const items = store.deliveries(account, after);
+    return { items, cursor: items.at(-1)?.cursor ?? after };
+  });
+  app.get<{ Params: { id: string }; Querystring: { offset?: string; digest?: string } }>('/deliveries/:id/file', async (request, reply) => {
+    const account = viewer(request).id, item = store.delivery(account, request.params.id);
+    need(item?.state === 'available', '服务器成品已不存在', 404);
+    const offset = Number(request.query.offset ?? 0);
+    need(Number.isSafeInteger(offset) && offset >= 0 && offset < item.bytes && item.digest === request.query.digest, '成品版本或断点已经变化', 409);
+    const response = await engine.core.call(account, item.environment, '/files/download', 'GET', undefined, {
+      path: item.path, expected: item.version, offset: String(offset),
+    });
+    const range = response.headers.get('content-range');
+    need(response.status === 206 && response.body && range === `bytes ${offset}-${item.bytes - 1}/${item.bytes}`, '文件传输范围与交付记录不一致', 409);
+    const stream = Readable.fromWeb(response.body as unknown as NodeReadableStream);
+    reply.raw.once('close', () => stream.destroy());
+    return reply.code(206).header('Content-Range', range).header('Content-Length', item.bytes - offset)
+      .header('Content-Disposition', 'attachment').type('application/octet-stream').send(stream);
+  });
+  app.put<{ Params: { id: string }; Body: { receiver: string; digest: string } }>('/deliveries/:id/receipt', request => {
+    const account = viewer(request).id, item = store.delivery(account, request.params.id);
+    const { receiver, digest } = request.body ?? {};
+    need(typeof receiver === 'string' && uuidPattern.test(receiver) && item && item.digest === digest, '接收记录版本无效', 409);
+    store.acknowledge(item.id, receiver, digest);
+    return { ok: true };
+  });
+  app.delete<{ Params: { id: string }; Body: { path?: string; directory?: boolean } }>('/deliveries/:id', request => {
+    const account = viewer(request).id, item = store.delivery(account, request.params.id);
+    const directory = request.body?.directory === true;
+    need(item && (directory ? posix.dirname(item.path) : item.path) === request.body?.path, '服务器路径已变化，请重新确认', 409);
+    return engine.deleteDelivery(account, item.id, directory);
+  });
+}
+const workflow: GatewayExtension = {
+  prefix: 'workflow',
+  async open({ storage, api, credential, audience }) {
+    const abort = new AbortController();
+    const store = new WorkflowStore(join(storage, 'workflow.sqlite'));
+    const engine = new WorkflowEngine(new CoreHttp(api, credential, abort.signal), store, abort);
+    return {
+      routes(app) {
+        const inheritedError = app.errorHandler;
+        app.setErrorHandler((error, request, reply) => {
+          if (error instanceof WorkflowError || error instanceof CoreResponseError)
+            return reply.code(error.statusCode).send({ error: error.message, code: error instanceof CoreResponseError ? error.code : undefined });
+          return inheritedError(error, request, reply);
+        });
+        if (audience === 'admin') {
+          app.get('/settings', () => ({ config: store.settings(), module: engine.images.definition, active: store.active().length }));
+          app.put<{ Body: Settings }>('/settings', request => {
+            const config = settings(request.body);
+            store.configure(config);
+            return { config };
+          });
+        } else {
+          clientRoutes(app, engine);
+          engine.start();
+        }
+      },
+      async close() { await engine.close(); store.db.close(); },
+    };
+  },
+};
+export default workflow;

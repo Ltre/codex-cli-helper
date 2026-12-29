@@ -107,6 +107,11 @@ type desktopUI struct {
 	queueFilter                                                                                 string
 	shownBody                                                                                   *unison.Panel
 	fileTab, taskTab, settingsTab, workspaceTab                                                 *unison.Button
+	receiverTab                                                                                 *unison.Button
+	receiverView, receiverRows                                                                  *unison.Panel
+	receiver                                                                                    *imageReceiver
+	showingReceiver, receiverTimer                                                              bool
+	receiverSignature, receiverError                                                            string
 	workspace                                                                                   *sessionWorkspace
 	loginHeader, loginAccount, accountBar, loginUserRow, loginPassRow                           *unison.Panel
 	passwordToggle                                                                              *unison.Button
@@ -205,6 +210,11 @@ func main() {
 		}
 		return
 	}
+	release, err := acquireDesktopInstance()
+	if err != nil {
+		return
+	}
+	defer release()
 	configureRendering()
 	unison.Start(unison.StartupFinishedCallback(func() {
 		ui, err := startUI(*address)
@@ -435,6 +445,11 @@ func startUI(address string) (*desktopUI, error) {
 	ui.queueView.AddChild(ui.queueToolbar)
 	ui.queueView.AddChild(scroll(ui.queueRows))
 	window.SetContentRect(geom.NewRect(65, 55, 1350, 760))
+	var receiverErr error
+	ui.receiver, receiverErr = loadImageReceiver(dataDir)
+	if receiverErr != nil {
+		ui.receiverError = receiverErr.Error()
+	}
 	ui.configureUpdates(address)
 	ui.checkSessions()
 	ui.display()
@@ -503,15 +518,18 @@ func (ui *desktopUI) display() {
 		ui.header.AddChild(brand)
 		ui.fileTab = flatButton("文件传输", iconFolder, func() {
 			ui.closeWorkspace()
+			ui.showingReceiver = false
 			ui.showingQueue, ui.signingIn = false, false
 			ui.display()
 		})
-		ui.workspaceTab = flatButton("工作区", iconFolder, ui.openWorkspace)
-		ui.taskTab = flatButton("传输任务", iconClock, func() { ui.showingQueue, ui.signingIn = true, false; ui.display() })
+		ui.workspaceTab = flatButton("工作区", iconFolder, func() { ui.showingReceiver = false; ui.openWorkspace() })
+		ui.taskTab = flatButton("传输任务", iconClock, func() { ui.showingReceiver = false; ui.showingQueue, ui.signingIn = true, false; ui.display() })
+		ui.receiverTab = flatButton("生图接收器", iconFolder, ui.openImageReceiver)
 		ui.settingsTab = flatButton("设置", iconGear, ui.showSettings)
 		ui.header.AddChild(ui.fileTab)
 		ui.header.AddChild(ui.workspaceTab)
 		ui.header.AddChild(ui.taskTab)
+		ui.header.AddChild(ui.receiverTab)
 		ui.header.AddChild(ui.settingsTab)
 		spacer := row(1)
 		fill(spacer, false)
@@ -533,8 +551,9 @@ func (ui *desktopUI) display() {
 		surface(ui.header, chromeColor, 0)
 		ui.workspaceTab.SetEnabled(ui.current.selected.ID != "")
 		activeTab(ui.workspaceTab, ui.workspace != nil)
-		activeTab(ui.fileTab, !ui.signingIn && !ui.showingQueue && ui.workspace == nil)
+		activeTab(ui.fileTab, !ui.signingIn && !ui.showingQueue && !ui.showingReceiver && ui.workspace == nil)
 		activeTab(ui.taskTab, !ui.signingIn && ui.showingQueue)
+		activeTab(ui.receiverTab, !ui.signingIn && ui.showingReceiver)
 		setDropdownTitle(ui.accountToggle, ui.current.client.account.Username)
 	}
 	ui.placeUpdatePrompt()
@@ -573,6 +592,10 @@ func (ui *desktopUI) display() {
 	surface(ui.contents, desktopBackground, 0)
 	if ui.workspace != nil {
 		swapBody(ui.workspace.panel)
+	} else if ui.showingReceiver && ui.receiverView != nil {
+		swapBody(ui.receiverView)
+		ui.drawReceiver()
+		ui.refreshReceiver()
 	} else if ui.showingQueue {
 		swapBody(ui.queueView)
 		ui.drawQueue()
@@ -677,6 +700,7 @@ func (ui *desktopUI) showTransferProblem(problem string) {
 }
 
 func (ui *desktopUI) addAccount(client *webClient) {
+	ui.receiver.attach(client)
 	for _, view := range ui.accounts {
 		if view.client.key() == client.key() {
 			for _, task := range ui.tasks {
@@ -790,6 +814,7 @@ func (ui *desktopUI) logout() {
 	if account == nil {
 		return
 	}
+	ui.receiver.detach(account.client)
 	for _, task := range ui.tasks {
 		if task.client != account.client {
 			continue

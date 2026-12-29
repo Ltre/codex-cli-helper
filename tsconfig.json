@@ -4,5 +4,5 @@
     "strict": true, "skipLibCheck": true, "esModuleInterop": true,
     "resolveJsonModule": true, "types": ["node"], "noEmit": true
   },
-  "include": ["apps/server/**/*.ts", "packages/**/*.ts", "test/**/*.ts"]
+  "include": ["apps/server/**/*.ts", "apps/workflow/**/*.ts", "packages/**/*.ts", "test/**/*.ts"]
 }

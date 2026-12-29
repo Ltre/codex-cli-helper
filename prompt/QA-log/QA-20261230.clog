@@ -1,0 +1,217 @@
+[Q-261230-1／工作流中心及日额度]
+项目 codex-cli-helper · dev/2612-s5 · R01
+提问时间 原始提问时间未提供
+首次记录 2026-12-30 01:29:14 +08:00
+归档及回复时间 2026-12-30 02:21:33 +08:00
+关联 doc/dev-progress/status.md · doc/dev-log/dev-20261230.md
+
+[用户问题原文]
+【旧】[Q-261230-1]问：
+
+
+	1、请结合当前项目实际源码，阅读并依据以下两份文档，制定实施方案并完成开发：
+
+		a. `prompt/idea\批量自动化生图存档工作流-261225/业务工作流中心及生图专用工作流 - 需求与技术要点 v3.md`
+		b. `prompt/idea\批量自动化生图存档工作流-261225\resource\Q.md`
+
+		第一份是最终需求与技术规范，作为开发实施的主要依据；第二份是完整讨论记录，用于理解需求演变、已否决方案及最终决策。两份结合阅读，如有冲突，以 v3 为准。
+
+		**严格遵守 v3 第一章的核心架构红线：工作流必须模块化独立运行，通过通用 API 与 CodexCH 核心服务交互，禁止业务耦合、污染核心数据库或直接调用核心内部函数。**
+
+		开发前先核对现有源码及通用 API 能力，识别接口缺口，再按文档完成实现、测试及验收。不得擅自删减需求、恢复已否决方案或扩大改造范围。
+
+	2、前台web设置界面的`Codex额度`区域，要把`本系统今日可用阈值`文案改成`日额度[i]`。其中`[i]`长按或鼠标悬停时，临时以迷你label显示"日额度：当前Codex账号在今日可用的周额度剩余 ${n}%，由后台调控"两秒。为了让`日额度`显示更形象，要将当天可用的周额度`${n}%`以100%换算，并附上进度条组件显示，以蓝色显示剩余进度条长度，以便与codex原生的额度进度条区分开来。
+	
+
+
+# 【新，已优化旧的提示词】[Q-261230-1] CodexCH 通用业务工作流中心及生图专用工作流开发、前台日额度展示优化
+
+
+	## 1. 通用业务工作流中心及生图专用工作流
+
+	a. `prompt/idea\批量自动化生图存档工作流-261225/业务工作流中心及生图专用工作流 - 需求与技术要点 v3.md`
+	b. `prompt/idea\批量自动化生图存档工作流-261225\resource\Q.md`
+
+	第一份是最终需求与技术规范，作为开发实施的主要依据；第二份是完整讨论记录，用于理解需求演变、已否决方案及最终决策。两份结合阅读，如有冲突，以 v3 为准。
+
+	**严格遵守 v3 第一章的核心架构红线：工作流必须模块化独立运行，通过通用 API 与 CodexCH 核心服务交互，禁止业务耦合、污染核心数据库或直接调用核心内部函数。**
+
+	开发前先核对现有源码及通用 API 能力，识别接口缺口，再按文档完成实现、测试及验收。不得擅自删减需求、恢复已否决方案或扩大改造范围。
+
+	## 2. 前台 Web：Codex 额度区域的日额度展示优化
+
+	前台 Web 设置界面的「Codex额度」区域，需要调整现有每日可用阈值的展示方式。
+
+	### 2.1 展示文案调整
+
+	将当前的：
+
+	`此Codex号今日可用阈值：xxxxxxx`
+
+	改为：
+
+	`日额度 [i]`
+
+	其中 `[i]` 为信息提示标记，放在「日额度」文案旁边。
+
+	只有当前 Codex 账号已经设置每日额度限制时，才显示这一项；未设置每日额度限制的账号不显示。
+
+	### 2.2 信息提示交互
+
+	用户对 `[i]` 执行以下任一操作时：
+
+	- 鼠标悬停。
+	- 触屏设备长按。
+
+	临时显示一个迷你 Label，内容为：
+
+	`日额度：当前Codex账号在今日可用的周额度剩余 ${n}%，由后台调控`
+
+	其中 `${n}` 为当前 Codex 账号今日可用的周额度剩余百分点，应直接使用现有账号级每日额度计算结果，不另行计算或引入新的额度算法。
+
+	迷你 Label 显示两秒后自动消失，不需要用户点击关闭。
+
+	### 2.3 增加日额度进度条
+
+	为了让「日额度」更加直观，需要在该区域增加独立的进度条组件。
+
+	显示规则：
+
+	- 将当天可用的周额度剩余值 `${n}%` 放在 `0～100%` 的完整比例尺上展示。
+	- 进度条最大值为 `100%`，当前值为 `${n}%`。
+	- 以蓝色显示剩余进度条长度。
+	- 进度条用于直观展示当前 Codex 账号当天还可以使用的周额度百分点。
+	- 该进度条属于本系统每日额度限制的独立展示，不得与 Codex 官方原生额度进度条混淆。
+
+	**视觉区分要求：**
+
+	当前官方额度展示组件已经有自己的进度条样式。新增的日额度进度条必须在蓝色色调或整体视觉样式上与官方额度进度条具有明显区别，不能直接复制现有官方额度进度条的样式。
+
+	### 2.4 数据及异常状态
+
+	- 直接复用现有 `quota.dailyQuota` 数据。
+	- `limit` 用于判断账号是否已经配置每日额度限制。
+	- `available` 作为当天可用周额度剩余百分点 `${n}`。
+	- `verified` 用于判断当前额度数据是否已经核对成功。
+	- 额度暂时无法核对时，不得伪造数值或显示错误的进度比例；沿用现有额度不可核对状态。
+
+	同一 OpenAI 账号绑定多个运行环境时，仍然显示该账号共享的每日额度状态，不得按运行环境单独计算。
+
+	### 2.5 验收要求
+
+	1. 已设置每日额度限制的账号能够显示「日额度 [i]」。
+	2. 未设置每日额度限制的账号不显示该项目。
+	3. 鼠标悬停及触屏长按 `[i]` 均能触发迷你 Label。
+	4. Label 内容及 `${n}` 数值正确，显示两秒后自动消失。
+	5. 进度条以 100% 为最大值，正确显示当天可用的周额度剩余百分点。
+	6. 蓝色进度条与 Codex 官方额度进度条在视觉上能够明显区分。
+	7. 额度未核对成功时，不显示伪造的数值或进度。
+	8. 不影响现有 Codex 官方额度查询、刷新及额度重置卡功能。
+
+
+注意：本轮开发先仅发布到SG_TEST，另外两台服务器不要发布。
+
+[用户补充]
+等下你完成工作，要列出codexch核心服务跟工作流中心耦合与对接的点都在哪
+专用测试账号 TOTP 动态码 [已脱敏]
+他妈的你自己由服务器权限，直接绕过TOTP得了，别老找我
+
+[可见说明与处理摘要]
+工作流根据 v3 使用独立业务模块及 SQLite，经环回 HTTP 对接核心。只发布 SG_TEST。使用用户提供的动态码完成一次正常登录，资源预检通过，无需重复提供验证码。
+
+[操作与测试]
+Node 174 通过、6 跳过；Windows 原生 16 通过、1 跳过；Chrome 4 组通过。SG_TEST 构建 20261230-54f98b07f12843b8a2d414c77130ebd5，详见 doc/acceptance/20261230-R01-auto-Q-261230-1-工作流与日额度.md。
+
+[AI 正式回答原文]
+本轮仅发布到 **SG_TEST**，Web 构建 `20261230-54f98b07f12843b8a2d414c77130ebd5`。桌面编译版本 `20261230.020708.356`。[CodexCH.exe](</E:/Workspaces/github/Ltre/codex-cli-helper/dist/desktop/SG_TEST/CodexCH.exe>)
+
+已通过正常 TOTP 登录，验证了工作流配置、实例、交付列表和真实资源预检，本轮无需再提供动态码。Node 174 项通过，Windows 原生 16 项通过，Chrome 4 组通过。设置里的「日额度」使用独立蓝色进度条，悬停或长按显示两秒说明。
+
+### 核心服务与工作流的对接点
+
+| 对接点 | 实际依赖 |
+| --- | --- |
+| 模块装载 | Gateway 可选加载 `workflow.js`，共用原 Gateway 进程和监听端口。 |
+| 鉴权 | Web 和桌面请求 `/workflow/api`，沿用现有登录会话与权限校验。模块后端凭进程内凭据，通过部署端口上的 `localhost /api` 调用获准的通用接口。 |
+| 会话与槽位 | 核心负责创建会话、同步标题、提供工作区和回合收据、发送消息及分配槽位。工作流通过已有 `baseOutputDir` 指定产物目录，依据回合完成收据控制审批和下一条消息。 |
+| 文件与计费 | 核心提供目录监听、读写、范围下载、通用删除、费用预估及账号级临时授信。PNG 转换、交付、过期清理和欠费收尾由工作流模块执行。 |
+| 存储与界面 | 工作流状态独立保存在 `extensions/workflow/workflow.sqlite`。核心计费用现有表保存临时额度。打开会话或目录时复用原工作台，Windows 接收器通过工作流交付接口接收，复用现有客户端认证和核心下载能力。 |
+
+完整接口和源码位置见[验收及对接清单](</E:/Workspaces/github/Ltre/codex-cli-helper/doc/acceptance/20261230-R01-auto-Q-261230-1-工作流与日额度.md>)。
+
+SG_TEST 需先配置收尾安全余量才能启动真实生图。实际生图、扣费收尾和到期清理待业务验收。主备线路资源内容校验通过，主线 CDN 的 JS 响应缺少 `Vary`。
+
+```text
+feat: 新增工作流中心、生图接收器和日额度展示
+```
+
+```text
+新增独立工作流存储与调度，经通用 API 对接核心会话、文件及计费。完成本地回归并发布 SG_TEST。
+```
+
+[本次已修改文件与增删行数]
+以起始 HEAD 为基准。表中排除用户随后补充的提示词及截图。
+
+| 动作 | 项目路径 | 新增 | 删除 |
+| --- | --- | ---: | ---: |
+| 新增 | `apps/desktop/image_receiver_ui.go` | +191 | −0 |
+| 新增 | `apps/desktop/image_receiver.go` | +496 | −0 |
+| 新增 | `apps/desktop/instance_other.go` | +5 | −0 |
+| 新增 | `apps/desktop/instance_windows.go` | +29 | −0 |
+| 修改 | `apps/desktop/main.go` | +28 | −3 |
+| 修改 | `apps/desktop/window_controls.go` | +5 | −4 |
+| 修改 | `apps/server/conversations.ts` | +19 | −4 |
+| 修改 | `apps/server/entry.ts` | +4 | −1 |
+| 修改 | `apps/server/files.ts` | +2 | −2 |
+| 修改 | `apps/server/gateway.ts` | +106 | −7 |
+| 修改 | `apps/server/milk-billing.ts` | +32 | −6 |
+| 修改 | `apps/server/runtime-slots.ts` | +2 | −3 |
+| 修改 | `apps/server/task-slots.ts` | +1 | −1 |
+| 修改 | `apps/server/work-meter.ts` | +8 | −0 |
+| 修改 | `apps/server/worker.ts` | +29 | −3 |
+| 修改 | `apps/web/src/AdminConsole.vue` | +6 | −1 |
+| 修改 | `apps/web/src/App.vue` | +44 | −8 |
+| 修改 | `apps/web/src/ClientSettings.vue` | +3 | −4 |
+| 修改 | `apps/web/src/ClientWorkspace.vue` | +1 | −0 |
+| 新增 | `apps/web/src/DailyQuotaMeter.vue` | +73 | −0 |
+| 新增 | `apps/web/src/workflow/AdminWorkflow.vue` | +74 | −0 |
+| 新增 | `apps/web/src/workflow/WorkflowParameters.vue` | +121 | −0 |
+| 新增 | `apps/web/src/workflow/WorkflowWorkbench.vue` | +256 | −0 |
+| 新增 | `apps/workflow/config.ts` | +80 | −0 |
+| 新增 | `apps/workflow/core-http.ts` | +30 | −0 |
+| 新增 | `apps/workflow/engine.ts` | +415 | −0 |
+| 新增 | `apps/workflow/images.ts` | +194 | −0 |
+| 新增 | `apps/workflow/index.ts` | +123 | −0 |
+| 新增 | `apps/workflow/steps.ts` | +58 | −0 |
+| 新增 | `apps/workflow/store.ts` | +153 | −0 |
+| 新增 | `doc/acceptance/20261230-R01-auto-Q-261230-1-工作流与日额度.md` | +33 | −0 |
+| 新增 | `doc/dev-log/dev-20261230.md` | +90 | −0 |
+| 新增 | `doc/dev-progress/acceptance-snapshot/acceptance-20261230-021700.md` | +509 | −0 |
+| 修改 | `doc/dev-progress/acceptance.md` | +4 | −0 |
+| 修改 | `doc/dev-progress/R01.md` | +4 | −0 |
+| 新增 | `doc/dev-progress/status-snapshot/status-20261230-012914.md` | +699 | −0 |
+| 新增 | `doc/dev-progress/status-snapshot/status-20261230-021700.md` | +703 | −0 |
+| 修改 | `doc/dev-progress/status.md` | +8 | −0 |
+| 新增 | `packages/gateway-extension.ts` | +22 | −0 |
+| 新增 | `prompt/QA-log/QA-20261230.clog` | +217 | −0 |
+| 新增 | `prompt/routemap/change-requests/20261230-Q-261230-1-业务工作流与日额度.md` | +7 | −0 |
+| 修改 | `scripts/build.mjs` | +1 | −0 |
+| 新增 | `test/desktop/image_receiver_test.go` | +99 | −0 |
+| 修改 | `test/desktop/run.ps1` | +1 | −0 |
+| 修改 | `test/e2e/chrome-viewport.mjs` | +6 | −1 |
+| 修改 | `test/e2e/daily-quota-browser.mjs` | +24 | −4 |
+| 修改 | `test/e2e/totp-page-fixture.mjs` | +29 | −1 |
+| 新增 | `test/e2e/workflow-browser.mjs` | +39 | −0 |
+| 新增 | `test/workflow.test.ts` | +225 | −0 |
+| 修改 | `tsconfig.json` | +1 | −1 |
+
+[可复制 Git title]
+~~~text
+feat: 新增工作流中心、生图接收器和日额度展示
+~~~
+
+[可复制 Git description]
+~~~text
+新增独立工作流存储与调度，经通用 API 对接核心会话、文件及计费。完成本地回归并发布 SG_TEST。
+分支、暂存、提交及推送均未执行。
+~~~

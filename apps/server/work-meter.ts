@@ -21,6 +21,14 @@ export class WorkMeter {
   didSend(owner: string, operation: string) {
     return this.db.prepare("SELECT turn FROM worker_work_events WHERE owner=? AND operation=? AND kind='sent'").get(owner, operation);
   }
+  receipt(owner: string, session: string, operation: string) {
+    const sent = this.db.prepare("SELECT turn FROM worker_work_events WHERE owner=? AND session=? AND operation=? AND kind='sent'")
+      .get(owner, session, operation);
+    if (!sent) return { state: 'missing' };
+    const finish = this.db.prepare("SELECT bytes FROM worker_work_events WHERE owner=? AND session=? AND turn=? AND kind='finish'")
+      .get(owner, session, sent.turn);
+    return { turn: String(sent.turn), state: !finish ? 'running' : finish.bytes === 1 ? 'completed' : 'interrupted' };
+  }
   list(owner: string, after: number) {
     return this.db.prepare('SELECT * FROM worker_work_events WHERE owner=? AND seq>? ORDER BY seq LIMIT 300').all(owner, after);
   }

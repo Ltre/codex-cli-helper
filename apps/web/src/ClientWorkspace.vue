@@ -571,6 +571,7 @@ function compressionDirectory(target: string) {
     if (narrow.value) showTab('files');
   });
 }
+defineExpose({ openSession: choose, openUploadDirectory: compressionDirectory });
 watch(panelMode, () => { fileMenu.value = undefined; clearFileHold(); });
 onUnmounted(clearFileHold);
 const subagents = ref<{ id: string; nativeId?: string; title: string; marker: string; revision?: string; state?: string }[]>([]);

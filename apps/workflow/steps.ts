@@ -1,0 +1,58 @@
+import type { Batch, Artifact, Task, WorkflowStore } from './store.js';
+import type { Step } from './config.js';
+
+export function eligible(step: Step, sources: Map<string, Set<string>>, artifacts: Artifact[], selected: Set<string>, ended: boolean,
+  approvals = new Map<string, Set<string>>()) {
+  const available = step.inputs.map(input => sources.get(input) ?? new Set<string>());
+  if (step.trigger === 'complete' && !ended || available.length > 1 && available.some(input => !input.size)) return [];
+  const merged = new Set(available.flatMap(set => [...set]));
+  const remaining = artifacts.filter(item => merged.has(item.id) && !selected.has(item.id + ':' + item.digest) &&
+    (step.trigger !== 'match' || (!step.extension || item.source.toLowerCase().endsWith(step.extension.toLowerCase())) &&
+      (!step.approval || approvals.get(item.task)?.has(step.approval))));
+  if (step.trigger !== 'count' || ended) return remaining;
+  return remaining.slice(0, Math.floor(remaining.length / step.every!) * step.every!);
+}
+
+export async function applySteps(batch: Batch, tasks: Task[], pieces: Artifact[], ended: boolean, store: WorkflowStore, verify: (item: Artifact) => Promise<void>) {
+  const useful = pieces.filter(item => ['processed', 'available'].includes(item.state) && item.digest && item.output && item.outputVersion);
+  const current = new Map(useful.map(item => [item.id, item.digest]));
+  const memberships = store.members(batch.id);
+  const approvals = new Map(tasks.map(task => [task.id, new Set(task.approvals.map(item => item.result))]));
+  const sources = new Map([['images', new Set(useful.map(item => item.id))]]);
+  for (const step of batch.config.steps) {
+    const used = memberships.filter(row => row.step === step.id);
+    const prior = new Set(used.map(row => row.artifact + ':' + row.version));
+    const output = new Set(used.filter(row => current.get(row.artifact) === row.version).map(row => row.artifact));
+    for (const item of eligible(step, sources, useful, prior, ended, approvals)) {
+      const task = tasks.find(value => value.id === item.task);
+      if (!task?.session) continue;
+      if (step.action === 'verify') {
+        try {
+          await verify(item);
+          if (item.stepError === step.id) {
+            item.stepError = undefined;
+            store.saveArtifact(item);
+          }
+        } catch {
+          item.stepError = step.id;
+          store.saveArtifact(item);
+          continue;
+        }
+      }
+      const session = task.session;
+      store.transaction(() => {
+        if (step.action === 'deliver') {
+          const prior = store.delivery(batch.customer, item.id);
+          if (prior?.state !== 'available' || prior.digest !== item.digest || prior.version !== item.outputVersion) {
+            store.saveDelivery({ id: item.id, batch: batch.id, environment: batch.environment, session, directory: task.directory,
+              path: item.output!, bytes: item.bytes!, digest: item.digest!, version: item.outputVersion!, state: 'available' }, batch.customer);
+          }
+          store.saveArtifact({ ...item, state: 'available' });
+        }
+        store.markStep(batch.id, step.id, item);
+      });
+      output.add(item.id);
+    }
+    sources.set(step.id, output);
+  }
+}

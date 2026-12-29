@@ -66,7 +66,7 @@ export class TaskSlots {
         requireValue(quote.total === settlement?.total && JSON.stringify(quote.previous) === JSON.stringify(settlement?.previous),
           '槽位有效期或结算金额已变化，请重新核对', 409);
         const balance = paid.wallet(account);
-        requireValue(quote.total <= 0 || balance.available - quote.total >= 20, '扣除后用户余额低于20g，将影响客户使用', 409);
+        requireValue(quote.total <= 0 || paid.spendable(account) - quote.total >= 20, '扣除后用户余额低于20g，将影响客户使用', 409);
         requireValue(balance.balance - quote.total <= 1_000_000_000, '退还后奶粉余额超过上限', 409);
         if (quote.total) {
           const updated = this.db.prepare('UPDATE accounts SET milk=milk-? WHERE id=? RETURNING milk').get(quote.total, account)!;

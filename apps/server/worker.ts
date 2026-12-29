@@ -514,6 +514,11 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
   app.post('/files/folder', async request => files.mkdir((request.body as any)?.path));
   app.post('/files/rename', async request => files.rename((request.body as any)?.source, (request.body as any)?.destination, (request.body as any)?.expected));
   app.post('/files/trash', async request => files.remove((request.body as any)?.path, (request.body as any)?.expected));
+  app.delete('/files/item', async request => {
+    const { path, expected } = (request.body ?? {}) as { path?: string; expected?: string };
+    const removed = await files.remove(path!, expected);
+    return files.emptyTrash(removed.id);
+  });
   app.post('/files/batch', async request => {
     const { operation, items, target } = (request.body ?? {}) as any;
     return files.batch(operation, items, target, storageLimit(request));
@@ -591,14 +596,26 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
   });
   app.get('/files/download', async (request, reply) => {
     const handle = await files.upload.read((request.query as any).path);
-    try { checkVersion(await handle.stat(), (request.query as any).expected); }
+    let start = 0, end: number | undefined;
+    try {
+      const stat = await handle.stat(), query = request.query as { expected?: string; offset?: string; length?: string };
+      checkVersion(stat, query.expected);
+      if (query.offset !== undefined || query.length !== undefined) {
+        start = Number(query.offset ?? 0);
+        const length = Number(query.length ?? (stat.size - start));
+        requireValue(Number.isSafeInteger(start) && start >= 0 && start < stat.size &&
+          Number.isSafeInteger(length) && length > 0, '文件下载范围无效', 416);
+        end = Math.min(start + length, stat.size) - 1;
+        reply.code(206).header('Content-Range', `bytes ${start}-${end}/${stat.size}`).header('Content-Length', end - start + 1);
+      }
+    }
     catch (error) { await handle.close(); throw error; }
     const name = String((request.query as any).path).split('/').pop()!;
     reply.header('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(name));
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Content-Security-Policy', "sandbox; default-src 'none'");
     reply.type('application/octet-stream');
-    return reply.send(handle.createReadStream({ autoClose: true }));
+    return reply.send(handle.createReadStream({ start, end, autoClose: true }));
   });
   let archiveJobs = 0;
   app.get('/files/folder-download', async (request, reply) => {
@@ -721,7 +738,11 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
     requireValue(typeof child === 'string' && /^[a-f0-9]{64}$/.test(child), '子代理标识无效');
     return conversations.subagentReadMarker((request.params as any).id, child);
   });
-  app.post('/sessions', async request => conversations.create((request.body as any)?.preferences));
+  app.post('/sessions', async request => {
+    const { preferences, requestId } = (request.body ?? {}) as Record<string, unknown>;
+    requireValue(requestId === undefined || isPaidOperation(requestId), '会话创建标识无效');
+    return conversations.create(preferences, owner(request), requestId as string | undefined);
+  });
   app.delete('/sessions/:id', async request => conversations.remove((request.params as any).id, owner(request)));
   app.post('/sessions/:id/hide', async request => conversations.hide((request.params as any).id));
   app.put('/sessions/:id/pin', async request => { requireValue(typeof (request.body as any)?.pinned === 'boolean', '置顶状态无效'); return conversations.pin((request.params as any).id, (request.body as any).pinned); });
@@ -743,6 +764,11 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
     reply.raw.once('close', cancel);
     try { return await conversations.waitLive((request.params as any).id, owner(request), revision, abort.signal); }
     finally { reply.raw.off('close', cancel); }
+  });
+  app.get<{ Params: { id: string; operation: string } }>('/sessions/:id/operations/:operation', async request => {
+    const { id, operation } = request.params;
+    requireValue(isPaidOperation(operation), '消息标识无效');
+    return meter.receipt(owner(request), id, operation);
   });
   app.get('/sessions/:id/preferences', async request => conversations.getPreferences((request.params as any).id));
   app.post('/sessions/:id/compact', async request => {

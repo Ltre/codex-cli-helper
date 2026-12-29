@@ -250,7 +250,11 @@ export class Conversations {
   }
   async getWorkspace(id: string) {
     await this.thread(id);
-    return { path: this.workspaceBinding(id) };
+    const binding = this.workspaceBinding(id);
+    const name = this.db.prepare('SELECT directory FROM web_session_default_workspaces WHERE id=?').get(id)?.directory;
+    const relative = binding ? workspaceDirectory(binding, '') :
+      typeof name === 'string' ? path.join(defaultWorkspaceBase, name) : undefined;
+    return { path: binding, cwd: relative && path.join(this.config.homeDir, relative) };
   }
   private workspaceBinding(id: string) {
     return (this.db.prepare('SELECT directory FROM web_session_workspaces WHERE id=?').get(id)?.directory as string | undefined) ?? null;
@@ -579,7 +583,18 @@ export class Conversations {
     requireValue(typeof nativeId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(nativeId), 'CLI返回无效会话ID', 502);
     return nativeId as string;
   }
-  async create(preferences?: unknown) {
+  private readonly creating = new Map<string, Promise<{ id: string }>>();
+  async create(preferences?: unknown, owner?: string, requestKey?: string) {
+    if (!requestKey) return this.createThread(preferences);
+    const id = createHash('sha256').update('session-create:' + owner + ':' + requestKey).digest('hex');
+    if (this.db.prepare('SELECT id FROM web_threads WHERE id=?').get(id)) return { id };
+    const existing = this.creating.get(id);
+    if (existing) return existing;
+    const pending = this.createThread(preferences, id).finally(() => this.creating.delete(id));
+    this.creating.set(id, pending);
+    return pending;
+  }
+  private async createThread(preferences?: unknown, requestedId?: string) {
     const root = await this.cwd(), directory = await this.allocateDefaultWorkspace(root);
     const cwd = path.join(root, directory);
     let cli: Codex | undefined, registered = false;
@@ -587,7 +602,7 @@ export class Conversations {
       cli = this.open(cwd);
       await cli.ready;
       const nativeId = await this.startThread(cli, cwd);
-      const id = createHash('sha256').update('web:' + nativeId).digest('hex');
+      const id = requestedId ?? createHash('sha256').update('web:' + nativeId).digest('hex');
       this.db.exec('BEGIN IMMEDIATE');
       try {
         this.db.prepare('INSERT INTO web_threads(id,native_id,title,modified,pending_first_turn) VALUES(?,?,?,?,1)').run(id, nativeId, '新会话', new Date().toISOString());
@@ -1068,7 +1083,7 @@ export class Conversations {
       live.busy = false; live.status = error ? '未完成' : '已完成'; live.error = error;
       if (live.turnId) {
         try { this.usage?.finish(live.turnId); } catch { /* Statistics cannot stop a turn. */ }
-        this.meter?.record(owner, id, live.turnId, operation, 'finish', live.turnId + ':finish');
+        this.meter?.record(owner, id, live.turnId, operation, 'finish', live.turnId + ':finish', Date.now(), error ? 2 : 1);
         for (const key of job.metered) this.meter?.record(owner, id, live.turnId, key, 'release', key + ':release');
       }
       for (const step of live.progress) {

@@ -324,7 +324,12 @@ try {
   if (process.argv.some(arg => arg.startsWith('--check-daily-quota-'))) {
     const { checkDailyQuota } = await import('./daily-quota-browser.mjs');
     featureChecks = await checkDailyQuota(send, process.argv.includes('--check-daily-quota-admin'),
-      process.argv.includes('--check-daily-quota-configured'));
+      process.argv.includes('--check-daily-quota-configured') || process.argv.includes('--check-daily-quota-unverified'),
+      process.argv.includes('--check-daily-quota-unverified'));
+  }
+  if (process.argv.includes('--check-workflow')) {
+    const { checkWorkflow } = await import('./workflow-browser.mjs');
+    featureChecks = await checkWorkflow(send);
   }
   if (process.argv.includes('--check-q261220-2')) {
     const { checkWorkspaceShortcuts } = await import('./workspace-shortcuts-browser.mjs');

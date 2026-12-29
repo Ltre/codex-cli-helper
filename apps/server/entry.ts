@@ -14,7 +14,10 @@ async function main() {
     const config = await jsonFile<GatewayConfig>(process.env.APP_CONFIG || '/etc/codex-web-monitor/gateway.json');
     requireValue(config.host === '127.0.0.1' && config.port === 3210, 'Gateway只能监听固定回环端口', 500);
     requireValue((config.adminPort ?? 3211) === 3211, '后台只能监听固定回环端口', 500);
-    const client = await gateway(config, undefined, 'client'), admin = await gateway(config, undefined, 'admin');
+    const moduleUrl = new URL('./workflow.js', import.meta.url).href;
+    const extension = async () => (await import(moduleUrl)).default;
+    const client = await gateway(config, undefined, 'client', undefined, undefined, extension);
+    const admin = await gateway(config, undefined, 'admin', undefined, undefined, extension);
     await client.listen({ host: config.host, port: config.port });
     try { await admin.listen({ host: config.host, port: config.adminPort ?? 3211 }); }
     catch (error) { await client.close(); await admin.close(); throw error; }

@@ -21,7 +21,11 @@ const CustomerFinance = defineAsyncComponent(() => import('./CustomerFinance.vue
 const HomeStorage = defineAsyncComponent(() => import('./HomeStorage.vue'));
 const homeAccount = ref<any>();
 const deviceAccount = ref<{ id: number; username: string }>();
-const props = defineProps<{ request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any> }>();
+const props = defineProps<{
+  request: (url: string, method?: string, body?: any, signal?: AbortSignal) => Promise<any>;
+  workflowRequest: (url: string, method?: string, body?: unknown) => Promise<any>;
+}>();
+const AdminWorkflow = defineAsyncComponent(() => import('./workflow/AdminWorkflow.vue'));
 const accounts = ref<any[]>([]), workers = ref<any[]>([]), users = ref<any[]>([]), audit = ref<any[]>([]), tab = ref('accounts');
 const name = ref(''), password = ref(''), linuxName = ref(''), linuxPassword = ref(''), forAccount = ref<number>();
 const pending = reactive<Record<string, boolean>>({}), notices = reactive<Record<string, { text: string; type: 'success' | 'error' }>>({});
@@ -704,6 +708,7 @@ onUnmounted(() => {
       <el-tab-pane label="通用工单" name="general-tickets"><AdminGeneralTickets v-if="tab === 'general-tickets'" :request="tabRequest" /></el-tab-pane>
       <el-tab-pane label="Codex 用量" name="codex-usage"><CodexUsagePanel v-if="tab === 'codex-usage'" admin :request="tabRequest" /></el-tab-pane>
       <el-tab-pane label="Codex 账号池" name="codex-pool"><CodexPoolPanel v-if="tab === 'codex-pool'" :request="tabRequest" /></el-tab-pane>
+      <el-tab-pane label="工作流中心" name="workflow"><AdminWorkflow v-if="tab === 'workflow'" :request="workflowRequest" :customers="accounts" /></el-tab-pane>
       <el-tab-pane label="备份与还原" name="backups"><AdminBackups v-if="tab === 'backups'" :request="tabRequest" /></el-tab-pane>
       <el-tab-pane label="配额管理" name="reserve">
         <section class="admin-panel">

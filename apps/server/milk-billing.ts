@@ -349,7 +349,7 @@ export class MilkBilling {
       const next = update();
       const baseFee = next.baseFee ?? 0, total = next.amount + baseFee;
       const additional = next.reserve + total - (hold.amount - hold.amount_settled);
-      if (additional > 0 && this.wallet(account).available < additional)
+      if (additional > 0 && this.spendable(account) < additional)
         throw new AppError(409, '可用奶粉不足，已暂停传输', 'MILK_INSUFFICIENT');
       const charge = (amount: number, purpose: string, event: string) => {
         if (!amount) return;
@@ -390,7 +390,7 @@ export class MilkBilling {
       requireValue(price.quota === current && option,
         '扩容档位或差价已变化，赠送及非标准容量请联系管理员', 409);
       const amount = option.amount;
-      if (this.wallet(account).available < amount) throw new AppError(409, '可用奶粉余额不足', 'MILK_INSUFFICIENT');
+      if (this.spendable(account) < amount) throw new AppError(409, '可用奶粉余额不足', 'MILK_INSUFFICIENT');
       const now = Date.now();
       this.db.prepare('UPDATE accounts SET milk=milk-?,storage_quota=? WHERE id=?').run(amount, target, account);
       this.db.prepare('INSERT INTO milk_storage_entitlements VALUES(?,?,?) ON CONFLICT(account_id) DO UPDATE SET quota=excluded.quota,operation_id=excluded.operation_id').run(account, target, id);
@@ -406,6 +406,30 @@ export class MilkBilling {
       FROM accounts WHERE id=? AND admin=0`).get(id) as { balance: number; frozen: number } | undefined;
     requireValue(row, '客户账号不存在', 404);
     return { ...row, available: row.balance - row.frozen };
+  }
+  temporaryCredit(account: number): { key: string; limit: number; expires: number } | null {
+    const row = this.db.prepare('SELECT value FROM milk_billing_settings WHERE key=?').get('temporary_credit:' + account);
+    if (!row) return null;
+    const credit = JSON.parse(String(row.value)) as { key: string; limit: number; expires: number };
+    return credit.expires > Date.now() ? credit : null;
+  }
+  setTemporaryCredit(account: number, key: string, limit: number | null) {
+    return this.atomically(() => {
+      this.wallet(account);
+      const current = this.temporaryCredit(account), setting = 'temporary_credit:' + account;
+      requireValue(!current || current.key === key, '账号已有其他临时信用额度生效', 409);
+      if (limit === null) {
+        this.db.prepare('DELETE FROM milk_billing_settings WHERE key=?').run(setting);
+        return null;
+      }
+      const next = { key, limit, expires: Date.now() + 5 * 60_000 };
+      this.db.prepare('INSERT INTO milk_billing_settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+        .run(setting, JSON.stringify(next));
+      return next;
+    });
+  }
+  spendable(account: number) {
+    return this.wallet(account).available + (this.temporaryCredit(account)?.limit ?? 0);
   }
   chargeMessage(account: number, hold: string, event: string, kind: 'sent' | 'commentary' | 'final', at: number) {
     return this.atomically(() => {
@@ -454,8 +478,9 @@ export class MilkBilling {
   private openMessageHold(account: number, id: string) {
     const previous = this.getHold(id);
     const { sent, commentary, final, debt } = this.prices().prices;
+    const limit = this.temporaryCredit(account)?.limit ?? debt;
     return this.openHold(account, id, 'codex_turn', previous?.amount ?? Math.max(15, sent + final), () =>
-      this.db.prepare('INSERT INTO milk_turn_prices VALUES(?,?,?,?,?)').run(id, sent, commentary, final, debt));
+      this.db.prepare('INSERT INTO milk_turn_prices VALUES(?,?,?,?,?)').run(id, sent, commentary, final, limit));
   }
   holdAmount(id: string) { return this.getHold(id)?.amount; }
   private openHold(account: number, id: string, purpose: string, amount: number, apply?: () => void) {
@@ -465,7 +490,7 @@ export class MilkBilling {
         requireValue(prior.account_id === account && prior.purpose === purpose && prior.amount === amount, '计费授权标识冲突', 409);
         return prior.state;
       }
-      if (this.wallet(account).available < amount) throw new AppError(409, '可用奶粉余额不足', 'MILK_INSUFFICIENT');
+      if (this.spendable(account) < amount) throw new AppError(409, '可用奶粉余额不足', 'MILK_INSUFFICIENT');
       const time = Date.now();
       this.db.prepare("INSERT INTO milk_holds VALUES(?,?,?,?,'open',0,?,?)").run(id, account, purpose, amount, time, time);
       apply?.();
@@ -482,8 +507,9 @@ export class MilkBilling {
       requireValue(row.state === 'open', '计费授权已经释放', 409);
       apply?.();
       const now = Date.now();
-      const changed = this.db.prepare('UPDATE accounts SET milk=milk-? WHERE id=? AND (milk>=? OR ?=\'image_compression\')')
-        .run(amount, account, amount, row.purpose);
+      const credit = this.temporaryCredit(account);
+      const changed = this.db.prepare('UPDATE accounts SET milk=milk-? WHERE id=? AND (milk>=? OR (? IS NULL AND ?=\'image_compression\'))')
+        .run(amount, account, amount - (credit?.limit ?? 0), credit?.limit ?? null, row.purpose);
       requireValue(changed.changes === 1, '账户余额已变化，待核对', 409);
       this.db.prepare("UPDATE milk_holds SET state='settled',amount_settled=?,updated=? WHERE id=?").run(amount, now, id);
       const balance = this.wallet(account);

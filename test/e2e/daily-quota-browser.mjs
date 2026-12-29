@@ -1,5 +1,5 @@
-export async function checkDailyQuota(send, admin, configured) {
-  const test = async ({ admin, configured }) => {
+export async function checkDailyQuota(send, admin, configured, unverified) {
+  const test = async ({ admin, configured, unverified }) => {
     const wait = async (condition, message) => {
       const deadline = performance.now() + 8000;
       while (performance.now() < deadline) {
@@ -42,11 +42,31 @@ export async function checkDailyQuota(send, admin, configured) {
       return panel?.textContent.includes('81%') && panel;
     }, '官方周额度未显示');
     const threshold = settings.querySelector('.daily-quota');
-    if (configured ? !threshold?.textContent.includes('此Codex号今日可用阈值：16 %') : !!threshold)
+    if (configured ? !threshold?.textContent.includes('日额度') : !!threshold)
       throw Error('前台阈值状态与配置不一致');
+    if (configured) {
+      const progress = threshold.querySelector('[role="progressbar"]');
+      if (unverified) {
+        if (progress || !threshold.textContent.includes('暂无法核对')) throw Error('未核对额度仍显示数值');
+        return { dailyThreshold: 'unverified' };
+      }
+      if (progress?.getAttribute('aria-valuenow') !== '16' || progress?.getAttribute('aria-valuemax') !== '100' ||
+          progress.firstElementChild.style.width !== '16%')
+        throw Error('日额度没有按 100% 比例尺显示');
+      const info = threshold.querySelector('button');
+      const content = '日额度：当前Codex账号在今日可用的周额度剩余 16%，由后台调控';
+      const tip = () => threshold.querySelector('[role="tooltip"]')?.textContent.trim();
+      for (const [type, pointerType] of [['pointerenter', 'mouse'], ['pointerdown', 'touch']]) {
+        info.dispatchEvent(new PointerEvent(type, { pointerType }));
+        await wait(() => tip() === content, '日额度提示内容不匹配');
+        const started = performance.now();
+        await wait(() => !tip(), '日额度提示没有自动关闭');
+        if (performance.now() - started < 1880 || performance.now() - started > 2300) throw Error('日额度提示关闭时间不正确');
+      }
+    }
     return { dailyThreshold: configured ? 'shown' : 'hidden' };
   };
-  const result = await send('Runtime.evaluate', { expression: '(' + test.toString() + ')(' + JSON.stringify({ admin, configured }) + ')',
+  const result = await send('Runtime.evaluate', { expression: '(' + test.toString() + ')(' + JSON.stringify({ admin, configured, unverified }) + ')',
     awaitPromise: true, returnByValue: true });
   if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
   return result.result.value;

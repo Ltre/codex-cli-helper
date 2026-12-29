@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { ElNotification } from 'element-plus';
 import AdminConsole from './AdminConsole.vue';
 import ClientWorkspace from './ClientWorkspace.vue';
@@ -46,6 +46,28 @@ let supportToken = supportPage ? window.location.hash.slice(1) : '';
 if (supportPage) window.history.replaceState(null, '', '/');
 const separatePage = desktopPage || referencePage;
 const settings = ref(false), signingOut = ref(false);
+const WorkflowWorkbench = defineAsyncComponent(() => import('./workflow/WorkflowWorkbench.vue'));
+const workflowOpen = ref(typeof window !== 'undefined' && /^\/workflow\/?$/.test(window.location.pathname));
+const workflowVisited = ref(workflowOpen.value);
+const workbench = ref<InstanceType<typeof ClientWorkspace>>();
+function setWorkflow(open: boolean) {
+  workflowOpen.value = open;
+  if (open) { settings.value = false; workflowVisited.value = true; }
+  history.replaceState(history.state, '', (open ? '/workflow' : '/') + location.search + location.hash);
+}
+async function openWorkflowTarget(environment: string, target: string, type: 'session' | 'directory') {
+  if (!environments.value.some(item => item.id === environment)) {
+    error.value = '此工作流的运行环境当前不可用';
+    setWorkflow(false);
+    return;
+  }
+  selectEnvironment(environment);
+  setWorkflow(false);
+  await nextTick();
+  if (activeEnvironment.value !== environment) return;
+  if (type === 'session') await workbench.value?.openSession(target);
+  else workbench.value?.openUploadDirectory(target);
+}
 const settingsPanel = ref<InstanceType<typeof ClientSettings>>();
 const walletOpen = ref(false);
 type BillingGuide = 'storage' | 'milk';
@@ -119,8 +141,9 @@ function codexLoggedOut(environment: string) {
   codexAuthRevision.value[environment] = (codexAuthRevision.value[environment] ?? 0) + 1;
 }
 function brandHome(event: MouseEvent) {
-  if (!settings.value || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  if (!settings.value && !workflowOpen.value || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
+  if (workflowOpen.value) setWorkflow(false);
   settings.value = false;
 }
 let identityEpoch = 0, statusTimer: ReturnType<typeof setInterval>;
@@ -165,7 +188,7 @@ watch([totpUri, totpName, totpAccountName], async ([uri, name, accountName]) => 
     if (version === qrVersion) totpQr.value = image;
   } catch (e: any) { if (version === qrVersion) totpNameError.value = e.message || '二维码生成失败'; }
 });
-async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal) {
+async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal, prefix = '/api') {
   const epoch = identityEpoch;
   const blocked = () => signingOut.value && url !== '/logout' && url !== '/me';
   if (blocked()) throw sessionAborted();
@@ -176,7 +199,7 @@ async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal
   }
   const send = () => {
     if (epoch !== identityEpoch || blocked()) throw sessionAborted();
-    return fetch('/api' + url, { method, signal, cache: 'no-store', credentials: 'same-origin', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), 'x-csrf-token': csrf.value }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return fetch(prefix + url, { method, signal, cache: 'no-store', credentials: 'same-origin', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), 'x-csrf-token': csrf.value }, body: body === undefined ? undefined : JSON.stringify(body) });
   };
   const response = await (adminRead && signal ? retryAdminRead(send, signal) : send());
   const value = await response.json().catch(error => {
@@ -208,6 +231,9 @@ async function api(url: string, method = 'GET', body?: any, signal?: AbortSignal
     else refreshBalance();
   }
   return value;
+}
+function workflowRequest(path: string, method = 'GET', body?: unknown, signal?: AbortSignal) {
+  return api(path, method, body, signal, '/workflow/api');
 }
 type SessionProbe = 'missing' | 'expired' | 'uncertain';
 let expiryCheck: Promise<SessionProbe> | undefined;
@@ -506,6 +532,12 @@ onUnmounted(() => {
     <a v-if="surface !== 'admin'" class="brand brand-home" href="/" aria-label="Codex 托儿所" @click="brandHome"><img class="client-brand-icon" src="/favicon.png" alt="" width="36" height="36"><strong>Codex 托儿所</strong></a>
     <a v-else class="brand brand-home" href="/"><span class="brand-mark" aria-hidden="true">&gt;_</span><div><strong>Codex 辅助工作台</strong><small>管理后台</small></div></a>
     <div v-if="account" class="header-user">
+    <el-button v-if="!separatePage && !account.admin && account.enabled" circle text aria-label="工作流工作台" title="工作流工作台" @click="setWorkflow(true)">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+        <rect x="9" y="3" width="6" height="5" rx="1" /><rect x="3" y="16" width="6" height="5" rx="1" /><rect x="15" y="16" width="6" height="5" rx="1" />
+        <path d="M12 8v4m-6 4v-4h12v4" />
+      </svg>
+    </el-button>
     <el-button v-if="!account.admin && account.enabled" circle text aria-label="设置" title="设置" @click="settings = !settings">
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 3h4l.6 2.5 2 .9 2.3-1.2 2 3.5-1.8 1.8.2 2.3 2 1.6-2 3.5-2.5-.8-2 1-.8 2.6h-4l-.6-2.5-2-.9-2.3 1.2-2-3.5L5 13.5l-.2-2.3-2-1.6 2-3.5 2.5.8 2-1z"/><circle cx="12" cy="12" r="3"/></svg>
     </el-button>
@@ -553,7 +585,7 @@ onUnmounted(() => {
       <el-form @submit.prevent="confirmTotp"><el-form-item label="身份验证器动态码"><el-input v-model="totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code" /></el-form-item><el-button native-type="submit" type="primary" :disabled="!totpQr">验证并完成绑定</el-button></el-form>
     </template>
   </main>
-  <AdminConsole v-else-if="account.admin" :request="api" />
+  <AdminConsole v-else-if="account.admin" :request="api" :workflow-request="workflowRequest" />
   <main v-else-if="!account.enabled" class="login"><h1>账号无效</h1><p>{{ account.reason }}</p></main>
   <DesktopDownload v-else-if="desktopPage" :request="api" />
   <FileReferencePage v-else-if="referencePage" :request="api" />
@@ -568,13 +600,17 @@ onUnmounted(() => {
     <el-button @click="run(refreshEnvironments)">检查绑定</el-button>
     <el-button v-if="activeEnvironment && environments.length === 1" type="primary" @click="selectEnvironment(environments[0].id)">切换到 {{ environments[0].label }}</el-button>
   </main>
-  <div v-if="!separatePage && account && !account.admin && account.enabled" :inert="settings || undefined">
+  <div v-if="!separatePage && account && !account.admin && account.enabled" :inert="settings || workflowOpen || undefined">
     <KeepAlive :key="account.id" :max="8">
-      <ClientWorkspace v-if="availableEnvironment" :key="account.id + ':' + activeEnvironment" :request="api" :csrf="csrf" :account-id="account.id" :environment="activeEnvironment" :compact-composer="clientTheme === 'mercury-gray-3'"
-        :environment-label="environments.find(item => item.id === activeEnvironment)?.label" :auth-revision="codexAuthRevision[activeEnvironment] || 0" :covered="settings || Boolean(screensaver)"
+      <ClientWorkspace v-if="availableEnvironment" ref="workbench" :key="account.id + ':' + activeEnvironment" :request="api" :csrf="csrf" :account-id="account.id" :environment="activeEnvironment" :compact-composer="clientTheme === 'mercury-gray-3'"
+        :environment-label="environments.find(item => item.id === activeEnvironment)?.label" :auth-revision="codexAuthRevision[activeEnvironment] || 0" :covered="settings || workflowOpen || Boolean(screensaver)"
         @wallet="applyWallet" @storage-limit="offerBillingGuide('storage')" @recharge-needed="offerBillingGuide('milk')" />
     </KeepAlive>
   </div>
+  <WorkflowWorkbench v-if="workflowVisited && !separatePage && account && !account.admin && account.enabled"
+    :key="account.id" :visible="workflowOpen" :environment="activeEnvironment" :request="workflowRequest"
+    @close="setWorkflow(false)" @session="(environment, id) => run(() => openWorkflowTarget(environment, id, 'session'))"
+    @directory="(environment, path) => run(() => openWorkflowTarget(environment, path, 'directory'))" />
   <button v-if="screensaver" type="button" class="client-screensaver" aria-label="退出屏保" @click="screensaver = ''" @keydown.esc="screensaver = ''">
     <img :src="screensaver" alt="">
     <span class="debug-help">

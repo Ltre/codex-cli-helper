@@ -190,9 +190,8 @@ export class RuntimeSlots {
         this.db.prepare('INSERT INTO milk_payment_receipts VALUES(?,?,?,?,?,?,?,?)')
           .run(receipt.reference, account, 'runtime', receipt.yuan, 0, quote.total, null, Date.now());
       } else {
-        const wallet = this.billing.wallet(account);
-        requireValue(quote.total <= 0 || wallet.available >= quote.total, '可用奶粉不足', 409);
-        requireValue(wallet.balance - quote.total <= 1_000_000_000, '退还后奶粉余额超过上限', 409);
+        requireValue(quote.total <= 0 || this.billing.spendable(account) >= quote.total, '可用奶粉不足', 409);
+        requireValue(this.billing.wallet(account).balance - quote.total <= 1_000_000_000, '退还后奶粉余额超过上限', 409);
       }
       const save = this.db.prepare(`INSERT INTO runtime_slot_months VALUES(?,?,?,?,NULL)
         ON CONFLICT(account,month) DO UPDATE SET slots=excluded.slots,paid=excluded.paid,valid_until=NULL`);

@@ -1,0 +1,153 @@
+import { DatabaseSync } from 'node:sqlite';
+import type { Settings, SlotMode, Template } from './config.js';
+import { defaultSettings } from './config.js';
+
+export type State = 'running' | 'closing' | 'suspended' | 'done' | 'partial';
+export type TaskState = 'new' | 'ready' | 'starting' | 'running' | 'slot' | 'approve' | 'done' | 'failed' | 'stopped';
+export type Batch = {
+  id: string; customer: number; environment: string; directory: string; created: number; phase: State; rootReady: boolean;
+  cleaned: boolean; scannedAt: number; estimate: number; config: Template; error?: string;
+};
+export type Task = {
+  id: string; batch: string; number: number; directory: string; title: string; session?: string; workspace?: string;
+  phase: TaskState; message: number; operation?: string; paid?: 'reserve' | 'immediate'; route: SlotMode; nextSlot?: Exclude<SlotMode, 'automatic'>;
+  approvalAt?: number; approvals: { message: number; result: string; at: number }[];
+  nativeStatus?: string;
+  sendingClose?: boolean; closed?: boolean; pausedForCredit?: boolean; hadWork?: boolean; error?: string; finishedAt?: number;
+};
+export type Artifact = {
+  id: string; batch: string; task: string; source: string; version: string; size: number; observed: number;
+  state: 'stable' | 'converting' | 'failed' | 'processed' | 'available' | 'missing';
+  output?: string; digest?: string; bytes?: number; outputVersion?: string; error?: string; stepError?: string;
+};
+export type Credit = { customer: number; key: string; limit: number; reserve: number; refreshed: number };
+export type InstanceNaming = { batch(stamp: string): string; session(directory: string, number: number): { title: string; directory: string } };
+const unpack = <T>(row: any): T => JSON.parse(String(row.data));
+const stamp = (now: number) => new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Singapore', dateStyle: 'short', timeStyle: 'medium',
+}).format(now).replace(/[\s,]+/, '-').replace(/(\d\d)-(\d\d)-(\d\d\d\d)/, '$3$2$1').replace(/^(\d{4})-(\d\d)-(\d\d)/, '$1$2$3').replaceAll(':', '');
+
+export class WorkflowStore {
+  readonly db: DatabaseSync;
+  constructor(file: string) {
+    this.db = new DatabaseSync(file);
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;
+      CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY,customer INTEGER NOT NULL,environment TEXT NOT NULL,
+        directory TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, phase TEXT NOT NULL, data TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS batch_customer ON batches(customer,created);
+      CREATE TABLE IF NOT EXISTS counters(day TEXT PRIMARY KEY,next INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,batch TEXT NOT NULL REFERENCES batches(id),
+        phase TEXT NOT NULL,data TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS task_batch ON tasks(batch);
+      CREATE TABLE IF NOT EXISTS artifacts(id TEXT PRIMARY KEY,batch TEXT NOT NULL REFERENCES batches(id), task TEXT NOT NULL REFERENCES tasks(id),
+        source TEXT NOT NULL, state TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(task,source));
+      CREATE INDEX IF NOT EXISTS artifact_batch ON artifacts(batch);
+      CREATE TABLE IF NOT EXISTS step_membership(batch TEXT NOT NULL,step TEXT NOT NULL,artifact TEXT NOT NULL,version TEXT NOT NULL,
+        PRIMARY KEY(batch,step,artifact,version));
+      CREATE TABLE IF NOT EXISTS deliveries(id TEXT PRIMARY KEY,customer INTEGER NOT NULL,batch TEXT NOT NULL REFERENCES batches(id),
+        artifact TEXT NOT NULL REFERENCES artifacts(id),source_version TEXT NOT NULL,revision INTEGER NOT NULL,data TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS delivery_customer ON deliveries(customer,revision);
+      CREATE TABLE IF NOT EXISTS delivery_receipts(id TEXT NOT NULL REFERENCES deliveries(id),receiver TEXT NOT NULL,
+        digest TEXT NOT NULL,received INTEGER NOT NULL,PRIMARY KEY(id,receiver));
+      CREATE TABLE IF NOT EXISTS credit_leases(customer INTEGER PRIMARY KEY,data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS revision(value INTEGER NOT NULL);
+      INSERT INTO revision SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM revision);`);
+  }
+  transaction<T>(operation: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try { const result = operation(); this.db.exec('COMMIT'); return result; }
+    catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  settings(): Settings {
+    const row = this.db.prepare('SELECT data FROM settings WHERE id=1').get();
+    return row ? unpack<Settings>(row) : defaultSettings;
+  }
+  configure(value: Settings) {
+    this.db.prepare('INSERT INTO settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(JSON.stringify(value));
+  }
+  active(customer?: number): Batch[] {
+    return this.db.prepare("SELECT data FROM batches WHERE phase IN ('running','closing') AND (? IS NULL OR customer=?) ORDER BY created")
+      .all(customer ?? null, customer ?? null).map(unpack<Batch>);
+  }
+  batch(customer: number, id: string): Batch | undefined {
+    const row = this.db.prepare('SELECT data FROM batches WHERE customer=? AND id=?').get(customer, id);
+    return row && unpack<Batch>(row);
+  }
+  batches(customer: number) {
+    return this.db.prepare('SELECT data FROM batches WHERE customer=? ORDER BY created DESC LIMIT 150').all(customer).map(unpack<Batch>);
+  }
+  saveBatch(value: Batch) {
+    this.db.prepare('UPDATE batches SET phase=?,data=? WHERE id=?').run(value.phase, JSON.stringify(value), value.id);
+  }
+  allocate(batch: Omit<Batch, 'directory'>, tasks: string[], used: Set<string>, credit: Credit | undefined, naming: InstanceNaming) {
+    const insert = this.db.prepare('INSERT OR IGNORE INTO batches VALUES(?,?,?,?,?,?,?)');
+    const allocateNumber = this.db.prepare('INSERT INTO counters VALUES(?,2) ON CONFLICT(day) DO UPDATE SET next=next+1 RETURNING next-1 AS number');
+    let timestamp = batch.created;
+    for (;;) {
+      const directory = naming.batch(stamp(timestamp));
+      const value: Batch = { ...batch, directory };
+      if (!used.has(directory) && insert.run(value.id, value.customer, value.environment, directory, value.created, value.phase, JSON.stringify(value)).changes) {
+        const write = this.db.prepare('INSERT INTO tasks VALUES(?,?,?,?)');
+        for (const id of tasks) {
+          const number = Number(allocateNumber.get(stamp(batch.created).slice(0, 8))!.number);
+          const task: Task = { id, batch: value.id, number, ...naming.session(directory, number),
+            phase: 'new', route: value.config.slot, message: 0, approvals: [] };
+          write.run(id, value.id, task.phase, JSON.stringify(task));
+        }
+        if (credit) this.saveCredit(credit);
+        return value;
+      }
+      timestamp += 1000;
+    }
+  }
+  tasks(batch: string) { return this.db.prepare('SELECT data FROM tasks WHERE batch=? ORDER BY rowid').all(batch).map(unpack<Task>); }
+  processing() {
+    return Number(this.db.prepare("SELECT count(*) AS n FROM tasks WHERE phase IN ('starting','running','slot')").get()!.n);
+  }
+  saveTask(task: Task) { this.db.prepare('UPDATE tasks SET phase=?,data=? WHERE id=?').run(task.phase, JSON.stringify(task), task.id); }
+  artifacts(batch: string) { return this.db.prepare('SELECT data FROM artifacts WHERE batch=? ORDER BY rowid').all(batch).map(unpack<Artifact>); }
+  saveArtifact(value: Artifact) {
+    this.db.prepare('INSERT INTO artifacts VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,data=excluded.data')
+      .run(value.id, value.batch, value.task, value.source, value.state, JSON.stringify(value));
+  }
+  members(batch: string) {
+    return this.db.prepare('SELECT step,artifact,version FROM step_membership WHERE batch=?').all(batch) as { step: string; artifact: string; version: string }[];
+  }
+  markStep(batch: string, step: string, item: Artifact) {
+    this.db.prepare('INSERT OR IGNORE INTO step_membership VALUES(?,?,?,?)').run(batch, step, item.id, item.digest!);
+  }
+  deliveries(customer: number, after: number) {
+    return this.db.prepare('SELECT id,revision,data FROM deliveries WHERE customer=? AND revision>? ORDER BY revision LIMIT 300')
+      .all(customer, after).map(row => ({ id: String(row.id), cursor: Number(row.revision), ...unpack<Omit<Delivery, 'id'>>(row) }));
+  }
+  delivery(customer: number, id: string): Delivery | undefined {
+    const row = this.db.prepare('SELECT data FROM deliveries WHERE customer=? AND id=?').get(customer, id);
+    return row && unpack<Delivery>(row);
+  }
+  saveDelivery(value: Delivery, customer: number) {
+    const revision = Number(this.db.prepare('UPDATE revision SET value=value+1 RETURNING value').get()!.value);
+    this.db.prepare(`INSERT INTO deliveries VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+      revision=excluded.revision,source_version=excluded.source_version,data=excluded.data`)
+      .run(value.id, customer, value.batch, value.id, value.digest, revision, JSON.stringify(value));
+  }
+  acknowledge(id: string, receiver: string, digest: string) {
+    this.db.prepare(`INSERT INTO delivery_receipts VALUES(?,?,?,?) ON CONFLICT(id,receiver) DO UPDATE SET digest=excluded.digest,received=excluded.received`)
+      .run(id, receiver, digest, Date.now());
+  }
+  credits() { return this.db.prepare('SELECT data FROM credit_leases').all().map(unpack<Credit>); }
+  credit(customer: number): Credit | undefined { const row = this.db.prepare('SELECT data FROM credit_leases WHERE customer=?').get(customer); return row && unpack<Credit>(row); }
+  saveCredit(value: Credit) {
+    this.db.prepare('INSERT INTO credit_leases VALUES(?,?) ON CONFLICT(customer) DO UPDATE SET data=excluded.data')
+      .run(value.customer, JSON.stringify(value));
+  }
+  releaseCredit(customer: number) { this.db.prepare('DELETE FROM credit_leases WHERE customer=?').run(customer); }
+  scanCandidates() {
+    return this.db.prepare("SELECT data FROM batches WHERE phase IN ('done','partial') AND json_extract(data,'$.cleaned')=0")
+      .all().map(unpack<Batch>);
+  }
+}
+export type Delivery = {
+  id: string; batch: string; environment: string; session: string; directory: string; path: string;
+  bytes: number; digest: string; version: string; state: 'available' | 'missing';
+};

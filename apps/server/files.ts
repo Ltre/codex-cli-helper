@@ -452,9 +452,9 @@ export class Files {
     finally { this.trashWrites--; }
   }
   deleted() { return this.db.prepare('SELECT id,path,deleted_at FROM trash ORDER BY deleted_at DESC LIMIT 1000').all(); }
-  async emptyTrash() {
+  async emptyTrash(only?: string) {
     return this.quota.run(async () => {
-      const entries = this.db.prepare('SELECT id FROM trash').all();
+      const entries = only ? this.db.prepare('SELECT id FROM trash WHERE id=?').all(only) : this.db.prepare('SELECT id FROM trash').all();
       if (!entries.length) return { deleted: 0 };
       const remove = this.db.prepare('DELETE FROM trash WHERE id=?');
       let deleted = 0;

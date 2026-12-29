@@ -7,7 +7,7 @@ import { readFile, readdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { Accounts, clientDeviceCookie, unavailableReason, type Account } from './accounts.js';
-import { AppError, equal, privateDirectory, requireValue, type GatewayConfig, type WorkerConfig } from './common.js';
+import { AppError, equal, privateDirectory, requireValue, secret, type GatewayConfig, type WorkerConfig } from './common.js';
 import { server } from './http.js';
 import { FileGuard, parts } from './guard.js';
 import { deployEnrollment } from './enrollment.js';
@@ -15,8 +15,8 @@ import { linuxUsers, managedCustomer, type LinuxUser } from './linux-users.js';
 import { BusinessAudit } from './business-audit.js';
 import { ClientActivity, type ActivityCursor, type ActivityKind } from './client-activity.js';
 import { systemMetrics } from './system-metrics.js';
-import { storagePrices, storagePriceVersion } from './milk-billing.js';
-import { isPaidOperation, PaidSlots } from './paid-slots.js';
+import { storagePrices, storagePriceVersion, trafficBlockBytes } from './milk-billing.js';
+import { isPaidOperation, paidMessageOperation, PaidSlots } from './paid-slots.js';
 import { CustomerTasks, type WorkEvent } from './work-meter.js';
 import { TransferBilling, type MeteredTransfer } from './transfer-billing.js';
 import { folderDownloadLimit, zipPrice } from './folder-archive.js';
@@ -36,6 +36,16 @@ import { HomeStorageAlerts, homeStorageAlertInterval } from './home-storage-aler
 import { CodexUsageLedger } from './codex-usage-ledger.js';
 import { CodexPool, type PoolEnvironment } from './codex-pool.js';
 import { isDailyQuotaPlan, ProQuota, type QuotaReading } from './pro-quota.js';
+import { extensionViewer, type GatewayExtension } from '../../packages/gateway-extension.js';
+
+const delegatedRoutes = new Set([
+  'GET /api/account/environments', 'GET /api/account/balance', 'POST /api/account/resource-quote', 'PUT /api/account/temporary-credit',
+  'GET /api/files', 'GET /api/files/changes', 'GET /api/files/download', 'POST /api/files/folder',
+  'GET /api/files/local-content', 'PUT /api/files/local-content', 'POST /api/files/rename', 'DELETE /api/files/item',
+  'POST /api/sessions', 'PUT /api/sessions/:id/title', 'GET /api/sessions/:id/workspace', 'GET /api/sessions/:id/events',
+  'GET /api/sessions/:id/live', 'GET /api/sessions/:id/operations/:operation', 'POST /api/sessions/:id/messages',
+  'GET /api/sessions/:id/paid-slot', 'POST /api/sessions/:id/paid-slot', 'DELETE /api/sessions/:id/paid-slot',
+]);
 
 // A tunnel preserves a literal loopback Host. Reverse proxies must not qualify for enrollment.
 export function directLoopback(request: any) {
@@ -43,7 +53,7 @@ export function directLoopback(request: any) {
   return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address) && /^(?:127\.0\.0\.1|localhost)(?::[1-9][0-9]{0,4})?$/i.test(request.headers.host ?? '') &&
     !Object.keys(request.headers).some(k => k.startsWith('x-forwarded-') || ['forwarded', 'via', 'x-real-ip'].includes(k));
 }
-export async function gateway(config: GatewayConfig, webRoot = path.resolve('dist/web'), audience: 'client' | 'admin' = 'client', enrollmentAccess = deployEnrollment, identities: () => Promise<LinuxUser[]> = linuxUsers) {
+export async function gateway(config: GatewayConfig, webRoot = path.resolve('dist/web'), audience: 'client' | 'admin' = 'client', enrollmentAccess = deployEnrollment, identities: () => Promise<LinuxUser[]> = linuxUsers, extension?: () => Promise<GatewayExtension>) {
   await privateDirectory(config.stateDir);
   const app = server(true), accounts = new Accounts(path.join(config.stateDir, 'accounts.sqlite'));
   if (audience === 'admin') {
@@ -161,6 +171,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   ticketNotify?.unref();
   await app.register(cookie);
   const cookieName = audience === 'admin' ? 'admin_session' : 'session';
+  const extensionCredential = extension && secret();
   const deviceGrants = new Map<string, { expires: number; boundAt: number | null }>();
   const clientKind = (request: { headers: Record<string, unknown> }) =>
     request.headers['x-codex-client'] === 'desktop' || String(request.headers['user-agent'] ?? '').startsWith('Go-http-client/') ? 'desktop' : 'web';
@@ -202,6 +213,16 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     }
   });
   function auth(request: any, admin = false, allowSetup = false, allowUnavailable = false) {
+    const delegation = request.headers['x-codex-service-credential'];
+    if (delegation !== undefined) {
+      requireValue(!admin && audience === 'client' && directLoopback(request) && !!extensionCredential &&
+        typeof delegation === 'string' && equal(delegation, extensionCredential) &&
+        delegatedRoutes.has(request.method + ' ' + request.routeOptions.url), '服务身份校验失败', 403);
+      const id = Number(request.headers['x-codex-customer-id']);
+      const customer = Number.isSafeInteger(id) && accounts.get(id);
+      requireValue(customer && !customer.admin && (allowUnavailable || !unavailableReason(customer)), '客户账号不可用', 403);
+      return { ...customer, audience: 'client', csrf: '', mfa: 0 };
+    }
     const token = request.cookies[cookieName];
     const a = accounts.session(token);
     if (!a || a.audience !== audience || !!a.admin !== (audience === 'admin')) {
@@ -393,7 +414,44 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     return milkBilling.statementPage(account.id, Number(page));
   });
   app.get('/api/account/balance', async request => milkBilling.wallet(auth(request).id));
+  app.get('/api/account/environments', async request => ({ environments: publicAccount(auth(request)).environments }));
   app.get('/api/account/task-slots', async request => taskSlots.view(auth(request).id));
+  app.post('/api/account/resource-quote', async request => {
+    const account = auth(request), environment = clientEnvironment(account.id, (request.query as any).environment);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const count = (key: string) => {
+      const value = body[key] ?? 0;
+      requireValue(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000_000, '资源估算参数无效');
+      return value;
+    };
+    const turns = count('turns'), commentary = count('commentary'), bytes = count('bytes');
+    const files = count('files'), directories = count('directories'), downloads = count('downloads');
+    const reserve = count('reserve'), immediate = count('immediate');
+    const { prices, version } = milkBilling.prices();
+    const worker = await registered(environment.uid);
+    const [storage, disk] = await Promise.all([
+      jsonUpstream(worker.socket, 'GET', '/files/capacity', undefined, { 'x-codex-storage-quota': String(account.storage_quota) }),
+      jsonUpstream(worker.socket, 'GET', '/internal/storage-room'),
+    ]);
+    const billing = {
+      messages: turns * (prices.sent + prices.final) + commentary * prices.commentary,
+      transfer: downloads * prices.transfer + Math.ceil(bytes / trafficBlockBytes) * prices.download,
+      zip: zipPrice(bytes, files, directories, prices),
+      slots: reserve * prices.reserve + immediate * prices.immediate,
+      messageHold: Math.max(15, prices.sent + prices.final),
+    };
+    return { version, billing, wallet: milkBilling.wallet(account.id), slots: taskSlots.view(account.id),
+      publicSlots: paidSlots.publicUsage(), slotPrices: { reserve: prices.reserve, immediate: prices.immediate },
+      storage: { ...storage, remaining: Math.max(0, Math.min(Number(disk.free), Number(storage.total) - Number(storage.used))) } };
+  });
+  app.put('/api/account/temporary-credit', async request => {
+    const account = auth(request);
+    requireValue(request.headers['x-codex-service-credential'], '须使用服务身份', 403);
+    const { key, limit } = (request.body ?? {}) as Record<string, unknown>;
+    requireValue(isPaidOperation(key) && (limit === null || typeof limit === 'number' && Number.isSafeInteger(limit) && limit >= 0 && limit <= 1_000_000),
+      '临时信用额度参数无效');
+    return { credit: milkBilling.setTemporaryCredit(account.id, key, limit) };
+  });
   app.get('/api/account/monthly-plans', async request => milkBilling.monthlyPeriods(auth(request).id));
   app.get('/api/account/activity-rewards', async request => milkBilling.activity(auth(request).id));
   app.post('/api/account/totp-reminder', async request => {
@@ -1471,6 +1529,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['GET', '/api/files/text', '/files/text'], ['PUT', '/api/files/text', '/files/text'],
     ['GET', '/api/files/media', '/files/media'], ['GET', '/api/files/capacity', '/files/capacity'], ['POST', '/api/files/batch', '/files/batch'],
     ['PUT', '/api/files/content', '/files/content'],
+    ['GET', '/api/files/local-content', '/files/download'], ['PUT', '/api/files/local-content', '/files/content'],
+    ['DELETE', '/api/files/item', '/files/item'],
     ['GET', '/api/trash', '/trash'], ['POST', '/api/trash/restore', '/trash/restore'], ['POST', '/api/trash/empty', '/trash/empty'],
     ['POST', '/api/files/directory-sizes', '/files/directory-sizes'], ['GET', '/api/sessions', '/sessions'],
     ['GET', '/api/sessions/:id/events', '/sessions/:id/events'],
@@ -1480,6 +1540,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['POST', '/api/sessions', '/sessions'], ['DELETE', '/api/sessions/:id', '/sessions/:id'], ['PUT', '/api/sessions/:id/pin', '/sessions/:id/pin'],
     ['PUT', '/api/sessions/:id/title', '/sessions/:id/title'],
     ['POST', '/api/sessions/:id/messages', '/sessions/:id/messages'], ['GET', '/api/sessions/:id/live', '/sessions/:id/live'], ['POST', '/api/sessions/:id/stop', '/sessions/:id/stop'],
+    ['GET', '/api/sessions/:id/operations/:operation', '/sessions/:id/operations/:operation'],
     ['POST', '/api/sessions/:id/queue', '/sessions/:id/queue'],
     ['GET', '/api/models', '/models'], ['GET', '/api/quota', '/quota'], ['POST', '/api/quota/reset-card', '/quota/reset-card'],
     ['GET', '/api/desktop/manifest', '/desktop/manifest'], ['PUT', '/api/desktop/directory', '/desktop/directory'],
@@ -1542,15 +1603,26 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   for (const [method, url, target] of mappings) app.route({ method: method as any, url,
     ...(method === 'PUT' && target === '/files/text' && { bodyLimit: 20 * 1024 * 1024 }), handler: async (request, reply) => {
     const a = auth(request), environment = clientEnvironment(a.id, (request.query as any).environment);
+    const localContent = url === '/api/files/local-content';
+    requireValue(!localContent && target !== '/files/item' || request.headers['x-codex-service-credential'], '须使用服务身份', 403);
     requireValue(environment, '账号尚未绑定可用运行环境', 409);
     const w = await registered(environment.uid);
     auth(request);
     let route = target;
     if (target.includes(':id')) { const id = (request.params as any).id; requireValue(/^[a-f0-9]{64}$/.test(id), '会话ID无效'); route = target.replace(':id', id); }
+    if (target.includes(':operation')) {
+      const operation = (request.params as any).operation;
+      requireValue(isPaidOperation(operation), '消息标识无效');
+      route = route.replace(':operation', (request.query as any).reservation === '1' ? paidMessageOperation(operation) : operation);
+    }
     if (target.includes(':transfer')) { const id = (request.params as any).transfer; requireValue(/^[a-f0-9-]{36}$/.test(id), '上传标识无效'); route = target.replace(':transfer', id); }
     if (target === '/codex/skills/:name') route = `/codex/skills/${encodeURIComponent((request.params as { name: string }).name)}`;
     const qs = new URLSearchParams(); const query = request.query as any;
     for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail', 'imageHistory', 'line', 'session', 'file', 'child', 'names']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
+    if (target === '/files/download' && query.length !== undefined) {
+      requireValue(typeof query.length === 'string', '文件下载范围无效');
+      qs.set('length', query.length);
+    }
     const watchingWorkspace = target === '/sessions/:id/workspace-files' && query.after !== undefined;
     if ((target === '/files/changes' || watchingWorkspace) && query.after !== undefined) {
       requireValue(typeof query.after === 'string', '目录变更游标无效');
@@ -1594,7 +1666,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         requireValue(/^\d+$/.test(query.offset), '分片位置无效');
         meteredUpload = (request.body as Readable).pipe(transfers.stream(transfer, part + ':' + query.offset));
       }
-    } else if (uploading || download) {
+    } else if (!localContent && (uploading || download)) {
       try {
         transfer = explicitTask === undefined ? transfers.start(randomUUID(), a.id, environment.id, download ? 'down' : 'up', 1)
           : transfers.check(explicitTask, a.id, environment.id, download ? 'down' : 'up');
@@ -1739,7 +1811,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (response.statusCode === 200 && ['/codex/bindings/login', '/codex/bindings/callback', '/codex/callback', '/codex/login'].includes(target)) {
       reply.raw.once('finish', () => { if (!closing) void observeBinding(environment).catch(() => {}); });
     }
-    for (const name of ['content-type', 'content-disposition', 'content-security-policy', 'content-length', 'cache-control', 'x-content-type-options', 'x-codex-preview-source']) if (response.headers[name]) reply.header(name, response.headers[name]!);
+    for (const name of ['content-type', 'content-disposition', 'content-security-policy', 'content-length', 'content-range', 'cache-control', 'x-content-type-options', 'x-codex-preview-source']) if (response.headers[name]) reply.header(name, response.headers[name]!);
     if (target === '/files/folder-download' && response.statusCode === 303) reply.header('Location', '/desktop-download');
     if (download && transfer) {
       const metered = transfer;
@@ -1966,6 +2038,31 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       .header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff')
       .type('application/octet-stream').send(handle.createReadStream());
   });
+  let extensionClose: (() => Promise<void>) | undefined;
+  let extensionPage = '';
+  if (extension && extensionCredential) {
+    try {
+      const feature = await extension();
+      const storage = path.join(config.stateDir, 'extensions', feature.prefix);
+      requireValue(/^[a-z][a-z0-9-]{1,40}$/.test(feature.prefix), '模块前缀无效');
+      await privateDirectory(storage);
+      const loaded = await feature.open({ storage, api: 'http://localhost:' + config.port + '/api', credential: extensionCredential, audience });
+      extensionClose = loaded.close;
+      extensionPage = feature.prefix;
+      app.register(async module => {
+        module.addHook('preHandler', async (request, reply) => {
+          reply.header('Cache-Control', 'private, no-store');
+          requireValue(!request.headers['x-codex-service-credential'], '此入口需要用户会话', 403);
+          const account = auth(request, audience === 'admin');
+          request[extensionViewer] = { id: account.id, admin: !!account.admin };
+        });
+        try { loaded.routes(module); }
+        catch { console.warn('可选模块路由未完整载入'); }
+      }, { prefix: '/' + feature.prefix + '/api' });
+    } catch {
+      console.warn('可选模块未载入');
+    }
+  }
   app.get('/*', async (request, reply) => {
     if (request.url.startsWith('/api/')) return reply.code(404).send({ error: '接口不存在' });
     const route = String((request.params as any)['*'] || 'index.html');
@@ -1979,7 +2076,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (supportPage) {
       requireValue(audience === 'client', '页面不存在', 404);
     }
-    const name = customerPage || supportPage ? 'index.html' : route;
+    const extensionLanding = audience === 'client' && extensionPage && [extensionPage, extensionPage + '/'].includes(route);
+    const name = customerPage || supportPage || extensionLanding ? 'index.html' : route;
     if (['service-worker.js', 'manifest.webmanifest', 'web-release.json'].includes(name))
       requireValue(audience === 'client', '页面不存在', 404);
     const handle = await web.read(name);
@@ -2006,6 +2104,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     await quotaPoll; await Promise.allSettled(quotaChecks.values()); await pool.close();
     await homeAlerts?.close(); await compression.close(); await generalTickets.close();
     await backupManager?.then(manager => manager.close(), () => {});
+    await extensionClose?.().catch(() => {});
     accounts.close(); await web?.close();
   });
   return app;
