@@ -90,10 +90,37 @@ export async function checkWorkflow(send, admin = false) {
     const plan = instances[0]?.config;
     if (!plan?.zip || !plan?.slotPriority.reserve || !plan?.slotPriority.immediate || plan.generation.model !== 'gpt-6-luna' ||
       plan.generation.effort !== 'low' || !plan.generation.fast) throw Error('实例未保留模板、槽位和模型设置');
-    firstTask.click();
+    if (!firstTask) throw Error('实例没有会话');
+    const approval = await wait(() => document.querySelector('.workflow-approval'));
+    if (!approval.textContent.includes('生图-20261230-120000') || !approval.textContent.includes('第 1 条消息')) throw Error('全局审批缺少批次或消息定位');
+    await click('查看审批', approval);
     await wait(() => board.querySelector('.approval-dot'));
     await click('批准', board);
     await wait(() => !board.querySelector('.approval-dot'));
+    await wait(() => !document.querySelector('.workflow-approval'));
+    await click('查看参数', board);
+    const parameters = await wait(() => {
+      const dialog = document.querySelector('[aria-label="实例参数"]');
+      return dialog?.getClientRects().length && dialog;
+    });
+    const readOnlyFields = [...parameters.querySelectorAll('.workflow-editor input, .workflow-editor button, .workflow-editor textarea')];
+    if (!readOnlyFields.length || readOnlyFields.some(field => !field.disabled) || /确认启动|资源预检/.test(parameters.textContent))
+      throw Error('实例参数窗口有可编辑或可提交控件');
+    await click('关闭', parameters);
+    await click('模板列表', board);
+    await click('编辑或重命名');
+    const editing = await wait(() => document.querySelector('[aria-label="编辑工作流模板"] > * .workflow-editor') ||
+      document.querySelector('[aria-label="编辑工作流模板"] .workflow-editor'));
+    input(editing.querySelector('input[aria-label="模板名称"]'), '编辑后的模板');
+    editing.querySelector('input[aria-label="闪电加速"]').click();
+    await click('保存修改');
+    const updated = await wait(() => [...document.querySelectorAll('.workflow-template-list li')].find(row => row.textContent.includes('编辑后的模板')));
+    updated.closest('.el-dialog').querySelector('.el-dialog__headerbtn').click();
+    const saved = await fetch('/workflow/api/templates/item?' + new URLSearchParams({ name: '编辑后的模板' })).then(response => response.json());
+    if (saved.config.generation.fast || !plan.generation.fast) throw Error('模板调整未保存或已有实例被篡改');
+    if (!board.querySelector('.workflow-artifacts')?.textContent.includes('原图已加入交付队列')) throw Error('产物未标出原图交付');
+    await click('一键处理全部', board);
+    await wait(() => board.querySelector('progress[aria-label="批量处理进度"]')?.max === 2);
     await click('查看 Codex 会话', board);
     await wait(() => getComputedStyle(board).display === 'none');
     if (location.pathname !== '/' || document.documentElement !== initialDocument) throw Error('打开会话导致页面重载');
@@ -103,7 +130,8 @@ export async function checkWorkflow(send, admin = false) {
     await click('打开会话目录', board);
     await wait(() => getComputedStyle(board).display === 'none');
     return { approval: true, preservedView: true, openedDirectory: true, reusedDocument: document.documentElement === initialDocument,
-      priority: true, savedTemplate: true, modelSettings: true, zipAligned: true };
+      priority: true, savedTemplate: true, modelSettings: true, zipAligned: true, globalApproval: true, readOnlyParameters: true,
+      templateRenamed: true, batchRetry: true, originalDeliveryLabel: true };
   };
   const response = await send('Runtime.evaluate', { expression: '(' + probe.toString() + ')(' + admin + ')', awaitPromise: true, returnByValue: true });
   if (response.exceptionDetails) throw Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);

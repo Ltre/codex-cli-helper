@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -47,7 +47,7 @@ async function workflowFixture(t: TestContext, balance = 170) {
   const preferences: unknown[] = [];
   const attempts: string[] = [];
   const reservations = new Map<string, { id: string; kind: string; state: string; requested: number }>();
-  const behavior = { baseError: '', cancel: 'ok' };
+  const behavior = { baseError: '', cancel: 'ok', unwritable: '', storage: 20_000_000 };
   const faults: unknown[] = [];
   const wallet = { balance, available: balance, frozen: 0 };
   let versions = 0;
@@ -85,10 +85,19 @@ async function workflowFixture(t: TestContext, balance = 170) {
         assert.equal(query.get('expected'), file.version);
         return response.writeHead(200).end(file.content);
       }
+      if (path === '/files/download' && method === 'GET') {
+        const file = files.get(directory);
+        if (!file?.content) return json({ error: 'missing' }, 404);
+        assert.equal(query.get('expected'), file.version);
+        const offset = Number(query.get('offset'));
+        const end = file.content.length - 1;
+        return response.writeHead(206, { 'Content-Range': `bytes ${offset}-${end}/${end + 1}` }).end(file.content.subarray(offset));
+      }
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       const body = Buffer.concat(chunks);
       if (path === '/files/local-content' && method === 'PUT') {
+        if (directory === behavior.unwritable) return json({ error: '夹具模拟写入失败' }, 507);
         assert.ok(!files.has(directory));
         put(directory, body);
         return json({ ok: true });
@@ -96,7 +105,7 @@ async function workflowFixture(t: TestContext, balance = 170) {
       const args = body.length ? JSON.parse(body.toString()) : {};
       if (path === '/account/resource-quote') return json({ wallet,
         billing: { messages: 50, transfer: 30, zip: 4, slots: args.reserve * 2 + args.immediate * 80, messageHold: 15 },
-        slotPrices: { reserve: 2, immediate: 80 }, storage: { remaining: 20_000_000 } });
+        slotPrices: { reserve: 2, immediate: 80 }, storage: { remaining: behavior.storage } });
       if (path === '/files/folder') {
         if (files.has(args.path)) return json({ code: 'EEXIST' }, 409);
         put(args.path);
@@ -220,6 +229,8 @@ test('工作流在重启中保持审批和回合身份，转换后才发布，�
   const pixels = await sharp(converted).raw().toBuffer();
   assert.ok(pixels[0] > 240 && pixels[1] < 10 && pixels[2] < 10, '透明区域必须以实例指定的红色填充');
   assert.equal(store.deliveries(1, 0).some(item => item.path.endsWith('/图片.png.jpg')), true);
+  assert.equal(store.deliveries(1, 0).find(item => item.path === bad)?.original, true);
+  assert.equal(store.deliveries(1, 0).length, 3);
   assert.deepEqual(store.deliveries(2, 0), []);
   await fixture.reload();
   ({ store, engine } = fixture);
@@ -245,6 +256,69 @@ test('工作流在重启中保持审批和回合身份，转换后才发布，�
   const sizeBefore = sent.length;
   await engine.tick();
   assert.equal(sent.length, sizeBefore);
+});
+
+test('批量扫描以实际图像编码转换，逐张下载成品和原图，重处理不重复交付', async t => {
+  let close = async () => {};
+  t.after(() => close());
+  const { store, engine, files, behavior, put, sent, operations, state, api } = await workflowFixture(t, 1000);
+  const app = Fastify();
+  const extension = await workflow.open({ storage: state, api, credential: 'fixture-credential', audience: 'client' });
+  app.addHook('preHandler', async request => { request[extensionViewer] = { id: Number(request.headers['x-fixture-customer'] ?? 1), admin: false }; });
+  const scheduler = t.mock.method(WorkflowEngine.prototype, 'start', () => {});
+  extension.routes(app);
+  scheduler.mock.restore();
+  close = async () => { await app.close(); await extension.close(); };
+  behavior.storage = 200_000_000;
+  const batch = await engine.create(1, randomUUID(), env, { ...plan, images: 122 });
+  await engine.tick();
+  const [task] = store.tasks(batch.id);
+  const png = await sharp({ create: { width: 9, height: 6, channels: 4, background: '#00357822' } }).png().toBuffer();
+  const jpeg = await sharp(png).flatten().jpeg().toBuffer();
+  for (let i = 0; i < 120; i++) put(`${task.directory}/图片-${i}.jpg`, i % 2 ? jpeg : png);
+  const damaged = `${task.directory}/损坏.png`, denied = `${task.directory}/无法转码.png`;
+  const raw = Buffer.from('fixture with truncated image data');
+  put(damaged, raw);
+  put(denied, png);
+  behavior.unwritable = `${task.directory}/无法转码.jpg`;
+  operations.get(sent[0].operationId)!.state = 'completed';
+  await engine.tick();
+  for (const item of store.artifacts(batch.id)) store.saveArtifact({ ...item, observed: Date.now() - 2500 });
+  for (let i = 0; i < 11; i++) await engine.tick();
+  const deliveries = (await app.inject('/deliveries')).json().items as ReturnType<WorkflowStore['deliveries']>;
+  assert.equal(store.artifacts(batch.id).length, 122, '转换产生的文件不能再次当成原图');
+  assert.equal(deliveries.length, 122);
+  assert.equal(new Set(deliveries.map(item => item.path)).size, 122);
+  assert.deepEqual(new Set(deliveries.filter(item => item.original).map(item => item.path)), new Set([damaged, denied]));
+  assert.equal(deliveries.filter(item => item.path.endsWith('.jpg.jpg')).length, 60);
+  assert.ok(files.has(damaged) && files.has(denied));
+  assert.ok(!files.has(`${task.directory}/图片-0.jpg`));
+  for (const item of deliveries) {
+    const download = `/deliveries/${item.id}/file?digest=${item.digest}`;
+    const response = await app.inject(download);
+    assert.equal(response.statusCode, 206);
+    assert.equal(response.rawPayload.length, item.bytes);
+    assert.equal(createHash('sha256').update(response.rawPayload).digest('hex'), item.digest);
+    if (item.original) assert.deepEqual(response.rawPayload, item.path === damaged ? raw : png);
+    else assert.equal((await sharp(response.rawPayload).metadata()).format, 'jpeg');
+  }
+  const fallback = deliveries.find(item => item.path === denied)!;
+  const resumed = await app.inject(`/deliveries/${fallback.id}/file?offset=5&digest=${fallback.digest}`);
+  assert.deepEqual(resumed.rawPayload, png.subarray(5));
+  assert.equal((await app.inject({ url: `/deliveries/${fallback.id}/file?digest=${fallback.digest}`, headers: { 'x-fixture-customer': '2' } })).statusCode, 404);
+  assert.equal((await app.inject({ url: `/deliveries/${fallback.id}/receipt`, method: 'PUT', payload: { receiver: randomUUID(), digest: fallback.digest } })).statusCode, 200);
+  assert.equal(store.received(fallback.id, fallback.digest), true);
+  const firstCursor = deliveries.at(-1)!.cursor;
+  behavior.unwritable = '';
+  const requestId = randomUUID();
+  const retry = () => engine.reprocessAll(1, batch.id, requestId);
+  assert.deepEqual(await retry(), { queued: 2 });
+  assert.deepEqual(await retry(), { queued: 2 });
+  await engine.tick();
+  const newer = store.deliveries(1, firstCursor);
+  assert.deepEqual(newer.map(item => item.path), [`${task.directory}/无法转码.jpg`]);
+  assert.ok(!newer[0].original && !files.has(denied));
+  assert.deepEqual(files.get(damaged)?.content, raw);
 });
 
 test('槽位按基础、公共备用、一次性顺序分配，超时转购能从断点恢复', async t => {
@@ -347,7 +421,7 @@ test('命名模板按客户隔离，使用最新授权创建独立实例，旧�
     if (id) request[extensionViewer] = { id, admin: false };
   });
   module.routes(app);
-  const request = (id: number, method: 'POST' | 'GET', url: string, payload?: Record<string, unknown>) =>
+  const request = (id: number, method: 'POST' | 'GET' | 'PUT', url: string, payload?: Record<string, unknown>) =>
     app.inject({ method, url, payload, headers: { 'x-fixture-customer': String(id) } });
   const proposed = { ...plan, quality: 77, generation: { model: 'gpt-6-luna', effort: 'medium', fast: true } };
   const url = '/templates/item?' + new URLSearchParams({ name: '样片 / 模板' });
@@ -372,6 +446,24 @@ test('命名模板按客户隔离，使用最新授权创建独立实例，旧�
   assert.equal(a.json().config.quality, 90);
   assert.notEqual(a.json().directory, b.json().directory);
   assert.notEqual(store.tasks(a.json().id)[0].id, store.tasks(b.json().id)[0].id);
+  const edit = (id: number, name: string, config: typeof proposed) =>
+    request(id, 'PUT', '/templates/item', { previous: '样片 / 模板', name, config });
+  assert.equal((await edit(2, '越权', proposed)).statusCode, 404);
+  assert.equal((await request(1, 'POST', '/templates', { name: '另一份', config: proposed })).statusCode, 200);
+  assert.equal((await edit(1, '另一份', proposed)).statusCode, 409);
+  assert.equal((await edit(1, '新模板', { ...proposed, quality: 99, sessionCount: 2 })).statusCode, 200);
+  assert.equal((await request(1, 'GET', url)).statusCode, 404);
+  const renamed = (await request(1, 'GET', '/templates/item?' + new URLSearchParams({ name: '新模板' }))).json().config;
+  assert.equal(renamed.sessionCount, 2);
+  assert.equal(renamed.quality, 90, '编辑模板不能覆盖后台锁定参数');
+  const replay = await request(1, 'GET', '/instances/' + a.json().id);
+  assert.deepEqual(replay.json().instance.config, a.json().config);
+  const tasks = [a, b].map(response => store.tasks(response.json().id)[0]);
+  for (const task of tasks) store.saveTask({ ...task, phase: 'approve', message: 1, approvalAt: Date.now() });
+  assert.deepEqual(new Set((await request(1, 'GET', '/instances')).json().approvals.map((item: { task: string }) => item.task)), new Set(tasks.map(task => task.id)));
+  assert.deepEqual((await request(2, 'GET', '/instances')).json().approvals, []);
+  store.saveTask({ ...tasks[1], phase: 'ready' });
+  assert.deepEqual((await request(1, 'GET', '/instances')).json().approvals.map((item: { task: string }) => item.task), [tasks[0].id]);
 });
 
 test('交付前必须核对当前文件版本，直接交付步骤也要通过成品检查', async t => {

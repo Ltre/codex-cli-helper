@@ -2,9 +2,10 @@
 import { computed } from 'vue';
 import type { Template, Gate, Step, ModelOption, Override } from '../../../workflow/config';
 
-const props = defineProps<{ editable: Override[]; admin?: boolean; models?: ModelOption[]; loadingModels?: boolean }>();
+const props = defineProps<{ editable: Override[]; admin?: boolean; models?: ModelOption[]; loadingModels?: boolean;
+  readOnly?: boolean; generationUnknown?: boolean }>();
 const value = defineModel<Template>({ required: true });
-const allowed = (key: Override) => props.editable.includes(key);
+const allowed = (key: Override) => !props.readOnly && props.editable.includes(key);
 const selectedModel = computed(() => props.models?.find(model => model.model === value.value.generation.model));
 const efforts = computed(() => props.admin ? ['minimal', 'low', 'medium', 'high', 'xhigh'] : selectedModel.value?.efforts ?? []);
 function selectModel(id: string) {
@@ -39,9 +40,10 @@ function addStep() {
     </div>
     <fieldset class="parameter-section">
       <legend>会话模型</legend>
-      <div class="parameters-grid">
+      <p v-if="generationUnknown" class="parameter-note">创建时沿用会话默认模型，实例未保存单独的模型参数。</p>
+      <div v-else class="parameters-grid">
         <label>模型
-          <el-input v-if="admin" v-model="value.generation.model" maxlength="128" aria-label="模型" />
+          <el-input v-if="admin || readOnly" v-model="value.generation.model" :disabled="readOnly" maxlength="128" aria-label="模型" />
           <el-select v-else :model-value="value.generation.model" :loading="loadingModels" :disabled="!models?.length"
             aria-label="模型" @update:model-value="selectModel">
             <el-option v-if="!selectedModel" :value="value.generation.model" :label="value.generation.model" disabled />
@@ -49,15 +51,16 @@ function addStep() {
           </el-select>
         </label>
         <label>推理强度
-          <el-select v-model="value.generation.effort" :disabled="!efforts.length" aria-label="推理强度">
+          <el-input v-if="readOnly" :model-value="value.generation.effort" disabled aria-label="推理强度" />
+          <el-select v-else v-model="value.generation.effort" :disabled="!efforts.length" aria-label="推理强度">
             <el-option v-if="value.generation.effort && !efforts.includes(value.generation.effort)" :value="value.generation.effort"
               :label="value.generation.effort" disabled />
             <el-option v-for="effort in efforts" :key="effort" :value="effort" :label="effort" />
           </el-select>
         </label>
-        <label>闪电加速 <el-switch v-model="value.generation.fast" aria-label="闪电加速" /></label>
+        <label>闪电加速 <el-switch v-model="value.generation.fast" :disabled="readOnly" aria-label="闪电加速" /></label>
       </div>
-      <p v-if="!admin && models && (!selectedModel || !efforts.includes(value.generation.effort))" class="parameter-note" role="status">
+      <p v-if="!admin && !readOnly && models && (!selectedModel || !efforts.includes(value.generation.effort))" class="parameter-note" role="status">
         {{ selectedModel ? '所选模型不支持当前推理强度，请重新选择。' : '当前运行环境未提供此模型，请选择可用模型。' }}
       </p>
     </fieldset>
@@ -108,15 +111,15 @@ function addStep() {
       <summary>后处理与交付</summary>
       <section class="workflow-stages">
         <h3>图片处理</h3>
-        <p class="parameter-note">服务器在 PNG 写入稳定后自动转成同尺寸 JPG，编码失败时保留原图。</p>
+        <p class="parameter-note">图片写入稳定后，服务器识别实际编码，将 PNG 转为同尺寸 JPG。转码失败时保留原图。</p>
         <div class="parameters-grid">
           <label>目标JPG画质 <el-input-number v-model="value.quality" :min="1" :max="100" :disabled="!allowed('quality')" /></label>
           <label>PNG转JPG透明区域填充色 <input v-model="value.background" type="color" :disabled="!allowed('background')"></label>
         </div>
         <h3>成品检查</h3>
-        <p class="parameter-note">核对文件可读取、编码有效、尺寸和服务器文件内容一致。检查未通过的图片不进入交付队列。</p>
+        <p class="parameter-note">检查 JPG 的编码和尺寸，并对待交付文件核对版本、长度及摘要。</p>
         <h3>成品交付</h3>
-        <p class="parameter-note">将满足条件的图片加入队列，由 Windows 生图接收器下载到本地。</p>
+        <p class="parameter-note">将核对通过的 JPG 或原图加入队列，由 Windows 生图接收器下载到本地。</p>
         <div class="parameters-grid">
           <label>成品在服务器保留天数 <el-input-number v-model="value.retentionDays" :min="1" :max="3650" :disabled="!allowed('retentionDays')" /></label>
         </div>

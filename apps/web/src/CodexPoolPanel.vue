@@ -11,7 +11,7 @@ interface Account {
   id: string; email?: string; name?: string; plan?: string; status: string; checked: number;
   bindings: Environment[]; current?: boolean;
   quota?: { limit: number | null; verified: boolean; limited: boolean; remaining: number | null; midnight: number | null;
-    firstSettingBaseline: boolean; available: number | null; resetAt: number | null };
+    firstSettingBaseline: boolean; available: number | null; resetAt: number | null; confirmedAt?: number };
 }
 const props = defineProps<{ request: (url: string, method?: string, body?: unknown) => Promise<any>; uid?: number }>();
 const accounts = ref<Account[]>([]), environments = ref<Environment[]>([]);
@@ -74,7 +74,7 @@ async function saveLimit(row: Account, batch: boolean) {
       return !quota?.verified || quota.available === null;
     });
     quotaMessage.value = { row: row.id, text: pending.length
-      ? `已保存，等待官方周额度：${pending.map(accountName).join('、')}` : '每日消耗上限已保存。' };
+      ? `每日消耗上限已保存。${pending.map(accountName).join('、')}的额度数据仍待核对。` : '每日消耗上限已保存。' };
   } catch (reason: any) { if (!cancelled(reason)) quotaMessage.value = { row: row.id, text: reason.message, error: true }; }
   finally { savingLimit.value = false; }
 }
@@ -147,6 +147,7 @@ onUnmounted(() => clearInterval(timer));
             </dl>
             <small v-if="row.quota.firstSettingBaseline">账号首次设限当天缺少零点记录，使用首次核对的官方周余量补记。</small>
             <small v-if="row.quota.resetAt">已于{{ resetClock.format(row.quota.resetAt) }}重置额度</small>
+            <small v-if="row.quota.confirmedAt">暂显示 {{ resetClock.format(row.quota.confirmedAt) }} 核对的额度。</small>
             <form class="quota-limit" @submit.prevent="saveLimit(row, false)">
               <label :for="'daily-pool-limit-' + row.id">每日消耗上限（周额度百分点）</label>
               <el-input-number :id="'daily-pool-limit-' + row.id" v-model="enteredLimits[row.id]" :min="0" :max="100" :disabled="savingLimit" />

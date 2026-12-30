@@ -7,6 +7,7 @@ export type TaskState = 'new' | 'ready' | 'starting' | 'running' | 'slot' | 'app
 export type Batch = {
   id: string; customer: number; environment: string; directory: string; created: number; phase: State; rootReady: boolean;
   cleaned: boolean; scannedAt: number; estimate: number; config: InstanceConfig; error?: string;
+  retry?: { id: string; artifacts: string[] };
 };
 export type Task = {
   id: string; batch: string; number: number; directory: string; title: string; session?: string; workspace?: string;
@@ -18,9 +19,17 @@ export type Task = {
 };
 export type Artifact = {
   id: string; batch: string; task: string; source: string; version: string; size: number; observed: number;
-  state: 'stable' | 'converting' | 'failed' | 'processed' | 'available' | 'missing';
+  state: 'stable' | 'queued' | 'converting' | 'failed' | 'processed' | 'available' | 'missing';
   output?: string; digest?: string; bytes?: number; outputVersion?: string; error?: string; stepError?: string;
+  original?: boolean; conversion?: { path: string; digest: string; bytes: number };
+  attempts?: number; retryAt?: number; checkPending?: boolean;
 };
+export function artifactPending(item: Artifact) {
+  return item.state === 'stable' || item.state === 'queued' || item.state === 'converting' || !!item.checkPending;
+}
+export function artifactCanRetry(item: Artifact) {
+  return item.state !== 'missing' && !artifactPending(item) && (item.state === 'failed' || !!item.original || !!item.stepError);
+}
 export type Credit = { customer: number; key: string; limit: number; reserve: number; refreshed: number };
 export type InstanceNaming = { batch(stamp: string): string; session(directory: string, number: number): { title: string; directory: string } };
 const unpack = <T>(row: any): T => JSON.parse(String(row.data));
@@ -83,6 +92,22 @@ export class WorkflowStore {
   saveTemplate(customer: number, name: string, config: Template) {
     return this.db.prepare('INSERT OR IGNORE INTO templates VALUES(?,?,?)').run(customer, name, JSON.stringify(config)).changes === 1;
   }
+  updateTemplate(customer: number, previous: string, name: string, config: Template) {
+    return this.db.prepare('UPDATE OR IGNORE templates SET name=?,data=? WHERE customer=? AND name=?')
+      .run(name, JSON.stringify(config), customer, previous).changes === 1;
+  }
+  approvals(customer: number) {
+    const now = Date.now();
+    return this.db.prepare(`SELECT b.id AS batch, b.directory, t.data, b.data AS config
+      FROM batches b JOIN tasks t ON t.batch=b.id AND t.phase='approve'
+      WHERE b.customer=? AND b.phase='running' ORDER BY b.created,t.rowid`).all(customer).map(row => {
+      const task = unpack<Task>(row);
+      const instance: Batch = JSON.parse(String(row.config));
+      const minutes = instance.config.messages[task.message - 1]?.gate?.timeoutMinutes;
+      return { batch: String(row.batch), directory: String(row.directory), task: task.id, number: task.number, message: task.message,
+        requestedAt: task.approvalAt, expiresAt: minutes && task.approvalAt ? task.approvalAt + minutes * 60_000 : undefined };
+    }).filter(row => row.expiresAt === undefined || row.expiresAt > now);
+  }
   active(customer?: number): Batch[] {
     return this.db.prepare("SELECT data FROM batches WHERE phase IN ('running','closing') AND (? IS NULL OR customer=?) ORDER BY created")
       .all(customer ?? null, customer ?? null).map(unpackBatch);
@@ -124,6 +149,10 @@ export class WorkflowStore {
   }
   saveTask(task: Task) { this.db.prepare('UPDATE tasks SET phase=?,data=? WHERE id=?').run(task.phase, JSON.stringify(task), task.id); }
   artifacts(batch: string) { return this.db.prepare('SELECT data FROM artifacts WHERE batch=? ORDER BY rowid').all(batch).map(unpack<Artifact>); }
+  artifact(id: string) {
+    const row = this.db.prepare('SELECT data FROM artifacts WHERE id=?').get(id);
+    return row && unpack<Artifact>(row);
+  }
   saveArtifact(value: Artifact) {
     this.db.prepare('INSERT INTO artifacts VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,data=excluded.data')
       .run(value.id, value.batch, value.task, value.source, value.state, JSON.stringify(value));
@@ -152,6 +181,9 @@ export class WorkflowStore {
     this.db.prepare(`INSERT INTO delivery_receipts VALUES(?,?,?,?) ON CONFLICT(id,receiver) DO UPDATE SET digest=excluded.digest,received=excluded.received`)
       .run(id, receiver, digest, Date.now());
   }
+  received(id: string, digest: string) {
+    return Boolean(this.db.prepare('SELECT 1 FROM delivery_receipts WHERE id=? AND digest=? LIMIT 1').get(id, digest));
+  }
   credits() { return this.db.prepare('SELECT data FROM credit_leases').all().map(unpack<Credit>); }
   credit(customer: number): Credit | undefined { const row = this.db.prepare('SELECT data FROM credit_leases WHERE customer=?').get(customer); return row && unpack<Credit>(row); }
   saveCredit(value: Credit) {
@@ -159,12 +191,14 @@ export class WorkflowStore {
       .run(value.customer, JSON.stringify(value));
   }
   releaseCredit(customer: number) { this.db.prepare('DELETE FROM credit_leases WHERE customer=?').run(customer); }
-  scanCandidates() {
-    return this.db.prepare("SELECT data FROM batches WHERE phase IN ('done','partial') AND json_extract(data,'$.cleaned')=0")
-      .all().map(unpackBatch);
+  scanCandidates(queuedOnly = false) {
+    return this.db.prepare(`SELECT data FROM batches WHERE phase IN ('done','partial') AND json_extract(data,'$.cleaned')=0
+      AND (?=0 OR EXISTS (SELECT 1 FROM artifacts a WHERE a.batch=batches.id AND
+        (a.state IN ('stable','queued','converting') OR json_extract(a.data,'$.checkPending')=1)))`)
+      .all(Number(queuedOnly)).map(unpackBatch);
   }
 }
 export type Delivery = {
   id: string; batch: string; environment: string; session: string; directory: string; path: string;
-  bytes: number; digest: string; version: string; state: 'available' | 'missing';
+  bytes: number; digest: string; version: string; state: 'available' | 'missing'; original?: boolean;
 };

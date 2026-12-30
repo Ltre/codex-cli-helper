@@ -776,6 +776,7 @@ export class Conversations {
         return { ...quotaView({}), signedIn };
       }
       stage = 'account/rateLimits/read';
+      const sampledAt = Date.now();
       const result = await cli.request('account/rateLimits/read');
       signal.throwIfAborted();
       if (credentialGeneration) this.verifyAuthGeneration?.(credentialGeneration);
@@ -786,7 +787,7 @@ export class Conversations {
         try { this.usage.snapshot(owner, usageIdentity(identity), result); }
         catch { /* Observation must not affect quota display. */ }
       }
-      return { ...quotaView(result), signedIn, account: nativeAccountView(identity), officialPlan: quotaPlan(result, identity.account?.planType) };
+      return { ...quotaView(result), signedIn, account: nativeAccountView(identity), officialPlan: quotaPlan(result, identity.account?.planType), sampledAt };
     } catch (error) {
       if (disconnected.aborted) throw new AppError(499, '额度请求已取消');
       if (deadline.aborted) {

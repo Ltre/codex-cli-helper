@@ -31,7 +31,7 @@ const workflowDefaults = {
 const workflowTemplates = new Map();
 let workflowSettings = { enabled: true, customers: [], concurrency: 8, credit: 500, finishReserve: 200,
   overrides: Object.keys(workflowDefaults).filter(key => key !== 'generation'), defaults: workflowDefaults };
-let workflowFixture, workflowApproval = false;
+let workflowFixture, workflowApproval = false, workflowRetry;
 const firstCodexReview = process.argv.includes('--codex-first-binding');
 let firstCodexPending = false, firstCodexAuthorized = false, firstCodexBound = false;
 const questionsReview = process.argv.includes('--q261226-questions');
@@ -165,7 +165,15 @@ const app = http.createServer(async (request, response) => {
       return json({ name });
     }
     if (endpoint === '/templates') return json({ templates: [...workflowTemplates.keys()] });
-    if (endpoint === '/templates/item') return json({ config: workflowTemplates.get(url.searchParams.get('name')) });
+    if (endpoint === '/templates/item') {
+      if (request.method === 'PUT') {
+        const { previous, name, config } = await read();
+        workflowTemplates.delete(previous);
+        workflowTemplates.set(name, config);
+        return json({ name });
+      }
+      return json({ config: workflowTemplates.get(url.searchParams.get('name')) });
+    }
     if (endpoint === '/quote') return json({ allowed: true, reserveOk: true, cost: 40, remaining: 0, bytes: 1200000, wallet: { balance: 900 },
       billing: { messages: 32, slots: 0, zip: 3, transfer: 8 }, storage: { remaining: 90000000 },
       slots: { base: 2, rentals: [], now: Date.now() }, publicSlots: { capacity: 2, occupied: 1, waiting: 0 }, slotPrices: { immediate: 80 } });
@@ -174,9 +182,19 @@ const app = http.createServer(async (request, response) => {
       workflowFixture = { ...body, directory: '生图-20261230-120000', created: Date.now(), phase: 'running', rootReady: true };
       return json(workflowFixture);
     }
-    if (endpoint === '/instances') return json({ instances: workflowFixture ? [workflowFixture] : [] });
-    if (endpoint.endsWith('/actions')) { workflowApproval = true; return json({ ok: true }); }
-    if (endpoint.startsWith('/instances/')) return json({ instance: workflowFixture, artifacts: [], tasks: [{
+    if (endpoint === '/instances') return json({ instances: workflowFixture ? [workflowFixture] : [], approvals: workflowFixture && !workflowApproval ? [{
+      batch: workflowFixture.id, directory: workflowFixture.directory, task: 'workflow-task', number: 1, message: 1, expiresAt: Date.now() + 120_000,
+    }] : [] });
+    if (endpoint.endsWith('/actions')) {
+      const { action, value } = await read();
+      if (action === 'reprocess-all') workflowRetry = { id: value, artifacts: ['artifact-original', 'artifact-failed'] };
+      else if (action === 'approve') workflowApproval = true;
+      return json({ ok: true });
+    }
+    if (endpoint.startsWith('/instances/')) return json({ instance: { ...workflowFixture, retry: workflowRetry }, artifacts: [
+      { id: 'artifact-original', task: 'workflow-task', source: '原图.png', state: 'available', original: true, error: '转码失败' },
+      { id: 'artifact-failed', task: 'workflow-task', source: '等待检查.jpg', state: workflowRetry ? 'queued' : 'failed' },
+    ], tasks: [{
       id: 'workflow-task', session: 'demo-session', phase: workflowApproval ? 'running' : 'approve',
       title: '生图-20261230-120000-会话-1', number: 1, message: 1, directory: '生图-20261230-120000/会话-1', approvals: [],
     }] });

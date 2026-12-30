@@ -26,6 +26,7 @@ const receiverStateFile = "image-receiver.json"
 type imageDelivery struct {
 	ID, Batch, Environment, Session, Directory, Path, Digest, Version, State string
 	Bytes, Cursor                                                            int64
+	Original                                                                 bool
 }
 
 type imageReceipt struct {
@@ -35,9 +36,9 @@ type imageReceipt struct {
 }
 
 type receiverProfile struct {
-	Root, Mapping, Receiver string
-	Cursor                  int64
-	Items                   map[string]imageReceipt
+	Root, Receiver string
+	Cursor         int64
+	Items          map[string]imageReceipt
 }
 
 type receiverWorker struct {
@@ -107,12 +108,16 @@ func equalOrInside(root, other string) bool {
 	return err == nil && filepath.IsLocal(relative)
 }
 
-func (r *imageReceiver) configure(client *webClient, root, mapping string) error {
-	target, err := receiverPath(mapping)
-	if err != nil {
-		return err
+func receiverTargetKey(root, target string) string {
+	name := filepath.Join(root, target)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(name)
 	}
-	root, err = filepath.EvalSymlinks(root)
+	return name
+}
+
+func (r *imageReceiver) configure(client *webClient, root string) error {
+	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return err
 	}
@@ -128,32 +133,53 @@ func (r *imageReceiver) configure(client *webClient, root, mapping string) error
 	key := receiverKey(client)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	conflicts := func(other string) bool {
+		return other != "" && (equalOrInside(other, root) || equalOrInside(root, other))
+	}
 	for owner, profile := range r.profiles {
-		if owner != key && profile != nil && (equalOrInside(profile.Root, root) || equalOrInside(root, profile.Root)) {
+		if owner == key || profile == nil {
+			continue
+		}
+		if conflicts(profile.Root) {
 			return errors.New("请选择一个与其他账号互不包含的接收目录")
 		}
+		for _, item := range profile.Items {
+			if item.Status != "已跳过" && conflicts(item.Root) {
+				return errors.New("该目录与其他账号已有接收记录的目录重叠")
+			}
+		}
 	}
-	if err = handle.MkdirAll(target, 0700); err != nil {
+	probe := ".codexch-receiver-" + receiverID()
+	file, err := handle.OpenFile(probe, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return fmt.Errorf("无法写入所选目录：%w", err)
+	}
+	closeErr := file.Close()
+	if err = errors.Join(closeErr, handle.Remove(probe)); err != nil {
 		return err
 	}
 	prior := r.profiles[key]
-	profile := &receiverProfile{Root: root, Mapping: mapping, Receiver: receiverID(), Items: make(map[string]imageReceipt)}
+	profile := &receiverProfile{Root: root, Receiver: receiverID(), Items: make(map[string]imageReceipt)}
 	if prior != nil {
 		profile.Receiver, profile.Cursor, profile.Items = prior.Receiver, prior.Cursor, prior.Items
 	}
 	r.profiles[key] = profile
 	if err = r.save(); err != nil {
-		r.profiles[key] = prior
+		if prior == nil {
+			delete(r.profiles, key)
+		} else {
+			r.profiles[key] = prior
+		}
 	}
 	return err
 }
 
-func (r *imageReceiver) snapshot(key string) (root, mapping, problem string, records []imageReceipt) {
+func (r *imageReceiver) snapshot(key string) (root, problem string, records []imageReceipt) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	problem = r.failures[key]
 	if profile := r.profiles[key]; profile != nil {
-		root, mapping = profile.Root, profile.Mapping
+		root = profile.Root
 		for _, item := range profile.Items {
 			records = append(records, item)
 		}
@@ -305,6 +331,12 @@ func (r *imageReceiver) merge(key string, cursor int64, items []imageDelivery) (
 	defer r.mu.Unlock()
 	profile := r.profiles[key]
 	previous := profile.Cursor
+	owners := make(map[string]string, len(profile.Items))
+	for id, prior := range profile.Items {
+		if prior.Target != "" && prior.Status != "已跳过" {
+			owners[receiverTargetKey(prior.Root, prior.Target)] = id
+		}
+	}
 	for _, item := range items {
 		prior, exists := profile.Items[item.ID]
 		if item.State == "missing" {
@@ -316,7 +348,9 @@ func (r *imageReceiver) merge(key string, cursor int64, items []imageDelivery) (
 			profile.Items[item.ID] = prior
 			continue
 		}
-		if exists && item.Digest == prior.Digest && item.Version == prior.Version && prior.Status != "服务器文件已不存在" {
+		if exists && item.Digest == prior.Digest && item.Version == prior.Version && item.Path == prior.Path && prior.Status != "服务器文件已不存在" {
+			prior.imageDelivery = item
+			profile.Items[item.ID] = prior
 			continue
 		}
 		component, err := receiverPath(item.Path)
@@ -324,10 +358,25 @@ func (r *imageReceiver) merge(key string, cursor int64, items []imageDelivery) (
 			profile.Items[item.ID] = imageReceipt{imageDelivery: item, Status: "路径不可用"}
 			continue
 		}
-		target := filepath.Join(filepath.FromSlash(profile.Mapping), component)
+		target := component
 		root := profile.Root
+		// Existing receipts keep the exact destination, including any legacy subdirectory.
 		if exists && prior.Target != "" {
-			target, root = prior.Target, prior.Root
+			if item.Path == prior.Path {
+				target, root = prior.Target, prior.Root
+			} else if path.Dir(item.Path) == path.Dir(prior.Path) {
+				target, root = filepath.Join(filepath.Dir(prior.Target), filepath.Base(component)), prior.Root
+			}
+		}
+		ext := filepath.Ext(target)
+		stem := strings.TrimSuffix(target, ext)
+		for index := 1; ; index++ {
+			key := receiverTargetKey(root, target)
+			if owner := owners[key]; owner == "" || owner == item.ID {
+				owners[key] = item.ID
+				break
+			}
+			target = fmt.Sprintf("%s (%d)%s", stem, index, ext)
 		}
 		profile.Items[item.ID] = imageReceipt{imageDelivery: item, Root: root, Target: target, Status: "等待下发"}
 	}
@@ -386,7 +435,7 @@ func receiveImage(ctx context.Context, client *webClient, item imageReceipt) (st
 		return "", err
 	}
 	defer root.Close()
-	if !filepath.IsLocal(item.Target) || item.Target == "." || item.Bytes <= 0 || item.Bytes > 100<<20 {
+	if !filepath.IsLocal(item.Target) || item.Target == "." || item.Bytes <= 0 || (!item.Original && item.Bytes > 100<<20) {
 		return "", errors.New("接收目标或大小无效")
 	}
 	if receiverDigest(root, item.Target, item.Bytes) == item.Digest {
@@ -448,10 +497,21 @@ func receiveImage(ctx context.Context, client *webClient, item imageReceipt) (st
 func (r *imageReceiver) remove(client *webClient, item imageReceipt, directory, server bool) (error, error) {
 	r.mu.Lock()
 	profile := r.profiles[receiverKey(client)]
-	current := profile.Items[item.ID]
-	if current.Digest != item.Digest || !strings.HasPrefix(current.Status, "本地已接收") && current.Received == "" {
+	notRemoved := func(message string) (error, error) {
 		r.mu.Unlock()
-		return errors.New("接收记录已变化，请重新确认"), nil
+		var remote error
+		if server {
+			remote = errors.New("未执行，请核对接收记录后重试")
+		}
+		return errors.New(message), remote
+	}
+	if profile == nil {
+		return notRemoved("接收记录已变化，请重新确认")
+	}
+	current := profile.Items[item.ID]
+	if current.Digest != item.Digest || current.Version != item.Version || current.Target != item.Target || current.Root != item.Root ||
+		(current.Received == "" && current.Status != "已跳过") {
+		return notRemoved("接收记录已变化，请重新确认")
 	}
 	target, remote := item.Target, item.Path
 	if directory {
@@ -459,8 +519,7 @@ func (r *imageReceiver) remove(client *webClient, item imageReceipt, directory, 
 		for _, row := range profile.Items {
 			if row.Root == item.Root && equalOrInside(target, row.Target) &&
 				(row.Status == "正在传输" || row.Status == "恢复传输") {
-				r.mu.Unlock()
-				return errors.New("此目录中还有成品正在接收，请等待接收结束"), nil
+				return notRemoved("此目录中还有成品正在接收，请等待接收结束")
 			}
 		}
 	}
@@ -474,6 +533,9 @@ func (r *imageReceiver) remove(client *webClient, item imageReceipt, directory, 
 			localError = root.Remove(target)
 		}
 		root.Close()
+	}
+	if current.Status == "已跳过" && !directory && errors.Is(localError, os.ErrNotExist) {
+		localError = nil
 	}
 	if localError == nil {
 		for id, row := range profile.Items {
@@ -491,6 +553,6 @@ func (r *imageReceiver) remove(client *webClient, item imageReceipt, directory, 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	remoteError := client.json(ctx, http.MethodDelete, "/workflow/api/deliveries/"+item.ID, nil,
-		map[string]any{"path": remote, "directory": directory}, &struct{}{})
+		map[string]any{"path": remote, "directory": directory, "version": item.Version}, &struct{}{})
 	return localError, remoteError
 }

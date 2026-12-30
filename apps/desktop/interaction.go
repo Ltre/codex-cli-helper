@@ -97,6 +97,10 @@ func (ui *desktopUI) openDialog(title, message string, input unison.Paneler, con
 }
 
 func (ui *desktopUI) openDialogWithCancel(title, message string, input unison.Paneler, confirm, cancel string, done func()) {
+	ui.openValidatedDialog(title, message, input, confirm, cancel, nil, done)
+}
+
+func (ui *desktopUI) openValidatedDialog(title, message string, input unison.Paneler, confirm, cancel string, valid func() bool, done func()) {
 	ui.closeAccountPopup()
 	ui.closeDialog()
 	ui.overlay = unison.NewPanel()
@@ -107,6 +111,9 @@ func (ui *desktopUI) openDialogWithCancel(title, message string, input unison.Pa
 	surface(card, desktopCard, 12)
 	card.AddChild(caption(title, ""))
 	for _, part := range strings.Split(message, "\n") {
+		if part == "" {
+			continue
+		}
 		text := label(shorten(part, 49))
 		text.Tooltip = unison.NewTooltipWithText(part)
 		fill(text, false)
@@ -124,6 +131,9 @@ func (ui *desktopUI) openDialogWithCancel(title, message string, input unison.Pa
 		actions.AddChild(button(cancel, ui.closeDialog))
 	}
 	commit := func() {
+		if valid != nil && !valid() {
+			return
+		}
 		ui.closeDialog()
 		if done != nil {
 			done()

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import WorkflowParameters from './WorkflowParameters.vue';
 import { overrideKeys, type ModelOption, type Override, type Template } from '../../../workflow/config';
 import type { Artifact, Batch, Task } from '../../../workflow/store';
@@ -15,18 +15,42 @@ const config = ref<{ enabled: boolean; defaults: Template; overrides: Override[]
 const batches = ref<Batch[]>([]), report = ref<{ instance: Batch; tasks: Task[]; artifacts: Artifact[] }>();
 const focused = ref(''), tab = ref('all'), editor = ref(false), pending = ref(false), error = ref(''), readError = ref('');
 const draft = ref<Template>(), environment = ref(''), requestId = ref('');
+const editorMode = ref<'create' | 'view' | 'template'>('create'), templateList = ref(false);
+const editedTemplate = ref(''), editedName = ref(''), unknownGeneration = ref(false), viewedEnvironment = ref('');
 const models = ref<ModelOption[]>(), loadingModels = ref(false), modelError = ref('');
 const templates = ref<string[]>([]), selectedTemplate = ref(''), templateName = ref(''), naming = ref(false), saved = ref('');
 const quote = ref<any>(), quotedDraft = ref('');
+const approvals = ref<{ batch: string; directory: string; task: string; number: number; message: number; expiresAt?: number }[]>([]);
+const taskPanel = ref<HTMLElement>();
+let approvalTarget = '';
 const selectedTask = computed(() => report.value?.tasks.find(task => task.id === tab.value));
 const currentPlan = computed(() => JSON.stringify([environment.value, draft.value]));
 const phases: Record<string, string> = {
   running: '执行中', closing: '收尾中', suspended: '因欠费暂停', done: '已完成', partial: '待处理',
   new: '待创建会话', ready: '等候执行', starting: '启动中', slot: '等待预约槽位', approve: '待审批', failed: '需要处理', stopped: '已停止',
-  stable: '等待文件稳定', converting: '正在转换', processed: '图片处理完成', available: '等待接收', missing: '服务器文件已不存在',
+  stable: '等待文件稳定', queued: '等待重新处理', converting: '正在处理', processed: '图片处理完成', available: '等待接收', missing: '服务器文件已不存在',
 };
 const formatted = (value: number) => new Intl.NumberFormat('zh-CN').format(value);
 const displayed = computed(() => report.value?.artifacts.filter(item => tab.value === 'all' || item.task === tab.value) ?? []);
+const artifactPending = (item: Artifact) => ['stable', 'queued', 'converting'].includes(item.state) || !!item.checkPending;
+const canReprocess = (item: Artifact) => item.state !== 'missing' && !artifactPending(item) && (item.state === 'failed' || !!item.original || !!item.stepError);
+const retryable = computed(() => report.value?.artifacts.filter(canReprocess).length ?? 0);
+const retryProgress = computed(() => {
+  const current = report.value;
+  if (!current?.instance.retry) return;
+  const ids = new Set(current.instance.retry.artifacts);
+  const items = current.artifacts.filter(item => ids.has(item.id)), done = items.filter(item => !artifactPending(item));
+  return { total: ids.size, done: done.length, originals: done.filter(item => item.original).length,
+    failed: done.filter(item => item.state === 'failed' || item.stepError || item.state === 'missing').length };
+});
+function artifactLabel(item: Artifact) {
+  if (item.checkPending) return '等待成品检查';
+  if (item.stepError) return '成品检查未通过';
+  if (item.original && item.state === 'available') return '原图已加入交付队列';
+  if (item.original && item.state === 'processed') return '原图待检查和交付';
+  if (item.state === 'failed') return '需要重新处理';
+  return phases[item.state];
+}
 
 let update: ReturnType<typeof setTimeout> | undefined, controller: AbortController | undefined;
 function stop() { clearTimeout(update); controller?.abort(); controller = undefined; }
@@ -40,6 +64,7 @@ async function refresh() {
     if (read.signal.aborted) return;
     if (setup) config.value = setup;
     batches.value = listing.instances;
+    approvals.value = listing.approvals ?? [];
     if (!focused.value && batches.value.length) focused.value = batches.value[0].id;
     const id = focused.value;
     if (id) {
@@ -53,11 +78,26 @@ async function refresh() {
     if (controller === read) update = setTimeout(refresh, 2600);
   }
 }
-function select(id: string) {
+function select(id: string, nextTab = 'all') {
+  tab.value = nextTab;
   if (focused.value === id) return;
-  focused.value = id; tab.value = 'all'; report.value = undefined;
+  focused.value = id; report.value = undefined;
   void refresh();
 }
+function openApproval(batch: string, task: string) {
+  editor.value = false; templateList.value = false;
+  approvalTarget = task;
+  select(batch, task);
+  if (selectedTask.value?.id === task) void showApproval(task);
+}
+async function showApproval(task: string) {
+  if (approvalTarget !== task) return;
+  approvalTarget = '';
+  await nextTick();
+  taskPanel.value?.scrollIntoView({ block: 'nearest' });
+  taskPanel.value?.focus({ preventScroll: true });
+}
+watch(() => selectedTask.value?.id, task => { if (task) void showApproval(task); });
 async function run(action: () => Promise<void>) {
   if (pending.value) return;
   pending.value = true; error.value = '';
@@ -82,7 +122,37 @@ function openEditor(previous?: Batch) {
     draft.value = JSON.parse(JSON.stringify(plan));
     const preferred = previous?.environment ?? props.environment;
     environment.value = environments.find(item => item.id === preferred)?.id ?? environments[0]?.id ?? '';
-    quote.value = undefined; quotedDraft.value = ''; requestId.value = crypto.randomUUID(); editor.value = true;
+    quote.value = undefined; quotedDraft.value = ''; requestId.value = crypto.randomUUID(); editorMode.value = 'create'; editor.value = true;
+  });
+}
+function viewParameters(batch: Batch) {
+  error.value = '';
+  unknownGeneration.value = !batch.config.generation;
+  draft.value = JSON.parse(JSON.stringify({ ...batch.config, generation: batch.config.generation ?? { model: '', effort: '', fast: false } }));
+  viewedEnvironment.value = config.value?.environments.find(item => item.id === batch.environment)?.label ?? batch.environment;
+  editorMode.value = 'view'; editor.value = true;
+}
+function openTemplates() {
+  void run(async () => {
+    const { templates: names } = await props.request('/templates');
+    templates.value = names; templateList.value = true;
+  });
+}
+function editTemplate(name: string) {
+  void run(async () => {
+    const [setup, item] = await Promise.all([props.request('/configuration'), props.request('/templates/item?' + new URLSearchParams({ name }))]);
+    config.value = setup;
+    draft.value = item.config;
+    editedTemplate.value = editedName.value = name;
+    environment.value = setup.environments.find((item: { id: string }) => item.id === props.environment)?.id ?? setup.environments[0]?.id ?? '';
+    editorMode.value = 'template'; editor.value = true; templateList.value = false;
+  });
+}
+function updateTemplate() {
+  void run(async () => {
+    const { name } = await props.request('/templates/item', 'PUT', { previous: editedTemplate.value, name: editedName.value, config: draft.value });
+    templates.value = templates.value.map(item => item === editedTemplate.value ? name : item);
+    editor.value = false; templateList.value = true;
   });
 }
 function saveTemplate() {
@@ -124,6 +194,7 @@ function action(command: string, task?: Task, value?: string) {
     await refresh();
   });
 }
+function retryAll() { action('reprocess-all', undefined, crypto.randomUUID()); }
 function openTask(task: Task) {
   if (task.session && report.value) emit('session', report.value.instance.environment, task.session);
 }
@@ -131,9 +202,9 @@ function directory(path: string) {
   if (report.value) emit('directory', report.value.instance.environment, path);
 }
 watch(() => props.visible, active => { if (active) { config.value = undefined; void refresh(); } else stop(); }, { immediate: true });
-watch([editor, environment], async ([open, target], _, onCleanup) => {
+watch([editor, environment, editorMode], async ([open, target, mode], _, onCleanup) => {
   models.value = undefined; modelError.value = ''; loadingModels.value = false;
-  if (!open || !target) return;
+  if (!open || !target || mode === 'view') return;
   const read = new AbortController();
   onCleanup(() => read.abort());
   loadingModels.value = true;
@@ -155,6 +226,7 @@ onBeforeUnmount(stop);
     <header class="workflow-top">
       <div><h1>流式工作台</h1><span>生图专用工作流</span></div>
       <div class="workflow-actions">
+        <el-button :disabled="!config?.enabled || pending" @click="openTemplates">模板列表</el-button>
         <el-button type="primary" :disabled="!config?.enabled || pending" @click="openEditor()">创建实例</el-button>
         <el-button @click="emit('close')">返回工作台</el-button>
       </div>
@@ -176,6 +248,7 @@ onBeforeUnmount(stop);
           <div class="workflow-actions">
             <el-button v-if="report.instance.phase === 'suspended'" :disabled="pending" type="primary" @click="action('resume')">恢复生产</el-button>
             <el-button :disabled="!report.instance.rootReady || report.instance.cleaned" @click="directory(report.instance.directory)">打开批次目录</el-button>
+            <el-button @click="viewParameters(report.instance)">查看参数</el-button>
             <el-button :disabled="!config?.enabled" @click="openEditor(report.instance)">复用参数</el-button>
           </div>
         </div>
@@ -196,7 +269,7 @@ onBeforeUnmount(stop);
             <small>{{ report.artifacts.filter(item => item.task === task.id && item.state === 'available').length }} 项已加入交付</small>
           </button>
         </div>
-        <section v-else class="workflow-task">
+        <section v-else ref="taskPanel" tabindex="-1" class="workflow-task">
           <h3>{{ selectedTask.title }}</h3>
           <p>{{ phases[selectedTask.phase] }} · {{ selectedTask.message }}/{{ report.instance.config.messages.length }} 条消息</p>
           <p v-if="selectedTask.phase === 'running' && selectedTask.nativeStatus">{{ selectedTask.nativeStatus }}</p>
@@ -223,22 +296,54 @@ onBeforeUnmount(stop);
             </template>
           </div>
         </section>
-        <section v-if="displayed.length" class="workflow-artifacts">
-          <h3>产物及交付</h3>
+        <section v-if="report.artifacts.length" class="workflow-artifacts">
+          <div class="workflow-section-heading">
+            <h3>产物及交付</h3>
+            <el-button v-if="retryable || retryProgress" :disabled="pending || !retryable || report.instance.cleaned || !!retryProgress && retryProgress.done < retryProgress.total"
+              @click="retryAll">一键处理全部</el-button>
+          </div>
+          <div v-if="retryProgress" class="workflow-image-progress" role="status">
+            <progress :value="retryProgress.done" :max="retryProgress.total" aria-label="批量处理进度" />
+            <span>处理 {{ retryProgress.done }} / {{ retryProgress.total }} · 原图 {{ retryProgress.originals }} · 待核对 {{ retryProgress.failed }}</span>
+          </div>
           <ul>
             <li v-for="item in displayed" :key="item.id">
-              <code>{{ item.output || item.source }}</code><span>{{ item.stepError ? '成品检查未通过' : phases[item.state] }}</span>
-              <el-button v-if="item.state === 'failed'" text :disabled="pending" @click="action('reprocess', report.tasks.find(task => task.id === item.task), item.id)">重新处理</el-button>
+              <div class="workflow-artifact-file"><code>{{ item.output || item.source }}</code>
+                <small v-if="item.error || item.stepError">{{ item.error || '无法核对服务器文件版本或内容。' }}</small>
+              </div>
+              <span>{{ artifactLabel(item) }}</span>
+              <el-button v-if="canReprocess(item)" text :disabled="pending || report.instance.cleaned"
+                @click="action('reprocess', report.tasks.find(task => task.id === item.task), item.id)">重新处理</el-button>
             </li>
           </ul>
         </section>
       </main>
       <main v-else class="workflow-empty"><p>选择实例查看会话、审批和交付进度。</p></main>
     </div>
-    <el-alert v-if="error && !editor" :title="error" type="error" :closable="false" />
-    <el-dialog v-model="editor" title="创建生图工作流" append-to-body width="min(820px, 96vw)" :close-on-click-modal="false">
+    <Teleport to="body">
+      <TransitionGroup v-if="visible" name="workflow-approval" tag="aside" class="workflow-approval-tray" aria-label="待审批通知" aria-live="polite">
+        <article v-for="notice in approvals" :key="notice.task + ':' + notice.message" class="workflow-approval">
+          <div><strong>需要审批 · 会话 {{ notice.number }}</strong><p>{{ notice.directory }} · 第 {{ notice.message }} 条消息</p>
+            <small v-if="notice.expiresAt">审批截止 {{ displayTime(notice.expiresAt) }}</small>
+          </div>
+          <el-button type="primary" plain @click="openApproval(notice.batch, notice.task)">查看审批</el-button>
+        </article>
+      </TransitionGroup>
+    </Teleport>
+    <el-alert v-if="error && !editor && !templateList" :title="error" type="error" :closable="false" />
+    <el-dialog v-model="templateList" title="工作流模板" append-to-body width="min(520px, 96vw)">
+      <el-alert v-if="error" :title="error" type="error" :closable="false" />
+      <p v-if="!templates.length">还没有保存工作流模板。</p>
+      <ul v-else class="workflow-template-list">
+        <li v-for="name in templates" :key="name"><span>{{ name }}</span>
+          <el-button :disabled="pending" @click="editTemplate(name)">编辑或重命名</el-button>
+        </li>
+      </ul>
+    </el-dialog>
+    <el-dialog v-model="editor" :title="editorMode === 'view' ? '实例参数' : editorMode === 'template' ? '编辑工作流模板' : '创建生图工作流'"
+      append-to-body width="min(820px, 96vw)" :close-on-click-modal="false">
       <div v-if="draft && config" class="workflow-editor">
-        <fieldset class="workflow-templates">
+        <fieldset v-if="editorMode === 'create'" class="workflow-templates">
           <legend>工作流模板</legend>
           <div class="workflow-template-row">
             <el-select v-model="selectedTemplate" aria-label="选择工作流模板" placeholder="选择工作流模板" :disabled="pending || !templates.length">
@@ -254,15 +359,18 @@ onBeforeUnmount(stop);
           </form>
           <p v-if="saved" class="workflow-template-status" role="status">{{ saved }}</p>
         </fieldset>
-        <label>运行环境
+        <label v-if="editorMode === 'template'">模板名称 <el-input v-model="editedName" aria-label="模板名称" maxlength="80" /></label>
+        <label v-if="editorMode === 'view'">运行环境 <el-input :model-value="viewedEnvironment" disabled /></label>
+        <label v-else>{{ editorMode === 'template' ? '加载模型列表的运行环境' : '运行环境' }}
           <el-select v-model="environment" :disabled="pending">
             <el-option v-for="item in config.environments" :key="item.id" :label="item.label" :value="item.id" />
           </el-select>
         </label>
         <el-alert v-if="modelError" :title="modelError" type="warning" :closable="false" />
-        <WorkflowParameters v-model="draft" :editable="config.overrides" :models="models" :loading-models="loadingModels" />
+        <WorkflowParameters v-model="draft" :editable="config.overrides" :models="models" :loading-models="loadingModels"
+          :read-only="editorMode === 'view'" :generation-unknown="editorMode === 'view' && unknownGeneration" />
         <el-alert v-if="error" :title="error" type="error" :closable="false" />
-        <dl v-if="quote && quotedDraft === currentPlan" class="workflow-quote">
+        <dl v-if="editorMode === 'create' && quote && quotedDraft === currentPlan" class="workflow-quote">
           <div><dt>本次预计奶粉</dt><dd>{{ formatted(quote.cost) }} g</dd></div>
           <div><dt>运行中实例预留</dt><dd>{{ formatted(quote.remaining) }} g</dd></div>
           <div><dt>账号当前余额</dt><dd>{{ formatted(quote.wallet.balance) }} g</dd></div>
@@ -273,13 +381,20 @@ onBeforeUnmount(stop);
           <div><dt>公共备用槽位 / 排队</dt><dd>{{ Math.max(0, quote.publicSlots.capacity - quote.publicSlots.occupied) }} / {{ quote.publicSlots.waiting }}</dd></div>
           <div><dt>一次性槽位价格</dt><dd>{{ quote.slotPrices.immediate }} g</dd></div>
         </dl>
-        <el-alert v-if="quote && quotedDraft === currentPlan && !quote.allowed"
+        <el-alert v-if="editorMode === 'create' && quote && quotedDraft === currentPlan && !quote.allowed"
           :title="quote.reserveOk ? '奶粉余额、预留资源或网盘空间不足' : '后台收尾安全余量未设置或不足'" type="warning" :closable="false" />
       </div>
       <template #footer>
-        <el-button :disabled="pending" @click="editor = false">取消</el-button>
-        <el-button :loading="pending" :disabled="!environment" @click="preflight">资源预检</el-button>
-        <el-button type="primary" :loading="pending" :disabled="!quote?.allowed || quotedDraft !== currentPlan" @click="create">确认启动</el-button>
+        <el-button v-if="editorMode === 'view'" @click="editor = false">关闭</el-button>
+        <template v-else-if="editorMode === 'template'">
+          <el-button :disabled="pending" @click="editor = false; templateList = true">返回模板列表</el-button>
+          <el-button type="primary" :loading="pending" :disabled="!editedName.trim()" @click="updateTemplate">保存修改</el-button>
+        </template>
+        <template v-else>
+          <el-button :disabled="pending" @click="editor = false">取消</el-button>
+          <el-button :loading="pending" :disabled="!environment" @click="preflight">资源预检</el-button>
+          <el-button type="primary" :loading="pending" :disabled="!quote?.allowed || quotedDraft !== currentPlan" @click="create">确认启动</el-button>
+        </template>
       </template>
     </el-dialog>
   </section>
@@ -312,6 +427,23 @@ h1 { font-size:clamp(1.3rem,2.5vw,1.75rem); }
 .workflow-artifacts { margin-top:18px; }
 .workflow-artifacts ul { list-style:none; padding:0; }
 .workflow-artifacts li { display:flex; gap:10px; justify-content:space-between; flex-wrap:wrap; padding-block:8px; border-top:1px solid var(--app-border, #dbe4ef); }
+.workflow-artifact-file { display:grid; flex:1 1 220px; min-width:0; gap:5px; }
+.workflow-artifact-file small { color:var(--app-muted); overflow-wrap:anywhere; }
+.workflow-image-progress { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-block:8px; color:var(--app-muted); }
+.workflow-image-progress progress { width:min(100%, 200px); accent-color:var(--el-color-primary); }
+.workflow-approval-tray { position:fixed; inset-block-start:clamp(56px,8vh,100px); inset-inline-end:clamp(10px,2vw,28px); z-index:3100;
+  display:grid; gap:8px; width:min(420px, calc(100vw - 20px)); max-height:46dvh; overflow:auto; overscroll-behavior:contain; }
+.workflow-approval { display:flex; gap:10px; align-items:center; justify-content:space-between; padding:12px;
+  color:var(--app-text, #20334c); background:var(--app-surface, #fff); border:1px solid var(--el-color-warning); border-inline-start-width:4px;
+  border-radius:8px; box-shadow:0 6px 20px #15243823; }
+.workflow-approval p { margin:4px 0; overflow-wrap:anywhere; }
+.workflow-approval small { color:var(--app-muted); }
+.workflow-approval-enter-active, .workflow-approval-leave-active { transition:transform .25s ease, opacity .25s ease; }
+.workflow-approval-enter-from, .workflow-approval-leave-to { transform:translateX(100%); opacity:0; }
+@media (prefers-reduced-motion:reduce) { .workflow-approval-enter-active, .workflow-approval-leave-active { transition:none; } }
+.workflow-template-list { display:grid; gap:8px; margin:0; padding:0; list-style:none; }
+.workflow-template-list li { display:flex; align-items:center; justify-content:space-between; gap:10px;
+  padding:8px; border-bottom:1px solid var(--el-border-color); overflow-wrap:anywhere; }
 .workflow-editor { display:grid; gap:12px; }
 .workflow-editor > label { display:grid; gap:6px; }
 .workflow-templates { min-width:0; margin:0; padding:10px 12px 12px; border:1px solid var(--el-border-color); border-radius:8px; }

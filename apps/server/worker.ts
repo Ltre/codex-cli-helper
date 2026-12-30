@@ -289,7 +289,7 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
     validateActiveGeneration(before.generation);
     requireValue(result.signedIn && !conversations.changingAccount, 'Codex 登录不可用或正在更换账号', 409);
     rememberQuotaPlan(result.officialPlan);
-    return { ...quotaIdentity(), windows: result.windows };
+    return { ...quotaIdentity(), windows: result.windows, sampledAt: result.sampledAt };
   });
   app.post('/internal/codex-quota/finish', async request => {
     const current = quotaIdentity(), body = request.body as any;

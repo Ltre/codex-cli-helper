@@ -280,9 +280,10 @@ export class CodexPool {
     requireValue(row?.sealed && !this.working.has(id), '账号池正在核验或缺少有效凭据', 409);
     this.working.add(id);
     try {
+      const sampledAt = Date.now();
       const { account, windows } = await this.check(id, this.open(row), false);
       requireValue(account.id === id && windows, '无法核对账号的官方额度', 503);
-      return { plan: account.plan, windows };
+      return { plan: account.plan, windows, sampledAt };
     } finally { this.working.delete(id); }
   }
   async bind(env: PoolEnvironment, id: string) {

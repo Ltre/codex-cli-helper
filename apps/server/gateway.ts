@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { Accounts, clientDeviceCookie, unavailableReason, type Account } from './accounts.js';
 import { AppError, equal, privateDirectory, requireValue, secret, type GatewayConfig, type WorkerConfig } from './common.js';
-import { server } from './http.js';
+import { endJson, server } from './http.js';
 import { FileGuard, parts } from './guard.js';
 import { deployEnrollment } from './enrollment.js';
 import { linuxUsers, managedCustomer, type LinuxUser } from './linux-users.js';
@@ -284,7 +284,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
       req.on('error', error => reject(error instanceof AppError ? error : new AppError(503, '目标服务未就绪')));
       req.on('timeout', () => req.destroy(new Error('timeout')));
       if (stream) { stream.on('error', error => req.destroy(error)); stream.pipe(req); }
-      else if (body !== undefined) { req.setHeader('content-type', 'application/json'); req.end(JSON.stringify(body)); }
+      else if (body !== undefined) endJson(req, body);
       else req.end();
     });
   }
@@ -802,7 +802,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const result = (async () => {
       try {
         const before = dailyQuota.view(id);
-        const after = dailyQuota.sample(id, await read(), started);
+        const reading = await read();
+        const after = dailyQuota.sample(id, reading, reading.sampledAt ?? started);
         if (!before?.limited && after?.limited) void pollDailyQuota(true);
       }
       catch { dailyQuota.fail(id, started); }
@@ -1792,11 +1793,13 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         const data = await readUpstreamJson(response);
         if (data.signedIn && (isDailyQuotaPlan(data.officialPlan) || dailyQuota.lastAttempt(quotaAccount))) {
           const before = dailyQuota.view(quotaAccount);
-          dailyQuota.sample(quotaAccount, { plan: data.officialPlan, windows: data.windows }, quotaReadStarted);
+          dailyQuota.sample(quotaAccount, { plan: data.officialPlan, windows: data.windows }, data.sampledAt ?? quotaReadStarted);
           if (!before?.limited && dailyQuota.view(quotaAccount)?.limited) void pollDailyQuota(true);
         }
         reply.header('Cache-Control', 'private, no-store');
-        return { ...data, dailyQuota: dailyQuota.configured(quotaAccount) ? dailyQuota.view(quotaAccount) : undefined };
+        const official = data.signedIn && isDailyQuotaPlan(data.officialPlan) && dailyQuota.official(quotaAccount);
+        return { ...data, ...(official && { ...official, available: true }),
+          dailyQuota: dailyQuota.configured(quotaAccount) ? dailyQuota.view(quotaAccount) : undefined };
       }
       if (target === '/quota/reset-card' && response.headers['x-codex-reset-applied'] === '1') {
         dailyQuota.noteReset(quotaAccount, Date.now());

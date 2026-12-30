@@ -8,20 +8,42 @@ import { gibibyte } from '../../packages/storage-units.js';
 
 export const defaultStorageQuota = gibibyte;
 const runFile = promisify(execFile);
+const scanTimeout = 20_000;
+const scanHome = async (home: string, timeout: number) => {
+  const { stdout } = await runFile('/usr/bin/du', ['-s', '-B1', '--', home], {
+    timeout, maxBuffer: 32_768, env: { ...process.env, LC_ALL: 'C' },
+  });
+  return stdout;
+};
+
+export async function linuxHomeUsage(home: string, scan = scanHome) {
+  const started = performance.now();
+  let reason = 'invalid-total';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const timeout = Math.ceil(scanTimeout - (performance.now() - started));
+    if (timeout <= 0) break;
+    try {
+      const bytes = Number(/^([0-9]+)\t/.exec(await scan(home, timeout))?.[1]);
+      if (Number.isSafeInteger(bytes) && bytes >= 0) return bytes;
+      break;
+    } catch (error) {
+      const failure = error as { code?: string | number; killed?: boolean; stderr?: string };
+      const reports = String(failure.stderr ?? '').trim().split('\n');
+      const replaced = failure.code === 1 && reports.every(line => /^(?:\/usr\/bin\/)?du: cannot (?:access|read directory) .+: No such file or directory$/.test(line));
+      reason = replaced ? 'changed-during-scan' : failure.killed ? 'timeout' : 'scan-failed';
+      if (!replaced) break;
+    }
+  }
+  console.warn('HOME storage usage unavailable (%s, %d ms)', reason, Math.round(performance.now() - started));
+  throw new AppError(503, '暂时无法核对运行环境的网盘用量，请稍后重试', 'STORAGE_USAGE_UNAVAILABLE');
+}
 
 export class StorageQuota {
   private pending = Promise.resolve();
   constructor(private upload: FileGuard, private home: string) {}
 
   async usage() {
-    if (process.platform === 'linux') {
-      try {
-        const { stdout } = await runFile('/usr/bin/du', ['-s', '-B1', '--', this.home], { timeout: 20_000, maxBuffer: 32_768 });
-        const bytes = Number(/^([0-9]+)\t/.exec(stdout)?.[1]);
-        if (Number.isSafeInteger(bytes) && bytes >= 0) return bytes;
-      } catch { /* Refuse the upload if the complete HOME scan failed. */ }
-      throw new AppError(503, '暂时无法核对运行环境的网盘用量，请稍后重试', 'STORAGE_USAGE_UNAVAILABLE');
-    }
+    if (process.platform === 'linux') return linuxHomeUsage(this.home);
     const count = async (directory: string): Promise<number> => {
       let bytes = 0;
       for await (const item of await opendir(directory)) {

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
-import { type Batch, type Credit, type Task, type WorkflowStore } from './store.js';
+import { artifactCanRetry, artifactPending, type Artifact, type Batch, type Credit, type Task, type WorkflowStore } from './store.js';
 import { CoreHttp, CoreResponseError } from './core-http.js';
-import { enabledFor, need, overrideKeys, template, type GateAction, type InstanceConfig, type ModelOption, type SlotChoice, type Template, type Settings } from './config.js';
-import { ImageWorkflow, hash } from './images.js';
+import { enabledFor, need, overrideKeys, template, WorkflowError, type GateAction, type InstanceConfig, type ModelOption, type SlotChoice, type Template, type Settings } from './config.js';
+import { ImageWorkflow } from './images.js';
 import { applySteps } from './steps.js';
 
 type Wallet = { balance: number; available: number; frozen: number };
@@ -140,11 +140,10 @@ export class WorkflowEngine {
   private async runTick() {
     const accounts = new Set([...this.store.active().map(batch => batch.customer), ...this.store.credits().map(lease => lease.customer)]);
     await Promise.allSettled([...accounts].map(customer => this.lock(customer, () => this.runCustomer(customer))));
-    if (Date.now() - this.lastCleanup > 20_000) {
-      this.lastCleanup = Date.now();
-      for (const batch of this.store.scanCandidates())
-        await this.lock(batch.customer, () => this.maintainBatch(batch)).catch(() => {});
-    }
+    const regular = Date.now() - this.lastCleanup > 20_000;
+    if (regular) this.lastCleanup = Date.now();
+    for (const batch of this.store.scanCandidates(!regular))
+      await this.lock(batch.customer, () => this.maintainBatch(batch)).catch(() => {});
   }
   private async runCustomer(customer: number) {
     let batches = this.store.active(customer);
@@ -196,8 +195,8 @@ export class WorkflowEngine {
         catch { scanError = true; }
       }
       await applySteps(batch, tasks, this.store.artifacts(batch.id), finished, this.store, async item => {
-        const bytes = await this.images.file(batch, item.output!, item.outputVersion!, item.bytes!);
-        need(hash(bytes) === item.digest, '成品已变化，等待重新核对', 409);
+        const digest = await this.images.digest(batch, item.output!, item.outputVersion!, item.bytes!);
+        need(digest === item.digest, '成品已变化，等待重新核对', 409);
       });
       if (scanError) {
         this.store.saveBatch({ ...batch, error: '部分会话产物暂无法清点，等待重新核对' });
@@ -205,10 +204,10 @@ export class WorkflowEngine {
       }
     }
     const pieces = this.store.artifacts(batch.id);
-    const pending = pieces.some(item => ['stable', 'converting'].includes(item.state));
+    const pending = pieces.some(artifactPending);
     const lastFinish = Math.max(batch.created, ...tasks.map(task => task.finishedAt ?? 0));
     if (finished && !pending && Date.now() - lastFinish >= 4000 && ['closing', 'running', 'partial'].includes(batch.phase)) {
-      const failed = tasks.some(task => task.phase === 'failed') || pieces.some(item => item.stepError || ['failed', 'processed'].includes(item.state)) ||
+      const failed = tasks.some(task => task.phase === 'failed') || pieces.some(item => item.stepError || item.original || ['failed', 'processed'].includes(item.state)) ||
         tasks.some(task => task.phase === 'done' && !pieces.some(item => item.task === task.id && item.state === 'available'));
       batch.phase = batch.phase === 'closing' ? 'suspended' : failed ? 'partial' : 'done';
       batch.error = batch.phase === 'suspended' ? '因欠费暂停，结清后可手动恢复' : undefined;
@@ -402,6 +401,29 @@ export class WorkflowEngine {
       this.finish(next, action !== 'continue' ? 'stopped' : 'done', action === 'process' ? '已转入现有产物处理' : undefined);
     else this.store.saveTask({ ...next, phase: 'ready', approvalAt: undefined });
   }
+  private queueArtifact(item: Artifact) {
+    if (item.stepError && !item.original && item.state !== 'failed') {
+      this.store.saveArtifact({ ...item, checkPending: true });
+    } else {
+      this.store.saveArtifact({ ...item, state: 'queued', attempts: undefined, retryAt: undefined, checkPending: undefined });
+    }
+  }
+  reprocessAll(customer: number, batchId: string, requestId: string) {
+    return this.lock(customer, async () => {
+      const batch = this.store.batch(customer, batchId);
+      need(batch && !batch.cleaned, '该工作流已清理或不存在', 404);
+      const artifacts = this.store.artifacts(batch.id);
+      if (batch.retry && (batch.retry.id === requestId || artifacts.some(item => batch.retry!.artifacts.includes(item.id) && artifactPending(item))))
+        return { queued: batch.retry.artifacts.length };
+      const selected = artifacts.filter(artifactCanRetry);
+      if (selected.length) this.store.transaction(() => {
+        for (const item of selected) this.queueArtifact(item);
+        this.store.saveBatch({ ...batch, retry: { id: requestId, artifacts: selected.map(item => item.id) } });
+      });
+      void this.tick();
+      return { queued: selected.length };
+    });
+  }
   taskAction(customer: number, batchId: string, taskId: string, action: string, value?: string) {
     return this.lock(customer, async () => {
       const batch = this.store.batch(customer, batchId);
@@ -411,6 +433,10 @@ export class WorkflowEngine {
       if (action === 'approve' || action === 'reject') {
         need(batch.phase === 'running' && task.phase === 'approve', '该审批已处理或会话正在收尾', 409);
         const gate = batch.config.messages[task.message - 1].gate!;
+        if (gate.timeoutMinutes && Date.now() >= task.approvalAt! + gate.timeoutMinutes * 60_000) {
+          this.applyApproval(task, 'expired', gate.expired, batch.config.messages.length);
+          throw new WorkflowError(409, '该审批已超时');
+        }
         this.applyApproval(task, action, action === 'approve' ? 'continue' : gate.rejected, batch.config.messages.length);
       } else if (action === 'slot') {
         need(batch.phase === 'running' && ['ready', 'slot'].includes(task.phase) && ['own', 'immediate', 'reserve'].includes(value ?? ''),
@@ -427,8 +453,9 @@ export class WorkflowEngine {
       } else {
         need(action === 'reprocess' && !batch.cleaned, '无效操作');
         const item = this.store.artifacts(batch.id).find(row => row.task === task.id && row.id === value);
-        need(item?.state === 'failed', '图片没有可重试的处理任务', 409);
-        this.store.saveArtifact({ ...item, state: item.output ? 'converting' : 'stable', observed: Date.now(), error: undefined });
+        need(item && (artifactCanRetry(item) || artifactPending(item)), '图片没有可重试的处理任务', 409);
+        if (artifactCanRetry(item)) this.queueArtifact(item);
+        void this.tick();
       }
       return { ok: true };
     });
@@ -459,7 +486,8 @@ export class WorkflowEngine {
   private async maintainBatch(batch: Batch) {
     if (!batch.rootReady) return;
     const failed = this.store.tasks(batch.id).some(task => task.phase === 'failed');
-    const unresolved = this.store.artifacts(batch.id).some(item => item.stepError || ['failed', 'stable', 'converting'].includes(item.state));
+    const unresolved = this.store.artifacts(batch.id).some(item => item.stepError || item.state === 'failed' || artifactPending(item) ||
+      item.original && item.state !== 'missing' && (!item.digest || !this.store.received(item.id, item.digest)));
     if (!failed && !unresolved && Date.now() >= batch.created + batch.config.retentionDays * day) {
       for (const task of this.store.tasks(batch.id)) {
         if (task.session && (await this.session<{ busy: boolean }>(batch, task, '/live')).busy) return;
@@ -470,16 +498,20 @@ export class WorkflowEngine {
       this.store.saveBatch({ ...batch, cleaned: true });
     } else await this.scanBatch(batch);
   }
-  deleteDelivery(customer: number, id: string, directory: boolean) {
+  deleteDelivery(customer: number, id: string, directory: boolean, version?: string) {
     return this.lock(customer, async () => {
       const delivery = this.store.delivery(customer, id);
       need(delivery, '成品不存在', 404);
+      need(version === undefined || version === delivery.version, '服务器成品版本已改变，请重新核对', 409);
       const batch = this.store.batch(customer, delivery.batch);
       need(batch && batch.environment === delivery.environment, '工作流不存在', 404);
       const name = directory ? posix.dirname(delivery.path) : delivery.path;
       need(name === delivery.directory || name.startsWith(delivery.directory + '/'), '产物路径不在会话目录内', 409);
       const candidate = await this.images.find(batch, name);
-      if (candidate) await (await this.images.request(batch, '/files/item', 'DELETE', { path: candidate.path, expected: candidate.version })).body?.cancel();
+      if (candidate) {
+        need(candidate.directory === directory && (directory || candidate.version === delivery.version), '服务器文件或目录已变化，请重新确认', 409);
+        await (await this.images.request(batch, '/files/item', 'DELETE', { path: candidate.path, expected: candidate.version })).body?.cancel();
+      }
       for (const item of this.store.artifacts(batch.id))
         if (item.output === name || directory && item.output?.startsWith(name + '/')) this.images.removeDelivery(batch, item);
       return { ok: true };

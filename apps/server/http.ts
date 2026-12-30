@@ -1,6 +1,14 @@
 import Fastify from 'fastify';
 import type { FastifyInstance } from 'fastify';
+import type { ClientRequest } from 'node:http';
 import { AppError } from './common.js';
+
+export function endJson(request: ClientRequest, body: unknown) {
+  const bytes = Buffer.from(JSON.stringify(body));
+  request.setHeader('content-type', 'application/json');
+  request.setHeader('content-length', bytes.length);
+  request.end(bytes);
+}
 export function server(trustProxy = false): FastifyInstance {
   const app = Fastify({ logger: false, trustProxy: trustProxy ? '127.0.0.1' : false, bodyLimit: 1024 * 1024, requestTimeout: 120_000 });
   app.setErrorHandler((error: any, _request, reply) => {

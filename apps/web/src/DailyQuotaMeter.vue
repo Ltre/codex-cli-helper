@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue';
 
-const props = defineProps<{ dailyQuota: { limit: number; available: number | null; verified: boolean }; active: boolean }>();
+const props = defineProps<{ dailyQuota: { limit: number; available: number | null; verified: boolean; confirmedAt?: number }; active: boolean }>();
 const descriptionId = useId();
 const available = computed(() => {
   const { verified, available } = props.dailyQuota;
@@ -15,6 +15,7 @@ const remaining = computed(() => {
   return limit === 0 ? 0 : Math.min(100, available.value / limit * 100);
 });
 const formattedRemaining = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
+const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 const visible = ref(false);
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
 let holdTimer: ReturnType<typeof setTimeout> | undefined;
@@ -58,6 +59,7 @@ onBeforeUnmount(reset);
       :aria-valuenow="remaining" :aria-valuemin="0" :aria-valuemax="100">
       <span :style="{ width: remaining + '%' }"></span>
     </div>
+    <small v-if="dailyQuota.confirmedAt && remaining !== null" class="daily-quota-confirmed">暂显示 {{ clock.format(dailyQuota.confirmedAt) }} 核对的额度。</small>
   </div>
 </template>
 
@@ -65,6 +67,7 @@ onBeforeUnmount(reset);
 .daily-quota { margin: 14px 0; padding: 12px 0 10px; border-top: 1px solid var(--app-border); }
 .daily-quota-heading { position: relative; display: flex; align-items: center; gap: 7px; }
 .daily-quota-value { margin-inline-start: auto; color: var(--app-muted); font-variant-numeric: tabular-nums; }
+.daily-quota-confirmed { display: block; margin-top: 6px; color: var(--app-muted); }
 .daily-quota-info {
   display: inline-grid; place-items: center; width: 22px; height: 22px; border: 1px solid currentColor;
   border-radius: 50%; background: transparent; color: inherit; font: 600 13px/1 system-ui;

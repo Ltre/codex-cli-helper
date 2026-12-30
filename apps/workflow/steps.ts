@@ -1,7 +1,7 @@
 import type { Batch, Artifact, Task, WorkflowStore } from './store.js';
 import type { Step } from './config.js';
 
-const versionOf = (item: Artifact) => JSON.stringify([item.outputVersion, item.digest]);
+const versionOf = (item: Artifact) => JSON.stringify([item.outputVersion, item.digest, ...(item.original ? ['original'] : [])]);
 const membership = (id: string, version: string) => id + ':' + version;
 
 export function eligible(step: Step, sources: Map<string, Set<string>>, artifacts: Artifact[], selected: Set<string>, ended: boolean,
@@ -34,12 +34,14 @@ export async function applySteps(batch: Batch, tasks: Task[], pieces: Artifact[]
       if (step.action === 'verify' || !checked.has(item.id)) {
         try {
           await verify(item);
-          if (item.stepError === step.id) {
+          if (item.stepError === step.id || item.checkPending) {
             item.stepError = undefined;
+            item.checkPending = undefined;
             store.saveArtifact(item);
           }
         } catch {
           item.stepError = step.id;
+          item.checkPending = undefined;
           store.saveArtifact(item);
           continue;
         }
@@ -49,9 +51,10 @@ export async function applySteps(batch: Batch, tasks: Task[], pieces: Artifact[]
       store.transaction(() => {
         if (step.action === 'deliver') {
           const prior = store.delivery(batch.customer, item.id);
-          if (prior?.state !== 'available' || prior.digest !== item.digest || prior.version !== item.outputVersion) {
+          if (prior?.state !== 'available' || prior.digest !== item.digest || prior.version !== item.outputVersion ||
+              prior.path !== item.output || Boolean(prior.original) !== Boolean(item.original)) {
             store.saveDelivery({ id: item.id, batch: batch.id, environment: batch.environment, session, directory: task.directory,
-              path: item.output!, bytes: item.bytes!, digest: item.digest!, version: item.outputVersion!, state: 'available' }, batch.customer);
+              path: item.output!, bytes: item.bytes!, digest: item.digest!, version: item.outputVersion!, state: 'available', original: item.original }, batch.customer);
           }
           store.saveArtifact({ ...item, state: 'available' });
         }

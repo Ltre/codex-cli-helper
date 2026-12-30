@@ -5,7 +5,7 @@ import { posix } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { type GatewayExtension, viewer } from '../../packages/gateway-extension.js';
 import { CoreHttp, CoreResponseError } from './core-http.js';
-import { enabledFor, need, settings, WorkflowError, type Settings, type Template } from './config.js';
+import { enabledFor, need, overrideKeys, settings, WorkflowError, type Settings, type Template } from './config.js';
 import { WorkflowEngine } from './engine.js';
 import { WorkflowStore } from './store.js';
 
@@ -51,7 +51,22 @@ function clientRoutes(app: FastifyInstance, engine: WorkflowEngine) {
     need(store.saveTemplate(account, name, engine.options(policy, proposed, true)), '已存在同名模板，请使用其他名称', 409);
     return { name };
   });
-  app.get('/instances', request => ({ instances: store.batches(viewer(request).id) }));
+  app.put<{ Body: { previous: string; name: string; config: Partial<Template> } }>('/templates/item', request => {
+    const account = viewer(request).id;
+    const policy = engine.configuration(account);
+    const previous = templateName(request.body?.previous), name = templateName(request.body?.name);
+    const saved = store.template(account, previous), proposed = request.body?.config;
+    need(saved, '工作流模板不存在或已重命名，请刷新列表', 404);
+    need(proposed && typeof proposed === 'object' && !Array.isArray(proposed), '工作流模板参数无效');
+    const updated = engine.options(policy, { ...saved, ...proposed }, true);
+    for (const key of overrideKeys) if (!policy.overrides.includes(key)) Object.assign(updated, { [key]: saved[key] });
+    need(store.updateTemplate(account, previous, name, updated), '已存在同名模板，请使用其他名称', 409);
+    return { name };
+  });
+  app.get('/instances', request => {
+    const account = viewer(request).id;
+    return { instances: store.batches(account), approvals: store.approvals(account) };
+  });
   app.post<{ Body: { environment: string; config: Partial<Template> } }>('/quote', request => {
     const { environment, config } = request.body ?? {};
     need(typeof environment === 'string' && environmentPattern.test(environment) && config && typeof config === 'object', '请指定运行环境和工作流参数');
@@ -72,6 +87,10 @@ function clientRoutes(app: FastifyInstance, engine: WorkflowEngine) {
     const { action, task, value } = request.body ?? {};
     const account = viewer(request).id;
     if (action === 'resume') return engine.resume(account, request.params.id);
+    if (action === 'reprocess-all') {
+      need(typeof value === 'string' && uuidPattern.test(value), '图片处理请求标识无效');
+      return engine.reprocessAll(account, request.params.id, value);
+    }
     need(task && action, '请选择会话和操作');
     return engine.taskAction(account, request.params.id, task, action, value);
   });
@@ -114,11 +133,11 @@ function clientRoutes(app: FastifyInstance, engine: WorkflowEngine) {
     store.acknowledge(item.id, receiver, digest);
     return { ok: true };
   });
-  app.delete<{ Params: { id: string }; Body: { path?: string; directory?: boolean } }>('/deliveries/:id', request => {
+  app.delete<{ Params: { id: string }; Body: { path?: string; directory?: boolean; version?: string } }>('/deliveries/:id', request => {
     const account = viewer(request).id, item = store.delivery(account, request.params.id);
     const directory = request.body?.directory === true;
     need(item && (directory ? posix.dirname(item.path) : item.path) === request.body?.path, '服务器路径已变化，请重新确认', 409);
-    return engine.deleteDelivery(account, item.id, directory);
+    return engine.deleteDelivery(account, item.id, directory, request.body?.version);
   });
 }
 const workflow: GatewayExtension = {
