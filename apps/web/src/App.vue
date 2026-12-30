@@ -532,7 +532,7 @@ onUnmounted(() => {
     <a v-if="surface !== 'admin'" class="brand brand-home" href="/" aria-label="Codex 托儿所" @click="brandHome"><img class="client-brand-icon" src="/favicon.png" alt="" width="36" height="36"><strong>Codex 托儿所</strong></a>
     <a v-else class="brand brand-home" href="/"><span class="brand-mark" aria-hidden="true">&gt;_</span><div><strong>Codex 辅助工作台</strong><small>管理后台</small></div></a>
     <div v-if="account" class="header-user">
-    <el-button v-if="!separatePage && !account.admin && account.enabled" circle text aria-label="工作流工作台" title="工作流工作台" @click="setWorkflow(true)">
+    <el-button v-if="!separatePage && !account.admin && account.enabled" circle text aria-label="流式工作台" title="流式工作台" @click="setWorkflow(true)">
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
         <rect x="9" y="3" width="6" height="5" rx="1" /><rect x="3" y="16" width="6" height="5" rx="1" /><rect x="15" y="16" width="6" height="5" rx="1" />
         <path d="M12 8v4m-6 4v-4h12v4" />

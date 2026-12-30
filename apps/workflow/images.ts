@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import sharp from 'sharp';
 import { type CoreHttp, CoreResponseError } from './core-http.js';
-import { need, type Template } from './config.js';
+import { need, type InstanceConfig } from './config.js';
 import { type Artifact, type Batch, type Task, type WorkflowStore } from './store.js';
 
 export type Entry = { name: string; path: string; directory: boolean; unsupported: boolean; size: number; version: string };
@@ -14,17 +14,17 @@ const imageOptions = { limitInputPixels: 40_000_000, failOn: 'warning' as const 
 export class ImageWorkflow {
   readonly definition = { id: 'images', title: '生图专用工作流', version: 1, icon: 'picture',
     description: '试生成、审批、批量生图及成品交付',
-    directoryPolicy: 'upload/生图-年月日-时分秒/会话-序号', artifactSource: 'images' };
+    directoryPolicy: '~/mydir/codex/upload/生图-年月日-时分秒/会话-序号', artifactSource: 'images' };
   readonly naming = {
     batch: (stamp: string) => '生图-' + stamp,
     session: (directory: string, number: number) => ({ title: directory + '-会话-' + number, directory: directory + '/会话-' + number }),
   };
-  estimatedBytes(config: Template, produced = 0) { return Math.max(0, config.images - produced) * 1_200_000; }
-  estimate(config: Template) {
+  estimatedBytes(config: InstanceConfig, produced = 0) { return Math.max(0, config.images - produced) * 1_200_000; }
+  estimate(config: InstanceConfig) {
     const turns = config.messages.length * config.sessionCount;
     return { turns, commentary: turns, bytes: this.estimatedBytes(config), files: config.images, directories: config.sessionCount + 1,
-      downloads: config.images, reserve: config.slot === 'reserve' ? turns : 0,
-      immediate: ['immediate', 'automatic'].includes(config.slot) ? turns : 0 };
+      downloads: config.images, reserve: config.slotPriority.reserve ? turns : 0,
+      immediate: config.slotPriority.immediate ? turns : 0 };
   }
   private readonly watchers = new Map<string, { seen: number }>();
   constructor(private readonly core: CoreHttp, private readonly store: WorkflowStore, private readonly changed: () => void = () => {}) {}
@@ -177,7 +177,7 @@ export class ImageWorkflow {
         const decoder = sharp(bytes, imageOptions);
         need((await decoder.metadata()).format === 'jpeg', '已修改文件无法确认为 JPG');
         await decoder.stats();
-        this.store.saveArtifact({ ...item, digest: hash(bytes), bytes: bytes.length, outputVersion: output.version, state: 'processed' });
+        this.store.saveArtifact({ ...item, digest: hash(bytes), bytes: bytes.length, outputVersion: output.version, state: 'processed', stepError: undefined });
       } catch {
         // A changed file remains in the directory while it is being edited.
       }

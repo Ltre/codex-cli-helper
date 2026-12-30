@@ -1,5 +1,5 @@
-export async function checkDailyQuota(send, admin, configured, unverified) {
-  const test = async ({ admin, configured, unverified }) => {
+export async function checkDailyQuota(send, admin, configured, unverified, limit = 16, available = 16) {
+  const test = async ({ admin, configured, unverified, limit, available }) => {
     const wait = async (condition, message) => {
       const deadline = performance.now() + 8000;
       while (performance.now() < deadline) {
@@ -23,6 +23,7 @@ export async function checkDailyQuota(send, admin, configured, unverified) {
         await wait(() => row.querySelector('.el-checkbox input').checked, '账号行未勾选');
       }
       rows[2].querySelector('.quota-link').click();
+      await wait(() => [...document.querySelectorAll('dt')].some(item => item.textContent === '今日零时剩余额度(周)'), '额度说明缺少周口径');
       try {
         (await wait(() => find('应用到已勾选（2）'), '浮层没有显示两个已勾选账号')).click();
       } catch (error) {
@@ -50,11 +51,12 @@ export async function checkDailyQuota(send, admin, configured, unverified) {
         if (progress || !threshold.textContent.includes('暂无法核对')) throw Error('未核对额度仍显示数值');
         return { dailyThreshold: 'unverified' };
       }
-      if (progress?.getAttribute('aria-valuenow') !== '16' || progress?.getAttribute('aria-valuemax') !== '100' ||
-          progress.firstElementChild.style.width !== '16%')
-        throw Error('日额度没有按 100% 比例尺显示');
+      const percent = limit === 0 ? 0 : Math.min(100, available / limit * 100);
+      if (progress?.getAttribute('aria-valuenow') !== String(percent) || progress?.getAttribute('aria-valuemax') !== '100' ||
+          progress.firstElementChild.style.width !== `${percent}%` || !threshold.textContent.includes(`${percent}% 剩余`))
+        throw Error(`日额度 ${available}/${limit} 没有显示 ${percent}%`);
       const info = threshold.querySelector('button');
-      const content = '日额度：当前Codex账号在今日可用的周额度剩余 16%，由后台调控';
+      const content = `日额度：当前Codex账号在今日可用的周额度剩余 ${available}%，由后台调控`;
       const tip = () => threshold.querySelector('[role="tooltip"]')?.textContent.trim();
       for (const [type, pointerType] of [['pointerenter', 'mouse'], ['pointerdown', 'touch']]) {
         info.dispatchEvent(new PointerEvent(type, { pointerType }));
@@ -64,9 +66,9 @@ export async function checkDailyQuota(send, admin, configured, unverified) {
         if (performance.now() - started < 1880 || performance.now() - started > 2300) throw Error('日额度提示关闭时间不正确');
       }
     }
-    return { dailyThreshold: configured ? 'shown' : 'hidden' };
+    return { dailyThreshold: configured ? 'shown' : 'hidden', ...(configured && { limit, available }) };
   };
-  const result = await send('Runtime.evaluate', { expression: '(' + test.toString() + ')(' + JSON.stringify({ admin, configured, unverified }) + ')',
+  const result = await send('Runtime.evaluate', { expression: '(' + test.toString() + ')(' + JSON.stringify({ admin, configured, unverified, limit, available }) + ')',
     awaitPromise: true, returnByValue: true });
   if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
   return result.result.value;

@@ -19,12 +19,18 @@ const poolReview = process.argv.includes('--q261226-pool');
 const quotaLimitReview = process.argv.includes('--q261229-limit');
 const quotaLimitClient = process.argv.includes('--q261229-limit-configured');
 const quotaLimitUnknown = process.argv.includes('--q261230-limit-unverified');
+const quotaAvailable = Number(process.argv.find(arg => arg.startsWith('--quota-available='))?.split('=')[1] ?? 16);
+const quotaLimit = Number(process.argv.find(arg => arg.startsWith('--quota-limit='))?.split('=')[1] ?? 16);
 const workflowReview = process.argv.includes('--q261230-workflow');
 const workflowDefaults = {
-  sessionCount: 1, images: 1, quality: 90, background: '#ffffff', retentionDays: 5, slot: 'own', zip: false,
+  sessionCount: 1, images: 1, quality: 90, background: '#ffffff', retentionDays: 5,
+  slotPriority: { reserve: true, immediate: false }, zip: false, generation: { model: 'gpt-6.1-terra', effort: 'high', fast: false },
   messages: [{ text: '生成一张测试图片', gate: { mode: 'manual', timeoutMinutes: 0, rejected: 'stop', expired: 'stop' } }, { text: '继续正式生成' }],
-  steps: [{ id: 'deliver', inputs: ['images'], trigger: 'each', action: 'deliver' }],
+  steps: [{ id: 'check', inputs: ['images'], trigger: 'each', action: 'verify' }, { id: 'deliver', inputs: ['check'], trigger: 'each', action: 'deliver' }],
 };
+const workflowTemplates = new Map();
+let workflowSettings = { enabled: true, customers: [], concurrency: 8, credit: 500, finishReserve: 200,
+  overrides: Object.keys(workflowDefaults).filter(key => key !== 'generation'), defaults: workflowDefaults };
 let workflowFixture, workflowApproval = false;
 const firstCodexReview = process.argv.includes('--codex-first-binding');
 let firstCodexPending = false, firstCodexAuthorized = false, firstCodexBound = false;
@@ -143,8 +149,23 @@ const app = http.createServer(async (request, response) => {
   const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
   if (workflowReview && url.pathname.startsWith('/workflow/api/')) {
     const endpoint = url.pathname.slice('/workflow/api'.length);
+    if (endpoint === '/settings') {
+      if (request.method === 'PUT') workflowSettings = await read();
+      return json({ config: workflowSettings, active: 0, module: { directoryPolicy: '~/mydir/codex/upload/生图-年月日-时分秒/会话-序号' } });
+    }
     if (endpoint === '/configuration') return json({ enabled: true, defaults: workflowDefaults,
-      overrides: Object.keys(workflowDefaults), environments });
+      overrides: workflowSettings.overrides, environments });
+    if (endpoint === '/models') return json({ models: [
+      { model: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', efforts: ['high'], defaultEffort: 'high' },
+      { model: 'gpt-6-luna', label: 'GPT-6 Luna', efforts: ['low', 'medium'], defaultEffort: 'medium' },
+    ] });
+    if (endpoint === '/templates' && request.method === 'POST') {
+      const { name, config } = await read();
+      workflowTemplates.set(name, config);
+      return json({ name });
+    }
+    if (endpoint === '/templates') return json({ templates: [...workflowTemplates.keys()] });
+    if (endpoint === '/templates/item') return json({ config: workflowTemplates.get(url.searchParams.get('name')) });
     if (endpoint === '/quote') return json({ allowed: true, reserveOk: true, cost: 40, remaining: 0, bytes: 1200000, wallet: { balance: 900 },
       billing: { messages: 32, slots: 0, zip: 3, transfer: 8 }, storage: { remaining: 90000000 },
       slots: { base: 2, rentals: [], now: Date.now() }, publicSlots: { capacity: 2, occupied: 1, waiting: 0 }, slotPrices: { immediate: 80 } });
@@ -846,7 +867,7 @@ const app = http.createServer(async (request, response) => {
   if (url.pathname === '/api/quota') return json({ available:true, signedIn: firstCodexReview ? firstCodexBound : !q210Review || q210Codex,
     bindingGeneration: q210Review ? q210Codex ? 'bound' : 'unbound' : 'fixture', account: { email: 'demo@example.test', type: 'chatgpt' },
     windows:[{minutes:300,remaining:68,resetsAt:1796500000},{minutes:10080,remaining:81,resetsAt:1796800000}],
-    ...(quotaLimitClient && { dailyQuota: quotaFixture(16, 81) }),
+    ...(quotaLimitClient && { dailyQuota: { ...quotaFixture(quotaLimit, 81), available: quotaAvailable } }),
     ...(quotaLimitUnknown && { dailyQuota: { ...quotaFixture(16, 81), verified: false, available: null } }),
     resetCredits: expandedRound ? { count: usedCards ? 0 : 1, cards: usedCards ? [] : [{ id: 'fixture-card', title: '测试卡', expiresAt: 1797000000 }] } : undefined });
   if (chatRegression && url.pathname.endsWith('/messages') && request.method === 'POST') {

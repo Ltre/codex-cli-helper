@@ -40,6 +40,7 @@ import { extensionViewer, type GatewayExtension } from '../../packages/gateway-e
 
 const delegatedRoutes = new Set([
   'GET /api/account/environments', 'GET /api/account/balance', 'POST /api/account/resource-quote', 'PUT /api/account/temporary-credit',
+  'GET /api/models',
   'GET /api/files', 'GET /api/files/changes', 'GET /api/files/download', 'POST /api/files/folder',
   'GET /api/files/local-content', 'PUT /api/files/local-content', 'POST /api/files/rename', 'DELETE /api/files/item',
   'POST /api/sessions', 'PUT /api/sessions/:id/title', 'GET /api/sessions/:id/workspace', 'GET /api/sessions/:id/events',

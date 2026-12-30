@@ -11,6 +11,11 @@ import { WorkflowStore } from './store.js';
 
 const environmentPattern = /^[0-9a-f]{32}$/;
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+function templateName(value: unknown) {
+  need(typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 80 && !/[\u0000-\u001f\u007f]/.test(value),
+    '模板名称需为 1～80 个字符');
+  return value.trim();
+}
 function clientRoutes(app: FastifyInstance, engine: WorkflowEngine) {
   const { store } = engine;
   app.get('/configuration', async request => {
@@ -19,6 +24,32 @@ function clientRoutes(app: FastifyInstance, engine: WorkflowEngine) {
       module: engine.images.definition, enabled: enabledFor(config, account), defaults: config.defaults,
       overrides: config.overrides, environments: await engine.environments(account),
     };
+  });
+  app.get<{ Querystring: { environment?: string } }>('/models', request => {
+    const { environment } = request.query;
+    need(typeof environment === 'string' && environmentPattern.test(environment), '请选择运行环境');
+    return engine.models(viewer(request).id, environment);
+  });
+  app.get('/templates', request => {
+    const account = viewer(request).id;
+    engine.configuration(account);
+    return { templates: store.templates(account) };
+  });
+  app.get<{ Querystring: { name?: string } }>('/templates/item', request => {
+    const account = viewer(request).id;
+    const policy = engine.configuration(account);
+    const saved = store.template(account, templateName(request.query.name));
+    need(saved, '工作流模板不存在', 404);
+    return { config: engine.options(policy, saved, true) };
+  });
+  app.post<{ Body: { name: string; config: Partial<Template> } }>('/templates', request => {
+    const account = viewer(request).id;
+    const policy = engine.configuration(account);
+    const name = templateName(request.body?.name);
+    const proposed = request.body?.config;
+    need(proposed && typeof proposed === 'object' && !Array.isArray(proposed), '工作流模板参数无效');
+    need(store.saveTemplate(account, name, engine.options(policy, proposed, true)), '已存在同名模板，请使用其他名称', 409);
+    return { name };
   });
   app.get('/instances', request => ({ instances: store.batches(viewer(request).id) }));
   app.post<{ Body: { environment: string; config: Partial<Template> } }>('/quote', request => {

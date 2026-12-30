@@ -141,11 +141,11 @@ onUnmounted(() => clearInterval(timer));
               </button>
             </template>
             <dl class="quota-detail">
-              <dt>当前剩余</dt><dd>{{ row.quota.verified ? quotaNumber(row.quota.remaining) : '待核对' }}</dd>
-              <dt>今日零时剩余额度</dt><dd>{{ quotaNumber(row.quota.midnight) }}</dd>
-              <dt>今日阈值剩余</dt><dd>{{ row.quota.limit === null ? '未设置' : row.quota.verified && row.quota.available !== null ? quotaNumber(row.quota.available) : '待核对' }}</dd>
+              <dt>当前剩余(周)</dt><dd>{{ row.quota.verified ? quotaNumber(row.quota.remaining) : '待核对' }}</dd>
+              <dt>今日零时剩余额度(周)</dt><dd>{{ quotaNumber(row.quota.midnight) }}</dd>
+              <dt>今日阈值剩余(周)</dt><dd>{{ row.quota.limit === null ? '未设置' : row.quota.verified && row.quota.available !== null ? quotaNumber(row.quota.available) : '待核对' }}</dd>
             </dl>
-            <small v-if="row.quota.firstSettingBaseline">当天基准取自首次设置时的官方余量。</small>
+            <small v-if="row.quota.firstSettingBaseline">账号首次设限当天缺少零点记录，使用首次核对的官方周余量补记。</small>
             <small v-if="row.quota.resetAt">已于{{ resetClock.format(row.quota.resetAt) }}重置额度</small>
             <form class="quota-limit" @submit.prevent="saveLimit(row, false)">
               <label :for="'daily-pool-limit-' + row.id">每日消耗上限（周额度百分点）</label>

@@ -8,6 +8,13 @@ const available = computed(() => {
   return verified && typeof available === 'number' && Number.isFinite(available) && available >= 0 && available <= 100
     ? available : null;
 });
+const remaining = computed(() => {
+  if (available.value === null) return null;
+  const { limit } = props.dailyQuota;
+  if (!Number.isFinite(limit) || limit < 0) return null;
+  return limit === 0 ? 0 : Math.min(100, available.value / limit * 100);
+});
+const formattedRemaining = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 const visible = ref(false);
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
 let holdTimer: ReturnType<typeof setTimeout> | undefined;
@@ -45,11 +52,11 @@ onBeforeUnmount(reset);
       <span v-if="visible" :id="descriptionId" class="daily-quota-tooltip" role="tooltip">
         {{ available === null ? '日额度暂无法核对，由后台调控' : `日额度：当前Codex账号在今日可用的周额度剩余 ${available}%，由后台调控` }}
       </span>
-      <span class="daily-quota-value">{{ available === null ? '暂无法核对' : `${available}% 剩余` }}</span>
+      <span class="daily-quota-value">{{ remaining === null ? '暂无法核对' : `${formattedRemaining.format(remaining)}% 剩余` }}</span>
     </div>
-    <div v-if="available !== null" class="daily-quota-track" role="progressbar" aria-label="日额度剩余"
-      :aria-valuenow="available" :aria-valuemin="0" :aria-valuemax="100">
-      <span :style="{ width: available + '%' }"></span>
+    <div v-if="remaining !== null" class="daily-quota-track" role="progressbar" aria-label="日额度剩余"
+      :aria-valuenow="remaining" :aria-valuemin="0" :aria-valuemax="100">
+      <span :style="{ width: remaining + '%' }"></span>
     </div>
   </div>
 </template>

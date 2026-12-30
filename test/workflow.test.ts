@@ -4,16 +4,18 @@ import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import sharp from 'sharp';
+import Fastify from 'fastify';
 import { CoreHttp } from '../apps/workflow/core-http.js';
-import { defaultSettings, defaultTemplate, template } from '../apps/workflow/config.js';
+import { defaultSettings, defaultTemplate, savedSettings, template } from '../apps/workflow/config.js';
 import { WorkflowEngine } from '../apps/workflow/engine.js';
 import { type Artifact, WorkflowStore } from '../apps/workflow/store.js';
-import { eligible } from '../apps/workflow/steps.js';
+import { applySteps, eligible } from '../apps/workflow/steps.js';
 import { Accounts } from '../apps/server/accounts.js';
 import { gateway } from '../apps/server/gateway.js';
 import workflow from '../apps/workflow/index.js';
+import { extensionViewer } from '../packages/gateway-extension.js';
 
 const env = 'a'.repeat(32);
 const plan = { ...defaultTemplate,
@@ -30,20 +32,24 @@ test('试生成须批准，通用产物步骤支持增量、余量、汇流及�
   const seen = new Set<string>();
   const step = { id: 'send', inputs: ['images'], trigger: 'count' as const, every: 2, action: 'deliver' as const };
   assert.deepEqual(eligible(step, sources, artifacts, seen, false).map(item => item.id), ['a', 'b']);
-  assert.deepEqual(eligible(step, sources, artifacts, new Set(['a:a', 'b:b']), true).map(item => item.id), ['c']);
+  assert.deepEqual(eligible(step, sources, artifacts, new Set(['a:[null,"a"]', 'b:[null,"b"]']), true).map(item => item.id), ['c']);
   assert.deepEqual(eligible({ ...step, inputs: ['images', 'unavailable'] }, sources, artifacts, seen, false), []);
   assert.deepEqual(eligible({ ...step, inputs: ['images', 'validated'], trigger: 'match', approval: 'reject' }, sources,
     artifacts, seen, false, new Map([['two', new Set(['reject'])]])).map(item => item.id), ['b']);
 });
 
-test('工作流在重启中保持审批和回合身份，转换后才发布，客户余额与数据隔离', async t => {
+async function workflowFixture(t: TestContext, balance = 170) {
   const state = await mkdtemp(join(tmpdir(), 'codexch-workflow-'));
   const files = new Map<string, { content?: Buffer; version: string }>();
   const sessions = new Map<string, string>();
   const operations = new Map<string, { state: string; session: string; text: string }>();
-  const sent: { path: string; text: string; baseOutputDir: string; operationId: string }[] = [];
+  const sent: { path: string; text: string; baseOutputDir: string; operationId: string; model: string; effort: string; fast: boolean }[] = [];
+  const preferences: unknown[] = [];
+  const attempts: string[] = [];
+  const reservations = new Map<string, { id: string; kind: string; state: string; requested: number }>();
+  const behavior = { baseError: '', cancel: 'ok' };
   const faults: unknown[] = [];
-  const wallet = { balance: 170, available: 170, frozen: 0 };
+  const wallet = { balance, available: balance, frozen: 0 };
   let versions = 0;
   const put = (path: string, content?: Buffer) => files.set(path, { content, version: String(++versions) });
   const network = createServer(async (request, response) => {
@@ -56,8 +62,13 @@ test('工作流在重启中保持审批和回合身份，转换后才发布，�
         response.writeHead(status, { 'Content-Type': 'application/json' });
         response.end(JSON.stringify(value));
       };
-      if (path === '/account/resource-quote') return json({ wallet, billing: { messages: 50, transfer: 30, zip: 4, slots: 0, messageHold: 15 },
-        storage: { remaining: 20_000_000 } });
+      if (path === '/models') {
+        assert.equal(query.get('environment'), env);
+        return json({ models: [
+          { model: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', efforts: ['high'] },
+          { model: 'gpt-6-luna', label: 'GPT-6 Luna', efforts: ['medium'] },
+        ] });
+      }
       if (path === '/account/balance') return json(wallet);
       if (path === '/account/temporary-credit') return json({ ok: true });
       if (path === '/files' && method === 'GET') {
@@ -83,6 +94,9 @@ test('工作流在重启中保持审批和回合身份，转换后才发布，�
         return json({ ok: true });
       }
       const args = body.length ? JSON.parse(body.toString()) : {};
+      if (path === '/account/resource-quote') return json({ wallet,
+        billing: { messages: 50, transfer: 30, zip: 4, slots: args.reserve * 2 + args.immediate * 80, messageHold: 15 },
+        slotPrices: { reserve: 2, immediate: 80 }, storage: { remaining: 20_000_000 } });
       if (path === '/files/folder') {
         if (files.has(args.path)) return json({ code: 'EEXIST' }, 409);
         put(args.path);
@@ -94,6 +108,7 @@ test('工作流在重启中保持审批和回合身份，转换后才发布，�
         return json({ ok: true });
       }
       if (path === '/sessions' && method === 'POST') {
+        preferences.push(args.preferences);
         const id = sessions.get(args.requestId) ?? randomUUID();
         sessions.set(args.requestId, id);
         return json({ id });
@@ -104,11 +119,34 @@ test('工作流在重启中保持审批和回合身份，转换后才发布，�
       if (path.endsWith('/live')) return json({ busy: false });
       if (path.includes('/operations/')) return json({ state: operations.get(path.split('/').at(-1)!)?.state ?? 'missing' });
       if (path.endsWith('/messages')) {
+        attempts.push('own');
+        if (behavior.baseError) return json({ code: behavior.baseError, error: '暂时无法派发' }, 429);
         assert.ok(files.has(args.baseOutputDir));
         assert.ok(!operations.has(args.operationId), '重复发送消息');
         operations.set(args.operationId, { text: args.text, session, state: 'running' });
         sent.push({ path, ...args });
         return json({ accepted: true });
+      }
+      if (path.endsWith('/paid-slot') && method === 'GET') return json({ slot: reservations.get(session) });
+      if (path.endsWith('/paid-slot') && method === 'DELETE') {
+        attempts.push('cancel');
+        const slot = reservations.get(session)!;
+        assert.equal(args.id, slot.id);
+        if (behavior.cancel === 'assigned') slot.state = 'starting';
+        if (slot.state !== 'waiting') return json({ error: '任务已经分配' }, 409);
+        slot.state = 'cancelled';
+        if (behavior.cancel === 'lost') return response.destroy();
+        return json({ ok: true });
+      }
+      if (path.endsWith('/paid-slot') && method === 'POST') {
+        attempts.push(args.kind);
+        const prior = reservations.get(session);
+        assert.ok(!prior || prior.state === 'cancelled', '在原预约未取消时重复申请槽位');
+        assert.equal(args.message.operationId, args.id);
+        assert.deepEqual({ model: args.message.model, effort: args.message.effort, fast: args.message.fast }, preferences.at(-1));
+        const slot = { id: args.id, kind: args.kind, state: 'waiting', requested: Date.now() };
+        reservations.set(session, slot);
+        return json({ slot });
       }
       throw Error('未知夹具接口 ' + path);
     } catch (error) {
@@ -132,8 +170,24 @@ test('工作流在重启中保持审批和回合身份，转换后才发布，�
     await rm(state, { recursive: true, force: true });
     assert.deepEqual(faults, []);
   });
+  return {
+    get store() { return store; }, get engine() { return engine; }, api: 'http://127.0.0.1:' + address.port + '/api', state,
+    async reload() {
+      await engine.close();
+      store.db.close();
+      ({ store, engine } = restart());
+    }, files, put, sent, preferences, wallet, operations, sessions, reservations, attempts, behavior,
+  };
+}
+
+test('工作流在重启中保持审批和回合身份，转换后才发布，客户余额与数据隔离', async t => {
+  const fixture = await workflowFixture(t);
+  const { files, put, sent, preferences, wallet, operations, sessions } = fixture;
+  let { store, engine } = fixture;
+  const planForImages = { ...plan, slotPriority: { reserve: false, immediate: false }, background: '#ff0000',
+    generation: { model: 'gpt-6-luna', effort: 'medium', fast: true } };
   store.configure({ ...defaultSettings, concurrency: 1, credit: 500, finishReserve: 60 });
-  const [first, second] = await Promise.all([engine.create(1, randomUUID(), env, plan), engine.create(1, randomUUID(), env, plan)]);
+  const [first, second] = await Promise.all([engine.create(1, randomUUID(), env, planForImages), engine.create(1, randomUUID(), env, planForImages)]);
   assert.notEqual(first.directory, second.directory);
   assert.match(first.directory, /^生图-\d{8}-\d{6}$/);
   assert.notEqual(store.tasks(first.id)[0].number, store.tasks(second.id)[0].number);
@@ -141,6 +195,8 @@ test('工作流在重启中保持审批和回合身份，转换后才发布，�
   await assert.rejects(() => engine.create(1, randomUUID(), env, plan), /奶粉余额/);
   await engine.tick();
   assert.equal(sent.length, 1);
+  assert.deepEqual(preferences, [planForImages.generation]);
+  assert.deepEqual({ model: sent[0].model, effort: sent[0].effort, fast: sent[0].fast }, planForImages.generation);
   let [task] = store.tasks(first.id);
   assert.equal(task.phase, 'running');
   assert.ok(task.workspace?.startsWith('/tmp/'));
@@ -161,11 +217,13 @@ test('工作流在重启中保持审批和回合身份，转换后才发布，�
   const converted = files.get(task.directory + '/深层/图片.png.jpg')?.content;
   assert.ok(converted);
   assert.equal((await sharp(converted).metadata()).width, 17);
+  const pixels = await sharp(converted).raw().toBuffer();
+  assert.ok(pixels[0] > 240 && pixels[1] < 10 && pixels[2] < 10, '透明区域必须以实例指定的红色填充');
   assert.equal(store.deliveries(1, 0).some(item => item.path.endsWith('/图片.png.jpg')), true);
   assert.deepEqual(store.deliveries(2, 0), []);
-  await engine.close();
-  store.db.close();
-  ({ store, engine } = restart());
+  await fixture.reload();
+  ({ store, engine } = fixture);
+  store.configure({ ...defaultSettings, concurrency: 1, finishReserve: 60 });
   await engine.tick();
   assert.equal(store.tasks(first.id)[0].phase, 'approve');
   assert.equal(sessions.size, 2);
@@ -175,6 +233,7 @@ test('工作流在重启中保持审批和回合身份，转换后才发布，�
   await engine.taskAction(1, first.id, task.id, 'approve');
   await engine.tick();
   assert.equal(sent.filter(row => row.text === '正式生成').length, 1);
+  assert.equal(sent.find(row => row.text === '正式生成')?.model, planForImages.generation.model);
   wallet.available = wallet.balance = -450;
   await engine.tick();
   assert.equal(store.batch(1, first.id)?.phase, 'closing');
@@ -186,6 +245,154 @@ test('工作流在重启中保持审批和回合身份，转换后才发布，�
   const sizeBefore = sent.length;
   await engine.tick();
   assert.equal(sent.length, sizeBefore);
+});
+
+test('槽位按基础、公共备用、一次性顺序分配，超时转购能从断点恢复', async t => {
+  const both = { reserve: true, immediate: true };
+  await t.test('基础有空位时直接运行，只有真正的槽位占满才触发备用策略', async t => {
+    const fixture = await workflowFixture(t, 1000);
+    const { engine, store, attempts, behavior } = fixture;
+    const proposed = { ...plan, slotPriority: both };
+    const quote = await engine.quote(1, env, proposed);
+    assert.equal(quote.billing.slots, 160, '每回合按较高的一种备用槽位费用估算');
+    await engine.create(1, randomUUID(), env, proposed);
+    await engine.tick();
+    assert.deepEqual(attempts, ['own']);
+    behavior.baseError = 'UNRELATED_LIMIT';
+    const limited = await engine.create(1, randomUUID(), env, proposed);
+    await engine.tick();
+    assert.equal(store.tasks(limited.id)[0].phase, 'failed');
+    assert.deepEqual(attempts, ['own', 'own']);
+  });
+  await t.test('两项均选，满 30 秒才取消，重启补齐一次购买', async t => {
+    const fixture = await workflowFixture(t, 1000);
+    const { engine, attempts, behavior, reservations } = fixture;
+    behavior.baseError = 'TASK_SLOTS_FULL';
+    const batch = await engine.create(1, randomUUID(), env, { ...plan, slotPriority: both });
+    await engine.tick();
+    const task = fixture.store.tasks(batch.id)[0];
+    assert.equal(task.phase, 'slot');
+    const reservation = reservations.get(task.session!)!;
+    reservation.requested = Date.now() - 29_000;
+    await engine.tick();
+    assert.deepEqual(attempts, ['own', 'reserve']);
+    reservation.requested -= 2000;
+    behavior.cancel = 'lost';
+    await engine.tick();
+    const changed = fixture.store.tasks(batch.id)[0].slotChange;
+    assert.equal(changed?.choice, 'immediate');
+    assert.equal(reservation.state, 'cancelled');
+    await fixture.reload();
+    await fixture.engine.tick();
+    await fixture.engine.tick();
+    assert.deepEqual(attempts, ['own', 'reserve', 'cancel', 'immediate']);
+    assert.equal(reservations.get(task.session!)?.id, changed?.operation);
+  });
+  await t.test('已分配的预约继续运行，无重复购买', async t => {
+    const fixture = await workflowFixture(t, 1000);
+    const { engine, store, attempts, behavior, reservations } = fixture;
+    behavior.baseError = 'TASK_SLOTS_FULL';
+    const batch = await engine.create(1, randomUUID(), env, { ...plan, slotPriority: both });
+    await engine.tick();
+    const task = store.tasks(batch.id)[0];
+    const reservation = reservations.get(task.session!)!;
+    reservation.requested -= 31_000;
+    behavior.cancel = 'assigned';
+    await engine.tick();
+    await engine.tick();
+    assert.deepEqual(attempts, ['own', 'reserve', 'cancel']);
+    assert.equal(store.tasks(batch.id)[0].operation, reservation.id);
+  });
+  await t.test('单选预约可持续等待，操作员手动购买时才转购', async t => {
+    const { engine, store, attempts, behavior, reservations } = await workflowFixture(t, 1000);
+    behavior.baseError = 'TASK_SLOTS_FULL';
+    const batch = await engine.create(1, randomUUID(), env, plan);
+    await engine.tick();
+    const task = store.tasks(batch.id)[0];
+    reservations.get(task.session!)!.requested -= 120_000;
+    await engine.tick();
+    assert.deepEqual(attempts, ['own', 'reserve']);
+    await engine.taskAction(1, batch.id, task.id, 'slot', 'immediate');
+    assert.deepEqual(attempts, ['own', 'reserve', 'cancel', 'immediate']);
+  });
+  await t.test('未勾选预约时，基础槽位满后直接购买，或只等待基础槽位', async t => {
+    const { engine, store, attempts, behavior } = await workflowFixture(t, 1000);
+    behavior.baseError = 'TASK_SLOTS_FULL';
+    const paid = await engine.create(1, randomUUID(), env, { ...plan, slotPriority: { reserve: false, immediate: true } });
+    const own = await engine.create(1, randomUUID(), env, { ...plan, slotPriority: { reserve: false, immediate: false } });
+    await engine.tick();
+    assert.deepEqual(attempts, ['own', 'immediate', 'own']);
+    assert.equal(store.tasks(paid.id)[0].paid, 'immediate');
+    assert.equal(store.tasks(own.id)[0].phase, 'ready');
+  });
+});
+
+test('命名模板按客户隔离，使用最新授权创建独立实例，旧工作流配置可读取', async t => {
+  const app = Fastify();
+  let closeModule: (() => Promise<void>) | undefined;
+  t.after(async () => { await app.close(); await closeModule?.(); });
+  const { state, api, store } = await workflowFixture(t, 1000);
+  const { generation, slotPriority, ...oldDefaults } = defaultTemplate;
+  const previous = savedSettings({ ...defaultSettings, finishReserve: null,
+    overrides: ['slot', 'messages'], defaults: { ...oldDefaults, slot: 'reserve' } });
+  assert.deepEqual(previous.defaults.slotPriority, { reserve: true, immediate: false });
+  assert.deepEqual(previous.defaults.generation, generation);
+  assert.deepEqual(previous.overrides, ['slotPriority', 'messages']);
+  assert.equal(previous.finishReserve, 200);
+
+  const module = await workflow.open({ storage: state, api, credential: 'fixture-credential', audience: 'client' });
+  closeModule = module.close;
+  app.addHook('preHandler', async request => {
+    const id = Number(request.headers['x-fixture-customer']);
+    if (id) request[extensionViewer] = { id, admin: false };
+  });
+  module.routes(app);
+  const request = (id: number, method: 'POST' | 'GET', url: string, payload?: Record<string, unknown>) =>
+    app.inject({ method, url, payload, headers: { 'x-fixture-customer': String(id) } });
+  const proposed = { ...plan, quality: 77, generation: { model: 'gpt-6-luna', effort: 'medium', fast: true } };
+  const url = '/templates/item?' + new URLSearchParams({ name: '样片 / 模板' });
+  assert.equal((await request(0, 'GET', '/templates')).statusCode, 401);
+  assert.equal((await request(1, 'POST', '/templates', { name: '  ', config: proposed })).statusCode, 400);
+  assert.equal((await request(1, 'POST', '/templates', { name: ' 样片 / 模板 ', config: proposed })).statusCode, 200);
+  assert.equal((await request(1, 'POST', '/templates', { name: '样片 / 模板', config: plan })).statusCode, 409);
+  assert.equal((await request(2, 'GET', url)).statusCode, 404);
+  assert.deepEqual((await request(2, 'GET', '/templates')).json().templates, []);
+  assert.deepEqual((await request(1, 'GET', url)).json().config, proposed);
+  store.configure({ ...defaultSettings, overrides: defaultSettings.overrides.filter(key => key !== 'quality') });
+  const updated = await request(1, 'GET', url);
+  assert.equal(updated.json().config.quality, 90);
+  const create = (config: typeof proposed) => request(1, 'POST', '/instances', { id: randomUUID(), environment: env, config });
+  const invalid = await create({ ...proposed, generation: { ...proposed.generation, effort: 'high' } });
+  assert.equal(invalid.statusCode, 409);
+  assert.match(invalid.json().error, /不支持此推理强度/);
+  const a = await create(updated.json().config), b = await create(updated.json().config);
+  assert.equal(a.statusCode, 200);
+  assert.equal(b.statusCode, 200);
+  assert.deepEqual(a.json().config.generation, proposed.generation);
+  assert.equal(a.json().config.quality, 90);
+  assert.notEqual(a.json().directory, b.json().directory);
+  assert.notEqual(store.tasks(a.json().id)[0].id, store.tasks(b.json().id)[0].id);
+});
+
+test('交付前必须核对当前文件版本，直接交付步骤也要通过成品检查', async t => {
+  const { store, engine } = await workflowFixture(t, 1000);
+  const batch = await engine.create(1, randomUUID(), env, { ...plan,
+    steps: [{ id: 'send', inputs: ['images'], trigger: 'each', action: 'deliver' }] });
+  const task = { ...store.tasks(batch.id)[0], session: randomUUID() };
+  const item: Artifact = { id: 'image', task: task.id, batch: batch.id, source: task.directory + '/sample.png',
+    version: 'png-1', size: 10, observed: 0, output: task.directory + '/sample.jpg', outputVersion: 'jpg-1',
+    digest: 'digest-1', bytes: 50, state: 'processed' };
+  const delivery = () => store.delivery(1, item.id);
+  await applySteps(batch, [task], [item], false, store, async () => { throw new Error('文件未通过检查'); });
+  assert.equal(delivery(), undefined);
+  assert.equal(store.artifacts(batch.id)[0].stepError, 'send');
+  await applySteps(batch, [task], [item], false, store, async () => {});
+  assert.equal(delivery()?.version, 'jpg-1');
+  const replaced = { ...item, outputVersion: 'jpg-2' };
+  await applySteps(batch, [task], [replaced], false, store, async () => { throw new Error('新版本未通过检查'); });
+  assert.equal(delivery()?.version, 'jpg-1');
+  await applySteps(batch, [task], [replaced], false, store, async () => {});
+  assert.equal(delivery()?.version, 'jpg-2');
 });
 
 test('通用临时信用额度按账号隔离，授权和入账采用同一信用边界', async t => {
@@ -219,6 +426,7 @@ test('可选模块加载故障保留核心服务，伪造委托标头无法进�
   });
   assert.equal((await unavailable.inject('/api/bootstrap')).statusCode, 200);
   assert.equal((await app.inject('/workflow/api/configuration')).statusCode, 401);
+  assert.equal((await app.inject('/workflow/api/templates')).statusCode, 401);
   assert.equal((await app.inject({
     url: '/api/account/environments', headers: { host: 'localhost', 'x-codex-customer-id': '1', 'x-codex-service-credential': 'forged' },
   })).statusCode, 403);

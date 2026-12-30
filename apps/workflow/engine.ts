@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { type Batch, type Credit, type Task, type WorkflowStore } from './store.js';
 import { CoreHttp, CoreResponseError } from './core-http.js';
-import { defaultTemplate, enabledFor, need, template, type GateAction, type Template, type Settings, type SlotMode } from './config.js';
+import { enabledFor, need, overrideKeys, template, type GateAction, type InstanceConfig, type ModelOption, type SlotChoice, type Template, type Settings } from './config.js';
 import { ImageWorkflow, hash } from './images.js';
 import { applySteps } from './steps.js';
 
@@ -11,8 +11,10 @@ type Quote = {
   wallet: Wallet; billing: { messages: number; transfer: number; zip: number; slots: number; messageHold: number };
   storage: { remaining: number }; slots: unknown; publicSlots: unknown; slotPrices: { reserve: number; immediate: number }; version: number;
 };
+type Reservation = { id: string; state: string; requested: number; failure?: string };
 const ended = new Set(['done', 'stopped', 'failed']);
 const waiting = new Set(['starting', 'running', 'slot']);
+const reserveWait = 30_000;
 const errorMessage = (error: unknown) => error instanceof CoreResponseError ? error.message : '接口请求未完成，等待恢复';
 const day = 86_400_000;
 const finishText = '当前工作流因 Web 客户账号可欠费额度即将达到上限，正在执行收尾。请不要扩展或开始新的批量生产任务。请保存已经完成的有效产物，等待正在写入的文件完成。保留已有成果，报告已完成、未完成和失败事项，列出实际产物路径，随后正常结束本轮。';
@@ -48,17 +50,21 @@ export class WorkflowEngine {
     const result = await this.core.json<{ environments: { id: string; label: string }[] }>(customer, undefined, '/account/environments');
     return result.environments;
   }
-  private config(customer: number) {
+  configuration(customer: number) {
     const config = this.store.settings();
     need(enabledFor(config, customer), '此客户未启用工作流', 403);
     return config;
   }
-  private options(config: Settings, proposed: Partial<Template>) {
-    const result = { ...config.defaults };
-    for (const key of Object.keys(defaultTemplate) as (keyof Template)[]) {
+  options(config: Settings, proposed: Partial<Template>, allowBlankMessages = false) {
+    const result = { ...config.defaults, generation: proposed.generation ?? config.defaults.generation };
+    for (const key of overrideKeys) {
       if (config.overrides.includes(key) && Object.hasOwn(proposed, key)) Object.assign(result, { [key]: proposed[key] });
     }
-    return template(result);
+    return template(result, allowBlankMessages);
+  }
+  async models(customer: number, environment: string) {
+    this.configuration(customer);
+    return this.core.json<{ models: ModelOption[] }>(customer, environment, '/models');
   }
   private remaining(batch: Batch) {
     const tasks = this.store.tasks(batch.id);
@@ -67,9 +73,22 @@ export class WorkflowEngine {
     return Math.ceil(batch.estimate * outstanding / total);
   }
   async quote(customer: number, environment: string, proposed: Partial<Template>) {
-    const policy = this.config(customer), config = this.options(policy, proposed);
+    const policy = this.configuration(customer);
+    return this.quoteConfig(customer, environment, this.options(policy, proposed), policy);
+  }
+  private async quoteConfig(customer: number, environment: string, config: InstanceConfig, policy: Settings) {
+    if (config.generation) {
+      const { model, effort } = config.generation;
+      const { models } = await this.models(customer, environment);
+      const selected = models.find(item => item.model === model);
+      need(selected, '所选运行环境不可用此模型，请重新选择', 409);
+      need(selected.efforts.includes(effort), '所选模型不支持此推理强度，请重新选择', 409);
+    }
     const forecast = this.images.estimate(config), { bytes } = forecast;
     const quote = await this.core.json<Quote>(customer, environment, '/account/resource-quote', 'POST', forecast);
+    // Each turn can incur at most one slot charge. A cancelled reservation releases its hold.
+    if (forecast.reserve && forecast.immediate)
+      quote.billing.slots = Math.max(forecast.reserve * quote.slotPrices.reserve, forecast.immediate * quote.slotPrices.immediate);
     const cost = quote.billing.messages + quote.billing.transfer + quote.billing.slots + (config.zip ? quote.billing.zip : 0);
     const remaining = this.store.active(customer).reduce((sum, batch) => sum + this.remaining(batch), 0);
     const reservedStorage = this.store.active(customer).filter(batch => batch.environment === environment)
@@ -87,7 +106,7 @@ export class WorkflowEngine {
       const repeated = this.store.batch(customer, id);
       if (repeated) return repeated;
       const budget = await this.quote(customer, environment, proposed);
-      const policy = this.config(customer);
+      const policy = this.configuration(customer);
       need(budget.reserveOk, '请核对后台设置的收尾安全余量', 409);
       need(budget.wallet.balance >= 0, '请先结清账号欠费', 409);
       need(budget.allowed, '奶粉余额、预留资源或网盘空间不足，请重新核对预估', 409);
@@ -201,7 +220,7 @@ export class WorkflowEngine {
     return this.core.json<T>(batch.customer, batch.environment, '/sessions/' + task.session + route, method, body, query);
   }
   private finish(task: Task, phase: Task['phase'], error?: string) {
-    this.store.saveTask({ ...task, phase, error, operation: undefined, paid: undefined, finishedAt: Date.now() });
+    this.store.saveTask({ ...task, phase, error, operation: undefined, paid: undefined, slotChange: undefined, finishedAt: Date.now() });
   }
   private async runTask(batch: Batch, task: Task) {
     try {
@@ -223,7 +242,8 @@ export class WorkflowEngine {
       if (this.store.processing() >= this.store.settings().concurrency) return;
       if (task.phase === 'new') {
         await this.images.mkdir(batch, task.directory);
-        const value = await this.core.json<{ id: string }>(batch.customer, batch.environment, '/sessions', 'POST', { requestId: task.id });
+        const value = await this.core.json<{ id: string }>(batch.customer, batch.environment, '/sessions', 'POST',
+          { requestId: task.id, preferences: batch.config.generation });
         this.store.saveTask(task = { ...task, session: value.id });
         await this.session(batch, task, '/title', 'PUT', { title: task.title });
         const workspace = await this.session<{ absolute?: string; cwd?: string }>(batch, task, '/workspace');
@@ -231,9 +251,10 @@ export class WorkflowEngine {
       }
       await this.launch(batch, task, false);
     } catch (error) {
+      const latest = this.store.tasks(batch.id).find(item => item.id === task.id) ?? task;
       if (error instanceof CoreResponseError && error.statusCode >= 400 && error.statusCode < 500 &&
-          ![409, 429].includes(error.statusCode)) this.finish(task, 'failed', error.message);
-      else this.store.saveTask({ ...task, error: errorMessage(error) });
+          ![409, 429].includes(error.statusCode)) this.finish(latest, 'failed', error.message);
+      else this.store.saveTask({ ...latest, error: errorMessage(error) });
     }
   }
   private async launch(batch: Batch, task: Task, closing: boolean) {
@@ -255,18 +276,22 @@ export class WorkflowEngine {
   }
   private async submit(batch: Batch, task: Task) {
     const text = task.sendingClose ? finishText : batch.config.messages[task.message].text;
-    const message = { text, baseOutputDir: task.directory, operationId: task.operation };
+    const message = { ...batch.config.generation, text, baseOutputDir: task.directory, operationId: task.operation };
     try {
       if (task.paid) await this.session(batch, task, '/paid-slot', 'POST', { id: task.operation, kind: task.paid, message });
       else await this.session(batch, task, '/messages', 'POST', message);
       this.store.saveTask({ ...task, hadWork: !task.paid || task.hadWork, phase: task.paid ? 'slot' : 'running', error: undefined });
     } catch (error) {
-      if (error instanceof CoreResponseError && error.statusCode === 429 && !task.paid) {
-        if ((task.nextSlot ?? task.route) === 'automatic' && !task.sendingClose) {
-          const reserved: Task = { ...task, paid: 'immediate', operation: randomUUID() };
-          this.store.saveTask(reserved);
-          await this.submit(batch, reserved);
-        } else this.store.saveTask({ ...task, phase: 'ready', operation: undefined, error: '等待任务槽位' });
+      if (error instanceof CoreResponseError && error.code === 'TASK_SLOTS_FULL' && !task.paid) {
+        const priority = batch.config.slotPriority;
+        const fallback = task.sendingClose || task.nextSlot ? undefined : task.route
+          ? task.route === 'automatic' ? 'immediate' : undefined
+          : priority.reserve ? 'reserve' : priority.immediate ? 'immediate' : undefined;
+        if (fallback) {
+          const next: Task = { ...task, paid: fallback, operation: randomUUID() };
+          this.store.saveTask(next);
+          await this.submit(batch, next);
+        } else this.store.saveTask({ ...task, phase: 'ready', operation: undefined, error: '等待基础/租赁任务槽位' });
       } else if (error instanceof CoreResponseError && error.statusCode < 500 && error.statusCode !== 409) {
         this.finish(task, 'failed', error.message);
       } else this.store.saveTask({ ...task, error: errorMessage(error) });
@@ -278,7 +303,8 @@ export class WorkflowEngine {
     if (info.state === 'completed') {
       if (task.sendingClose) { this.finish({ ...task, closed: true, hadWork: true, pausedForCredit: true }, 'stopped'); return; }
       const gate = batch.config.messages[task.message].gate;
-      const next: Task = { ...task, message: task.message + 1, paid: undefined, nextSlot: undefined, operation: undefined, hadWork: true, error: undefined };
+      const next: Task = { ...task, message: task.message + 1, paid: undefined, nextSlot: undefined, operation: undefined,
+        slotChange: undefined, hadWork: true, error: undefined };
       if (batch.phase === 'closing') {
         this.store.saveTask({ ...next, phase: 'ready', approvalAt: gate?.mode === 'manual' ? Date.now() : undefined });
         return;
@@ -294,7 +320,7 @@ export class WorkflowEngine {
     }
     if (info.state === 'interrupted') {
       if (batch.phase === 'closing' && !task.sendingClose)
-        this.store.saveTask({ ...task, operation: undefined, paid: undefined, phase: 'ready', hadWork: true });
+        this.store.saveTask({ ...task, operation: undefined, paid: undefined, slotChange: undefined, phase: 'ready', hadWork: true });
       else this.finish(task, 'failed', 'Codex 回合已中断，等待人工处理');
       return;
     }
@@ -302,30 +328,73 @@ export class WorkflowEngine {
       const live = await this.session<{ status?: string; approvals?: unknown[]; questions?: unknown[] }>(batch, task, '/live');
       const nativeStatus = live.approvals?.length ? '等待 Codex 原生权限审批' : live.questions?.length ? '等待回答 Codex 提问' : live.status;
       if (task.phase !== 'running' || task.nativeStatus !== nativeStatus)
-        this.store.saveTask({ ...task, hadWork: true, phase: 'running', nativeStatus });
+        this.store.saveTask({ ...task, hadWork: true, phase: 'running', nativeStatus, slotChange: undefined, error: undefined });
       return;
     }
     if (task.paid) {
-      const { slot } = await this.session<{ slot?: { id: string; state: string; failure?: string } }>(batch, task, '/paid-slot');
+      const { slot } = await this.session<{ slot?: Reservation }>(batch, task, '/paid-slot');
       if (slot && slot.id === task.operation) {
-        if (slot.state === 'waiting' && batch.phase === 'closing') {
-          await this.session(batch, task, '/paid-slot', 'DELETE', { id: task.operation });
-          this.store.saveTask({ ...task, phase: 'ready', paid: undefined, operation: undefined });
-        } else if (['failed', 'done', 'cancelled'].includes(slot.state)) {
-          this.finish(task, 'failed', slot.failure || '预约回合没有完成记录');
-        }
+        await this.reconcileReservation(batch, task, slot);
         return;
       }
     }
     if (batch.phase === 'closing' && !task.sendingClose) {
       const live = await this.session<{ busy: boolean }>(batch, task, '/live');
-      if (!live.busy) this.store.saveTask({ ...task, phase: 'ready', operation: undefined, paid: undefined });
+      if (!live.busy) this.store.saveTask({ ...task, phase: 'ready', operation: undefined, paid: undefined, slotChange: undefined });
       return;
     }
     if (task.phase === 'starting') {
       const live = await this.session<{ busy: boolean }>(batch, task, '/live');
       if (!live.busy) await this.submit(batch, task);
     } else if (task.phase === 'running') this.finish(task, 'failed', 'Codex 未返回回合收据，需人工核对');
+  }
+  private async reconcileReservation(batch: Batch, task: Task, slot: Reservation) {
+    if (batch.phase === 'closing' && ['waiting', 'cancelled'].includes(slot.state)) {
+      if (slot.state === 'waiting') await this.session(batch, task, '/paid-slot', 'DELETE', { id: slot.id });
+      this.store.saveTask({ ...task, phase: 'ready', paid: undefined, operation: undefined, slotChange: undefined });
+      return;
+    }
+    if (slot.state === 'failed' || slot.state === 'done' || slot.state === 'cancelled' && !task.slotChange) {
+      this.finish(task, 'failed', slot.failure || '预约回合没有完成记录');
+      return;
+    }
+    if (!enabledFor(this.store.settings(), batch.customer)) return;
+    if (slot.state === 'cancelled' && task.slotChange) {
+      await this.applySlotChange(batch, task);
+      return;
+    }
+    if (slot.state !== 'waiting') return;
+
+    const autoBuy = task.paid === 'reserve' && !task.route && !task.nextSlot && batch.config.slotPriority.immediate &&
+      Date.now() - slot.requested >= reserveWait;
+    if (task.slotChange || autoBuy) await this.changeWaitingSlot(batch, task, task.slotChange?.choice ?? 'immediate');
+  }
+  private async changeWaitingSlot(batch: Batch, task: Task, choice: SlotChoice) {
+    // Keep the intent before cancelling so reconciliation can finish after a lost response or restart.
+    const changing = { ...task, slotChange: task.slotChange?.choice === choice ? task.slotChange : { choice, operation: randomUUID() } };
+    this.store.saveTask(changing);
+    try { await this.session(batch, changing, '/paid-slot', 'DELETE', { id: task.operation }); }
+    catch (error) {
+      // The core rejects cancellation once it has assigned the reservation. Keep that turn.
+      if (error instanceof CoreResponseError && error.statusCode === 409) {
+        this.store.saveTask({ ...task, slotChange: undefined });
+        return false;
+      }
+      throw error;
+    }
+    await this.applySlotChange(batch, changing);
+    return true;
+  }
+  private async applySlotChange(batch: Batch, task: Task) {
+    const { choice, operation } = task.slotChange!;
+    const next = { ...task, nextSlot: choice, slotChange: undefined, error: undefined };
+    if (choice === 'own') {
+      this.store.saveTask({ ...next, phase: 'ready', paid: undefined, operation: undefined });
+      return;
+    }
+    const starting: Task = { ...next, phase: 'starting', paid: choice, operation };
+    this.store.saveTask(starting);
+    await this.submit(batch, starting);
   }
   private applyApproval(task: Task, result: string, action: GateAction, total: number) {
     const next = { ...task, approvals: [...task.approvals, { message: task.message, result, at: Date.now() }] };
@@ -346,8 +415,11 @@ export class WorkflowEngine {
       } else if (action === 'slot') {
         need(batch.phase === 'running' && ['ready', 'slot'].includes(task.phase) && ['own', 'immediate', 'reserve'].includes(value ?? ''),
           '当前会话无法调整槽位', 409);
-        if (task.phase === 'slot') await this.session(batch, task, '/paid-slot', 'DELETE', { id: task.operation });
-        this.store.saveTask({ ...task, nextSlot: value as Exclude<SlotMode, 'automatic'>, phase: 'ready', operation: undefined, paid: undefined, error: undefined });
+        this.configuration(customer);
+        const choice = value as SlotChoice;
+        if (task.phase === 'slot') {
+          if (task.paid !== choice) need(await this.changeWaitingSlot(batch, task, choice), '任务已经分配，请查看会话', 409);
+        } else this.store.saveTask({ ...task, nextSlot: choice, error: undefined });
       } else if (action === 'retry') {
         need(!batch.cleaned && ['running', 'partial'].includes(batch.phase) && task.phase === 'failed', '当前会话不能重试', 409);
         await this.prepareResume(batch);
@@ -363,7 +435,8 @@ export class WorkflowEngine {
   }
   private async prepareResume(batch: Batch) {
     if (batch.phase === 'running') return;
-    const quote = await this.quote(batch.customer, batch.environment, batch.config), policy = this.config(batch.customer);
+    const policy = this.configuration(batch.customer);
+    const quote = await this.quoteConfig(batch.customer, batch.environment, batch.config, policy);
     need(quote.allowed && !this.store.active(batch.customer).some(row => row.phase === 'closing'), '账号余额或收尾余量不足', 409);
     if (!this.store.credit(batch.customer)) this.store.saveCredit({ customer: batch.customer, key: randomUUID(),
       limit: policy.credit, reserve: policy.finishReserve!, refreshed: 0 });

@@ -1,9 +1,19 @@
 <script setup lang="ts">
-import type { Template, Gate, Step } from '../../../workflow/config';
+import { computed } from 'vue';
+import type { Template, Gate, Step, ModelOption, Override } from '../../../workflow/config';
 
-const props = defineProps<{ editable: (keyof Template)[] }>();
+const props = defineProps<{ editable: Override[]; admin?: boolean; models?: ModelOption[]; loadingModels?: boolean }>();
 const value = defineModel<Template>({ required: true });
-const allowed = (key: keyof Template) => props.editable.includes(key);
+const allowed = (key: Override) => props.editable.includes(key);
+const selectedModel = computed(() => props.models?.find(model => model.model === value.value.generation.model));
+const efforts = computed(() => props.admin ? ['minimal', 'low', 'medium', 'high', 'xhigh'] : selectedModel.value?.efforts ?? []);
+function selectModel(id: string) {
+  const model = props.models?.find(item => item.model === id);
+  if (!model) return;
+  const { generation } = value.value;
+  generation.model = id;
+  if (!model.efforts.includes(generation.effort)) generation.effort = model.defaultEffort || model.efforts[0] || '';
+}
 function addGate(index: number) {
   value.value.messages[index].gate = { mode: 'manual', timeoutMinutes: 0, rejected: 'stop', expired: 'stop' };
 }
@@ -23,22 +33,44 @@ function addStep() {
 
 <template>
   <div class="workflow-parameters">
-    <div class="parameters-grid">
+    <div v-if="!admin" class="parameters-grid">
       <label>会话数 <el-input-number v-model="value.sessionCount" :min="1" :max="64" :disabled="!allowed('sessionCount')" /></label>
       <label>预计图片总张数 <el-input-number v-model="value.images" :min="1" :max="100000" :disabled="!allowed('images')" /></label>
-      <label>JPG 质量 <el-input-number v-model="value.quality" :min="1" :max="100" :disabled="!allowed('quality')" /></label>
-      <label>透明区域背景 <input v-model="value.background" type="color" :disabled="!allowed('background')"></label>
-      <label>服务器保留天数 <el-input-number v-model="value.retentionDays" :min="1" :max="3650" :disabled="!allowed('retentionDays')" /></label>
-      <label>槽位策略
-        <el-select v-model="value.slot" :disabled="!allowed('slot')">
-          <el-option value="own" label="等待基础或租赁槽位" />
-          <el-option value="immediate" label="购买一次性任务槽位" />
-          <el-option value="reserve" label="预约公共备用槽位" />
-          <el-option value="automatic" label="自有槽位不足时自动购买" />
-        </el-select>
-      </label>
     </div>
-    <el-checkbox v-model="value.zip" :disabled="!allowed('zip')">预估中预留 ZIP 打包费用</el-checkbox>
+    <fieldset class="parameter-section">
+      <legend>会话模型</legend>
+      <div class="parameters-grid">
+        <label>模型
+          <el-input v-if="admin" v-model="value.generation.model" maxlength="128" aria-label="模型" />
+          <el-select v-else :model-value="value.generation.model" :loading="loadingModels" :disabled="!models?.length"
+            aria-label="模型" @update:model-value="selectModel">
+            <el-option v-if="!selectedModel" :value="value.generation.model" :label="value.generation.model" disabled />
+            <el-option v-for="model in models" :key="model.model" :value="model.model" :label="model.label" />
+          </el-select>
+        </label>
+        <label>推理强度
+          <el-select v-model="value.generation.effort" :disabled="!efforts.length" aria-label="推理强度">
+            <el-option v-if="value.generation.effort && !efforts.includes(value.generation.effort)" :value="value.generation.effort"
+              :label="value.generation.effort" disabled />
+            <el-option v-for="effort in efforts" :key="effort" :value="effort" :label="effort" />
+          </el-select>
+        </label>
+        <label>闪电加速 <el-switch v-model="value.generation.fast" aria-label="闪电加速" /></label>
+      </div>
+      <p v-if="!admin && models && (!selectedModel || !efforts.includes(value.generation.effort))" class="parameter-note" role="status">
+        {{ selectedModel ? '所选模型不支持当前推理强度，请重新选择。' : '当前运行环境未提供此模型，请选择可用模型。' }}
+      </p>
+    </fieldset>
+    <fieldset class="parameter-section slot-priority">
+      <legend>槽位使用优先级</legend>
+      <label class="workflow-choice"><input type="checkbox" checked disabled> <span>使用基础/租赁任务槽位</span></label>
+      <label class="workflow-choice"><input v-model="value.slotPriority.reserve" type="checkbox" :disabled="!allowed('slotPriority')"> <span>预约公共备用任务槽位</span></label>
+      <label class="workflow-choice"><input v-model="value.slotPriority.immediate" type="checkbox" :disabled="!allowed('slotPriority')"> <span>购买一次性任务槽位</span></label>
+      <p v-if="value.slotPriority.reserve && value.slotPriority.immediate" class="parameter-note">公共备用任务槽位等待 30 秒仍未分配时，转为购买一次性任务槽位。</p>
+    </fieldset>
+    <label v-if="!admin" class="workflow-choice zip-reserve"><input v-model="value.zip" type="checkbox" :disabled="!allowed('zip')"> <span>预留 ZIP 打包费用</span></label>
+    <fieldset class="parameter-section">
+      <legend>消息与审批</legend>
     <div v-for="(message, index) in value.messages" :key="index" class="workflow-message">
       <label>{{ index === 0 ? '第一条消息 · 试生成' : index === 1 ? '第二条消息 · 正式生成' : '消息 ' + (index + 1) }}
         <el-input v-model="message.text" type="textarea" :autosize="{minRows: 2, maxRows: 8}" :disabled="!allowed('messages')" maxlength="32000" />
@@ -71,8 +103,24 @@ function addStep() {
       </div>
     </div>
     <el-button v-if="allowed('messages') && value.messages.length < 32" @click="value.messages.push({ text: '' })">添加消息</el-button>
-    <details class="workflow-steps">
+    </fieldset>
+    <details class="workflow-steps" open>
       <summary>后处理与交付</summary>
+      <section class="workflow-stages">
+        <h3>图片处理</h3>
+        <p class="parameter-note">服务器在 PNG 写入稳定后自动转成同尺寸 JPG，编码失败时保留原图。</p>
+        <div class="parameters-grid">
+          <label>目标JPG画质 <el-input-number v-model="value.quality" :min="1" :max="100" :disabled="!allowed('quality')" /></label>
+          <label>PNG转JPG透明区域填充色 <input v-model="value.background" type="color" :disabled="!allowed('background')"></label>
+        </div>
+        <h3>成品检查</h3>
+        <p class="parameter-note">核对文件可读取、编码有效、尺寸和服务器文件内容一致。检查未通过的图片不进入交付队列。</p>
+        <h3>成品交付</h3>
+        <p class="parameter-note">将满足条件的图片加入队列，由 Windows 生图接收器下载到本地。</p>
+        <div class="parameters-grid">
+          <label>成品在服务器保留天数 <el-input-number v-model="value.retentionDays" :min="1" :max="3650" :disabled="!allowed('retentionDays')" /></label>
+        </div>
+      </section>
       <div v-for="(step, index) in value.steps" :key="index" class="workflow-message">
         <div class="parameters-grid">
           <label>步骤名称 <el-input :model-value="step.id" :disabled="!allowed('steps')" maxlength="32" @change="(name: string) => {
@@ -82,7 +130,7 @@ function addStep() {
           }" /></label>
           <label>上游产物
             <el-select v-model="step.inputs" multiple :disabled="!allowed('steps')">
-              <el-option value="images" label="已验证的成品图片" />
+              <el-option value="images" label="处理完成的图片" />
               <el-option v-for="upstream in value.steps.slice(0, index)" :key="upstream.id" :value="upstream.id" :label="upstream.id" />
             </el-select>
           </label>
@@ -99,7 +147,7 @@ function addStep() {
             <el-option value="reject" label="拒绝" /><el-option value="expired" label="超时" />
           </el-select></label>
           <label>动作 <el-select v-model="step.action" :disabled="!allowed('steps')">
-            <el-option value="verify" label="复验成品" /><el-option value="deliver" label="加入交付队列" />
+            <el-option value="verify" label="成品检查" /><el-option value="deliver" label="成品交付" />
           </el-select></label>
         </div>
         <el-button v-if="allowed('steps') && value.steps.length > 1" text type="danger" @click="value.steps.splice(index, 1)">移除步骤</el-button>
@@ -110,12 +158,21 @@ function addStep() {
 </template>
 
 <style scoped>
+.workflow-parameters { display:grid; gap:14px; min-width:0; }
 .parameters-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 178px), 1fr)); gap: 12px; }
 label { display: grid; gap: 6px; align-content: start; min-width: 0; font-size: .9rem; }
+.parameter-section, .workflow-steps { min-width:0; margin:0; padding:12px; border:1px solid var(--app-border, var(--el-border-color)); border-radius:8px; }
+legend { padding-inline:4px; font-weight:600; }
+.slot-priority { display:grid; gap:8px; }
+.workflow-choice { display:flex; align-items:center; gap:8px; justify-self:start; min-width:0; line-height:1.4; }
+.workflow-choice input { flex:none; width:15px; height:15px; margin:0; accent-color:var(--el-color-primary); }
+.parameter-note { color:var(--app-muted, var(--el-text-color-secondary)); font-size:.86rem; margin:8px 0 0; }
 input[type=color] { width: 56px; height: 32px; }
 .workflow-message { padding-block: 12px; border-top: 1px solid var(--app-border, #d6dee9); }
 .message-gate { display:flex; align-items:center; gap:8px; margin-block: 10px; flex-wrap:wrap; }
 .message-gate .el-select { max-width: min(270px, 100%); }
-.workflow-steps { margin-top: 14px; }
 .workflow-steps summary { cursor: pointer; font-weight: 600; margin-bottom: 8px; }
+.workflow-stages { display:grid; gap:8px; margin:12px 0; }
+.workflow-stages h3, .workflow-stages p { margin:0; }
+.workflow-stages h3:not(:first-child) { margin-top:6px; }
 </style>

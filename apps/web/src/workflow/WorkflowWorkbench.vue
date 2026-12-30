@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import WorkflowParameters from './WorkflowParameters.vue';
-import type { Template } from '../../../workflow/config';
+import { overrideKeys, type ModelOption, type Override, type Template } from '../../../workflow/config';
 import type { Artifact, Batch, Task } from '../../../workflow/store';
 import { displayTime } from '../display-time';
 import { cancelled } from '../browser-state';
@@ -11,17 +11,19 @@ const props = defineProps<{
   request: (endpoint: string, method?: string, data?: unknown, signal?: AbortSignal) => Promise<any>;
 }>();
 const emit = defineEmits<{ close: []; session: [environment: string, id: string]; directory: [environment: string, path: string] }>();
-const config = ref<{ enabled: boolean; defaults: Template; overrides: (keyof Template)[]; environments: { id: string; label: string }[] }>();
+const config = ref<{ enabled: boolean; defaults: Template; overrides: Override[]; environments: { id: string; label: string }[] }>();
 const batches = ref<Batch[]>([]), report = ref<{ instance: Batch; tasks: Task[]; artifacts: Artifact[] }>();
 const focused = ref(''), tab = ref('all'), editor = ref(false), pending = ref(false), error = ref(''), readError = ref('');
 const draft = ref<Template>(), environment = ref(''), requestId = ref('');
+const models = ref<ModelOption[]>(), loadingModels = ref(false), modelError = ref('');
+const templates = ref<string[]>([]), selectedTemplate = ref(''), templateName = ref(''), naming = ref(false), saved = ref('');
 const quote = ref<any>(), quotedDraft = ref('');
 const selectedTask = computed(() => report.value?.tasks.find(task => task.id === tab.value));
 const currentPlan = computed(() => JSON.stringify([environment.value, draft.value]));
 const phases: Record<string, string> = {
   running: '执行中', closing: '收尾中', suspended: '因欠费暂停', done: '已完成', partial: '待处理',
   new: '待创建会话', ready: '等候执行', starting: '启动中', slot: '等待预约槽位', approve: '待审批', failed: '需要处理', stopped: '已停止',
-  stable: '等待文件稳定', converting: '正在转换', processed: '已验证', available: '等待接收', missing: '服务器文件已不存在',
+  stable: '等待文件稳定', converting: '正在转换', processed: '图片处理完成', available: '等待接收', missing: '服务器文件已不存在',
 };
 const formatted = (value: number) => new Intl.NumberFormat('zh-CN').format(value);
 const displayed = computed(() => report.value?.artifacts.filter(item => tab.value === 'all' || item.task === tab.value) ?? []);
@@ -64,14 +66,41 @@ async function run(action: () => Promise<void>) {
   finally { pending.value = false; }
 }
 function openEditor(previous?: Batch) {
-  if (!config.value?.enabled) return;
-  const defaults = config.value.defaults;
-  draft.value = JSON.parse(JSON.stringify(previous
-    ? Object.fromEntries(Object.entries(defaults).map(([key, base]) => [key, config.value!.overrides.includes(key as keyof Template) ? previous.config[key as keyof Template] : base]))
-    : defaults));
-  const preferred = previous?.environment ?? props.environment;
-  environment.value = config.value.environments.find(item => item.id === preferred)?.id ?? config.value.environments[0]?.id ?? '';
-  quote.value = undefined; quotedDraft.value = ''; requestId.value = crypto.randomUUID(); editor.value = true; error.value = '';
+  void run(async () => {
+    const setup = await props.request('/configuration') as NonNullable<typeof config.value>;
+    config.value = setup;
+    if (!setup.enabled) return;
+    const { defaults, overrides, environments } = setup;
+    const plan = { ...defaults };
+    if (previous) {
+      for (const key of overrideKeys) if (overrides.includes(key)) Object.assign(plan, { [key]: previous.config[key] });
+      plan.generation = previous.config.generation ?? defaults.generation;
+    }
+    const response = await props.request('/templates');
+    templates.value = response.templates;
+    selectedTemplate.value = ''; templateName.value = ''; naming.value = false; saved.value = '';
+    draft.value = JSON.parse(JSON.stringify(plan));
+    const preferred = previous?.environment ?? props.environment;
+    environment.value = environments.find(item => item.id === preferred)?.id ?? environments[0]?.id ?? '';
+    quote.value = undefined; quotedDraft.value = ''; requestId.value = crypto.randomUUID(); editor.value = true;
+  });
+}
+function saveTemplate() {
+  void run(async () => {
+    if (!templateName.value.trim()) return;
+    const { name } = await props.request('/templates', 'POST', { name: templateName.value, config: draft.value });
+    templates.value = [...templates.value, name].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    selectedTemplate.value = name; templateName.value = ''; naming.value = false;
+    saved.value = `已保存模板「${name}」`;
+  });
+}
+function useTemplate() {
+  void run(async () => {
+    if (!selectedTemplate.value) return;
+    const { config: plan } = await props.request('/templates/item?' + new URLSearchParams({ name: selectedTemplate.value }));
+    draft.value = plan; quote.value = undefined; quotedDraft.value = '';
+    saved.value = `已套用模板「${selectedTemplate.value}」`;
+  });
 }
 async function preflight() {
   await run(async () => {
@@ -102,15 +131,31 @@ function directory(path: string) {
   if (report.value) emit('directory', report.value.instance.environment, path);
 }
 watch(() => props.visible, active => { if (active) { config.value = undefined; void refresh(); } else stop(); }, { immediate: true });
+watch([editor, environment], async ([open, target], _, onCleanup) => {
+  models.value = undefined; modelError.value = ''; loadingModels.value = false;
+  if (!open || !target) return;
+  const read = new AbortController();
+  onCleanup(() => read.abort());
+  loadingModels.value = true;
+  try {
+    const { models: list } = await props.request('/models?' + new URLSearchParams({ environment: target }), 'GET', undefined,
+      AbortSignal.any([read.signal, AbortSignal.timeout(30_000)]));
+    if (!read.signal.aborted) models.value = list;
+  } catch (reason: any) {
+    if (!read.signal.aborted) modelError.value = reason.message || '暂时无法读取此运行环境的模型，请重新选择运行环境。';
+  } finally {
+    if (!read.signal.aborted) loadingModels.value = false;
+  }
+});
 onBeforeUnmount(stop);
 </script>
 
 <template>
-  <section v-show="visible" class="workflow-workbench" role="dialog" aria-modal="true" aria-label="工作流工作台">
+  <section v-show="visible" class="workflow-workbench" role="dialog" aria-modal="true" aria-label="流式工作台">
     <header class="workflow-top">
-      <div><h1>工作流工作台</h1><span>生图专用工作流</span></div>
+      <div><h1>流式工作台</h1><span>生图专用工作流</span></div>
       <div class="workflow-actions">
-        <el-button type="primary" :disabled="!config?.enabled" @click="openEditor()">创建实例</el-button>
+        <el-button type="primary" :disabled="!config?.enabled || pending" @click="openEditor()">创建实例</el-button>
         <el-button @click="emit('close')">返回工作台</el-button>
       </div>
     </header>
@@ -135,6 +180,9 @@ onBeforeUnmount(stop);
           </div>
         </div>
         <el-alert v-if="report.instance.error" :title="report.instance.error" type="warning" :closable="false" />
+        <p v-if="report.instance.config.generation" class="workflow-generation">
+          {{ report.instance.config.generation.model }} · {{ report.instance.config.generation.effort }} · 闪电加速{{ report.instance.config.generation.fast ? '开' : '关' }}
+        </p>
         <el-tabs v-model="tab">
           <el-tab-pane label="全部会话" name="all" />
           <el-tab-pane v-for="task in report.tasks" :key="task.id" :name="task.id">
@@ -163,20 +211,23 @@ onBeforeUnmount(stop);
               <el-button type="danger" plain :disabled="pending" @click="action('reject', selectedTask)">拒绝</el-button>
             </template>
             <el-button v-if="selectedTask.phase === 'failed' && report.instance.phase !== 'suspended'" :disabled="pending" @click="action('retry', selectedTask)">重试会话任务</el-button>
-            <el-select v-if="['ready', 'slot'].includes(selectedTask.phase)" :model-value="selectedTask.nextSlot ?? selectedTask.paid ?? selectedTask.route" :disabled="pending || report.instance.phase !== 'running'"
-              aria-label="更改此会话的槽位策略" class="workflow-slot" @update:model-value="(mode: string) => action('slot', selectedTask, mode)">
-              <el-option value="own" label="等待基础或租赁槽位" />
-              <el-option value="reserve" label="预约公共备用槽位" />
-              <el-option value="immediate" label="购买一次性任务槽位" />
-              <el-option v-if="selectedTask.route === 'automatic'" value="automatic" label="自有槽位不足时自动购买" disabled />
-            </el-select>
+            <template v-if="config?.enabled && report.instance.phase === 'running' && ['ready', 'slot'].includes(selectedTask.phase)">
+              <el-button v-if="selectedTask.paid || selectedTask.nextSlot !== 'own'" :disabled="pending"
+                @click="action('slot', selectedTask, 'own')">仅等待基础/租赁任务槽位</el-button>
+              <el-button v-if="selectedTask.paid !== 'reserve' && selectedTask.nextSlot !== 'reserve'" :disabled="pending"
+                @click="action('slot', selectedTask, 'reserve')">预约公共备用任务槽位</el-button>
+              <el-popconfirm v-if="selectedTask.paid !== 'immediate' && selectedTask.nextSlot !== 'immediate'" title="确认购买一次性任务槽位？"
+                confirm-button-text="购买" cancel-button-text="取消" @confirm="action('slot', selectedTask, 'immediate')">
+                <template #reference><el-button :disabled="pending">购买一次性任务槽位</el-button></template>
+              </el-popconfirm>
+            </template>
           </div>
         </section>
         <section v-if="displayed.length" class="workflow-artifacts">
           <h3>产物及交付</h3>
           <ul>
             <li v-for="item in displayed" :key="item.id">
-              <code>{{ item.output || item.source }}</code><span>{{ item.stepError ? '复验暂未完成' : phases[item.state] }}</span>
+              <code>{{ item.output || item.source }}</code><span>{{ item.stepError ? '成品检查未通过' : phases[item.state] }}</span>
               <el-button v-if="item.state === 'failed'" text :disabled="pending" @click="action('reprocess', report.tasks.find(task => task.id === item.task), item.id)">重新处理</el-button>
             </li>
           </ul>
@@ -187,12 +238,29 @@ onBeforeUnmount(stop);
     <el-alert v-if="error && !editor" :title="error" type="error" :closable="false" />
     <el-dialog v-model="editor" title="创建生图工作流" append-to-body width="min(820px, 96vw)" :close-on-click-modal="false">
       <div v-if="draft && config" class="workflow-editor">
+        <fieldset class="workflow-templates">
+          <legend>工作流模板</legend>
+          <div class="workflow-template-row">
+            <el-select v-model="selectedTemplate" aria-label="选择工作流模板" placeholder="选择工作流模板" :disabled="pending || !templates.length">
+              <el-option v-for="name in templates" :key="name" :label="name" :value="name" />
+            </el-select>
+            <el-button :disabled="pending || !selectedTemplate" @click="useTemplate">套用模板</el-button>
+            <el-button :disabled="pending" @click="naming = !naming; saved = ''">另存为工作流模板</el-button>
+          </div>
+          <form v-if="naming" class="workflow-template-row" @submit.prevent="saveTemplate">
+            <el-input v-model="templateName" aria-label="模板名称" placeholder="填写模板名称" maxlength="80" :disabled="pending" />
+            <el-button type="primary" native-type="submit" :disabled="pending || !templateName.trim()">保存模板</el-button>
+            <el-button :disabled="pending" @click="naming = false">取消</el-button>
+          </form>
+          <p v-if="saved" class="workflow-template-status" role="status">{{ saved }}</p>
+        </fieldset>
         <label>运行环境
           <el-select v-model="environment" :disabled="pending">
             <el-option v-for="item in config.environments" :key="item.id" :label="item.label" :value="item.id" />
           </el-select>
         </label>
-        <WorkflowParameters v-model="draft" :editable="config.overrides" />
+        <el-alert v-if="modelError" :title="modelError" type="warning" :closable="false" />
+        <WorkflowParameters v-model="draft" :editable="config.overrides" :models="models" :loading-models="loadingModels" />
         <el-alert v-if="error" :title="error" type="error" :closable="false" />
         <dl v-if="quote && quotedDraft === currentPlan" class="workflow-quote">
           <div><dt>本次预计奶粉</dt><dd>{{ formatted(quote.cost) }} g</dd></div>
@@ -239,13 +307,20 @@ h1 { font-size:clamp(1.3rem,2.5vw,1.75rem); }
 .workflow-section-heading { display:flex; align-items:flex-start; flex-wrap:wrap; justify-content:space-between; gap:8px; }
 .workflow-sessions { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%, 200px),1fr)); gap:10px; }
 .approval-dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:#e04a57; margin-left:7px; }
-.workflow-slot { width:min(250px,100%); }
+.workflow-generation { color:var(--app-muted); margin:8px 0; overflow-wrap:anywhere; }
 .workflow-path, code { overflow-wrap:anywhere; }
 .workflow-artifacts { margin-top:18px; }
 .workflow-artifacts ul { list-style:none; padding:0; }
 .workflow-artifacts li { display:flex; gap:10px; justify-content:space-between; flex-wrap:wrap; padding-block:8px; border-top:1px solid var(--app-border, #dbe4ef); }
 .workflow-editor { display:grid; gap:12px; }
 .workflow-editor > label { display:grid; gap:6px; }
+.workflow-templates { min-width:0; margin:0; padding:10px 12px 12px; border:1px solid var(--el-border-color); border-radius:8px; }
+.workflow-templates legend { padding-inline:4px; font-weight:600; }
+.workflow-template-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; }
+.workflow-template-row .el-select, .workflow-template-row .el-input { flex:1 0 min(100%, 180px); width:auto; min-width:0; }
+.workflow-template-row .el-button + .el-button { margin-left:0; }
+.workflow-template-row + .workflow-template-row { margin-top:8px; }
+.workflow-template-status { margin:8px 0 0; overflow-wrap:anywhere; }
 .workflow-quote { display:grid; grid-template-columns:repeat(auto-fit,minmax(155px,1fr)); margin:0; gap:10px; }
 .workflow-quote div { padding:8px; border:1px solid var(--el-border-color); border-radius:6px; }
 .workflow-quote dd { margin:4px 0 0; font-weight:600; }
