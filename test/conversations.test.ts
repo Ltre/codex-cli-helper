@@ -256,8 +256,20 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     assert.deepEqual(calls.find(x => x.method === 'server-response').result, { decision: 'decline' });
     await assert.rejects(c.send(id, { mode: 'steer', text: 'stale', expectedTurnId: 'wrong' }, [], 'environment-a'), /回合已变化/);
     await assert.rejects(c.send(id, { mode: 'queue', text: 'not their turn' }, [], 'environment-b'), /其它连接/);
+    cli.emit('serverRequest', { id: 21, method: 'item/tool/requestUserInput', params: { threadId: 'test-native-thread', turnId: 'turn-test',
+      questions: [{ id: 'format', header: '格式', question: '用哪种格式？', options: [{ label: 'PNG' }] }] } });
+    const prompting = c.live(id, 'environment-a');
+    assert.ok('questions' in prompting);
+    const nativePrompt = prompting.questions[0];
+    assert.ok(nativePrompt.native);
+    assert.equal(c.live(id, 'environment-a').messages.at(-1)?.prompt?.id, nativePrompt.id);
+    const answered = c.answerQuestion(id, { id: nativePrompt.id, values: { format: 'PNG' } }, 'environment-a');
+    assert.ok('questions' in answered.state);
+    assert.deepEqual(answered.state.questions, []);
+    assert.equal(answered.state.messages.at(-1)?.prompt?.resolved, true);
+    assert.throws(() => c.answerQuestion(id, { id: nativePrompt.id, values: {} }, 'environment-a'), { code: 'QUESTION_RESOLVED' });
     const question = { id: 'async-request', type: 'agentMessage', delivery: 'async', phase: 'final_answer',
-      text: '选择一种颜色', questions: [{ title: '选择一种颜色', options: ['蓝色', '橙色'] }] };
+      questions: [{ title: '选择一种颜色', options: ['蓝色', '橙色'] }] };
     notify('item/completed', { item: question });
     assert.equal(c.live(id, 'environment-a').messages.at(-1)?.prompt?.questions[0].options[1].label, '橙色');
     assert.throws(() => c.answerQuestion(id, { id: 'async-request', values: {} }, 'environment-a'), /不再有效/);
@@ -265,6 +277,7 @@ test('New/pin/delete/stream use allowlisted native methods and validated model e
     const steered = await c.send(id, answer, [], 'environment-a');
     await assert.rejects(c.send(id, answer, [], 'environment-a'), /不再有效/);
     assert.equal(steered.steered, true);
+    assert.equal(steered.state.messages.find(item => item.prompt?.id === question.id)?.prompt?.resolved, true);
     const steer = calls.find(x => x.method === 'turn/steer').params;
     assert.equal(steer.expectedTurnId, 'turn-test');
     assert.equal('followups' in steered.state && steered.state.followups?.[0]?.id, steer.clientUserMessageId);

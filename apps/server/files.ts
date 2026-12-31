@@ -557,7 +557,7 @@ export class Files {
   async close() { this.db.close(); await this.upload.close(); await this.trash.close(); }
 }
 
-function fileVersion(stat: Stats) {
+export function fileVersion(stat: Stats) {
   return createHash('sha256').update([stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeMs, stat.ctimeMs].join(':')).digest('hex');
 }
 

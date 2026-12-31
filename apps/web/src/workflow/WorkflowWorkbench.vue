@@ -21,6 +21,7 @@ const models = ref<ModelOption[]>(), loadingModels = ref(false), modelError = re
 const templates = ref<string[]>([]), selectedTemplate = ref(''), templateName = ref(''), naming = ref(false), saved = ref('');
 const quote = ref<any>(), quotedDraft = ref('');
 const approvals = ref<{ batch: string; directory: string; task: string; number: number; message: number; expiresAt?: number }[]>([]);
+const questions = ref<{ task: string; directory: string; number: number; session: string; environment: string }[]>([]);
 const taskPanel = ref<HTMLElement>();
 let approvalTarget = '';
 const selectedTask = computed(() => report.value?.tasks.find(task => task.id === tab.value));
@@ -66,6 +67,7 @@ async function refresh() {
     if (setup) config.value = setup;
     batches.value = listing.instances;
     approvals.value = listing.approvals ?? [];
+    questions.value = listing.questions ?? [];
     if (!focused.value && batches.value.length) focused.value = batches.value[0].id;
     const id = focused.value;
     if (id) {
@@ -322,7 +324,11 @@ onBeforeUnmount(stop);
       <main v-else class="workflow-empty"><p>选择实例查看会话、审批和交付进度。</p></main>
     </div>
     <Teleport to="body">
-      <TransitionGroup v-if="visible" name="workflow-approval" tag="aside" class="workflow-approval-tray" aria-label="待审批通知" aria-live="polite">
+      <TransitionGroup v-if="visible" name="workflow-approval" tag="aside" class="workflow-approval-tray" aria-label="工作流通知" aria-live="polite">
+        <article v-for="notice in questions" :key="'question:' + notice.task" class="workflow-approval">
+          <div><strong>Codex 等待回答 · 会话 {{ notice.number }}</strong><p>{{ notice.directory }}</p></div>
+          <el-button type="primary" plain @click="emit('session', notice.environment, notice.session)">打开会话</el-button>
+        </article>
         <article v-for="notice in approvals" :key="notice.task + ':' + notice.message" class="workflow-approval">
           <div><strong>需要审批 · 会话 {{ notice.number }}</strong><p>{{ notice.directory }} · 第 {{ notice.message }} 条消息</p>
             <small v-if="notice.expiresAt">审批截止 {{ displayTime(notice.expiresAt) }}</small>

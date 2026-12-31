@@ -60,6 +60,8 @@ h2 { font-size: 15px; font-weight: 650; line-height: 1.4; margin-bottom: 4px; }
 .breadcrumb button:hover { color: var(--app-accent); text-decoration: underline; }
 .breadcrumb button[aria-current] { font-weight: 600; }
 .breadcrumb-path { display: flex; flex: 1; align-items: center; min-width: 0; overflow: auto hidden; gap: 4px; white-space: nowrap; }
+.file-breadcrumb-path > * { flex: 0 0 auto; }
+.file-breadcrumb-path button { overflow: hidden; text-overflow: ellipsis; }
 .file-sort { display: flex; flex: none; align-items: center; gap: 7px; }
 .file-sort button { min-width: 25px; border-radius: 4px; color: var(--app-muted); }
 .file-sort button:hover { text-decoration: none; background: var(--app-subtle); }

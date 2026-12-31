@@ -271,6 +271,18 @@ const cancelOutputDirectorySupplement = [
   '本次明确指定的绝对路径或 `~` 路径、实际工作区以及读取和原位编辑，仍按当前规则处理。',
 ].join('\n');
 
+export function historicalOutputDirectory(prompt: string): string | undefined {
+  const start = prompt.lastIndexOf('\n' + outputDirectoryHeading + '\n');
+  if (start < 0) return;
+  const block = prompt.slice(start);
+  const value = block.match(/\n客户端已显式指定本次任务的产物保存基准目录为：\n\n("[^\n]*")\n/)?.[1];
+  if (!value) return;
+  try {
+    const directory: unknown = JSON.parse(value);
+    if (typeof directory === 'string') return directory;
+  } catch { /* A legacy message does not establish a usable directory. */ }
+}
+
 function outputDirectorySupplement(directory: string) {
   return [
     '\n' + outputDirectoryHeading, '', '本规则仅在本次任务中补充交付路径。', '',

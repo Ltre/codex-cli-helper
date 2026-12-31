@@ -18,6 +18,7 @@ func (ui *desktopUI) openImageReceiver() {
 		return
 	}
 	ui.closeWorkspace()
+	ui.artifactUI.visible = false
 	ui.signingIn, ui.showingQueue, ui.showingReceiver = false, false, true
 	if ui.receiverView == nil {
 		ui.receiverView = row(1)

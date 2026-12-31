@@ -181,6 +181,10 @@ function clearQuota() {
 }
 type CodexBinding = { id: string; type: string; email?: string; name?: string; plan?: string };
 const boundCodex = ref<{ current: string | null; generation: string; accounts: CodexBinding[]; unmanaged?: boolean }>();
+const bindingReadError = ref('');
+function codexChangePending(error: { code?: string }) {
+  return error?.code === 'CODEX_ACCOUNT_SWITCHING' || error?.code === 'CODEX_CREDENTIAL_CHANGED';
+}
 const bindingDialog = ref<{ environment: string; generation: string; expected?: string }>();
 const switching = ref<{ environment: string; id: string }>();
 const bindingBusy = computed(() => switching.value?.environment === props.environment);
@@ -192,10 +196,13 @@ async function listBindings() {
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(quotaReadTimeout)]);
   try {
     const response = await props.request(scoped('/codex/bindings', environment), 'GET', undefined, signal);
-    if (bindingListRead === controller && props.active && !signal.aborted) boundCodex.value = response;
+    if (bindingListRead === controller && props.active && !signal.aborted) {
+      bindingReadError.value = '';
+      boundCodex.value = response;
+    }
   } catch (error: any) {
     if (bindingListRead === controller && !controller.signal.aborted && (signal.aborted || !cancelled(error)))
-      logoutError.value = signal.aborted ? '读取 Codex 账号列表超时，请重试。' : error.message;
+      bindingReadError.value = codexChangePending(error) ? '' : signal.aborted ? '读取 Codex 账号列表超时，请重试。' : error.message;
   } finally { if (bindingListRead === controller) bindingListRead = undefined; }
 }
 function startBinding(expected?: string) {
@@ -213,7 +220,7 @@ async function bindingChanged() {
   const environment = props.environment;
   invalidateAccountReads();
   bindingDialog.value = undefined;
-  logoutError.value = ''; quotaError.value = '';
+  logoutError.value = ''; bindingReadError.value = ''; quotaError.value = '';
   clearQuota();
   emit('codexLogout', environment);
   await Promise.all([loadCards(), listBindings()]);
@@ -236,7 +243,9 @@ async function switchBinding(account: CodexBinding) {
       switching.value = undefined;
       await bindingChanged();
     }
-  } catch (error: any) { if (environment === props.environment && !cancelled(error)) logoutError.value = error.message; }
+  } catch (error: any) {
+    if (environment === props.environment && !cancelled(error) && !codexChangePending(error)) logoutError.value = error.message;
+  }
   finally { switching.value = undefined; }
 }
 const attempts = new Map<string, string>();
@@ -248,7 +257,7 @@ const ruleRequest = (url: string, method?: string, body?: any) => props.request(
 async function loadCards(refreshQuota = true, replace = false) {
   const environment = props.environment, operation = epoch;
   if (!environment || bindingBusy.value || !props.active || (quotaRead && !replace) ||
-      (!refreshQuota && quotaRetryAfter && (!binding || Date.now() < quotaRetryAfter))) return;
+      (!refreshQuota && Date.now() < quotaRetryAfter)) return;
   quotaRead?.abort();
   const controller = quotaRead = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(quotaReadTimeout)]);
@@ -260,11 +269,10 @@ async function loadCards(refreshQuota = true, replace = false) {
   };
   if (refreshQuota) { loading.value = true; quotaError.value = ''; }
   try {
-    if (!refreshQuota && binding && (quotaRetryAfter || Date.now() < nextQuotaRead)) {
+    if (!refreshQuota && binding && !quotaRetryAfter && Date.now() < nextQuotaRead) {
       const state = await read('/codex/binding');
       if (!current()) return;
       if (state.bound === signedIn.value && state.generation === binding.generation && state.credentialGeneration === binding.credentialGeneration) {
-        if (quotaRetryAfter) quotaRetryAfter = Date.now() + 60_000;
         return;
       }
     }
@@ -285,9 +293,13 @@ async function loadCards(refreshQuota = true, replace = false) {
     nextQuotaRead = Date.now() + (signedInNow && changed ? 8_000 : 60_000);
   } catch (error: any) {
     if (current() && (signal.aborted || !cancelled(error))) {
-      if (error.status === 409) clearQuota();
-      quotaError.value = signal.aborted ? 'Codex 额度刷新超时，请重试。' : error.message;
-      quotaRetryAfter = Date.now() + 60_000;
+      if (codexChangePending(error)) {
+        clearQuota();
+        quotaError.value = '';
+      } else {
+        quotaError.value = signal.aborted ? 'Codex 额度刷新超时，请重试。' : error.message;
+        quotaRetryAfter = Date.now() + 60_000;
+      }
     }
   }
   finally {
@@ -296,7 +308,7 @@ async function loadCards(refreshQuota = true, replace = false) {
 }
 watch(() => props.environment, () => {
   invalidateAccountReads();
-  void closeBinding(); boundCodex.value = undefined;
+  void closeBinding(); boundCodex.value = undefined; bindingReadError.value = '';
   skillListOpen.value = false; skillList.value = undefined; skillListError.value = '';
   clearQuota();
   signedIn.value = false; sessions.value = []; capacity.value = undefined;
@@ -462,7 +474,7 @@ async function submitPassword() {
       <el-dialog :model-value="!!bindingDialog" append-to-body title="绑定 OpenAI 账号" @close="closeBinding">
         <CodexSignIn v-if="bindingDialog" :request="stagedRequest" active manage @ready="$event && bindingChanged()" />
       </el-dialog>
-      <el-alert v-if="logoutError" :title="logoutError" type="error" :closable="false" />
+      <el-alert v-if="logoutError || bindingReadError" :title="logoutError || bindingReadError" type="error" :closable="false" />
       <p v-if="currentBinding || identity" class="codex-binding-current">当前使用：{{ currentBinding?.email || currentBinding?.name || identity?.email || identity?.name || (identity?.type === 'apiKey' ? 'API Key' : 'OpenAI 账号') }}</p>
     </section>
     <section v-if="signedIn || environment" class="settings-card">

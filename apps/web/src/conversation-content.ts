@@ -8,7 +8,7 @@ export type ConversationMessage = { prompt?: InputPrompt; id: string; role: 'use
   time?: string; turnId?: string; itemId?: string; phase?: 'final_answer'; step?: ConversationStep; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage };
 export type PreviewAttempt = { context: string; url: string; index: number; fallback: boolean;
   phase: 'request' | 'http' | 'response' | 'transfer' | 'decode' | 'ready'; status?: number; code?: string; history?: boolean };
-export type InputPrompt = { id: string; blocking: boolean; questions: { id: string; header: string; question: string; isOther: boolean; isSecret: boolean;
+export type InputPrompt = { id: string; blocking: boolean; native?: boolean; resolved?: boolean; questions: { id: string; header: string; question: string; isOther: boolean; isSecret: boolean;
   options: { label: string; description: string }[] }[] };
 
 export type LiveTurn = {

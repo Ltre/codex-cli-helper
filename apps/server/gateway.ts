@@ -1538,6 +1538,9 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['GET', '/api/sessions/:id/events', '/sessions/:id/events'],
     ['GET', '/api/sessions/:id/subagents', '/sessions/:id/subagents'],
     ['GET', '/api/sessions/:id/log', '/sessions/:id/log'],
+    ['GET', '/api/session-artifacts', '/session-artifacts'],
+    ['GET', '/api/session-artifacts/:id/manifest', '/session-artifacts/:id/manifest'],
+    ['GET', '/api/session-artifacts/:id/file', '/session-artifacts/:id/file'],
     ['POST', '/api/sessions/:id/hide', '/sessions/:id/hide'],
     ['POST', '/api/sessions', '/sessions'], ['DELETE', '/api/sessions/:id', '/sessions/:id'], ['PUT', '/api/sessions/:id/pin', '/sessions/:id/pin'],
     ['PUT', '/api/sessions/:id/title', '/sessions/:id/title'],
@@ -1556,6 +1559,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     ['DELETE', '/api/codex/skills/:name', '/codex/skills/:name'],
     ['DELETE', '/api/codex/login', '/codex/login'], ['POST', '/api/codex/callback', '/codex/callback'],
     ['GET', '/api/sessions/:id/preferences', '/sessions/:id/preferences'], ['PUT', '/api/sessions/:id/preferences', '/sessions/:id/preferences'],
+    ['PUT', '/api/sessions/:id/output-directory', '/sessions/:id/output-directory'],
     ['GET', '/api/sessions/workspace-tree', '/sessions/workspace-tree'], ['POST', '/api/sessions/workspace-tree', '/sessions/workspace-tree'],
     ['GET', '/api/sessions/:id/workspace', '/sessions/:id/workspace'], ['PUT', '/api/sessions/:id/workspace', '/sessions/:id/workspace'],
     ['GET', '/api/sessions/:id/workspace-files', '/sessions/:id/workspace-files'],
@@ -1568,7 +1572,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
   }
   app.post('/api/codex/logout', async request => {
     const a = auth(request), environment = clientEnvironment(a.id, (request.query as any).environment);
-    requireValue(!changingCodex.has(environment.id), '该环境正在变更 Codex 账号', 409);
+    requireValue(!changingCodex.has(environment.id), '该环境正在变更 Codex 账号', 409, 'CODEX_ACCOUNT_SWITCHING');
     changingCodex.add(environment.id);
     try {
       const w = await registered(environment.uid);
@@ -1586,7 +1590,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const { id, generation, totp } = (request.body ?? {}) as Record<string, unknown>;
     requireValue(typeof id === 'string' && /^[a-f0-9]{64}$/.test(id) && typeof generation === 'string' && generation.length === 36,
       '账号或认证代次无效');
-    requireValue(!changingCodex.has(environment.id), '该环境正在变更 Codex 账号', 409);
+    requireValue(!changingCodex.has(environment.id), '该环境正在变更 Codex 账号', 409, 'CODEX_ACCOUNT_SWITCHING');
     changingCodex.add(environment.id);
     try {
       const w = await registered(environment.uid);
@@ -1620,13 +1624,17 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     if (target.includes(':transfer')) { const id = (request.params as any).transfer; requireValue(/^[a-f0-9-]{36}$/.test(id), '上传标识无效'); route = target.replace(':transfer', id); }
     if (target === '/codex/skills/:name') route = `/codex/skills/${encodeURIComponent((request.params as { name: string }).name)}`;
     const qs = new URLSearchParams(); const query = request.query as any;
+    const artifactFile = target === '/session-artifacts/:id/file';
+    if (artifactFile) for (const key of ['directory', 'verify']) {
+      if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '产物查询参数无效'); qs.set(key, query[key]); }
+    }
     for (const key of ['path', 'offset', 'cursor', 'generation', 'timeline', 'newest', 'before', 'since', 'folder', 'expected', 'sha256', 'source', 'download', 'thumbnail', 'imageHistory', 'line', 'session', 'file', 'child', 'names']) if (query[key] !== undefined) { requireValue(typeof query[key] === 'string', '查询参数无效'); qs.set(key, query[key]); }
     if (target === '/files/download' && query.length !== undefined) {
       requireValue(typeof query.length === 'string', '文件下载范围无效');
       qs.set('length', query.length);
     }
     const watchingWorkspace = target === '/sessions/:id/workspace-files' && query.after !== undefined;
-    if ((target === '/files/changes' || watchingWorkspace) && query.after !== undefined) {
+    if ((target === '/files/changes' || target === '/session-artifacts' || watchingWorkspace) && query.after !== undefined) {
       requireValue(typeof query.after === 'string', '目录变更游标无效');
       qs.set('after', query.after);
     }
@@ -1638,7 +1646,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const chunkStart = target === '/uploads/chunks';
     const chunkFinish = target === '/uploads/chunks/:transfer/finish';
     const chunkPart = target === '/uploads/chunks/:transfer';
-    const download = method === 'GET' && ['/files/download', '/desktop/file', '/files/folder-download'].includes(target);
+    const download = method === 'GET' && (['/files/download', '/desktop/file', '/files/folder-download'].includes(target) ||
+      artifactFile && query.verify !== '1');
     const zipPrices = target === '/files/folder-download' ? milkBilling.prices().prices : undefined;
     function notifyDownloadShortage(error: unknown) {
       if (!download || target === '/desktop/file' || typeof query.downloadSocket !== 'string' ||
@@ -1707,7 +1716,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     const quotaReadStarted = Date.now();
     let rented = false;
     const accountRead = method === 'GET' && ['/quota', '/codex/binding', '/codex/account', '/codex/bindings'].includes(target);
-    const longRequest = accountRead || watchingWorkspace || ['/desktop/directory-size', '/files/changes'].includes(target) ? new AbortController() : undefined;
+    const longRequest = accountRead || watchingWorkspace || ['/desktop/directory-size', '/files/changes', '/session-artifacts'].includes(target) ? new AbortController() : undefined;
     const abortLongRequest = () => longRequest?.abort();
     if (longRequest) reply.raw.once('close', abortLongRequest);
     try {
@@ -1735,6 +1744,7 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
     reply.code(response.statusCode || 502);
     const kinds: Record<string, ActivityKind> = {
       'GET /files/download': 'download', 'GET /files/folder-download': 'download', 'GET /desktop/file': 'download',
+      ...(download && artifactFile ? { 'GET /session-artifacts/:id/file': 'download' } : {}),
       'POST /files/folder': 'create_folder', 'PUT /desktop/directory': 'create_folder', 'POST /files/rename': 'rename_file',
       'POST /files/trash': 'trash_file', 'POST /trash/restore': 'restore_file', 'POST /sessions': 'create_session',
       'POST /sessions/:id/messages': 'question', 'PUT /sessions/:id/title': 'rename_session', 'DELETE /sessions/:id': 'delete_session',
@@ -1868,7 +1878,8 @@ export async function gateway(config: GatewayConfig, webRoot = path.resolve('dis
         tasks.presence(socket.id, environment.id, environment.uid, false);
         const balance = milkBilling.wallet(a.id), nextWallet = JSON.stringify(balance);
         if (wallet !== nextWallet) { wallet = nextWallet; socket.emit('wallet.changed', balance); }
-        const w = await registered(environment.uid), result = await jsonUpstream(w.socket, 'GET', '/sessions?names=1');
+        const w = await registered(environment.uid), result = await jsonUpstream(w.socket, 'GET', '/sessions?names=1', undefined,
+          { 'x-codex-environment': environment.id });
         const refreshed = accounts.session(socket.data.token);
         if (!refreshed || unavailableReason(refreshed) || !usableEnvironments(refreshed.id).some(item => item.id === environment.id)) { socket.disconnect(true); return; }
         const fingerprint = createHash('sha256').update(JSON.stringify(result)).digest('hex');

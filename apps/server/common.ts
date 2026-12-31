@@ -4,8 +4,8 @@ import path from 'node:path';
 export class AppError extends Error {
   constructor(public statusCode: number, message: string, public code?: string) { super(message); }
 }
-export function requireValue(condition: unknown, message: string, status = 400): asserts condition {
-  if (!condition) throw new AppError(status, message);
+export function requireValue(condition: unknown, message: string, status = 400, code?: string): asserts condition {
+  if (!condition) throw new AppError(status, message, code);
 }
 export const secret = () => randomBytes(32).toString('hex');
 export function equal(a: string, b: string) {

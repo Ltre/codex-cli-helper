@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { server } from './http.js';
 import { checkVersion, Files, previewLimit, textContent, webUploadLimit } from './files.js';
 import { DirectoryChanges } from './directory-changes.js';
+import { SessionArtifacts } from './session-artifacts.js';
 import { ChunkUploads } from './chunk-uploads.js';
 import { Rollouts } from './rollouts.js';
 import { AppError, requireValue, type WorkerConfig } from './common.js';
@@ -70,7 +71,7 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
   await credentials.initialize();
   const nativeClients = new Set<Codex>();
   function nativeClient(cwd: string, credentialHome?: string, identityRead = false) {
-    requireValue(identityRead || !conversations.changingAccount, '正在切换 Codex 账号，请稍后重试', 409);
+    requireValue(identityRead || !conversations.changingAccount, '正在切换 Codex 账号，请稍后重试', 409, 'CODEX_ACCOUNT_SWITCHING');
     const cli = openCodex(cwd, credentialHome);
     if (!credentialHome) {
       nativeClients.add(cli);
@@ -132,7 +133,7 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
     requireValue(value === credentials.view().generation, 'Codex 账号状态已变化，请刷新后重试', 409);
   };
   function validateActiveGeneration(value: unknown) {
-    requireValue(value === credentials.activeGeneration(), '当前 Codex 账号已变化，请刷新后重试', 409);
+    requireValue(value === credentials.activeGeneration(), '当前 Codex 账号已变化，请刷新后重试', 409, 'CODEX_CREDENTIAL_CHANGED');
   }
   conversations.verifyAuthGeneration = validateActiveGeneration;
   let planObservation: { generation: string; plan: string } | undefined;
@@ -201,7 +202,7 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
     if (environment && /^\/(?:codex|quota|models|sessions|internal\/(?:paid-turns|codex-quota))(?:[/?]|$)/.test(request.url)) credentials.validateOwner(environment);
     if (conversations.changingAccount) {
       requireValue(!/^\/(?:codex|quota|models|terminal|sessions|internal\/paid-turns)(?:[/?]|$)/.test(request.url),
-        '正在切换 Codex 账号，请稍后重试', 409);
+        '正在切换 Codex 账号，请稍后重试', 409, 'CODEX_ACCOUNT_SWITCHING');
     }
     if (conversations.inMaintenance) {
       const native = /^\/(?:codex|quota|models|terminal|internal\/paid-turns)(?:[/?]|$)/.test(request.url) || request.url.startsWith('/sessions?names=1');
@@ -484,6 +485,30 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
   });
   const directoryChanges = new DirectoryChanges(files.upload);
   const workspaceChanges = new DirectoryChanges(homeFiles);
+  const sessionArtifacts = new SessionArtifacts(files.upload, conversations);
+  app.get('/session-artifacts', async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const abort = new AbortController();
+    const cancel = () => abort.abort();
+    reply.raw.once('close', cancel);
+    try { return await sessionArtifacts.listing(owner(request), (request.query as { after?: string }).after, abort.signal); }
+    finally { reply.raw.off('close', cancel); }
+  });
+  app.get<{ Params: { id: string } }>('/session-artifacts/:id/manifest', async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return sessionArtifacts.manifest(request.params.id, owner(request));
+  });
+  app.get<{ Params: { id: string }; Querystring: { path?: string; directory?: string; expected?: string; verify?: string } }>(
+    '/session-artifacts/:id/file', async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const { handle, stat } = await sessionArtifacts.openFile(request.params.id, owner(request), request.query);
+      if (request.query.verify === '1') { await handle.close(); return { ok: true }; }
+      const name = request.query.path!.split('/').at(-1)!;
+      return reply.type('application/octet-stream').header('Content-Length', stat.size).header('X-Content-Type-Options', 'nosniff')
+        .header('Content-Security-Policy', "sandbox; default-src 'none'")
+        .header('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(name))
+        .send(handle.createReadStream({ autoClose: true }));
+    });
   app.get('/files/changes', async (request, reply) => {
     const query = request.query as { path?: string; after?: string };
     const controller = new AbortController();
@@ -493,6 +518,7 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
     finally { reply.raw.off('close', cancel); }
   });
   app.addHook('preClose', async () => {
+    sessionArtifacts.close();
     workspaceChanges.close();
     directoryChanges.close();
   });
@@ -709,7 +735,7 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
       return reply.type(type.mime).send(handle.createReadStream({ start: 0, autoClose: true }));
     } catch (error) { await handle.close(); throw error; }
   });
-  app.get('/sessions', async request => ({ sessions: await conversations.list((request.query as any)?.names === '1'), adapter: 'G0_NOT_VERIFIED' }));
+  app.get('/sessions', async request => ({ sessions: await conversations.list((request.query as any)?.names === '1', owner(request)), adapter: 'G0_NOT_VERIFIED' }));
   app.get('/sessions/workspace-tree', async request => listSessionWorkspaces(config.homeDir, (request.query as { path?: string }).path ?? ''));
   app.post('/sessions/workspace-tree', async request => createSessionWorkspace(config.homeDir, (request.body as { path?: unknown })?.path));
   app.get<{ Params: { id: string } }>('/sessions/:id/workspace', async request => conversations.getWorkspace(request.params.id));
@@ -739,9 +765,9 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
     return conversations.subagentReadMarker((request.params as any).id, child);
   });
   app.post('/sessions', async request => {
-    const { preferences, requestId } = (request.body ?? {}) as Record<string, unknown>;
+    const { preferences, requestId, baseOutputDir } = (request.body ?? {}) as Record<string, unknown>;
     requireValue(requestId === undefined || isPaidOperation(requestId), '会话创建标识无效');
-    return conversations.create(preferences, owner(request), requestId as string | undefined);
+    return conversations.create(preferences, owner(request), requestId as string | undefined, baseOutputDir);
   });
   app.delete('/sessions/:id', async request => conversations.remove((request.params as any).id, owner(request)));
   app.post('/sessions/:id/hide', async request => conversations.hide((request.params as any).id));
@@ -770,7 +796,9 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
     requireValue(isPaidOperation(operation), '消息标识无效');
     return meter.receipt(owner(request), id, operation);
   });
-  app.get('/sessions/:id/preferences', async request => conversations.getPreferences((request.params as any).id));
+  app.get('/sessions/:id/preferences', async request => conversations.getPreferences((request.params as any).id, owner(request)));
+  app.put<{ Params: { id: string }; Body: { path?: unknown; expected?: unknown } }>('/sessions/:id/output-directory', async request =>
+    conversations.setOutput(request.params.id, owner(request), request.body?.path, request.body?.expected));
   app.post('/sessions/:id/compact', async request => {
     conversations.setSlotLimit(Number(request.headers['x-codex-task-slots'] ?? 2));
     return conversations.compact((request.params as any).id, owner(request));
@@ -845,7 +873,7 @@ export async function worker(config: WorkerConfig, openCodex = (cwd: string, cre
     try {
       const result = await conversations.quota(owner(request), credentialGeneration, controller.signal);
       validateActiveGeneration(credentialGeneration);
-      requireValue(!conversations.changingAccount, '正在切换 Codex 账号，请稍后重试', 409);
+      requireValue(!conversations.changingAccount, '正在切换 Codex 账号，请稍后重试', 409, 'CODEX_ACCOUNT_SWITCHING');
       if (result.signedIn) rememberQuotaPlan(result.officialPlan);
       const { account: quotaAccount } = quotaIdentity();
       if (quotaAccount) reply.header('x-codex-quota-account', quotaAccount);

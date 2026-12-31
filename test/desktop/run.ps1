@@ -10,6 +10,7 @@ $replacement[(Join-Path $module 'transfer_behavior_test.go')] = (Join-Path $PSSc
 $replacement[(Join-Path $module 'q261217_1_test.go')] = (Join-Path $PSScriptRoot 'q261217_1_test.go')
 $replacement[(Join-Path $module 'window_controls_test.go')] = (Join-Path $PSScriptRoot 'window_controls_test.go')
 $replacement[(Join-Path $module 'image_receiver_test.go')] = (Join-Path $PSScriptRoot 'image_receiver_test.go')
+$replacement[(Join-Path $module 'artifact_sync_test.go')] = (Join-Path $PSScriptRoot 'artifact_sync_test.go')
 if ($Native) {
     $replacement[(Join-Path $module 'transfer_windows_test.go')] = (Join-Path $PSScriptRoot 'transfer_windows_test.go')
     $replacement[(Join-Path $module 'update_windows_test.go')] = (Join-Path $PSScriptRoot 'update_windows_test.go')

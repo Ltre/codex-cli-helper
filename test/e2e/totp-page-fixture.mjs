@@ -22,6 +22,8 @@ const quotaLimitUnknown = process.argv.includes('--q261230-limit-unverified');
 const quotaAvailable = Number(process.argv.find(arg => arg.startsWith('--quota-available='))?.split('=')[1] ?? 16);
 const quotaLimit = Number(process.argv.find(arg => arg.startsWith('--quota-limit='))?.split('=')[1] ?? 16);
 const workflowReview = process.argv.includes('--q261230-workflow');
+const artifactReview = process.argv.includes('--q261231-artifacts');
+const outputFixture = '生图-20261230-120000/会话-1/设计过程与阶段性成果汇总/供工作流预览的图片文件与原始资料/用于最终验收的多轮生成记录/最新产物';
 const workflowDefaults = {
   sessionCount: 1, images: 1, quality: 90, background: '#ffffff', retentionDays: 5,
   slotPriority: { reserve: true, immediate: false }, zip: false, generation: { model: 'gpt-6.1-terra', effort: 'high', fast: false },
@@ -184,6 +186,8 @@ const app = http.createServer(async (request, response) => {
     }
     if (endpoint === '/instances') return json({ instances: workflowFixture ? [workflowFixture] : [], approvals: workflowFixture && !workflowApproval ? [{
       batch: workflowFixture.id, directory: workflowFixture.directory, task: 'workflow-task', number: 1, message: 1, expiresAt: Date.now() + 120_000,
+    }] : [], questions: artifactReview && workflowFixture && workflowApproval && !answer ? [{
+      batch: workflowFixture.id, directory: workflowFixture.directory, task: 'workflow-task', number: 1, session: 'demo-session', environment: 'a'.repeat(32),
     }] : [] });
     if (endpoint.endsWith('/actions')) {
       const { action, value } = await read();
@@ -205,9 +209,12 @@ const app = http.createServer(async (request, response) => {
       title: '生图-20261230-120000-会话-1', number: 1, message: 1, directory: '生图-20261230-120000/会话-1', approvals: [],
     }] });
   }
+  if (artifactReview && url.pathname === '/api/sessions/demo-session/preferences') return json({ baseOutputDir: outputFixture });
+  if (artifactReview && url.pathname === '/api/files' && url.searchParams.get('path') === outputFixture) return json({ uploadRoot,
+    files: [{ name: '核对用成果.txt', path: outputFixture + '/核对用成果.txt', size: 20 }] });
   if (questionsReview) {
     const turnId = 'question-turn';
-    const question = { id: prompt.id, prompt, text: '三组问题', phase: 'final_answer', done: true, order: 1 };
+    const question = { id: prompt.id, prompt: { ...prompt, resolved: Boolean(answer) }, text: '三组问题', phase: 'final_answer', done: true, order: 1 };
     const live = { ...idleTurn, userText: '请提问', busy: !answer, turnId, revision: answer ? 2 : 1, messages: [question],
       followups: answer ? [{ id: 'reply', text: answer.text, order: 2 }] : [] };
     if (url.pathname === '/api/models') return json({ defaultModel: 'gpt-6-luna', models: [
@@ -216,7 +223,8 @@ const app = http.createServer(async (request, response) => {
     if (url.pathname === '/api/sessions/demo-session/live') return json(live);
     if (url.pathname === '/api/sessions/demo-session/messages' && request.method === 'POST') {
       answer = await read();
-      return json({ accepted: true, state: { ...live, busy: false, revision: 2, followups: [{ id: 'reply', text: answer.text, order: 2 }] } });
+      return json({ accepted: true, state: { ...live, busy: false, revision: 2, messages: [{ ...question, prompt: { ...prompt, resolved: true } }],
+        followups: [{ id: 'reply', text: answer.text, order: 2 }] } });
     }
     if (url.pathname === '/api/fixture-answer') return json(answer ?? {});
     if (url.pathname === '/api/sessions/demo-session/events') return json({ cursor: 1, generation: '1:1', events: [
@@ -677,7 +685,7 @@ const app = http.createServer(async (request, response) => {
     if (stallAccount && url.pathname.endsWith('/account')) return;
     if (changingCodex) {
       response.writeHead(409, { 'content-type': 'application/json' });
-      return response.end(JSON.stringify({ error: '正在切换 Codex 账号，请稍后重试' }));
+      return response.end(JSON.stringify({ code: 'CODEX_ACCOUNT_SWITCHING', error: '正在切换 Codex 账号，请稍后重试' }));
     }
     if (url.pathname.endsWith('/bindings')) return json(codexBindings());
     if (url.pathname.endsWith('/binding')) return json({ bound: true, generation: selectedCodex, credentialGeneration: selectedCodex });

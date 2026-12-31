@@ -10,7 +10,7 @@ import { isApprovalPolicy, type ApprovalPolicy } from '../../packages/approval-p
 import { UserInputs, asyncPrompt, type InputPrompt } from './user-input.js';
 import { lowestCostModel } from './codex-usage-ledger.js';
 import { applyProgress, isNativeImageGeneration, type Progress } from './turn-progress.js';
-import { composeRules, legacyOutputDirectoryMarker, Rules, type AppliedRule, type RuleMessage, type RuleSnapshot } from './rules.js';
+import { composeRules, historicalOutputDirectory, legacyOutputDirectoryMarker, Rules, type AppliedRule, type RuleMessage, type RuleSnapshot } from './rules.js';
 import type { WorkMeter } from './work-meter.js';
 import { generatedPreviewRoot } from './preview-pairs.js';
 import { checkModelPolicy, openModelPolicy, type ModelPolicy } from './model-policy.js';
@@ -18,7 +18,8 @@ import { usageIdentity, type ReadContext, type WorkerCodexUsage } from './codex-
 import { browseSessionWorkspace, defaultWorkspaceBase, resolveSessionWorkspace, withWorkspaceMove, workspaceDirectory, workspaceMoveState } from './session-workspaces.js';
 import type { DirectoryChanges } from './directory-changes.js';
 import { proQuotaStopText } from './pro-quota.js';
-type Thread = { id: string; nativeId: string; title: string; modified: string; pinned: boolean; pendingFirstTurn?: number | null; rolloutId?: string; webOnly?: boolean };
+import { parts } from './guard.js';
+type Thread = { id: string; nativeId: string; title: string; modified: string; created?: string; pinned: boolean; pendingFirstTurn?: number | null; rolloutId?: string; webOnly?: boolean };
 type Followup = { id: string; text: string; order: number; attachments?: MessageAttachment[]; ruleMessage?: RuleMessage; awaitingNativeId?: true };
 type SteerReceipt = { text: string; images: string[]; row: Followup };
 type Live = {
@@ -114,6 +115,9 @@ export class Conversations {
     this.db.exec('CREATE TABLE IF NOT EXISTS web_threads(id TEXT PRIMARY KEY,native_id TEXT UNIQUE NOT NULL,title TEXT NOT NULL,modified TEXT NOT NULL,pinned INTEGER NOT NULL DEFAULT 0); CREATE TABLE IF NOT EXISTS pins(id TEXT PRIMARY KEY,pinned INTEGER NOT NULL);');
     const columns = this.db.prepare('PRAGMA table_info(web_threads)').all();
     if (!columns.some(column => column.name === 'pending_first_turn')) this.db.exec('ALTER TABLE web_threads ADD COLUMN pending_first_turn INTEGER');
+    if (!columns.some(column => column.name === 'created')) this.db.exec('ALTER TABLE web_threads ADD COLUMN created TEXT');
+    this.db.exec('CREATE TABLE IF NOT EXISTS web_session_outputs(id TEXT NOT NULL,owner TEXT NOT NULL,directory TEXT,PRIMARY KEY(id,owner))');
+    this.db.exec('CREATE TABLE IF NOT EXISTS web_answered_questions(id TEXT NOT NULL,owner TEXT NOT NULL,turn TEXT NOT NULL,prompt TEXT NOT NULL,PRIMARY KEY(id,owner,turn,prompt))');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_model_preferences(id TEXT PRIMARY KEY, model TEXT NOT NULL, effort TEXT)');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_session_workspaces(id TEXT PRIMARY KEY, directory TEXT NOT NULL)');
     this.db.exec('CREATE TABLE IF NOT EXISTS web_session_default_workspaces(id TEXT PRIMARY KEY, directory TEXT NOT NULL UNIQUE)');
@@ -164,16 +168,17 @@ export class Conversations {
     finally { this.accountChanging = false; }
   }
   get changingAccount() { return this.accountChanging; }
-  async list(refreshTitles = false) {
+  async list(refreshTitles = false, owner = '') {
     const native = await this.rollouts.list(), saved = this.db.prepare('SELECT * FROM web_threads').all() as any[];
     this.childThreads = native.filter(row => row.child);
     const childIds = new Set(this.childThreads.map(row => row.nativeId));
     const rows: any[] = native.filter(row => !row.child).map(row => ({ ...row }));
     for (const row of rows) {
       const stored = saved.find(s => s.native_id === row.nativeId);
-      if (stored) Object.assign(row, { id: stored.id, title: stored.title, rolloutId: row.id });
+      if (stored) Object.assign(row, { id: stored.id, title: stored.title, rolloutId: row.id, created: stored.created ?? row.created });
     }
-    for (const s of saved) if (!childIds.has(s.native_id) && !rows.some(r => r.nativeId === s.native_id)) rows.push({ id: s.id, nativeId: s.native_id, title: s.title, modified: s.modified, webOnly: true, pendingFirstTurn: s.pending_first_turn });
+    for (const s of saved) if (!childIds.has(s.native_id) && !rows.some(r => r.nativeId === s.native_id))
+      rows.push({ id: s.id, nativeId: s.native_id, title: s.title, modified: s.modified, created: s.created ?? s.modified, webOnly: true, pendingFirstTurn: s.pending_first_turn });
     const hidden = this.db.prepare('SELECT id,native_id FROM hidden_threads').all();
     const hiddenIds = new Set(hidden.map(row => row.id)), hiddenNative = new Set(hidden.map(row => row.native_id).filter(Boolean));
     const visible = rows.filter(row => !hiddenIds.has(row.id) && !hiddenNative.has(row.nativeId));
@@ -183,8 +188,10 @@ export class Conversations {
     }
     const titles = new Map(this.db.prepare('SELECT id,title FROM web_thread_titles').all().map(row => [row.id, row.title]));
     const workspaces = new Map(this.db.prepare('SELECT id,directory FROM web_session_workspaces').all().map(row => [row.id, row.directory]));
+    const outputs = owner ? this.outputSelections(owner) : undefined;
     for (const r of visible) {
       r.workspace = workspaces.get(r.id) || null;
+      if (outputs?.has(r.id)) r.baseOutputDir = outputs.get(r.id);
       r.pinned = !!(this.db.prepare('SELECT pinned FROM pins WHERE id=?').get(r.id) as any)?.pinned;
       r.title = this.nativeNames.get(r.nativeId) ?? titles.get(r.id) ?? r.title;
       r.busy = this.jobs.get(r.id)?.live.busy === true;
@@ -192,6 +199,71 @@ export class Conversations {
     }
     this.index = new Map(visible.map(r => [r.id, r]));
     return visible.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified.localeCompare(a.modified));
+  }
+  outputChanged?: () => void;
+  private readonly migratedOutputs = new Set<string>();
+  private outputSelections(owner: string) {
+    if (!this.migratedOutputs.has(owner)) {
+      const candidates = this.db.prepare(`SELECT thread_id,metadata FROM web_rule_messages
+        WHERE rowid IN (SELECT max(rowid) FROM web_rule_messages WHERE owner=? AND accepted=1 GROUP BY thread_id)
+          AND output_directory_used=1`).all(owner);
+      const insert = this.db.prepare('INSERT OR IGNORE INTO web_session_outputs VALUES(?,?,?)');
+      for (const row of candidates) {
+        try {
+          const absolute = historicalOutputDirectory(JSON.parse(String(row.metadata)).composedPrompt);
+          if (!absolute) continue;
+          const directory = path.relative(this.config.uploadDir, absolute).split(path.sep).join('/');
+          parts(directory, true);
+          if (path.resolve(this.config.uploadDir, directory) === absolute) insert.run(row.thread_id!, owner, directory);
+        } catch { /* A malformed or out-of-scope legacy path cannot subscribe to downloads. */ }
+      }
+      this.migratedOutputs.add(owner);
+    }
+    const rows = this.db.prepare('SELECT id,directory FROM web_session_outputs WHERE owner=?').all(owner);
+    return new Map(rows.map(row => [String(row.id), row.directory as string | null]));
+  }
+  private storedOutput(id: string, owner: string) {
+    return this.db.prepare('SELECT directory FROM web_session_outputs WHERE id=? AND owner=?').get(id, owner)?.directory as string | null | undefined;
+  }
+  private writeOutput(id: string, owner: string, directory: string | null) {
+    this.db.prepare('INSERT INTO web_session_outputs VALUES(?,?,?) ON CONFLICT(id,owner) DO UPDATE SET directory=excluded.directory').run(id, owner, directory);
+  }
+  private async validateOutput(value: unknown) {
+    requireValue(this.outputDirectory, '当前运行环境不支持指定基准目录');
+    const absolute = await this.outputDirectory(value);
+    return path.relative(this.config.uploadDir, absolute).split(path.sep).join('/');
+  }
+  async setOutput(id: string, owner: string, value: unknown, expected: unknown) {
+    await this.thread(id);
+    this.outputSelections(owner);
+    const directory = value === null ? null : await this.validateOutput(value);
+    requireValue(!this.deleting.has(id) && !this.jobs.get(id)?.live.busy && !this.compactions.has(id),
+      '当前会话正在处理，请稍后再修改基准目录', 409);
+    requireValue(expected === undefined || expected === (this.storedOutput(id, owner) ?? null), '基准目录已更改，请刷新后核对', 409);
+    this.writeOutput(id, owner, directory);
+    this.outputChanged?.();
+    return { baseOutputDir: directory };
+  }
+  async outputSession(id: string, owner: string) {
+    const thread = await this.thread(id);
+    const directory = this.outputSelections(owner).get(id);
+    requireValue(typeof directory === 'string' && !this.deleting.has(id), '当前会话未指定产物保存基准目录', 404);
+    return { id, directory, title: thread.title, created: thread.created ?? thread.modified, modified: thread.modified };
+  }
+  requireOutputBinding(id: string, owner: string, directory: string) {
+    requireValue(this.storedOutput(id, owner) === directory && !this.deleting.has(id) &&
+      !this.db.prepare('SELECT 1 FROM hidden_threads WHERE id=?').get(id), '会话产物目录已变化', 409);
+  }
+  async outputSessions(owner: string) {
+    const outputs = this.outputSelections(owner);
+    if (![...outputs.values()].some(directory => directory !== null)) return [];
+    const rows = await this.list();
+    return rows.flatMap(thread => {
+      const directory = outputs.get(thread.id);
+      return typeof directory === 'string' && !this.deleting.has(thread.id)
+        ? [{ id: thread.id as string, directory, title: thread.title as string, created: (thread.created ?? thread.modified) as string, modified: thread.modified as string }]
+        : [];
+    });
   }
   private recordNativeName(id: string, title: string) {
     this.nativeNames.set(id, title.trim().slice(0, 120));
@@ -518,6 +590,8 @@ export class Conversations {
       if (ruleMessage && seen.has(ruleMessage.messageId)) return [];
       if (ruleMessage) seen.add(ruleMessage.messageId);
       return [{ ...event, ...(ruleMessage ? { text: ruleMessage.originalPrompt, ruleMessage } : {}),
+        ...(event.prompt && event.turnId && this.questionAnswered(id, owner, event.turnId, event.prompt.id) &&
+          { prompt: { ...event.prompt, resolved: true } }),
         ...(images?.length ? { attachments: this.uploadAttachments(images) } : {}) }];
     });
     if (!timeline) return { ...page, events: publicEvents };
@@ -527,7 +601,15 @@ export class Conversations {
     }
     if (before !== undefined || cursor && !page.reset) return { ...page, events: publicEvents };
     const snapshots = this.db.prepare('SELECT snapshot FROM web_turns WHERE thread_id=? AND owner=? ORDER BY started DESC LIMIT ?').all(id, owner, newest === undefined ? 32 : 6);
-    return { ...page, events: publicEvents, turns: snapshots.reverse().map(row => ({ ...JSON.parse(String(row.snapshot)), approvals: [] })) };
+    const turns = snapshots.reverse().map(row => {
+      const snapshot = JSON.parse(String(row.snapshot)) as Live;
+      return { ...snapshot, approvals: [], messages: snapshot.messages?.map(message => {
+        if (message.prompt && snapshot.turnId && this.questionAnswered(id, owner, snapshot.turnId, message.prompt.id))
+          return { ...message, prompt: { ...message.prompt, resolved: true } };
+        return message;
+      }) };
+    });
+    return { ...page, events: publicEvents, turns };
   }
   async log(id: string) {
     const t = await this.thread(id);
@@ -540,6 +622,7 @@ export class Conversations {
     if (thread.pendingFirstTurn === 1 || thread.webOnly && thread.pendingFirstTurn == null && thread.title === '新会话') {
       this.db.prepare('INSERT INTO web_thread_titles VALUES(?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title').run(id, title);
       this.recordNativeName(thread.nativeId, title);
+      this.outputChanged?.();
       return { title };
     }
     requireValue(thread.nativeId, '此会话缺少原生 ID，无法设置原生标题', 409);
@@ -552,6 +635,7 @@ export class Conversations {
       this.recordNativeName(thread.nativeId, title);
       this.db.prepare('INSERT OR IGNORE INTO web_title_migrated VALUES(?)').run(id);
       this.db.prepare('INSERT INTO web_thread_titles VALUES(?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title').run(id, title);
+      this.outputChanged?.();
       return { title };
     } catch (error) { throw cliError(error); } finally { if (ownClient) cli.close(); }
   }
@@ -562,7 +646,11 @@ export class Conversations {
     const { policy, ...model } = row;
     return { ...model, ...(isApprovalPolicy(policy) ? { policy } : {}) };
   }
-  async getPreferences(id: string) { await this.thread(id); return this.modelPreference(id) ?? {}; }
+  async getPreferences(id: string, owner = '') {
+    await this.thread(id);
+    const directory = owner ? this.outputSelections(owner).get(id) : undefined;
+    return { ...this.modelPreference(id), ...(directory !== undefined && { baseOutputDir: directory }) };
+  }
   async savePreferences(id: string, body: any) {
     await this.thread(id);
     return this.writePreferences(id, body);
@@ -584,17 +672,18 @@ export class Conversations {
     return nativeId as string;
   }
   private readonly creating = new Map<string, Promise<{ id: string }>>();
-  async create(preferences?: unknown, owner?: string, requestKey?: string) {
-    if (!requestKey) return this.createThread(preferences);
+  async create(preferences?: unknown, owner?: string, requestKey?: string, baseOutputDir?: unknown) {
+    const output = owner && baseOutputDir !== undefined ? await this.validateOutput(baseOutputDir) : undefined;
+    if (!requestKey) return this.createThread(preferences, undefined, owner, output);
     const id = createHash('sha256').update('session-create:' + owner + ':' + requestKey).digest('hex');
     if (this.db.prepare('SELECT id FROM web_threads WHERE id=?').get(id)) return { id };
     const existing = this.creating.get(id);
     if (existing) return existing;
-    const pending = this.createThread(preferences, id).finally(() => this.creating.delete(id));
+    const pending = this.createThread(preferences, id, owner, output).finally(() => this.creating.delete(id));
     this.creating.set(id, pending);
     return pending;
   }
-  private async createThread(preferences?: unknown, requestedId?: string) {
+  private async createThread(preferences?: unknown, requestedId?: string, owner?: string, output?: string) {
     const root = await this.cwd(), directory = await this.allocateDefaultWorkspace(root);
     const cwd = path.join(root, directory);
     let cli: Codex | undefined, registered = false;
@@ -605,12 +694,15 @@ export class Conversations {
       const id = requestedId ?? createHash('sha256').update('web:' + nativeId).digest('hex');
       this.db.exec('BEGIN IMMEDIATE');
       try {
-        this.db.prepare('INSERT INTO web_threads(id,native_id,title,modified,pending_first_turn) VALUES(?,?,?,?,1)').run(id, nativeId, '新会话', new Date().toISOString());
+        const created = new Date().toISOString();
+        this.db.prepare('INSERT INTO web_threads(id,native_id,title,modified,pending_first_turn,created) VALUES(?,?,?,?,1,?)').run(id, nativeId, '新会话', created, created);
         this.db.prepare('INSERT INTO web_session_default_workspaces VALUES(?,?)').run(id, directory);
         if (preferences !== undefined) this.writePreferences(id, preferences);
+        if (owner && output !== undefined) this.writeOutput(id, owner, output);
         this.db.exec('COMMIT');
         registered = true;
       } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      if (output !== undefined) this.outputChanged?.();
       return { id };
     } catch (error) { throw cliError(error); }
     finally {
@@ -619,14 +711,16 @@ export class Conversations {
     }
   }
   private removeIndex(id: string) {
-    for (const table of ['web_threads', 'pins', 'web_model_preferences', 'web_thread_titles', 'web_title_migrated', 'web_session_workspaces', 'web_session_default_workspaces', 'web_workspace_moves']) this.db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
+    for (const table of ['web_threads', 'pins', 'web_model_preferences', 'web_thread_titles', 'web_title_migrated', 'web_session_workspaces', 'web_session_default_workspaces', 'web_workspace_moves', 'web_session_outputs']) this.db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
     this.db.prepare('DELETE FROM web_turns WHERE thread_id=?').run(id);
     this.db.prepare('DELETE FROM web_rule_messages WHERE thread_id=?').run(id);
+    this.db.prepare('DELETE FROM web_answered_questions WHERE id=?').run(id);
     this.jobs.delete(id);
     this.agentReferences.delete(id);
     this.index.delete(id);
     this.queued.delete(id);
     this.awaitingQuota.delete(id);
+    this.outputChanged?.();
   }
   async hide(id: string) {
     const t = await this.thread(id);
@@ -634,6 +728,7 @@ export class Conversations {
     requireValue(!this.deleting.has(id), '会话正在删除', 409);
     requireValue(!this.jobs.get(id)?.live.busy && !this.compactions.has(id), '会话仍在处理中，请先停止', 409);
     this.db.prepare('INSERT OR IGNORE INTO hidden_threads(id,native_id) VALUES(?,?)').run(t.id, t.nativeId || null);
+    this.outputChanged?.();
     return { ok: true };
   }
   async storageSessions() {
@@ -816,6 +911,7 @@ export class Conversations {
     return job?.owner === owner
       ? { ...job.live, text: job.live.messages.at(-1)?.text ?? '', approvals: job.live.busy ? job.approvals.views() : [],
           questions: job.live.busy ? job.questions.views() : [],
+          asyncQuestions: job.live.busy ? job.live.messages.flatMap(item => item.prompt && !item.prompt.native && !item.prompt.resolved ? [item.prompt] : []) : [],
           queued: queue.map(entry => entry.body.messageText || entry.body.text || '［图片］'),
           queueEntries: queue.map(entry => ({ id: entry.id, text: entry.body.messageText || entry.body.text || '［图片］' })) }
       : { busy: false, text: '', userText: '', status: '', approvals: [], progress: [], messages: [], revision: 0 };
@@ -897,12 +993,20 @@ export class Conversations {
   }
   answerQuestion(id: string, body: any, owner = '') {
     const job = this.jobs.get(id);
-    requireValue(job?.live.busy && job.owner === owner, '问题已回答或不再有效', 409);
+    requireValue(job?.live.busy && job.owner === owner, '问题已回答或不再有效', 409, 'QUESTION_RESOLVED');
     requireValue(body?.expectedTurnId === undefined || body.expectedTurnId === job.live.turnId, '当前回合已变化，请重新核对问题', 409);
     const answer = job.questions.answer(body?.id, body?.values);
     job.cli.resolveServerRequest(answer.id, { answers: answer.answers });
+    const row = job.live.messages.find(item => item.prompt?.native && item.prompt.id === body.id);
+    if (row?.prompt) row.prompt = { ...row.prompt, resolved: true };
     this.update(job);
-    return { ok: true };
+    return { ok: true, state: this.live(id, owner) };
+  }
+  private questionAnswered(id: string, owner: string, turn: string, prompt: string) {
+    return this.db.prepare('SELECT 1 FROM web_answered_questions WHERE id=? AND owner=? AND turn=? AND prompt=?').get(id, owner, turn, prompt);
+  }
+  private recordQuestionAnswer(id: string, owner: string, turn: string, prompt: string) {
+    this.db.prepare('INSERT OR IGNORE INTO web_answered_questions VALUES(?,?,?,?)').run(id, owner, turn, prompt);
   }
   async send(id: string, body: any, images: string[], owner = '', snapshot?: RuleSnapshot, paid: boolean | 'rented' = false) {
     requireValue(!this.db.prepare("SELECT 1 FROM web_thread_cleanup WHERE id=? AND phase IN ('calling','native-deleted')").get(id),
@@ -919,8 +1023,10 @@ export class Conversations {
     requireValue(!this.compactions.has(id), '正在压缩上下文，请稍后发送', 409);
     requireValue(typeof body?.text === 'string' && body.text.length <= 32_000 && (body.text.trim() || images.length), '请输入消息或选择图片');
     requireValue(body.mode === undefined || body.mode === 'queue' || body.mode === 'steer', '消息发送方式无效');
-    requireValue(body.baseOutputDir === undefined || this.outputDirectory, '当前运行环境不支持指定基准目录');
-    const baseDirectory = body.baseOutputDir === undefined ? undefined : await this.outputDirectory!(body.baseOutputDir);
+    if (owner && body.baseOutputDir === undefined && !this.migratedOutputs.has(owner)) this.outputSelections(owner);
+    const output = body.baseOutputDir === undefined ? this.storedOutput(id, owner) : body.baseOutputDir;
+    requireValue(output == null || this.outputDirectory, '当前运行环境不支持指定基准目录');
+    const baseDirectory = output == null ? undefined : await this.outputDirectory!(output);
     const policy = body.policy ?? this.modelPreference(id)?.policy ?? 'request';
     requireValue(body.fast === undefined || typeof body.fast === 'boolean', '推理速度无效');
     requireValue(isApprovalPolicy(policy), '审批策略无效');
@@ -950,8 +1056,9 @@ export class Conversations {
       const messageId = metadata?.messageId ?? randomUUID();
       const row: Followup = { id: messageId, text: userText, attachments: this.uploadAttachments(images, body.references),
         order: 0, awaitingNativeId: true, ...(metadata && { ruleMessage: metadata }) };
-      const question = running.live.messages.find(item => item.prompt?.id === body.questionId && item.prompt);
-      if (body.questionId !== undefined) requireValue(question, '问题已回答或不再有效', 409);
+      const question = body.questionId === undefined ? undefined : running.live.messages.find(item =>
+        item.prompt?.id === body.questionId && !item.prompt?.resolved && !item.prompt?.native);
+      if (body.questionId !== undefined) requireValue(question, '问题已回答或不再有效', 409, 'QUESTION_RESOLVED');
       running.steers.set(messageId, { text: metadata?.composedPrompt ?? body.text, images, row });
       this.saveRuleMessage(id, owner, metadata, baseDirectory !== undefined, turnId);
       const prompt = question?.prompt;
@@ -971,6 +1078,10 @@ export class Conversations {
         }
       }
       this.settleRule(metadata, turnId);
+      if (question && prompt) {
+        this.recordQuestionAnswer(id, owner, turnId, prompt.id);
+        question.prompt = { ...prompt, resolved: true };
+      }
       if (operation) {
         this.meter?.record(owner, id, turnId, operation, 'sent', operation + ':sent', requested);
         if (running.live.busy) running.metered.add(operation);
@@ -987,12 +1098,17 @@ export class Conversations {
     if (body.mode === 'queue' && body.expectedTurnId !== undefined)
       requireValue(!running?.live.busy && (!running || running.owner === owner && running.live.turnId === body.expectedTurnId),
         '当前回合已变化，请重新核对问题', 409);
+    if (body.mode === 'queue' && body.questionId !== undefined) {
+      requireValue(typeof body.questionId === 'string' && body.questionId.length <= 256 && typeof body.expectedTurnId === 'string' && body.expectedTurnId.length <= 128,
+        '问题标识无效');
+      requireValue(!this.questionAnswered(id, owner, body.expectedTurnId, body.questionId), '问题已回答或不再有效', 409, 'QUESTION_RESOLVED');
+    }
     if (body.mode === 'queue' && running?.live.busy) {
       requireValue(running.owner === owner, '该会话正在由其它连接处理', 409);
       const pending = this.queued.get(id) ?? [];
       requireValue(pending.length < 8, '最多可以排队 8 条消息', 409);
       pending.push({ id: randomUUID(), owner, body: { text: body.text, messageText: body.messageText, references: body.references,
-        model: body.model, effort: body.effort, policy, fast: body.fast, operation, baseOutputDir: body.baseOutputDir,
+        model: body.model, effort: body.effort, policy, fast: body.fast, operation, baseOutputDir: output ?? null,
         authGeneration: body.authGeneration }, images, rules: prepared });
       if (operation) this.meter?.record(owner, id, '', operation, 'queued', operation + ':queued', requested);
       this.queued.set(id, pending);
@@ -1229,15 +1345,17 @@ export class Conversations {
         if (!stopping) live.status = '正在回复';
         job.lastProgress = Date.now();
         updateMessage(typeof p.itemId === 'string' ? p.itemId : 'reply', p.delta, false);
-      } else if (method === 'item/completed' && p.item?.type === 'agentMessage' && typeof p.item.id === 'string' && typeof p.item.text === 'string') {
+      } else if (method === 'item/completed' && p.item?.type === 'agentMessage' && typeof p.item.id === 'string' &&
+        (typeof p.item.text === 'string' || p.item.delivery === 'async')) {
         const phase = p.item.phase;
+        const messageText = typeof p.item.text === 'string' ? p.item.text : '';
         if (!stopping) live.status = '正在处理';
         job.lastProgress = Date.now();
-        updateMessage(p.item.id, p.item.text, true, phase);
+        updateMessage(p.item.id, messageText, true, phase);
         const prompt = asyncPrompt(p.item);
         const message = live.messages.find(item => item.id === p.item.id);
-        if (prompt && message) message.prompt = prompt;
-        if (operation && live.turnId && p.item.text.trim() && ['commentary', 'partial_answer', 'final_answer'].includes(phase))
+        if (prompt && message) message.prompt = live.turnId && this.questionAnswered(id, owner, live.turnId, prompt.id) ? { ...prompt, resolved: true } : prompt;
+        if (operation && live.turnId && messageText.trim() && ['commentary', 'partial_answer', 'final_answer'].includes(phase))
           this.meter?.record(owner, id, live.turnId, operation, phase === 'final_answer' ? 'final' : 'commentary', live.turnId + ':reply:' + p.item.id);
       } else if ((method === 'item/started' || method === 'item/completed') && p.item?.type === 'userMessage' && typeof p.item.id === 'string') {
         const content = Array.isArray(p.item.content) ? p.item.content : [];
@@ -1294,10 +1412,18 @@ export class Conversations {
     });
     cli.on('serverRequest', (request: ServerRequest) => {
       const p = request.params;
-      if (!live.busy || p?.threadId !== nativeId || (live.turnId && p.turnId !== live.turnId) ||
-          !(job.questions.add(request) || policy !== 'full' && job.approvals.add(request))) {
+      if (!live.busy || p?.threadId !== nativeId || (live.turnId && p.turnId !== live.turnId)) {
         cli.rejectServerRequest(request.id);
-      } else this.update(job);
+        return;
+      }
+      if (job.questions.add(request)) {
+        const prompt = job.questions.views().at(-1)!;
+        live.messages.push({ id: 'question:' + prompt.id, text: '', prompt, done: true, order: job.nextOrder() });
+      } else if (!(policy !== 'full' && job.approvals.add(request))) {
+        cli.rejectServerRequest(request.id);
+        return;
+      }
+      this.update(job);
     });
     cli.once('disconnect', error => {
       if (live.busy) finish(error?.message?.startsWith('CLI process exited') ? 'Codex 进程已退出，已保留收到的回复，请检查会话后重试' : 'Codex 连接中断，已保留收到的回复，请检查会话后重试');
@@ -1346,6 +1472,8 @@ export class Conversations {
       if (!live.busy && operation && live.turnId)
         this.meter?.record(owner, id, live.turnId, operation, 'release', operation + ':release');
       this.settleRule(metadata, live.turnId);
+      if (body.mode === 'queue' && typeof body.questionId === 'string' && typeof body.expectedTurnId === 'string')
+        this.recordQuestionAnswer(id, owner, body.expectedTurnId, body.questionId);
       confirmUserMessage();
       this.update(job);
       this.db.prepare('UPDATE web_threads SET title=CASE WHEN title=? THEN ? ELSE title END,modified=?,pending_first_turn=0 WHERE id=?').run('新会话', body.text.trim().slice(0, 70) || '图片会话', new Date().toISOString(), id);

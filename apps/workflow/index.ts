@@ -65,7 +65,7 @@ function clientRoutes(app: FastifyInstance, engine: WorkflowEngine) {
   });
   app.get('/instances', request => {
     const account = viewer(request).id;
-    return { instances: store.batches(account), approvals: store.approvals(account) };
+    return { instances: store.batches(account), approvals: store.approvals(account), questions: store.questions(account) };
   });
   app.post<{ Body: { environment: string; config: Partial<Template> } }>('/quote', request => {
     const { environment, config } = request.body ?? {};

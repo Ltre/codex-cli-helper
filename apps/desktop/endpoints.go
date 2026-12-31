@@ -111,6 +111,9 @@ func (ui *desktopUI) switchEndpoint(raw string, custom *endpointLine) {
 	}
 	ui.address = settings.Selected
 	ui.config = endpointSessionFile(ui.dataDir, ui.address)
+	for _, account := range ui.accounts {
+		ui.artifacts.detach(account.client)
+	}
 	ui.accounts, ui.current = nil, nil
 	ui.username.SetText("")
 	ui.password.SetText("")

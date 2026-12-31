@@ -1,5 +1,5 @@
-export async function checkWorkflow(send, admin = false) {
-  const probe = async admin => {
+export async function checkWorkflow(send, admin = false, artifactReview = false) {
+  const probe = async (admin, artifactReview) => {
     const wait = async (condition, message = '工作流界面等待超时') => {
       const end = Date.now() + 7000;
       do {
@@ -97,7 +97,7 @@ export async function checkWorkflow(send, admin = false) {
     await wait(() => board.querySelector('.approval-dot'));
     await click('批准', board);
     await wait(() => !board.querySelector('.approval-dot'));
-    await wait(() => !document.querySelector('.workflow-approval'));
+    await wait(() => ![...document.querySelectorAll('.workflow-approval button')].some(button => button.textContent.trim() === '查看审批'));
     await click('查看参数', board);
     const parameters = await wait(() => {
       const dialog = document.querySelector('[aria-label="实例参数"]');
@@ -128,6 +128,28 @@ export async function checkWorkflow(send, admin = false) {
     if (artifactStatus('未接收.jpg') !== '等待接收') throw Error('回执不能影响另一份交付文件');
     await click('一键处理全部', board);
     await wait(() => board.querySelector('progress[aria-label="批量处理进度"]')?.max === 2);
+    if (artifactReview) {
+      const question = await wait(() => [...document.querySelectorAll('.workflow-approval')].find(notice => notice.textContent.includes('Codex') &&
+        notice.querySelector('button')?.textContent.trim() === '打开会话'), '流式工作台没有显示 Codex 提问通知');
+      await click('打开会话', question);
+      await wait(() => getComputedStyle(board).display === 'none' && document.querySelector('.composer-directory-check'));
+      const folder = document.querySelector('.composer-output-dir');
+      if (!folder.title.endsWith('/最新产物')) throw Error('靶心文件夹未加载会话的实际产物目录');
+      folder.click();
+      (await wait(() => [...document.querySelectorAll('.el-dropdown-menu li')].find(item => item.getClientRects().length && item.textContent.trim() === folder.title),
+        '产物目录菜单没有实际路径')).click();
+      const bar = await wait(() => {
+        const bar = document.querySelector('.file-breadcrumb-path');
+        return bar?.lastElementChild?.textContent.includes('最新产物') && bar.clientWidth && bar;
+      });
+      await wait(() => bar.scrollLeft >= bar.scrollWidth - bar.clientWidth - 2, '长面包屑未保持尾部可见');
+      if (bar.scrollWidth <= bar.clientWidth) throw Error('夹具路径没有覆盖横向溢出');
+      bar.scrollLeft = 0;
+      await new Promise(resolve => setTimeout(resolve, 150));
+      if (bar.scrollLeft !== 0) throw Error('自动定位阻止了手动向左滚动');
+      document.querySelector('[aria-label="流式工作台"]').click();
+      await wait(() => getComputedStyle(board).display !== 'none');
+    }
     await click('查看 Codex 会话', board);
     await wait(() => getComputedStyle(board).display === 'none');
     if (location.pathname !== '/' || document.documentElement !== initialDocument) throw Error('打开会话导致页面重载');
@@ -138,9 +160,10 @@ export async function checkWorkflow(send, admin = false) {
     await wait(() => getComputedStyle(board).display === 'none');
     return { approval: true, preservedView: true, openedDirectory: true, reusedDocument: document.documentElement === initialDocument,
       priority: true, savedTemplate: true, modelSettings: true, zipAligned: true, globalApproval: true, readOnlyParameters: true,
-      templateRenamed: true, batchRetry: true, originalDeliveryLabel: true, receiptStatusSynced: true };
+      templateRenamed: true, batchRetry: true, originalDeliveryLabel: true, receiptStatusSynced: true,
+      ...(artifactReview ? { questionNotification: true, outputBadgeAndPath: true, breadcrumbTailAndManualScroll: true } : {}) };
   };
-  const response = await send('Runtime.evaluate', { expression: '(' + probe.toString() + ')(' + admin + ')', awaitPromise: true, returnByValue: true });
+  const response = await send('Runtime.evaluate', { expression: '(' + probe.toString() + ')(' + admin + ',' + artifactReview + ')', awaitPromise: true, returnByValue: true });
   if (response.exceptionDetails) throw Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);
   return response.result.value;
 }

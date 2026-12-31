@@ -113,6 +113,15 @@ type UploadRow = { id: string; file?: File; name: string; progress: number; stat
 type Attachment = { path: string; name: string; image: boolean; order: number };
 type Draft = { text: string; attachments: Attachment[]; baseOutputDir?: string; withdrawnBaseOutputDir?: string | null };
 const uploads = ref<UploadRow[]>([]), trash = ref<any[]>([]), showingUploads = ref(false);
+const fileBreadcrumb = ref<HTMLElement>();
+watch([fileBreadcrumb, directory], ([bar], _, cleanup) => {
+  if (!bar) return;
+  const reveal = () => { bar.scrollLeft = bar.scrollWidth; };
+  reveal();
+  const resize = new ResizeObserver(reveal);
+  resize.observe(bar);
+  cleanup(() => resize.disconnect());
+}, { flush: 'post' });
 const storageKey = 'session:' + props.accountId + ':' + props.environment;
 const drafts = reactive(new Map<string,Draft>());
 const draftKey = (session: string) => 'codex-draft:' + storageKey + ':' + session;
@@ -120,6 +129,8 @@ function draftFor(session: string) {
   if (!drafts.has(session)) {
     let draft = remembered<Draft>(storageKey + ':draft:' + session, { text: '', attachments: [] });
     try { draft = JSON.parse(sessionStorage.getItem(draftKey(session)) ?? 'null') ?? draft; } catch { /* A draft is available in memory. */ }
+    const saved = sessions.value.find(row => row.id === session)?.baseOutputDir;
+    if (saved !== undefined) draft.baseOutputDir = saved ?? undefined;
     drafts.set(session, draft);
   }
   return drafts.get(session)!;
@@ -132,16 +143,39 @@ function draftOutputDirectory(value: Draft) {
   // A withdrawn message can have explicitly had no directory, even if one is now selected.
   return value.withdrawnBaseOutputDir === undefined ? value.baseOutputDir : value.withdrawnBaseOutputDir ?? undefined;
 }
-const baseOutputDir = computed(() => draftOutputDirectory(draftFor(selected.value)));
+const baseOutputDir = computed(() => draftFor(selected.value).baseOutputDir);
 const baseDirectoryPicker = ref<string>();
 watch(selected, () => { baseDirectoryPicker.value = undefined; });
-function setBaseOutputDir(value?: string, session = selected.value) {
+function applyBaseOutputDir(session: string, directory: string | null) {
+  const source = draftFor(session);
+  source.baseOutputDir = directory ?? undefined;
+  const row = sessions.value.find(item => item.id === session);
+  if (row) row.baseOutputDir = directory;
+  saveDraft(session);
+}
+async function setBaseOutputDir(value?: string, session = selected.value) {
   if (session !== selected.value || contextLocked.value) return;
   const source = draftFor(session);
-  source.baseOutputDir = value;
-  source.withdrawnBaseOutputDir = undefined;
-  baseDirectoryPicker.value = undefined;
-  saveDraft(session);
+  const prior = source.baseOutputDir;
+  if (prior !== undefined) {
+    const effect = value === undefined
+      ? '清除后，该会话停止自动下载。桌面端已下载的产物会保留。'
+      : prior === value ? '仍使用当前目录继续同步。'
+        : '旧基准目录将停止同步。桌面端会将旧产物移动到该运行环境的旧版目录，再接收新产物。';
+    try {
+      await whileActive(ElMessageBox.confirm(effect, value === undefined ? '清除产物保存基准目录' : '重新指定产物保存基准目录',
+        { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消' }));
+    } catch { return; }
+  }
+  if (session !== selected.value || contextLocked.value || source.baseOutputDir !== prior) return;
+  await run(async () => {
+    const known = sessions.value.find(item => item.id === session)?.baseOutputDir;
+    const directory = session ? (await api('/sessions/' + session + '/output-directory', 'PUT', { path: value ?? null, expected: known })).baseOutputDir : value ?? null;
+    applyBaseOutputDir(session, directory);
+    source.withdrawnBaseOutputDir = undefined;
+    saveDraft(session);
+    if (selected.value === session) baseDirectoryPicker.value = undefined;
+  });
 }
 const draft = computed({ get: () => draftFor(selected.value).text, set: text => { draftFor(selected.value).text = text; saveDraft(selected.value); } });
 const attachments = computed(() => draftFor(selected.value).attachments);
@@ -198,7 +232,7 @@ let createdSession: { id: string; title: string; modified: string } | undefined;
 async function newSession() {
   if (creatingSession.value || sending.value) return;
   const previous = selected.value;
-  const body = previous ? {} : { preferences: preferenceBody() };
+  const body = previous ? {} : { preferences: preferenceBody(), baseOutputDir: draftFor('').baseOutputDir };
   creatingSession.value = true;
   sessionNotice.value = '';
   const placeholder = { id: draftSessionId, title: '新会话', modified: new Date().toISOString() };
@@ -264,7 +298,10 @@ async function chooseWorkspace(path: string) {
 }
 async function deleteSession(s: any) {
   if (deletingSessions.has(s.id)) return;
-  try { await whileActive(ElMessageBox.confirm('永久删除“' + s.title + '”及其派生子会话？Codex原始会话记录也会删除，无法恢复。', '删除Codex会话', { type: 'warning', confirmButtonText: '永久删除', cancelButtonText: '取消' })); } catch { return; }
+  const outputs = typeof s.baseOutputDir === 'string' || draftFor(s.id).baseOutputDir !== undefined;
+  const text = '永久删除“' + s.title + '”及其派生子会话？Codex原始会话记录也会删除，无法恢复。' +
+    (outputs ? ' 此会话的产物将停止同步，桌面端已下载的产物会保留。' : '');
+  try { await whileActive(ElMessageBox.confirm(text, '删除Codex会话', { type: 'warning', confirmButtonText: '永久删除', cancelButtonText: '取消' })); } catch { return; }
   await run(async () => {
     if (deletingSessions.has(s.id) || removedSessions.has(s.id)) return;
     deletingSessions.add(s.id);
@@ -293,24 +330,31 @@ async function deleteSession(s: any) {
     } finally { deletingSessions.delete(s.id); }
   });
 }
+const closedQuestions = reactive(new Set<string>());
+const questionKey = (session: string, turn: string | undefined, prompt: InputPrompt) => JSON.stringify([session, turn ?? '', prompt.id]);
 async function answerPrompt(prompt: InputPrompt, values: Record<string, string>, questionTurn?: string) {
   const id = selected.value, expectedTurnId = live.value?.turnId;
   if (!id || (live.value?.busy && (!expectedTurnId || questionTurn && expectedTurnId !== questionTurn)))
     throw new Error('当前回合已变化，请重新核对问题');
   const path = '/sessions/' + id;
-  if (questionTurn) {
-    const text = prompt.questions.map(q => q.question + '\n' + values[q.id]).join('\n\n');
-    const routing = live.value?.busy ? { mode: 'steer', expectedTurnId, questionId: prompt.id } : { mode: 'queue', expectedTurnId: questionTurn };
-    const result = await api(path + '/messages', 'POST', { ...routing, text,
-      operationId: crypto.randomUUID(), ...(credentialGeneration && { authGeneration: credentialGeneration }) });
-    if (!result.accepted) throw new Error('未收到回答确认，请核对会话');
-    if (id === selected.value && result.state) {
-      setLive(result.state);
-      watchLive();
+  const localKey = questionKey(id, questionTurn ?? expectedTurnId, prompt);
+  try {
+    if (questionTurn && !prompt.native) {
+      const text = prompt.questions.map(q => q.question + '\n' + values[q.id]).join('\n\n');
+      const result = await api(path + '/messages', 'POST', { mode: live.value?.busy ? 'steer' : 'queue',
+        expectedTurnId: questionTurn, questionId: prompt.id, text, operationId: crypto.randomUUID(),
+        ...(credentialGeneration && { authGeneration: credentialGeneration }) });
+      if (!result.accepted) throw new Error('未收到回答确认，请核对会话');
+      if (id === selected.value && result.state) setLive(result.state);
+    } else {
+      const result = await api(path + '/questions', 'POST', { id: prompt.id, expectedTurnId, values });
+      if (id === selected.value && result.state) setLive(result.state);
     }
-  } else {
-    await api(path + '/questions', 'POST', { id: prompt.id, expectedTurnId, values });
+  } catch (error: any) {
+    if (error?.code !== 'QUESTION_RESOLVED') throw error;
   }
+  closedQuestions.add(localKey);
+  if (id === selected.value) void readHistory(true);
 }
 async function sendMessage(steer = false) {
   if (!steer && ['waiting', 'starting'].includes(paidSlot.value?.state || '')) return;
@@ -328,13 +372,13 @@ async function sendMessage(steer = false) {
   const baseDirectory = draftOutputDirectory(source), withdrawnBaseDirectory = source.withdrawnBaseOutputDir;
   const strategy = policy.value;
   const message = { text, images: currentAttachments.filter(i => i.image).map(i => i.path), files: currentAttachments.filter(i => !i.image).map(i => i.path), policy: strategy, fast: useFast,
-    operationId: crypto.randomUUID(), baseOutputDir: baseDirectory,
+    operationId: crypto.randomUUID(), baseOutputDir: withdrawnBaseDirectory === null ? null : baseDirectory,
     ...(credentialGeneration && { authGeneration: credentialGeneration }),
     mode: steer ? 'steer' : 'queue', ...(steer ? { expectedTurnId } : {}),
     ...(modelId ? { model: modelId } : {}), ...(intensity ? { effort: intensity } : {}) };
   try {
     if (!id) {
-      const r = await api('/sessions', 'POST', { preferences: preferenceBody() });
+      const r = await api('/sessions', 'POST', { preferences: preferenceBody(), baseOutputDir: source.baseOutputDir });
       id = r.id;
       if (!selected.value && source.text === text && source.attachments.length === currentAttachments.length &&
           source.attachments.every((item, index) => item.path === currentAttachments[index].path) &&
@@ -371,7 +415,7 @@ async function sendMessage(steer = false) {
   }
   finally { pendingSubmission.value = undefined; sending.value = false; }
 }
-const slotOffer = ref<{ session: string; id: string; message: { text: string; files: string[]; images: string[]; baseOutputDir?: string }; withdrawnBaseDirectory?: string | null }>();
+const slotOffer = ref<{ session: string; id: string; message: { text: string; files: string[]; images: string[]; baseOutputDir?: string | null }; withdrawnBaseDirectory?: string | null }>();
 const paidSlot = ref<{ id: string; kind: string; state: string; failure?: string }>();
 const applyingSlot = ref(false);
 const paidSlotPrices = ref({ reserve: 2, immediate: 80 });
@@ -413,7 +457,7 @@ async function requestPaidSlot(kind: 'reserve' | 'immediate') {
       { confirmButtonText: '确认执行', cancelButtonText: '取消' }));
     if (offer.session !== selected.value || offer !== slotOffer.value) return;
     const source = draftFor(offer.session);
-    if (source.text !== offer.message.text || draftOutputDirectory(source) !== offer.message.baseOutputDir ||
+    if (source.text !== offer.message.text || draftOutputDirectory(source) !== (offer.message.baseOutputDir ?? undefined) ||
         source.withdrawnBaseOutputDir !== offer.withdrawnBaseDirectory || source.attachments.length !== offer.message.files.length + offer.message.images.length ||
         source.attachments.some(file => ![...offer.message.files, ...offer.message.images].includes(file.path))) {
       composerError.value = '输入内容已修改，请重新发送后再预约。'; slotOffer.value = undefined; return;
@@ -567,6 +611,7 @@ const imageCandidates = (file: MenuFile) => file.directory || /\.(?:png|jpe?g|we
 function compressionDirectory(target: string) {
   void run(async () => {
     await navigateDirectory(target);
+    showingUploads.value = false;
     panelMode.value = 'files';
     if (narrow.value) showTab('files');
   });
@@ -891,13 +936,22 @@ const imagesByReply = computed(() => replyImages(visibleTranscript.value, live.v
 const attachedSteps = computed(() => new Set([...imagesByReply.value.values()].flat().map(preview)));
 const openQuestions = computed(() => {
   const ids = new Set<string>();
+  const pending = new Set(live.value?.questions?.map(question => question.id));
+  for (const row of visibleTranscript.value) {
+    if (row.prompt && row.turnId && row.prompt.native && row.turnId === live.value?.turnId && pending.has(row.prompt.id) &&
+        !closedQuestions.has(questionKey(selected.value, row.turnId, row.prompt))) ids.add(row.id);
+  }
   for (let i = visibleTranscript.value.length - 1; i >= 0; i--) {
     const row = visibleTranscript.value[i];
-    if (row.role === 'user') break;
-    if (row.prompt && row.turnId) ids.add(row.id);
+    if (row.role === 'user' || row.phase === 'final_answer' && !row.prompt) break;
+    if (row.prompt && row.turnId && !row.prompt.native && !row.prompt.resolved &&
+        (!live.value?.busy || row.turnId === live.value.turnId) && !closedQuestions.has(questionKey(selected.value, row.turnId, row.prompt))) ids.add(row.id);
   }
   return ids;
 });
+const standaloneQuestions = computed(() => (live.value?.questions ?? []).filter(prompt =>
+  !closedQuestions.has(questionKey(selected.value, live.value?.turnId, prompt)) &&
+  !renderedTranscript.value.some(row => row.turnId === live.value?.turnId && row.prompt?.id === prompt.id)));
 const messages = computed(() => renderedTranscript.value.map(message => {
   const previews = new Set((imagesByReply.value.get(message.id) ?? []).map(preview));
   for (const attachment of message.attachments ?? []) if (attachment.image) previews.add(imagePreviewLink(attachment.path, 'upload', props.environment));
@@ -1101,6 +1155,8 @@ function applySessions(rows: typeof sessions.value) {
     if (deletingSessions.has(row.id) && !removedSessions.has(row.id) && !list.some(item => item.id === row.id)) list.splice(index, 0, row);
   }
   sessions.value = list;
+  for (const row of list) if (row.baseOutputDir !== undefined && drafts.has(row.id) &&
+      draftFor(row.id).baseOutputDir !== (row.baseOutputDir ?? undefined)) applyBaseOutputDir(row.id, row.baseOutputDir);
 }
 async function refreshSessions() { applySessions((await api('/sessions?names=1')).sessions); }
 async function readHistory(immediate = false) {
@@ -1298,6 +1354,7 @@ async function choose(id: string) {
   try {
     const saved = await api('/sessions/' + id + '/preferences');
     if (epoch !== preferenceEpoch) return;
+    if (saved.baseOutputDir !== undefined) applyBaseOutputDir(id, saved.baseOutputDir);
     model.value = saved.model || defaultModel.value;
     effort.value = saved.effort || selectedModel.value?.defaultEffort || '';
     fastTurn.value = saved.fast === true || saved.fast === 1;
@@ -1422,10 +1479,12 @@ async function start() {
 }
 async function folder() { const name = prompt('新建文件夹名称'); if (!name) return; await run(async () => { await api('/files/folder', 'POST', { path: [directory.value, name].filter(Boolean).join('/') }); await refreshFiles(); }); }
 async function renameFile(file: MenuFile) { const name = prompt('新名称', file.name); if (!name || name === file.name) return; await run(async () => { await api('/files/rename', 'POST', { source: file.path, destination: [...file.path.split('/').slice(0, -1), name].join('/'), expected: file.version }); await refreshFiles(); }); }
-async function renameSession(session: { id: string; title: string }) {
+async function renameSession(session: { id: string; title: string; baseOutputDir?: string | null }) {
   let title: string;
   try {
-    const answer = await whileActive(ElMessageBox.prompt('输入会话标题', '修改会话标题', {
+    const message = typeof session.baseOutputDir === 'string' || draftFor(session.id).baseOutputDir !== undefined
+      ? h('small', '修改会话标题后，桌面客户端对应的本地产物接收目录也将随之重命名。') : '输入会话标题';
+    const answer = await whileActive(ElMessageBox.prompt(message, '修改会话标题', {
       inputValue: session.title, inputValidator: value => !!value.trim() && value.trim().length <= 120 || '请输入 1～120 个字符',
       confirmButtonText: '保存', cancelButtonText: '取消',
     }));
@@ -1763,6 +1822,9 @@ onUnmounted(() => {
             <small>{{ m.role === 'user' ? '你' : 'Codex' }}{{ m.time ? ' · ' + displayTime(m.time) : '' }}</small>
             <ConversationQuestion v-if="m.prompt && openQuestions.has(m.id)"
               :prompt="m.prompt" :answer="values => answerPrompt(m.prompt!, values, m.turnId)" />
+            <ul v-else-if="m.prompt && !m.text" class="question-history">
+              <li v-for="question in m.prompt.questions" :key="question.id">{{ question.question }}</li>
+            </ul>
             <div v-else v-html="m.html" @click="messageAction"></div>
             <template v-if="galleryByMessage.has(m.id)">
               <MessageGallery v-if="galleryByMessage.get(m.id)?.length" :items="galleryByMessage.get(m.id)!" :account="accountId"
@@ -1788,7 +1850,7 @@ onUnmounted(() => {
             <small v-if="m.ruleMessage?.changed">已通知 Codex 当前规则有变化。旧规则可能仍在历史上下文中，可新建会话独立开始。</small>
           </article>
         </template>
-        <ConversationQuestion v-for="question in live?.questions || []" :key="selected + ':' + live?.turnId + ':' + question.id" :prompt="question"
+        <ConversationQuestion v-for="question in standaloneQuestions" :key="selected + ':' + live?.turnId + ':' + question.id" :prompt="question"
           :answer="values => answerPrompt(question, values)" />
         <div v-for="approval in live?.approvals || []" :key="approval.id" class="approval-card" role="status">
           <strong>待审批 · {{ approval.title }}</strong>
@@ -1902,7 +1964,8 @@ onUnmounted(() => {
         </button>
         <ComposerGlow :active="!!submissionHere" />
         <div class="composer-options">
-          <ComposerOutputDirectory :directory="baseOutputDir" :locked="!!contextLocked" @choose="baseDirectoryPicker = selected" @clear="setBaseOutputDir()" />
+          <ComposerOutputDirectory :directory="baseOutputDir" :locked="!!contextLocked" @choose="baseDirectoryPicker = selected"
+            @clear="setBaseOutputDir()" @open="compressionDirectory" />
           <el-select v-model="policy" placement="top-start" :fallback-placements="['top-start']" class="composer-policy" :class="{ 'composer-policy-full': policy === 'full' }" aria-label="审批策略" :disabled="loadingPreferences || savingPreferences" @change="savePreference()"><el-option label="请求批准" value="request" /><el-option label="帮我批准" value="auto" /><el-option label="只读" value="readonly" /><el-option class="composer-policy-full" label="完全访问" value="full" /></el-select>
           <el-select v-model="model" placement="top-start" :fallback-placements="['top-start']" :style="{ '--composer-option-width': 'calc(' + Math.min(22, String(selectedModel?.label || model || '默认模型').length) + 'ch + 42px)' }" placeholder="默认模型" aria-label="Codex模型" :disabled="!modelList.length || loadingPreferences || savingPreferences" @change="savePreference(true)"><el-option v-for="m in modelList" :key="m.model" :label="m.label" :value="m.model" /></el-select>
           <el-select v-model="effort" placement="top-start" :fallback-placements="['top-start']" :style="{ '--composer-option-width': 'calc(' + Math.max(5, effort.length) + 'ch + 30px)' }" placeholder="强度" aria-label="推理强度" :disabled="!selectedModel?.efforts?.length || loadingPreferences || savingPreferences" @change="savePreference()"><el-option v-for="e in selectedModel?.efforts || []" :key="e" :value="e" :label="e" /></el-select>
@@ -2003,7 +2066,7 @@ onUnmounted(() => {
       </div>
       <label class="upload"><span class="upload-title">上传文件 <span aria-hidden="true">↥</span></span><small>拖入文件或点击选择 · 单个文件最多 50 MB</small><input type="file" aria-label="选择要上传的文件" multiple @change="chooseFiles($event, false)" /></label>
       <nav v-if="!showingUploads" class="breadcrumb" aria-label="当前文件路径">
-        <div class="breadcrumb-path">
+        <div ref="fileBreadcrumb" class="breadcrumb-path file-breadcrumb-path">
           <button type="button" :aria-current="!crumbs.length ? 'page' : undefined" @click="run(() => navigateDirectory(''))">根目录</button>
           <template v-for="(crumb, index) in crumbs" :key="crumb.path"><span aria-hidden="true">/</span><button type="button" :aria-current="index === crumbs.length - 1 ? 'page' : undefined" @click="run(() => navigateDirectory(crumb.path))">{{ crumb.name }}</button></template>
         </div>

@@ -14,7 +14,7 @@ export type Task = {
   phase: TaskState; message: number; operation?: string; paid?: 'reserve' | 'immediate'; route?: LegacySlotMode; nextSlot?: SlotChoice;
   slotChange?: { choice: SlotChoice; operation: string };
   approvalAt?: number; approvals: { message: number; result: string; at: number }[];
-  nativeStatus?: string;
+  nativeStatus?: string; needsAnswer?: boolean;
   sendingClose?: boolean; closed?: boolean; pausedForCredit?: boolean; hadWork?: boolean; error?: string; finishedAt?: number;
 };
 export type Artifact = {
@@ -114,6 +114,17 @@ export class WorkflowStore {
   active(customer?: number): Batch[] {
     return this.db.prepare("SELECT data FROM batches WHERE phase IN ('running','closing') AND (? IS NULL OR customer=?) ORDER BY created")
       .all(customer ?? null, customer ?? null).map(unpackBatch);
+  }
+  questions(customer: number) {
+    return this.db.prepare(`SELECT t.data, b.data AS instance
+      FROM batches b JOIN tasks t ON t.batch=b.id AND t.phase='running'
+      WHERE b.customer=? AND b.phase IN ('running','closing') ORDER BY b.created,t.rowid`).all(customer).flatMap(row => {
+      const task = unpack<Task>(row);
+      const instance: Batch = JSON.parse(String(row.instance));
+      return task.session && (task.needsAnswer ?? task.nativeStatus === '等待回答 Codex 提问')
+        ? [{ task: task.id, session: task.session, number: task.number, directory: instance.directory, environment: instance.environment }]
+        : [];
+    });
   }
   batch(customer: number, id: string): Batch | undefined {
     const row = this.db.prepare('SELECT data FROM batches WHERE customer=? AND id=?').get(customer, id);

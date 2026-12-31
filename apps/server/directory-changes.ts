@@ -18,7 +18,8 @@ export class DirectoryChanges {
   private watched = new Map<string, WatchedDirectory>();
   private closed = false;
 
-  constructor(private guard: FileGuard, private waitMs = 15_000) {}
+  constructor(private guard: FileGuard, private waitMs = 15_000, private changed?: (path: string) => void,
+    private capacity = 128) {}
 
   async wait(path: string, after: string | undefined, signal: AbortSignal) {
     requireValue(after === undefined || /^[a-f0-9-]{36}$/.test(after), '目录变更游标无效');
@@ -29,10 +30,10 @@ export class DirectoryChanges {
       const current = this.watched.get(path);
       if (current && current.device === dev && current.inode === ino) return current;
       if (current) this.drop(path, current);
-      if (this.watched.size >= 128) throw new AppError(503, '目录监听繁忙');
+      if (this.watched.size >= this.capacity) throw new AppError(503, '目录监听繁忙');
       const watcher = watch(directory, { persistent: false }, (_event, name) => {
         if (name?.startsWith('.upload-') || entry.batch) return;
-        entry.batch = setTimeout(() => { entry.batch = undefined; this.publish(entry); }, 80).unref();
+        entry.batch = setTimeout(() => { entry.batch = undefined; this.publish(path, entry); }, 80).unref();
       });
       const entry: WatchedDirectory = { device: dev, inode: ino, watcher, revision: randomUUID(), listeners: new Set() };
       watcher.on('error', () => this.drop(path, entry));
@@ -40,7 +41,7 @@ export class DirectoryChanges {
       return entry;
     });
     clearTimeout(entry.idle);
-    entry.idle = setTimeout(() => this.drop(path, entry), 60_000).unref();
+    entry.idle = setTimeout(() => this.drop(path, entry), this.changed ? 120_000 : 60_000).unref();
     signal.throwIfAborted();
     if (after === entry.revision) {
       if (entry.listeners.size >= 64) throw new AppError(503, '目录监听繁忙');
@@ -59,9 +60,10 @@ export class DirectoryChanges {
     return { revision: entry.revision };
   }
 
-  private publish(entry: WatchedDirectory) {
+  private publish(path: string, entry: WatchedDirectory) {
     entry.revision = randomUUID();
     for (const notify of entry.listeners) notify();
+    if (!this.closed) this.changed?.(path);
   }
 
   private drop(path: string, entry: WatchedDirectory) {
@@ -70,7 +72,7 @@ export class DirectoryChanges {
     clearTimeout(entry.batch);
     clearTimeout(entry.idle);
     entry.watcher.close();
-    this.publish(entry);
+    this.publish(path, entry);
   }
 
   close() {

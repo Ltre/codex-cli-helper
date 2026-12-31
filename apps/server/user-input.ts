@@ -2,7 +2,7 @@ import type { ServerRequest } from './codex.js';
 import { requireValue } from './common.js';
 
 type Question = { id: string; header: string; question: string; isOther: boolean; isSecret: boolean; options: { label: string; description: string }[] };
-export type InputPrompt = { id: string; questions: Question[]; blocking: boolean };
+export type InputPrompt = { id: string; questions: Question[]; blocking: boolean; native?: boolean; resolved?: boolean };
 const key = (id: ServerRequest['id']) => typeof id + ':' + id;
 const bounded = (value: unknown, length: number) => typeof value === 'string' ? value.slice(0, length) : '';
 
@@ -30,14 +30,14 @@ export class UserInputs {
     if (questions.some(item => !item.id || !item.question) || new Set(questions.map(item => item.id)).size !== questions.length) return false;
     const id = key(request.id);
     if (this.pending.has(id)) return false;
-    this.pending.set(id, { nativeId: request.id, prompt: { id, questions, blocking: request.params.isBlocking !== false } });
+    this.pending.set(id, { nativeId: request.id, prompt: { id, questions, blocking: request.params.isBlocking !== false, native: true } });
     return true;
   }
   views() { return Array.from(this.pending.values(), item => item.prompt); }
   resolved(id: ServerRequest['id']) { this.pending.delete(key(id)); }
   answer(id: unknown, values: unknown) {
     const current = typeof id === 'string' ? this.pending.get(id) : undefined;
-    requireValue(current, '问题已回答或不再有效', 409);
+    requireValue(current, '问题已回答或不再有效', 409, 'QUESTION_RESOLVED');
     requireValue(values && typeof values === 'object' && !Array.isArray(values), '回答无效');
     const answers = Object.fromEntries(current.prompt.questions.map(question => {
       const answer = Object.hasOwn(values, question.id) ? (values as Record<string, unknown>)[question.id] : undefined;

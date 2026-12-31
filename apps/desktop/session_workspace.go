@@ -41,6 +41,7 @@ func (ui *desktopUI) openWorkspace() {
 		return
 	}
 	ui.closeWorkspace()
+	ui.showingReceiver, ui.artifactUI.visible = false, false
 	ui.signingIn, ui.showingQueue = false, false
 	w := &sessionWorkspace{ui: ui, client: ui.current.client, environment: ui.current.selected.ID,
 		panel: row(1), picker: unison.NewPopupMenu[workspaceSession](), location: label("工作区"),

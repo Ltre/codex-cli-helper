@@ -201,7 +201,7 @@ try {
       for (const field of fields) field.querySelectorAll('label')[1].click();
       await until(() => !document.querySelector('.codex-question button').disabled);
       document.querySelector('.codex-question button').click();
-      await until(() => !document.querySelector('.codex-question') || document.querySelector('.codex-question button:disabled')?.innerText.includes('已提交'));
+      await until(() => !document.querySelector('.codex-question') && document.querySelector('.conversation')?.textContent.includes('三组问题'));
       const reply = await (await fetch('/api/fixture-answer')).json();
       if (reply.mode !== 'steer' || reply.expectedTurnId !== 'question-turn' || reply.questionId !== 'question-item' ||
           !['茶','山里','电影'].every(value => reply.text.includes(value)) || input.value !== '保留草稿') throw Error('Answer mismatch');
@@ -331,7 +331,7 @@ try {
   }
   if (process.argv.includes('--check-workflow') || process.argv.includes('--check-workflow-admin')) {
     const { checkWorkflow } = await import('./workflow-browser.mjs');
-    featureChecks = await checkWorkflow(send, process.argv.includes('--check-workflow-admin'));
+    featureChecks = await checkWorkflow(send, process.argv.includes('--check-workflow-admin'), process.argv.includes('--check-artifact-ui'));
   }
   if (process.argv.includes('--check-q261220-2')) {
     const { checkWorkspaceShortcuts } = await import('./workspace-shortcuts-browser.mjs');

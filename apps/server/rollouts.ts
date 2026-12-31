@@ -29,13 +29,14 @@ function publicMessage(payload: any): Omit<Message, 'id' | 'time'> | undefined {
   }
   if (payload?.type !== 'item_completed') return;
   const item = payload.item;
-  if (!['UserMessage', 'AgentMessage'].includes(item?.type) || !Array.isArray(item.content)) return;
+  if (!['UserMessage', 'AgentMessage'].includes(item?.type)) return;
+  const content = Array.isArray(item.content) ? item.content : [];
   const role = item.type === 'UserMessage' ? 'user' : 'assistant';
   const textType = role === 'user' ? 'text' : 'Text';
-  const text = item.content.filter((part: any) => (part?.type === textType || part?.type === 'text') && typeof part.text === 'string')
+  const text = content.filter((part: any) => (part?.type === textType || part?.type === 'text') && typeof part.text === 'string')
     .map((part: any) => part.text).join('');
-  const hasImage = role === 'user' && item.content.some((part: any) => ['image', 'local_image'].includes(part?.type));
-  const images = role === 'user' ? item.content.filter((part: any) => ['local_image', 'localImage'].includes(part?.type) && typeof part.path === 'string').map((part: any) => part.path).slice(0, 8) : [];
+  const hasImage = role === 'user' && content.some((part: any) => ['image', 'local_image'].includes(part?.type));
+  const images = role === 'user' ? content.filter((part: any) => ['local_image', 'localImage'].includes(part?.type) && typeof part.path === 'string').map((part: any) => part.path).slice(0, 8) : [];
   const prompt = asyncPrompt(item);
   if (text || hasImage || images.length || prompt) return { role, text: text || (prompt ? '' : '［图片］'), ...(prompt && { prompt }), turnId, itemId: typeof item.id === 'string' ? item.id : undefined,
     ...(role === 'assistant' && item.phase === 'final_answer' ? { phase: 'final_answer' as const } : {}), ...(images.length ? { images } : {}) };
@@ -78,7 +79,7 @@ export class Rollouts {
   private files = new Map<string, string>();
   private listing?: ReturnType<Rollouts['scan']>;
   private metadata = new Map<string, { generation: string; nativeId: string;
-    child: boolean; parentNativeId?: string; agentName?: string }>();
+    child: boolean; parentNativeId?: string; agentName?: string; created?: string }>();
   private latest = new Map<string, { revision: string; marker: string }>();
   constructor(public root: string) {}
   async ready() {
@@ -123,7 +124,7 @@ export class Rollouts {
       const current = this.metadata.get(id);
       const base = { id, modified, size, generation, title: path.basename(file) };
       if (current?.generation === generation) return { ...base, ...current };
-      let nativeId: string | undefined, parentNativeId: string | undefined, agentName: string | undefined, child = false;
+      let nativeId: string | undefined, parentNativeId: string | undefined, agentName: string | undefined, created: string | undefined, child = false;
       const handle = await this.guard!.read(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
       if (!handle) return { ...base, nativeId, child, parentNativeId, agentName };
       try {
@@ -133,6 +134,8 @@ export class Rollouts {
             const meta = JSON.parse(line);
             if (meta.type !== 'session_meta' || typeof meta.payload?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(meta.payload.id)) continue;
             nativeId = meta.payload.id;
+            const time = Date.parse(meta.payload.timestamp ?? meta.timestamp);
+            if (Number.isFinite(time)) created = new Date(time).toISOString();
             const source = meta.payload.source?.subagent ?? meta.payload.source?.subAgent;
             const spawn = source?.thread_spawn ?? source?.threadSpawn;
             const parent = spawn?.parent_thread_id ?? spawn?.parentThreadId;
@@ -144,7 +147,7 @@ export class Rollouts {
           } catch { /* no raw metadata leaves the adapter */ }
         }
       } finally { await handle.close(); }
-      const parsed = { generation, nativeId, child, parentNativeId, agentName };
+      const parsed = { generation, nativeId, child, parentNativeId, agentName, created };
       if (nativeId) this.metadata.set(id, { ...parsed, nativeId });
       return { ...base, ...parsed };
     }));

@@ -242,7 +242,7 @@ export class WorkflowEngine {
       if (task.phase === 'new') {
         await this.images.mkdir(batch, task.directory);
         const value = await this.core.json<{ id: string }>(batch.customer, batch.environment, '/sessions', 'POST',
-          { requestId: task.id, preferences: batch.config.generation });
+          { requestId: task.id, preferences: batch.config.generation, baseOutputDir: task.directory });
         this.store.saveTask(task = { ...task, session: value.id });
         await this.session(batch, task, '/title', 'PUT', { title: task.title });
         const workspace = await this.session<{ absolute?: string; cwd?: string }>(batch, task, '/workspace');
@@ -324,10 +324,11 @@ export class WorkflowEngine {
       return;
     }
     if (info.state === 'running') {
-      const live = await this.session<{ status?: string; approvals?: unknown[]; questions?: unknown[] }>(batch, task, '/live');
-      const nativeStatus = live.approvals?.length ? '等待 Codex 原生权限审批' : live.questions?.length ? '等待回答 Codex 提问' : live.status;
-      if (task.phase !== 'running' || task.nativeStatus !== nativeStatus)
-        this.store.saveTask({ ...task, hadWork: true, phase: 'running', nativeStatus, slotChange: undefined, error: undefined });
+      const live = await this.session<{ status?: string; approvals?: unknown[]; questions?: unknown[]; asyncQuestions?: unknown[] }>(batch, task, '/live');
+      const needsAnswer = Boolean(live.questions?.length || live.asyncQuestions?.length);
+      const nativeStatus = live.approvals?.length ? '等待 Codex 原生权限审批' : needsAnswer ? '等待回答 Codex 提问' : live.status;
+      if (task.phase !== 'running' || task.nativeStatus !== nativeStatus || task.needsAnswer !== needsAnswer)
+        this.store.saveTask({ ...task, hadWork: true, phase: 'running', nativeStatus, needsAnswer, slotChange: undefined, error: undefined });
       return;
     }
     if (task.paid) {
