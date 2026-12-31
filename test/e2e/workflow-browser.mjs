@@ -119,6 +119,13 @@ export async function checkWorkflow(send, admin = false) {
     const saved = await fetch('/workflow/api/templates/item?' + new URLSearchParams({ name: '编辑后的模板' })).then(response => response.json());
     if (saved.config.generation.fast || !plan.generation.fast) throw Error('模板调整未保存或已有实例被篡改');
     if (!board.querySelector('.workflow-artifacts')?.textContent.includes('原图已加入交付队列')) throw Error('产物未标出原图交付');
+    const artifactStatus = name => [...board.querySelectorAll('.workflow-artifacts li')]
+      .find(row => row.querySelector('code')?.textContent === name)?.querySelector(':scope > span')?.textContent;
+    if (artifactStatus('待确认.jpg') !== '等待接收' || artifactStatus('未接收.jpg') !== '等待接收') throw Error('队列中的文件应仍显示等待接收');
+    const receipt = await fetch('/workflow/api/deliveries/artifact-jpg/receipt', { method: 'PUT' });
+    if (!receipt.ok) throw Error('夹具回执请求失败');
+    await wait(() => artifactStatus('待确认.jpg') === '本地已接收', '服务器确认回执后，当前页面未同步接收状态');
+    if (artifactStatus('未接收.jpg') !== '等待接收') throw Error('回执不能影响另一份交付文件');
     await click('一键处理全部', board);
     await wait(() => board.querySelector('progress[aria-label="批量处理进度"]')?.max === 2);
     await click('查看 Codex 会话', board);
@@ -131,7 +138,7 @@ export async function checkWorkflow(send, admin = false) {
     await wait(() => getComputedStyle(board).display === 'none');
     return { approval: true, preservedView: true, openedDirectory: true, reusedDocument: document.documentElement === initialDocument,
       priority: true, savedTemplate: true, modelSettings: true, zipAligned: true, globalApproval: true, readOnlyParameters: true,
-      templateRenamed: true, batchRetry: true, originalDeliveryLabel: true };
+      templateRenamed: true, batchRetry: true, originalDeliveryLabel: true, receiptStatusSynced: true };
   };
   const response = await send('Runtime.evaluate', { expression: '(' + probe.toString() + ')(' + admin + ')', awaitPromise: true, returnByValue: true });
   if (response.exceptionDetails) throw Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);

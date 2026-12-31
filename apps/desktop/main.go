@@ -37,28 +37,28 @@ type accountView struct {
 }
 
 type filePane struct {
-	panel, rows          *unison.Panel
-	viewport             *unison.ScrollPanel
-	refreshing           bool
-	navigationVersion    uint64
-	address              *unison.Field
-	directory            string
-	entries              []fileInfo
-	entryViews           map[string]paneEntryView
-	renderedGrid         bool
-	marked               map[string]bool
-	anchor               string
-	selectAll, deselect  *unison.Button
-	previous, next       []string
-	loading, loaded      bool
-	grid                 bool
-	sortColumn           int
-	sortDescending       bool
-	heading, tableHeader *unison.Panel
-	tableAll             *unison.CheckBox
-	refresh, pickFolder  *unison.Button
-	directorySizes       map[string]directoryMeasurement
-	directorySizeLabels  map[string]*unison.Label
+	panel, rows         *unison.Panel
+	viewport            *unison.ScrollPanel
+	refreshing          bool
+	navigationVersion   uint64
+	address             *unison.Field
+	directory           string
+	entries             []fileInfo
+	entryViews          map[string]paneEntryView
+	renderedGrid        bool
+	marked              map[string]bool
+	anchor              string
+	selectAll, deselect *unison.Button
+	previous, next      []string
+	loading, loaded     bool
+	grid                bool
+	sortColumn          int
+	sortDescending      bool
+	tableHeader         *unison.Panel
+	tableAll            *unison.CheckBox
+	refresh, pickFolder *unison.Button
+	directorySizes      map[string]directoryMeasurement
+	directorySizeLabels map[string]*unison.Label
 }
 
 type queuedTask struct {
@@ -86,6 +86,7 @@ type desktopUI struct {
 	restoreFrame                                                                                *geom.Rect
 	maximizeKeys                                                                                []*unison.Button
 	popupAnchor                                                                                 *geom.Point
+	popupButton                                                                                 *unison.Button
 	thumbnailCache                                                                              map[string]*unison.Image
 	thumbnailPending                                                                            map[string]bool
 	window                                                                                      *unison.Window
@@ -114,8 +115,9 @@ type desktopUI struct {
 	receiverSignature, receiverError                                                            string
 	workspace                                                                                   *sessionWorkspace
 	loginHeader, loginAccount, accountBar, loginUserRow, loginPassRow                           *unison.Panel
+	titleSelectors                                                                              *unison.Panel
 	passwordToggle                                                                              *unison.Button
-	accountToggle, queueCaption                                                                 *unison.Button
+	accountToggle, environmentToggle, queueCaption                                              *unison.Button
 	directoryNotice                                                                             *filePane
 	directoryNoticeText                                                                         string
 	directoryNoticeVersion                                                                      uint64
@@ -149,6 +151,15 @@ func button(name string, action func()) *unison.Button {
 	b.ClickCallback = action
 	interactiveButton(b)
 	return b
+}
+
+func openInExplorer(directory string) error {
+	command := exec.Command("explorer.exe", directory)
+	if err := command.Start(); err != nil {
+		return fmt.Errorf("无法打开 Explorer：%w", err)
+	}
+	go func() { _ = command.Wait() }()
+	return nil
 }
 
 func label(name string) *unison.Label {
@@ -268,12 +279,12 @@ func startUI(address string) (*desktopUI, error) {
 	ui.contents, ui.header, ui.body = row(1), row(8), row(1)
 	ui.contents.SetBorder(unison.NewEmptyBorder(geom.NewUniformInsets(16)))
 	surface(ui.contents, desktopBackground, 0)
-	ui.header.SetBorder(unison.NewEmptyBorder(geom.Insets{Left: 29, Right: 7}))
+	ui.header.SetBorder(unison.NewEmptyBorder(geom.Insets{Left: 16, Right: 7}))
 	ui.header.SetLayout(workspaceTitleLayout{})
 	fill(ui.header, false)
 	fill(ui.body, true)
 	ui.loginHeader = row(6)
-	ui.loginHeader.SetBorder(unison.NewEmptyBorder(geom.Insets{Left: 27, Right: 7}))
+	ui.loginHeader.SetBorder(unison.NewEmptyBorder(geom.Insets{Left: 16, Right: 7}))
 	ui.loginHeader.SetLayout(loginHeaderLayout{})
 	surface(ui.loginHeader, chromeColor, 0)
 	brand := caption(appName, "")
@@ -299,7 +310,7 @@ func startUI(address string) (*desktopUI, error) {
 	ui.contents.DrawOverCallback = drawWindowEdge
 	window.MouseDownCallback = func(where geom.Point, _, _ int, _ mod.Modifiers) bool {
 		if ui.accountPopup != nil && !where.In(ui.accountPopup.RectToRoot(ui.accountPopup.ContentRect(false))) &&
-			!ui.accountButtonContains(where) {
+			!ui.popupButtonContains(where) {
 			ui.closeAccountPopup()
 		}
 		return false
@@ -505,11 +516,10 @@ func (ui *desktopUI) display() {
 	ui.restoreLocalFolder()
 	ui.closeAccountPopup()
 	if ui.current == nil && ui.accountToggle != nil {
-		ui.accountToggle.RemoveFromParent()
+		ui.titleSelectors.RemoveFromParent()
 		ui.header.RemoveAllChildren()
 		ui.update.space = nil
-		ui.loginAccount.RemoveAllChildren()
-		ui.accountToggle = nil
+		ui.titleSelectors, ui.accountToggle, ui.environmentToggle = nil, nil, nil
 		surface(ui.header, desktopCard, 0)
 	}
 	if ui.current != nil && ui.accountToggle == nil {
@@ -526,11 +536,10 @@ func (ui *desktopUI) display() {
 		ui.taskTab = flatButton("传输任务", iconClock, func() { ui.showingReceiver = false; ui.showingQueue, ui.signingIn = true, false; ui.display() })
 		ui.receiverTab = flatButton("生图接收器", iconFolder, ui.openImageReceiver)
 		ui.settingsTab = flatButton("设置", iconGear, ui.showSettings)
-		ui.header.AddChild(ui.fileTab)
-		ui.header.AddChild(ui.workspaceTab)
-		ui.header.AddChild(ui.taskTab)
-		ui.header.AddChild(ui.receiverTab)
-		ui.header.AddChild(ui.settingsTab)
+		for _, tab := range []*unison.Button{ui.fileTab, ui.workspaceTab, ui.taskTab, ui.receiverTab, ui.settingsTab} {
+			tab.HMargin, tab.Gap = 6, 4
+			ui.header.AddChild(tab)
+		}
 		spacer := row(1)
 		fill(spacer, false)
 		ui.enableTitleDrag(spacer)
@@ -538,10 +547,20 @@ func (ui *desktopUI) display() {
 		ui.header.AddChild(spacer)
 		ui.accountBar = row(3)
 		ui.accountBar.SetLayout(titleAccountLayout{})
+		ui.titleSelectors = unison.NewPanel()
+		ui.titleSelectors.SetLayout(titleSelectorsLayout{})
+		ui.environmentToggle = button("运行环境", ui.openEnvironmentPopup)
+		ui.environmentToggle.Drawable = graphic(iconServer, "#44587a", 15)
 		ui.accountToggle = button("账号", ui.openAccountPopup)
 		ui.accountToggle.Drawable = graphic(iconUser, "#111827", 17)
-		ui.accountToggle.CornerRadius = geom.NewUniformSize(9)
-		ui.accountBar.AddChild(ui.accountToggle)
+		for _, selector := range []*unison.Button{ui.environmentToggle, ui.accountToggle} {
+			selector.Font = unison.SystemFont.Face().Font(13)
+			selector.HMargin, selector.Gap = 7, 4
+			selector.HAlign = align.Start
+			selector.CornerRadius = geom.NewUniformSize(8)
+			ui.titleSelectors.AddChild(selector)
+		}
+		ui.accountBar.AddChild(ui.titleSelectors)
 		ui.accountBar.AddChild(flatButton("", iconGear, ui.showSettings))
 		ui.accountBar.AddChild(ui.helpButton())
 		ui.header.AddChild(ui.accountBar)
@@ -554,7 +573,18 @@ func (ui *desktopUI) display() {
 		activeTab(ui.fileTab, !ui.signingIn && !ui.showingQueue && !ui.showingReceiver && ui.workspace == nil)
 		activeTab(ui.taskTab, !ui.signingIn && ui.showingQueue)
 		activeTab(ui.receiverTab, !ui.signingIn && ui.showingReceiver)
-		setDropdownTitle(ui.accountToggle, ui.current.client.account.Username)
+		username := ui.current.client.account.Username
+		setDropdownTitle(ui.accountToggle, username)
+		ui.accountToggle.Tooltip = unison.NewTooltipWithText(username)
+		env := ui.current.selected
+		envTitle := env.String()
+		if env.ID == "" {
+			envTitle = "无运行环境"
+		}
+		setDropdownTitle(ui.environmentToggle, envTitle)
+		ui.environmentToggle.SetEnabled(env.ID != "")
+		ui.environmentToggle.Tooltip = unison.NewTooltipWithText(envTitle)
+		ui.titleSelectors.MarkForLayoutRecursivelyUpward()
 	}
 	ui.placeUpdatePrompt()
 	swapBody := func(view *unison.Panel) {
@@ -570,9 +600,8 @@ func (ui *desktopUI) display() {
 		if ui.loginHeader.Parent() == nil {
 			ui.contents.AddChildAtIndex(ui.loginHeader, 0)
 		}
-		if ui.current != nil && ui.signingIn && ui.accountToggle.Parent() != ui.loginAccount {
-			ui.accountToggle.RemoveFromParent()
-			ui.loginAccount.AddChild(ui.accountToggle)
+		if ui.current != nil && ui.signingIn && ui.titleSelectors.Parent() != ui.loginAccount {
+			ui.loginAccount.AddChild(ui.titleSelectors)
 		}
 		ui.applyLoginDesign()
 		swapBody(ui.loginForm)
@@ -583,8 +612,8 @@ func (ui *desktopUI) display() {
 	if ui.header.Parent() == nil {
 		ui.contents.AddChildAtIndex(ui.header, 0)
 	}
-	if ui.accountToggle.Parent() != ui.accountBar {
-		ui.accountBar.AddChildAtIndex(ui.accountToggle, 0)
+	if ui.titleSelectors.Parent() != ui.accountBar {
+		ui.accountBar.AddChildAtIndex(ui.titleSelectors, 0)
 	}
 	ui.contents.SetLayout(workspaceLayout{ui: ui})
 	ui.contents.SetBorder(nil)
@@ -608,10 +637,6 @@ func (ui *desktopUI) display() {
 		} else {
 			account := ui.current
 			pane := ui.remotePane(account)
-			if len(pane.heading.Children()) > 2 {
-				pane.heading.Children()[2].RemoveFromParent()
-			}
-			pane.heading.AddChild(ui.selectEnvironmentButton(account))
 			ui.remoteSlot.AddChild(pane.panel)
 			if !pane.loaded {
 				ui.loadPane(pane, account, account.selected, "", true)
@@ -895,16 +920,12 @@ func (ui *desktopUI) newPane(account *accountView, env environment) *filePane {
 	if account != nil {
 		name, symbol = "服务器目录", iconServer
 	}
-	heading := centeredRow([]float32{.45, .24, .31}, 34)
-	pane.heading = heading
+	heading := centeredRow([]float32{1}, 34)
 	heading.SetBorder(unison.NewEmptyBorder(geom.Insets{Left: 10, Top: 7}))
 	surface(heading, desktopStrip, 7)
 	heading.AddChild(caption(name, symbol))
-	headingSpace := row(1)
-	fill(headingSpace, false)
 	pane.selectAll = fileToolbarButton("全选", "", func() { ui.selectAllFiles(pane, account, env) })
 	pane.deselect = fileToolbarButton("取消", "", func() { ui.clearSelection(pane, account, env) })
-	heading.AddChild(headingSpace)
 	pane.panel.AddChild(heading)
 	navigation := unison.NewPanel()
 	navigation.SetLayout(pathToolbarLayout{})
@@ -974,12 +995,9 @@ func (ui *desktopUI) newPane(account *accountView, env environment) *filePane {
 			if pane.loading || !pane.loaded || !filepath.IsAbs(pane.directory) {
 				return
 			}
-			command := exec.Command("explorer.exe", pane.directory)
-			if err := command.Start(); err != nil {
-				ui.notice.SetTitle("无法打开 Explorer：" + err.Error())
-				return
+			if err := openInExplorer(pane.directory); err != nil {
+				ui.notice.SetTitle(err.Error())
 			}
-			go func() { _ = command.Wait() }()
 		}))
 	}
 	actions.SetLayout(fileToolbarLayout{leading: len(actions.Children())})

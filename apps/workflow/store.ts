@@ -24,6 +24,7 @@ export type Artifact = {
   original?: boolean; conversion?: { path: string; digest: string; bytes: number };
   attempts?: number; retryAt?: number; checkPending?: boolean;
 };
+export type ArtifactReport = Artifact & { received: boolean };
 export function artifactPending(item: Artifact) {
   return item.state === 'stable' || item.state === 'queued' || item.state === 'converting' || !!item.checkPending;
 }
@@ -33,6 +34,8 @@ export function artifactCanRetry(item: Artifact) {
 export type Credit = { customer: number; key: string; limit: number; reserve: number; refreshed: number };
 export type InstanceNaming = { batch(stamp: string): string; session(directory: string, number: number): { title: string; directory: string } };
 const unpack = <T>(row: any): T => JSON.parse(String(row.data));
+const hasReceipt = `EXISTS (SELECT 1 FROM delivery_receipts r WHERE r.id=d.id AND r.digest=d.source_version
+  AND r.received>coalesce(json_extract(d.data,'$.receiptAfter'),0))`;
 function unpackBatch(row: any): Batch {
   const batch = unpack<Batch>(row);
   return { ...batch, config: savedParameters(batch.config) };
@@ -149,6 +152,15 @@ export class WorkflowStore {
   }
   saveTask(task: Task) { this.db.prepare('UPDATE tasks SET phase=?,data=? WHERE id=?').run(task.phase, JSON.stringify(task), task.id); }
   artifacts(batch: string) { return this.db.prepare('SELECT data FROM artifacts WHERE batch=? ORDER BY rowid').all(batch).map(unpack<Artifact>); }
+  artifactReports(batch: Batch): ArtifactReport[] {
+    const rows = this.db.prepare(`SELECT a.data, a.state='available' AND EXISTS (
+      SELECT 1 FROM deliveries d WHERE d.id=a.id AND d.artifact=a.id AND d.batch=a.batch AND d.customer=?
+        AND d.source_version=json_extract(a.data,'$.digest') AND json_extract(d.data,'$.state')='available'
+        AND json_extract(d.data,'$.version')=json_extract(a.data,'$.outputVersion')
+        AND json_extract(d.data,'$.path')=json_extract(a.data,'$.output') AND ${hasReceipt}
+    ) AS received FROM artifacts a WHERE a.batch=? ORDER BY a.rowid`).all(batch.customer, batch.id);
+    return rows.map(row => ({ ...unpack<Artifact>(row), received: Boolean(row.received) }));
+  }
   artifact(id: string) {
     const row = this.db.prepare('SELECT data FROM artifacts WHERE id=?').get(id);
     return row && unpack<Artifact>(row);
@@ -172,17 +184,21 @@ export class WorkflowStore {
     return row && unpack<Delivery>(row);
   }
   saveDelivery(value: Delivery, customer: number) {
+    // A reissued delivery may contain the same bytes at a different path or version.
+    const prior = this.db.prepare('SELECT max(received) AS at FROM delivery_receipts WHERE id=? AND digest=?').get(value.id, value.digest);
+    const receiptAfter = prior?.at == null ? undefined : Number(prior.at);
     const revision = Number(this.db.prepare('UPDATE revision SET value=value+1 RETURNING value').get()!.value);
     this.db.prepare(`INSERT INTO deliveries VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
       revision=excluded.revision,source_version=excluded.source_version,data=excluded.data`)
-      .run(value.id, customer, value.batch, value.id, value.digest, revision, JSON.stringify(value));
+      .run(value.id, customer, value.batch, value.id, value.digest, revision, JSON.stringify({ ...value, receiptAfter }));
   }
-  acknowledge(id: string, receiver: string, digest: string) {
+  acknowledge(item: Delivery, receiver: string) {
+    const received = Math.max(Date.now(), (item.receiptAfter ?? 0) + 1);
     this.db.prepare(`INSERT INTO delivery_receipts VALUES(?,?,?,?) ON CONFLICT(id,receiver) DO UPDATE SET digest=excluded.digest,received=excluded.received`)
-      .run(id, receiver, digest, Date.now());
+      .run(item.id, receiver, item.digest, received);
   }
   received(id: string, digest: string) {
-    return Boolean(this.db.prepare('SELECT 1 FROM delivery_receipts WHERE id=? AND digest=? LIMIT 1').get(id, digest));
+    return Boolean(this.db.prepare(`SELECT 1 FROM deliveries d WHERE d.id=? AND d.source_version=? AND ${hasReceipt}`).get(id, digest));
   }
   credits() { return this.db.prepare('SELECT data FROM credit_leases').all().map(unpack<Credit>); }
   credit(customer: number): Credit | undefined { const row = this.db.prepare('SELECT data FROM credit_leases WHERE customer=?').get(customer); return row && unpack<Credit>(row); }
@@ -200,5 +216,5 @@ export class WorkflowStore {
 }
 export type Delivery = {
   id: string; batch: string; environment: string; session: string; directory: string; path: string;
-  bytes: number; digest: string; version: string; state: 'available' | 'missing'; original?: boolean;
+  bytes: number; digest: string; version: string; state: 'available' | 'missing'; original?: boolean; receiptAfter?: number;
 };

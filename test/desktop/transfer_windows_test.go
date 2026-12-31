@@ -113,7 +113,7 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 		for i := 0; i < 160; i++ {
 			var done bool
 			screen.Do(func() {
-				done = startup == nil && !ui.checking && ui.current != nil && ui.local.loaded && ready()
+				done = startup == nil && !ui.checking && ui.current != nil && ready()
 			})
 			if done {
 				return
@@ -122,7 +122,7 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 		}
 		t.Fatalf("did not restore %s: %v", label, startup)
 	}
-	wait("two accounts", func() bool { return len(ui.accounts) == 2 })
+	wait("two accounts", func() bool { return len(ui.accounts) == 2 && ui.local.loaded })
 	closeControl := func() *unison.Button {
 		t.Helper()
 		var button *unison.Button
@@ -191,8 +191,12 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 	selectEnv := func(index int) {
 		var control, option *unison.Button
 		screen.Do(func() {
-			heading := ui.remotePane(ui.current).heading.Children()
-			control = heading[len(heading)-1].Self.(*unison.Button)
+			control = ui.environmentToggle
+			envBounds := control.RectToRoot(control.ContentRect(false))
+			userBounds := ui.accountToggle.RectToRoot(ui.accountToggle.ContentRect(false))
+			if ui.titleSelectors.Parent() != ui.accountBar || userBounds.X-envBounds.Right() != titleAccountGap {
+				t.Errorf("environment selector is not next to the account in the title bar: %v vs %v", envBounds, userBounds)
+			}
 		})
 		clickDesktopButton(t, screen, control)
 		screen.Do(func() {
@@ -201,13 +205,19 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 			}
 		})
 		if option == nil {
-			t.Fatal("click on the server directory selector did not open the menu")
+			t.Fatal("click on the title-bar environment selector did not open the menu")
 		}
 		clickDesktopButton(t, screen, option)
 		wait("environment", func() bool {
-			return ui.current.selected.ID == ui.current.environments()[index].ID && ui.remotePane(ui.current).loaded
+			return ui.current.selected.ID == ui.current.environments()[index].ID && ui.remotePane(ui.current).loaded && ui.local.loaded
 		})
 	}
+	screen.Do(func() {
+		heading := ui.remotePane(ui.current).panel.Children()[0]
+		if len(heading.Children()) != 1 {
+			t.Error("server directory still contains extra header controls")
+		}
+	})
 	folders := make(map[string]string)
 	for _, name := range []string{"alice", "bob"} {
 		selectAccount(name)
@@ -218,7 +228,7 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 				folders[ui.current.selected.ID] = dir
 				ui.loadPane(ui.local, nil, environment{}, dir, false)
 			})
-			wait(dir, func() bool { return ui.local.directory == dir })
+			wait(dir, func() bool { return ui.local.loaded && ui.local.directory == dir })
 		}
 	}
 	var tab *unison.Button
@@ -245,8 +255,28 @@ func TestDesktopRestoresSelectedEnvironmentAndLocalDirectory(t *testing.T) {
 		return true
 	})
 	wait("workspace child", func() bool { return ui.workspace.pane.entryViews["sub/child.txt"].panel != nil })
+	var envPicker, firstEnv *unison.Button
+	screen.Do(func() { envPicker = ui.environmentToggle })
+	clickDesktopButton(t, screen, envPicker)
+	screen.Do(func() {
+		if ui.accountPopup != nil && ui.popupButton == envPicker {
+			firstEnv = ui.accountPopup.Children()[0].Self.(*unison.Button)
+		}
+	})
+	if firstEnv == nil {
+		t.Fatal("workspace did not expose the global environment menu")
+	}
+	clickDesktopButton(t, screen, firstEnv)
+	wait("workspace in the newly selected environment", func() bool {
+		return ui.workspace != nil && ui.workspace.environment == "env-bob" && ui.current.selected.ID == "env-bob" &&
+			ui.workspace.pane.entryViews["first-environment.txt"].panel != nil
+	})
 	screen.Do(func() { tab = ui.fileTab })
 	clickDesktopButton(t, screen, tab)
+	wait("first environment after workspace", func() bool {
+		return ui.workspace == nil && ui.remotePane(ui.current).loaded && ui.local.loaded && ui.local.directory == folders["env-bob"]
+	})
+	selectEnv(1)
 	wait("transfer pane after workspace", func() bool {
 		return ui.workspace == nil && ui.remotePane(ui.current).loaded && ui.local.directory == folders["second-bob"]
 	})
@@ -303,8 +333,7 @@ func checkRestartedUI(t *testing.T, url, directory string) {
 			var control *unison.Button
 			var title, account string
 			screen.Do(func() {
-				heading := ui.remoteSlot.Children()[0].Children()[0]
-				control = heading.Children()[2].Self.(*unison.Button)
+				control = ui.environmentToggle
 				title = strings.TrimSpace(control.Text.String())
 				account = strings.TrimSpace(ui.accountToggle.Text.String())
 				if entry := ui.remotePane(ui.current).entries[1]; entry.Version != "second-bob" {
@@ -495,7 +524,34 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 		ui.window.SetFrameRect(geom.NewRect(frame.X, frame.Y, 1236, 696))
 	})
 	save("UI-2-file-panes-minimum")
+	var originalUser, originalLabel string
 	screen.Do(func() {
+		originalUser, originalLabel = ui.current.client.account.Username, ui.current.selected.Label
+		ui.current.client.account.Username = "很长的测试用户名用于检查顶栏截断"
+		ui.current.selected.Label = "很长的运行环境名称用于检查顶栏空间"
+		ui.update.prompt = button("检测到更新！", nil)
+		ui.update.stage = "fixture"
+		ui.display()
+		ui.contents.ValidateLayout()
+		var previousEnd float32
+		for _, control := range []*unison.Button{
+			ui.fileTab, ui.workspaceTab, ui.taskTab, ui.receiverTab, ui.settingsTab, ui.update.prompt, ui.environmentToggle, ui.accountToggle,
+		} {
+			bounds := control.RectToRoot(control.ContentRect(false))
+			_, preferred, _ := control.Sizes(geom.Size{})
+			if bounds.X < previousEnd || bounds.Width <= 0 ||
+				control != ui.environmentToggle && control != ui.accountToggle && bounds.Width < preferred.Width {
+				failure = fmt.Errorf("top-bar control was clipped or overlapped: %s (%v)", control.Text.String(), bounds)
+			}
+			previousEnd = bounds.Right()
+		}
+	})
+	save("UI-2-top-bar-long")
+	screen.Do(func() {
+		ui.current.client.account.Username, ui.current.selected.Label = originalUser, originalLabel
+		ui.update.prompt.RemoveFromParent()
+		ui.update.prompt, ui.update.stage = nil, ""
+		ui.display()
 		for _, pane := range []*filePane{ui.local, ui.remotePane(ui.current)} {
 			toolbar := pane.selectAll.Parent()
 			buttons := toolbar.Children()
@@ -521,7 +577,7 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 	}
 	screen.Do(func() { ui.setQueueCollapsed(false) })
 	screen.Do(func() {
-		ui.activeAccountButton().ClickCallback()
+		ui.accountToggle.ClickCallback()
 		if ui.accountPopup != nil {
 			menu := ui.accountPopup.Children()
 			if control, ok := menu[len(menu)-1].Self.(*unison.Button); ok {
@@ -538,9 +594,10 @@ func TestNativeTransferAccountsAndSessionRestore(t *testing.T) {
 	save("UI-3-add-account")
 	screen.Do(func() {
 		ui.contents.ValidateLayout()
-		toggle := ui.activeAccountButton()
-		if toggle == nil || toggle.Parent() != ui.loginAccount || toggle.Window() != ui.window ||
-			toggle.FrameRect().Width < 80 || ui.loginAccount.FrameRect().Width < 80 || ui.loginAccount.FrameRect().Height < 24 {
+		toggle := ui.accountToggle
+		if toggle == nil || toggle.Parent() != ui.titleSelectors || ui.titleSelectors.Parent() != ui.loginAccount ||
+			ui.environmentToggle.Parent() != ui.titleSelectors || toggle.Window() != ui.window ||
+			toggle.FrameRect().Width < 60 || ui.loginAccount.FrameRect().Width < 140 || ui.loginAccount.FrameRect().Height < 24 {
 			failure = fmt.Errorf("additional account login did not display the account switcher: header=%v slot=%v toggle=%v",
 				ui.loginHeader.FrameRect(), ui.loginAccount.FrameRect(), toggle)
 			return

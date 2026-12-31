@@ -38,14 +38,37 @@ func drawWindowEdge(canvas *unison.Canvas, rect geom.Rect) {
 	}
 }
 
+func fitDropdownTitle(control *unison.Button, title string, width float32) string {
+	display := shorten(title, 24)
+	for limit := len([]rune(display)); limit > 1 && unison.NewText(display, &control.TextDecoration).Width() > width; limit-- {
+		display = shorten(title, limit-1)
+	}
+	return display
+}
+
 func setDropdownTitle(control *unison.Button, title string) {
-	control.SetTitle(shorten(title, 24) + "    ")
+	const caretPadding = "    "
+	display := fitDropdownTitle(control, title, 116)
+	control.SetTitle(display + caretPadding)
 	interactiveButton(control)
 	draw := control.DrawCallback
 	caret := graphic("M6 9l6 6 6-6", "#43536a", 12)
+	_, preferred, _ := control.Sizes(geom.Size{})
+	labelWidth := unison.NewText(display, &control.TextDecoration).Width()
+	var fitted *unison.Text
+	var lastWidth float32
 	control.DrawCallback = func(canvas *unison.Canvas, rect geom.Rect) {
-		draw(canvas, rect)
 		bounds := control.ContentRect(false)
+		original := control.Text
+		if bounds.Width < preferred.Width {
+			if fitted == nil || lastWidth != bounds.Width {
+				fitted = unison.NewText(fitDropdownTitle(control, title, labelWidth+bounds.Width-preferred.Width)+caretPadding, &control.TextDecoration)
+				lastWidth = bounds.Width
+			}
+			control.Text = fitted
+		}
+		draw(canvas, rect)
+		control.Text = original
 		caret.DrawInRect(canvas, geom.NewRect(bounds.Right()-20, bounds.Y+(bounds.Height-12)/2, 12, 12), nil, nil)
 	}
 }

@@ -187,6 +187,28 @@ func (r *imageReceiver) snapshot(key string) (root, problem string, records []im
 	return
 }
 
+func (r *imageReceiver) openDirectory(client *webClient, open func(string) error) error {
+	r.mu.Lock()
+	var root string
+	if profile := r.profiles[receiverKey(client)]; profile != nil {
+		root = profile.Root
+	}
+	r.mu.Unlock()
+	if !filepath.IsAbs(root) {
+		return errors.New("当前账号没有有效的接收目录")
+	}
+	folder, err := os.Open(root)
+	if err != nil {
+		return fmt.Errorf("无法访问接收目录：%w", err)
+	}
+	_, err = folder.ReadDir(1)
+	_ = folder.Close()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("无法读取接收目录：%w", err)
+	}
+	return open(root)
+}
+
 func (r *imageReceiver) attach(client *webClient) {
 	if r == nil {
 		return
@@ -294,10 +316,10 @@ func (r *imageReceiver) poll(ctx context.Context, key string, client *webClient)
 		if item.State == "missing" || item.Status == "已跳过" || item.Status == "路径不可用" || item.Acknowledged {
 			continue
 		}
-		previous := item.Status
-		item.Status, item.Error = "正在传输", ""
-		if previous == "传输中断" {
-			item.Status = "恢复传输"
+		if item.Status == "传输中断" {
+			item.Status, item.Error = "恢复传输", ""
+		} else if item.Status != "本地已接收" {
+			item.Status, item.Error = "正在传输", ""
 		}
 		if !r.update(key, item) {
 			continue
@@ -310,18 +332,23 @@ func (r *imageReceiver) poll(ctx context.Context, key string, client *webClient)
 			r.update(key, item)
 			continue
 		}
-		item.Received, item.Status = received, "本地已接收"
+		if item.Received == "" {
+			item.Received = received
+		}
+		item.Status = "本地已接收"
 		if !r.update(key, item) {
 			continue
 		}
 		request, cancel = context.WithTimeout(ctx, 15*time.Second)
 		err = client.json(request, http.MethodPut, "/workflow/api/deliveries/"+item.ID+"/receipt", nil,
-			map[string]string{"receiver": receiver, "digest": item.Digest}, &struct{}{})
+			map[string]string{"receiver": receiver, "digest": item.Digest, "version": item.Version}, &struct{}{})
 		cancel()
-		if err == nil {
-			item.Acknowledged = true
-			r.update(key, item)
+		item.Acknowledged = err == nil
+		item.Error = ""
+		if err != nil {
+			item.Error = "服务器回执同步失败：" + err.Error()
 		}
+		r.update(key, item)
 	}
 	return nil
 }
@@ -349,6 +376,9 @@ func (r *imageReceiver) merge(key string, cursor int64, items []imageDelivery) (
 			continue
 		}
 		if exists && item.Digest == prior.Digest && item.Version == prior.Version && item.Path == prior.Path && prior.Status != "服务器文件已不存在" {
+			if item.Cursor != prior.Cursor {
+				prior.Acknowledged = false
+			}
 			prior.imageDelivery = item
 			profile.Items[item.ID] = prior
 			continue
@@ -399,7 +429,7 @@ func (r *imageReceiver) update(key string, item imageReceipt) bool {
 	defer r.mu.Unlock()
 	profile := r.profiles[key]
 	prior := profile.Items[item.ID]
-	if prior.Digest != item.Digest || prior.Version != item.Version || prior.Status == "已跳过" || prior.State != item.State {
+	if prior.Digest != item.Digest || prior.Version != item.Version || prior.Cursor != item.Cursor || prior.Status == "已跳过" || prior.State != item.State {
 		return false
 	}
 	profile.Items[item.ID] = item

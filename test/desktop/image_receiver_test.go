@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -213,5 +214,144 @@ func TestReceiverPathsWrapWithoutTruncating(t *testing.T) {
 		if rendered.String() != path {
 			t.Fatalf("路径显示不完整: %q", rendered.String())
 		}
+	}
+}
+
+func TestReceiverExplorerButtonUsesCurrentAccountsConfiguredRoot(t *testing.T) {
+	client, err := newWebClient("https://receiver.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.account.ID, client.account.Username = 15, "first"
+	other, unconfigured := *client, *client
+	other.account.ID, other.account.Username = 16, "second"
+	unconfigured.account.ID = 17
+	receiver, err := loadImageReceiver(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstRoot := filepath.Join(t.TempDir(), "第一个 接收目录")
+	secondRoot := filepath.Join(t.TempDir(), "第二个 接收目录")
+	for owner, root := range map[*webClient]string{client: firstRoot, &other: secondRoot} {
+		if err := os.Mkdir(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := receiver.configure(owner, root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ui := &desktopUI{receiver: receiver, receiverRows: row(1)}
+	toolbar := func(account *webClient) []*unison.Panel {
+		ui.current = &accountView{client: account}
+		ui.drawReceiver()
+		return ui.receiverRows.Children()[0].Children()
+	}
+	title := func(panel *unison.Panel) string { return panel.Self.(*unison.Button).Text.String() }
+	if controls := toolbar(&unconfigured); len(controls) != 2 || title(controls[1]) != "选择目录" {
+		t.Fatal("未配置的账号必须只提供选择目录入口")
+	}
+	controls := toolbar(client)
+	if len(controls) != 3 || title(controls[1]) != "打开接收目录" || title(controls[2]) != "更改接收目录" ||
+		controls[1].Self.(*unison.Button).BackgroundInk != unison.RGB(255, 222, 105) {
+		t.Fatal("黄色快捷按钮应位于更改接收目录的相邻左侧")
+	}
+	var opened string
+	open := func(target string) error { opened = target; return nil }
+	if err := receiver.openDirectory(client, open); err != nil || opened != firstRoot {
+		t.Fatalf("首个账号的打开路径错误: %q, %v", opened, err)
+	}
+	if err := receiver.openDirectory(&other, open); err != nil || opened != secondRoot {
+		t.Fatalf("切换账号后必须打开对应的接收根目录: %q, %v", opened, err)
+	}
+	if err := receiver.openDirectory(&unconfigured, open); err == nil {
+		t.Fatal("未配置时不应打开任何账号的目录")
+	}
+	launchFailure := errors.New("fixture Explorer launch failure")
+	if err := receiver.openDirectory(client, func(string) error { return launchFailure }); !errors.Is(err, launchFailure) {
+		t.Fatalf("启动失败原因丢失: %v", err)
+	}
+	if err := os.Remove(firstRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := receiver.openDirectory(client, open); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("目录已不存在时应说明原因: %v", err)
+	}
+}
+
+func TestReceiverRetriesUnconfirmedReceiptWithoutDownloadingAgain(t *testing.T) {
+	content := []byte("verified local image bytes")
+	item := imageDelivery{ID: strings.Repeat("d", 64), Digest: fmt.Sprintf("%x", sha256.Sum256(content)),
+		Path: "批次/会话-1/图片.jpg", Directory: "批次/会话-1", Cursor: 1,
+		State: "available", Version: "fixture-v1", Bytes: int64(len(content))}
+	var downloads, receipts atomic.Int32
+	var receiverID string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch req.URL.Path {
+		case "/workflow/api/deliveries":
+			var items []imageDelivery
+			if req.URL.Query().Get("after") == "0" {
+				items = []imageDelivery{item}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "cursor": item.Cursor})
+		case "/workflow/api/deliveries/" + item.ID + "/file":
+			downloads.Add(1)
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(content)-1, len(content)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(content)
+		case "/workflow/api/deliveries/" + item.ID + "/receipt":
+			var data map[string]string
+			if err := json.NewDecoder(req.Body).Decode(&data); err != nil || data["digest"] != item.Digest || data["version"] != item.Version || data["receiver"] != receiverID {
+				t.Errorf("错误的回执参数: %v, %v", data, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if receipts.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"fixture receipt unavailable"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer server.Close()
+	client, err := newWebClient(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.account.ID = 3
+	state := t.TempDir()
+	receiver, err := loadImageReceiver(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, key := t.TempDir(), receiverKey(client)
+	if err := receiver.configure(client, root); err != nil {
+		t.Fatal(err)
+	}
+	receiverID = receiver.profiles[key].Receiver
+	if err := receiver.poll(context.Background(), key, client); err != nil {
+		t.Fatal(err)
+	}
+	_, _, items := receiver.snapshot(key)
+	if len(items) != 1 || items[0].Received == "" || items[0].Acknowledged || !strings.Contains(items[0].Error, "fixture receipt unavailable") {
+		t.Fatalf("落盘成功且回执失败时必须保留待同步的接收记录: %+v", items)
+	}
+	actual, err := os.ReadFile(filepath.Join(root, items[0].Target))
+	if err != nil || string(actual) != string(content) {
+		t.Fatalf("本地文件应保留已核对的内容: %q, %v", actual, err)
+	}
+	receiver, err = loadImageReceiver(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := receiver.poll(context.Background(), key, client); err != nil {
+		t.Fatal(err)
+	}
+	_, _, synced := receiver.snapshot(key)
+	if len(synced) != 1 || !synced[0].Acknowledged || synced[0].Error != "" || downloads.Load() != 1 || receipts.Load() != 2 {
+		t.Fatalf("重启后应补报回执并复用本地文件: %+v, 下载 %d 次, 回执 %d 次", synced, downloads.Load(), receipts.Load())
 	}
 }

@@ -200,6 +200,10 @@ func fakeDesktopAPI(t *testing.T, multiple ...bool) *httptest.Server {
 		case "/api/sessions":
 			w.Write([]byte(`{"sessions":[{"id":"plain","title":"No workspace"},{"id":"session","title":"Project","workspace":"333"}]}`))
 		case "/api/sessions/session/workspace-files":
+			if requested == "env-bob" && len(multiple) > 0 && multiple[0] {
+				w.Write([]byte(`{"workspace":"333","revision":"first-environment","files":[{"name":"first-environment.txt"}]}`))
+				return
+			}
 			if requested != "second-bob" {
 				http.Error(w, "wrong environment", 403)
 				return

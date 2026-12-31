@@ -24,7 +24,7 @@ func (loginHeaderLayout) LayoutSizes(_ *unison.Panel, hint geom.Size) (geom.Size
 func (loginHeaderLayout) PerformLayout(panel *unison.Panel) {
 	area := panel.ContentRect(false)
 	children := panel.Children()
-	const padding = 13
+	const padding = workspaceTitleGap
 	place := func(child *unison.Panel, x, width, height float32) {
 		height = min(height, area.Height)
 		child.SetFrameRect(geom.NewRect(x, area.Y+(area.Height-height)/2, width, height))

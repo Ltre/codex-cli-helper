@@ -174,14 +174,14 @@ func (ui *desktopUI) drawReceiver() {
 	var signature strings.Builder
 	fmt.Fprint(&signature, receiverKey(client), root, problem)
 	for _, item := range records {
-		fmt.Fprint(&signature, item.ID, item.Cursor, item.Status, item.Error, item.Received)
+		fmt.Fprint(&signature, item.ID, item.Cursor, item.Status, item.Error, item.Received, item.Acknowledged)
 	}
 	if signature.String() == ui.receiverSignature {
 		return
 	}
 	ui.receiverSignature = signature.String()
 	rows.RemoveAllChildren()
-	action := row(2)
+	action := row(3)
 	fill(action, false)
 	if root == "" {
 		action.AddChild(receiverLine("请先为 " + client.account.Username + " 选择接收基准目录。"))
@@ -191,6 +191,16 @@ func (ui *desktopUI) drawReceiver() {
 		return
 	}
 	action.AddChild(receiverLine(client.account.Username + " · " + root))
+	open := button("打开接收目录", func() {
+		if ui.current == nil || ui.current.client != client {
+			return
+		}
+		if err := ui.receiver.openDirectory(client, openInExplorer); err != nil {
+			ui.openDialog("无法打开接收目录", "", receiverText(err.Error(), desktopText), "关闭", nil)
+		}
+	})
+	open.BackgroundInk, open.EdgeInk = unison.RGB(255, 222, 105), unison.RGB(181, 126, 24)
+	action.AddChild(open)
 	action.AddChild(button("更改接收目录", func() { ui.configureReceiver(client, root) }))
 	rows.AddChild(action)
 	if problem != "" {
@@ -212,7 +222,11 @@ func (ui *desktopUI) drawReceiver() {
 			description += " · 原图"
 		}
 		entry.AddChild(receiverLine(description))
-		status := label(item.Status)
+		statusText := item.Status
+		if item.Status == "本地已接收" && !item.Acknowledged {
+			statusText += " · 回执待同步"
+		}
+		status := label(statusText)
 		if item.Error != "" {
 			status.Tooltip = unison.NewTooltipWithText(item.Error)
 		}

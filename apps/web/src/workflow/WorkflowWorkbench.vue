@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import WorkflowParameters from './WorkflowParameters.vue';
 import { overrideKeys, type ModelOption, type Override, type Template } from '../../../workflow/config';
-import type { Artifact, Batch, Task } from '../../../workflow/store';
+import type { Artifact, ArtifactReport, Batch, Task } from '../../../workflow/store';
 import { displayTime } from '../display-time';
 import { cancelled } from '../browser-state';
 
@@ -12,7 +12,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: []; session: [environment: string, id: string]; directory: [environment: string, path: string] }>();
 const config = ref<{ enabled: boolean; defaults: Template; overrides: Override[]; environments: { id: string; label: string }[] }>();
-const batches = ref<Batch[]>([]), report = ref<{ instance: Batch; tasks: Task[]; artifacts: Artifact[] }>();
+const batches = ref<Batch[]>([]), report = ref<{ instance: Batch; tasks: Task[]; artifacts: ArtifactReport[] }>();
 const focused = ref(''), tab = ref('all'), editor = ref(false), pending = ref(false), error = ref(''), readError = ref('');
 const draft = ref<Template>(), environment = ref(''), requestId = ref('');
 const editorMode = ref<'create' | 'view' | 'template'>('create'), templateList = ref(false);
@@ -43,9 +43,10 @@ const retryProgress = computed(() => {
   return { total: ids.size, done: done.length, originals: done.filter(item => item.original).length,
     failed: done.filter(item => item.state === 'failed' || item.stepError || item.state === 'missing').length };
 });
-function artifactLabel(item: Artifact) {
+function artifactLabel(item: ArtifactReport) {
   if (item.checkPending) return '等待成品检查';
   if (item.stepError) return '成品检查未通过';
+  if (item.state === 'available' && item.received) return item.original ? '原图已接收' : '本地已接收';
   if (item.original && item.state === 'available') return '原图已加入交付队列';
   if (item.original && item.state === 'processed') return '原图待检查和交付';
   if (item.state === 'failed') return '需要重新处理';

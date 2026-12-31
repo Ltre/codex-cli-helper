@@ -81,7 +81,7 @@ function clientRoutes(app: FastifyInstance, engine: WorkflowEngine) {
   app.get<{ Params: { id: string } }>('/instances/:id', request => {
     const instance = store.batch(viewer(request).id, request.params.id);
     need(instance, '工作流不存在', 404);
-    return { instance, tasks: store.tasks(instance.id), artifacts: store.artifacts(instance.id) };
+    return { instance, tasks: store.tasks(instance.id), artifacts: store.artifactReports(instance) };
   });
   app.post<{ Params: { id: string }; Body: { action: string; task?: string; value?: string } }>('/instances/:id/actions', request => {
     const { action, task, value } = request.body ?? {};
@@ -126,11 +126,15 @@ function clientRoutes(app: FastifyInstance, engine: WorkflowEngine) {
     return reply.code(206).header('Content-Range', range).header('Content-Length', item.bytes - offset)
       .header('Content-Disposition', 'attachment').type('application/octet-stream').send(stream);
   });
-  app.put<{ Params: { id: string }; Body: { receiver: string; digest: string } }>('/deliveries/:id/receipt', request => {
-    const account = viewer(request).id, item = store.delivery(account, request.params.id);
-    const { receiver, digest } = request.body ?? {};
-    need(typeof receiver === 'string' && uuidPattern.test(receiver) && item && item.digest === digest, '接收记录版本无效', 409);
-    store.acknowledge(item.id, receiver, digest);
+  app.put<{ Params: { id: string }; Body: { receiver: string; digest: string; version?: string } }>('/deliveries/:id/receipt', request => {
+    const account = viewer(request).id;
+    const { receiver, digest, version } = request.body ?? {};
+    need(typeof receiver === 'string' && uuidPattern.test(receiver), '无效的接收器 ID', 409);
+    store.transaction(() => {
+      const item = store.delivery(account, request.params.id);
+      need(item?.state === 'available' && item.digest === digest && (version === undefined || item.version === version), '接收记录版本无效', 409);
+      store.acknowledge(item, receiver);
+    });
     return { ok: true };
   });
   app.delete<{ Params: { id: string }; Body: { path?: string; directory?: boolean; version?: string } }>('/deliveries/:id', request => {

@@ -29,6 +29,7 @@ func (layout workspaceLayout) PerformLayout(panel *unison.Panel) {
 		top = 113 * scale
 	}
 	ui.header.SetFrameRect(geom.NewRect(0, 0, area.Width, headerHeight))
+	ui.header.ValidateLayout()
 	margin := area.Width * 19 / 1648
 	ui.body.SetFrameRect(geom.NewRect(margin, top, max(0, area.Width-2*margin), max(0, area.Height-top-margin)))
 	ui.layoutAccountPopup(area, headerHeight)
@@ -39,26 +40,23 @@ func (ui *desktopUI) layoutAccountPopup(area geom.Rect, headerHeight float32) {
 	if ui.accountPopup == nil {
 		return
 	}
-	_, size, _ := ui.accountPopup.Sizes(geom.NewSize(234, 0))
-	button := ui.activeAccountButton()
-	anchor := geom.Rect{}
-	if button != nil {
-		anchor = button.RectToRoot(button.ContentRect(false))
+	width := min(234, area.Width)
+	_, size, _ := ui.accountPopup.Sizes(geom.NewSize(width, 0))
+	x, y := area.X, headerHeight+3
+	if button := ui.popupButton; button != nil {
+		button.Parent().ValidateLayout()
+		x = button.RectToRoot(button.ContentRect(false)).Right() - width
 	}
-	x, y := max(0, min(anchor.Right()-234, area.Width-238)), headerHeight+3
 	if ui.popupAnchor != nil {
-		x = max(0, min(ui.popupAnchor.X, area.Width-238))
-		y = max(0, min(ui.popupAnchor.Y, area.Height-size.Height-4))
+		x, y = ui.popupAnchor.X, ui.popupAnchor.Y
 	}
-	ui.accountPopup.SetFrameRect(geom.NewRect(x, y, 234, size.Height))
+	x = max(area.X, min(x, area.Right()-width-4))
+	y = max(area.Y, min(y, area.Bottom()-size.Height-4))
+	ui.accountPopup.SetFrameRect(geom.NewRect(x, y, width, size.Height))
 }
 
-func (ui *desktopUI) activeAccountButton() *unison.Button {
-	return ui.accountToggle
-}
-
-func (ui *desktopUI) accountButtonContains(where geom.Point) bool {
-	button := ui.activeAccountButton()
+func (ui *desktopUI) popupButtonContains(where geom.Point) bool {
+	button := ui.popupButton
 	return button != nil && where.In(button.RectToRoot(button.ContentRect(false)))
 }
 
@@ -67,19 +65,75 @@ func (ui *desktopUI) closeAccountPopup() {
 		ui.accountPopup.RemoveFromParent()
 		ui.accountPopup = nil
 		ui.popupAnchor = nil
+		ui.popupButton = nil
 		ui.contents.MarkForRedraw()
 	}
 }
 
-func (ui *desktopUI) openAccountPopup() {
-	if ui.accountPopup != nil {
-		ui.closeAccountPopup()
-		return
+func (ui *desktopUI) toggleTitlePopup(button *unison.Button) *unison.Panel {
+	wasOpen := ui.popupButton == button
+	ui.closeAccountPopup()
+	if wasOpen {
+		return nil
 	}
 	popup := row(1)
 	popup.SetLayout(&unison.FlexLayout{Columns: 1, VSpacing: 3})
 	popup.SetBorder(unison.NewCompoundBorder(unison.NewLineBorder(desktopLine, geom.NewUniformSize(10), geom.NewUniformInsets(1), false), unison.NewEmptyBorder(geom.NewUniformInsets(6))))
 	surface(popup, desktopCard, 10)
+	popup.KeyDownCallback = func(key unison.KeyCode, _ mod.Modifiers, _ bool) bool {
+		if key == unison.KeyEscape {
+			ui.closeAccountPopup()
+			return true
+		}
+		return false
+	}
+	ui.accountPopup, ui.popupButton = popup, button
+	ui.contents.AddChildAtIndex(popup, 0)
+	ui.contents.MarkForLayoutAndRedraw()
+	return popup
+}
+
+func (ui *desktopUI) openEnvironmentPopup() {
+	account := ui.current
+	if account == nil || account.selected.ID == "" {
+		return
+	}
+	popup := ui.toggleTitlePopup(ui.environmentToggle)
+	if popup == nil {
+		return
+	}
+	for _, env := range account.environments() {
+		title := shorten(env.String(), 15)
+		selected := env.ID == account.selected.ID
+		if selected {
+			title += "  ✓"
+		}
+		option := button(title, func() {
+			if ui.current != account {
+				return
+			}
+			ui.chooseEnvironment(account, env)
+			if ui.workspace != nil && ui.workspace.environment != ui.current.selected.ID {
+				ui.openWorkspace()
+				return
+			}
+			ui.display()
+		})
+		option.Tooltip = unison.NewTooltipWithText(env.String())
+		option.HAlign = align.Start
+		if selected {
+			option.BackgroundInk, option.EdgeInk = selectionColor, selectionColor
+		}
+		fill(option, false)
+		popup.AddChild(option)
+	}
+}
+
+func (ui *desktopUI) openAccountPopup() {
+	popup := ui.toggleTitlePopup(ui.accountToggle)
+	if popup == nil {
+		return
+	}
 	colors := []color.NRGBA{{R: 8, G: 97, B: 255, A: 255}, {R: 111, G: 60, B: 234, A: 255}, {R: 27, G: 169, B: 101, A: 255}}
 	for index, account := range ui.accounts {
 		title := account.client.account.Username
@@ -109,16 +163,6 @@ func (ui *desktopUI) openAccountPopup() {
 		fill(key, false)
 		popup.AddChild(key)
 	}
-	popup.KeyDownCallback = func(key unison.KeyCode, _ mod.Modifiers, _ bool) bool {
-		if key == unison.KeyEscape {
-			ui.closeAccountPopup()
-			return true
-		}
-		return false
-	}
-	ui.accountPopup = popup
-	ui.contents.AddChildAtIndex(popup, 0)
-	ui.contents.MarkForLayoutAndRedraw()
 }
 
 func (ui *desktopUI) visibleTasks() []*queuedTask {

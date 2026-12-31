@@ -138,45 +138,6 @@ func (filePaneLayout) PerformLayout(panel *unison.Panel) {
 	}
 }
 
-func (ui *desktopUI) selectEnvironmentButton(account *accountView) *unison.Button {
-	control := button("", nil)
-	control.Font = unison.SystemFont.Face().Font(12)
-	control.Drawable = graphic(iconServer, "#44587a", 15)
-	control.HAlign = align.Start
-	control.CornerRadius = geom.NewUniformSize(7)
-	setDropdownTitle(control, shorten(account.selected.String(), 13))
-	control.Tooltip = unison.NewTooltipWithText(account.selected.String())
-	control.ClickCallback = func() {
-		ui.closeAccountPopup()
-		popup := row(1)
-		popup.SetBorder(unison.NewCompoundBorder(unison.NewLineBorder(desktopLine, geom.NewUniformSize(8), geom.NewUniformInsets(1), false), unison.NewEmptyBorder(geom.NewUniformInsets(5))))
-		surface(popup, desktopCard, 8)
-		for _, env := range account.environments() {
-			title := shorten(env.String(), 15)
-			if env.ID == account.selected.ID {
-				title += "  ✓"
-			}
-			key := button(title, func() {
-				ui.chooseEnvironment(account, env)
-				ui.display()
-			})
-			key.Tooltip = unison.NewTooltipWithText(env.String())
-			key.HAlign = align.Start
-			if env.ID == account.selected.ID {
-				key.BackgroundInk, key.EdgeInk = selectionColor, selectionColor
-			}
-			fill(key, false)
-			popup.AddChild(key)
-		}
-		bounds := control.RectToRoot(control.ContentRect(false))
-		anchor := geom.NewPoint(bounds.Right()-234, bounds.Bottom()+6)
-		ui.accountPopup, ui.popupAnchor = popup, &anchor
-		ui.contents.AddChildAtIndex(popup, 0)
-		ui.contents.MarkForLayoutAndRedraw()
-	}
-	return control
-}
-
 func (ui *desktopUI) thumbnail(pane *filePane, account *accountView, env environment, entry fileInfo, size float32) unison.Drawable {
 	var key string
 	ext := strings.ToLower(filepath.Ext(entry.Name))

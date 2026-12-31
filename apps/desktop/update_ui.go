@@ -78,7 +78,8 @@ func (ui *desktopUI) placeUpdatePrompt() {
 	}
 	if space != nil && u.prompt.Parent() != space {
 		space.AddChild(u.prompt)
-		ui.contents.MarkForLayoutAndRedraw()
+		space.MarkForLayoutRecursivelyUpward()
+		ui.contents.MarkForRedraw()
 	}
 }
 

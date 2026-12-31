@@ -10,7 +10,7 @@ import Fastify from 'fastify';
 import { CoreHttp } from '../apps/workflow/core-http.js';
 import { defaultSettings, defaultTemplate, savedSettings, template } from '../apps/workflow/config.js';
 import { WorkflowEngine } from '../apps/workflow/engine.js';
-import { type Artifact, WorkflowStore } from '../apps/workflow/store.js';
+import { type Artifact, type ArtifactReport, WorkflowStore } from '../apps/workflow/store.js';
 import { applySteps, eligible } from '../apps/workflow/steps.js';
 import { Accounts } from '../apps/server/accounts.js';
 import { gateway } from '../apps/server/gateway.js';
@@ -319,6 +319,65 @@ test('批量扫描以实际图像编码转换，逐张下载成品和原图，�
   assert.deepEqual(newer.map(item => item.path), [`${task.directory}/无法转码.jpg`]);
   assert.ok(!newer[0].original && !files.has(denied));
   assert.deepEqual(files.get(damaged)?.content, raw);
+});
+
+test('实例详情按账号、产物和当前交付版本反映历史或新提交的真实回执', async t => {
+  let close = async () => {};
+  t.after(() => close());
+  const { store, engine, state, api } = await workflowFixture(t, 1000);
+  const app = Fastify();
+  const extension = await workflow.open({ storage: state, api, credential: 'fixture-credential', audience: 'client' });
+  app.addHook('preHandler', async request => { request[extensionViewer] = { id: Number(request.headers['x-fixture-customer'] ?? 1), admin: false }; });
+  const scheduler = t.mock.method(WorkflowEngine.prototype, 'start', () => {});
+  extension.routes(app);
+  scheduler.mock.restore();
+  close = async () => { await app.close(); await extension.close(); };
+  const first = await engine.create(1, randomUUID(), env, { ...plan, sessionCount: 2 });
+  const other = await engine.create(1, randomUUID(), env, plan);
+  const digest = 'a'.repeat(64), receiver = randomUUID();
+  const stage = (task: ReturnType<WorkflowStore['tasks']>[number]) => {
+    const id = randomUUID(), output = `${task.directory}/图片.jpg`;
+    const item: Artifact = { id, batch: task.batch, task: task.id, source: output, output, outputVersion: 'v1',
+      version: 'v1', digest, bytes: 25, size: 25, observed: Date.now(), state: 'available' };
+    const delivery = { id, batch: task.batch, environment: env, session: randomUUID(), path: output, directory: task.directory,
+      version: 'v1', digest, bytes: 25, state: 'available' as const };
+    store.saveArtifact(item);
+    store.saveDelivery(delivery, 1);
+    return { item, delivery };
+  };
+  const [prior, pending] = store.tasks(first.id).map(stage), isolated = stage(store.tasks(other.id)[0]);
+  // A receipt already persisted by the previous release, before the status was exposed in Web.
+  store.db.prepare('INSERT INTO delivery_receipts VALUES(?,?,?,?)').run(prior.item.id, receiver, digest, Date.now());
+  const detail = (id: string, account = 1) => app.inject({ url: `/instances/${id}`, headers: { 'x-fixture-customer': String(account) } });
+  const receipt = (id: string, data: { receiver: string; digest: string; version: string } = { receiver, digest, version: 'v1' }, account = 1) => app.inject({ url: `/deliveries/${id}/receipt`,
+    method: 'PUT', payload: data, headers: { 'x-fixture-customer': String(account) } });
+  const reports = async (id: string) => (await detail(id)).json().artifacts as ArtifactReport[];
+  const states = async () => (await reports(first.id)).map(row => row.received);
+  assert.deepEqual(await states(), [true, false]);
+  assert.equal((await reports(other.id))[0].received, false);
+  assert.equal((await detail(first.id, 2)).statusCode, 404);
+  assert.equal((await receipt(pending.item.id, undefined, 2)).statusCode, 409);
+  assert.equal((await receipt(pending.item.id, { receiver: 'invalid', digest, version: 'v1' })).statusCode, 409);
+  assert.equal((await receipt(pending.item.id, { receiver, digest: 'b'.repeat(64), version: 'v1' })).statusCode, 409);
+  assert.deepEqual(await states(), [true, false]);
+  assert.equal((await receipt(pending.item.id)).statusCode, 200);
+  assert.equal((await receipt(pending.item.id, { receiver: randomUUID(), digest, version: 'v1' })).statusCode, 200);
+  assert.deepEqual(await states(), [true, true]);
+  assert.equal((await reports(other.id))[0].received, false);
+  assert.equal(store.artifact(pending.item.id)?.state, 'available');
+  assert.equal((await app.inject('/deliveries')).json().items.length, 3, '另一个客户端仍可下载这些文件');
+
+  const replacement = { ...pending.delivery, path: `${pending.delivery.directory}/更新的图片.jpg`, version: 'v2' };
+  store.saveArtifact({ ...pending.item, output: replacement.path, outputVersion: replacement.version });
+  store.saveDelivery(replacement, 1);
+  assert.deepEqual(await states(), [true, false], '同摘要的重发文件仍需重新确认接收');
+  assert.equal((await receipt(pending.item.id)).statusCode, 409);
+  assert.equal((await receipt(pending.item.id, { receiver, digest, version: 'v2' })).statusCode, 200);
+  assert.deepEqual(await states(), [true, true]);
+  store.saveDelivery({ ...replacement, state: 'missing' }, 1);
+  assert.equal((await receipt(pending.item.id, { receiver, digest, version: 'v2' })).statusCode, 409);
+  assert.deepEqual(await states(), [true, false]);
+  assert.equal((await reports(other.id))[0].id, isolated.item.id);
 });
 
 test('槽位按基础、公共备用、一次性顺序分配，超时转购能从断点恢复', async t => {

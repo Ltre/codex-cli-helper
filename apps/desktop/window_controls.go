@@ -11,7 +11,11 @@ import (
 
 var minimumWindow = geom.NewSize(1236, 696)
 
-const workspaceTitleGap float32 = 16
+const (
+	workspaceTitleGap float32 = 8
+	titleAccountGap   float32 = 5
+	titleSelectorMin  float32 = 64
+)
 
 type workspaceTitleLayout struct{}
 
@@ -39,33 +43,44 @@ func (workspaceTitleLayout) PerformLayout(panel *unison.Panel) {
 	right -= workspaceTitleGap
 	left := area.X
 	accountBar, spacer := children[tail+1], children[tail]
-	for _, child := range children[:tail] {
-		_, size, _ := child.Sizes(geom.Size{})
-		width := max(0, min(size.Width, right-left))
-		placeTitleItem(child, area, left, width)
-		left += width + workspaceTitleGap
-	}
-	_, accountSize, _ := accountBar.Sizes(geom.Size{})
+	accountMin, accountSize, _ := accountBar.Sizes(geom.Size{})
 	_, spacerSize, _ := spacer.Sizes(geom.Size{})
-	accountWidth := max(0, min(accountSize.Width, right-left-spacerSize.Width))
+	navigationWidth := float32(0)
+	for _, child := range children[:tail] {
+		_, preferred, _ := child.Sizes(geom.Size{})
+		navigationWidth += preferred.Width
+	}
+	available := right - left - navigationWidth - spacerSize.Width - titleAccountGap
+	gap := min(workspaceTitleGap, max(4, (available-accountSize.Width)/float32(tail)))
+	accountWidth := max(0, min(accountSize.Width, right-left, max(accountMin.Width, available-gap*float32(tail))))
 	accountX := right - accountWidth
 	placeTitleItem(accountBar, area, accountX, accountWidth)
-	spacer.SetFrameRect(geom.NewRect(left, area.Y, max(0, accountX-left-workspaceTitleGap), area.Height))
+	spacerRight := accountX - titleAccountGap
+	navigationRight := max(left, spacerRight-spacerSize.Width-gap)
+	for _, child := range children[:tail] {
+		_, size, _ := child.Sizes(geom.Size{})
+		width := max(0, min(size.Width, navigationRight-left))
+		placeTitleItem(child, area, left, width)
+		left = min(navigationRight+gap, left+width+gap)
+	}
+	spacer.SetFrameRect(geom.NewRect(left, area.Y, max(0, spacerRight-left), area.Height))
 }
 
 type titleAccountLayout struct{}
 
 func (titleAccountLayout) LayoutSizes(panel *unison.Panel, _ geom.Size) (geom.Size, geom.Size, geom.Size) {
-	size := geom.Size{}
+	minimum, size := geom.Size{}, geom.Size{}
 	for index, child := range panel.Children() {
-		_, preferred, _ := child.Sizes(geom.Size{})
+		childMin, preferred, _ := child.Sizes(geom.Size{})
+		minimum.Width += childMin.Width
 		size.Width += preferred.Width
 		if index > 0 {
-			size.Width += 8
+			minimum.Width += titleAccountGap
+			size.Width += titleAccountGap
 		}
 		size.Height = max(size.Height, preferred.Height)
 	}
-	return geom.Size{}, size, unison.MaxSize(size)
+	return minimum, size, unison.MaxSize(size)
 }
 
 func (titleAccountLayout) PerformLayout(panel *unison.Panel) {
@@ -80,9 +95,31 @@ func (titleAccountLayout) PerformLayout(panel *unison.Panel) {
 		width := max(0, min(preferred.Width, right-area.X))
 		right -= width
 		placeTitleItem(children[index], area, right, width)
-		right -= 8
+		right -= titleAccountGap
 	}
 	placeTitleItem(children[0], area, area.X, right-area.X)
+}
+
+type titleSelectorsLayout struct{}
+
+func (titleSelectorsLayout) LayoutSizes(panel *unison.Panel, _ geom.Size) (geom.Size, geom.Size, geom.Size) {
+	children := panel.Children()
+	_, left, _ := children[0].Sizes(geom.Size{})
+	_, right, _ := children[1].Sizes(geom.Size{})
+	size := geom.NewSize(left.Width+right.Width+titleAccountGap, max(left.Height, right.Height))
+	minimum := geom.NewSize(min(titleSelectorMin, left.Width)+min(titleSelectorMin, right.Width)+titleAccountGap, size.Height)
+	return minimum, size, unison.MaxSize(size)
+}
+
+func (titleSelectorsLayout) PerformLayout(panel *unison.Panel) {
+	area := panel.ContentRect(false)
+	children := panel.Children()
+	_, left, _ := children[0].Sizes(geom.Size{})
+	_, right, _ := children[1].Sizes(geom.Size{})
+	width := max(0, area.Width-titleAccountGap)
+	leftWidth := min(left.Width, max(width/2, width-right.Width))
+	placeTitleItem(children[0], area, area.X, leftWidth)
+	placeTitleItem(children[1], area, area.X+leftWidth+titleAccountGap, min(right.Width, width-leftWidth))
 }
 
 func (ui *desktopUI) toggleMaximize() {
@@ -115,7 +152,7 @@ func (ui *desktopUI) refreshMaximizeIcons() {
 
 func (ui *desktopUI) windowControls() *unison.Panel {
 	controls := row(4)
-	controls.SetLayout(&unison.FlexLayout{Columns: 4, HSpacing: 12, VAlign: align.Middle})
+	controls.SetLayout(&unison.FlexLayout{Columns: 4, HSpacing: 8, VAlign: align.Middle})
 	divider := designRow([]float32{1}, 20)
 	divider.SetLayoutData(&unison.FlexLayoutData{SizeHint: geom.NewSize(1, 20)})
 	surface(divider, desktopLine, 0)

@@ -31,7 +31,7 @@ const workflowDefaults = {
 const workflowTemplates = new Map();
 let workflowSettings = { enabled: true, customers: [], concurrency: 8, credit: 500, finishReserve: 200,
   overrides: Object.keys(workflowDefaults).filter(key => key !== 'generation'), defaults: workflowDefaults };
-let workflowFixture, workflowApproval = false, workflowRetry;
+let workflowFixture, workflowApproval = false, workflowRetry, workflowReceived = false;
 const firstCodexReview = process.argv.includes('--codex-first-binding');
 let firstCodexPending = false, firstCodexAuthorized = false, firstCodexBound = false;
 const questionsReview = process.argv.includes('--q261226-questions');
@@ -191,9 +191,15 @@ const app = http.createServer(async (request, response) => {
       else if (action === 'approve') workflowApproval = true;
       return json({ ok: true });
     }
+    if (endpoint === '/deliveries/artifact-jpg/receipt' && request.method === 'PUT') {
+      workflowReceived = true;
+      return json({ ok: true });
+    }
     if (endpoint.startsWith('/instances/')) return json({ instance: { ...workflowFixture, retry: workflowRetry }, artifacts: [
       { id: 'artifact-original', task: 'workflow-task', source: '原图.png', state: 'available', original: true, error: '转码失败' },
       { id: 'artifact-failed', task: 'workflow-task', source: '等待检查.jpg', state: workflowRetry ? 'queued' : 'failed' },
+      { id: 'artifact-jpg', task: 'workflow-task', source: '待确认.jpg', state: 'available', received: workflowReceived },
+      { id: 'artifact-still-waiting', task: 'workflow-task', source: '未接收.jpg', state: 'available', received: false },
     ], tasks: [{
       id: 'workflow-task', session: 'demo-session', phase: workflowApproval ? 'running' : 'approve',
       title: '生图-20261230-120000-会话-1', number: 1, message: 1, directory: '生图-20261230-120000/会话-1', approvals: [],
